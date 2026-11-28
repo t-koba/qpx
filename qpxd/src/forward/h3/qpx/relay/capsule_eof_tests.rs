@@ -8,6 +8,8 @@ const WAIT: Duration = Duration::from_secs(5);
 // A clean FIN leaves the opposite direction open, so capsule regressions use
 // a short idle deadline instead of the multi-second WAIT bound of assertions.
 const RELAY_IDLE: Duration = Duration::from_millis(750);
+// Bounded observation window for a DATAGRAM that must not cross a closed direction.
+const DROP_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 struct CaptureStream(
@@ -440,6 +442,180 @@ async fn connect_ip_chained_datagram_after_fin_does_not_reset_other_half() -> Re
     Ok(())
 }
 
+fn connect_ip_datagram(packet: &[u8]) -> Bytes {
+    let mut payload = BytesMut::with_capacity(packet.len() + 1);
+    payload.extend_from_slice(&[0]); // CONNECT-IP context ID
+    payload.extend_from_slice(packet);
+    payload.freeze()
+}
+
+async fn assert_datagram_received(
+    receiver: &mut mpsc::Receiver<Bytes>,
+    expected: &Bytes,
+) -> Result<()> {
+    let payload = timeout(WAIT, receiver.recv())
+        .await?
+        .ok_or_else(|| anyhow!("DATAGRAM handle closed before the peer payload"))?;
+    assert_eq!(payload.as_ref(), expected.as_ref());
+    Ok(())
+}
+
+async fn assert_no_datagram(receiver: &mut mpsc::Receiver<Bytes>, label: &str) {
+    match timeout(DROP_WAIT, receiver.recv()).await {
+        Err(_) => {}
+        Ok(Some(payload)) => {
+            panic!("{label}: unexpected DATAGRAM on a closed direction: {payload:?}")
+        }
+        Ok(None) => panic!("{label}: DATAGRAM handle closed"),
+    }
+}
+
+#[cfg(unix)]
+async fn assert_device_packet(peer: &mut tokio::net::UnixStream, expected: &[u8]) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut received = vec![0u8; expected.len()];
+    timeout(WAIT, peer.read_exact(&mut received)).await??;
+    assert_eq!(received, expected);
+    Ok(())
+}
+
+// Live H3 DATAGRAM handles on both sides: an open-direction delivery is proven
+// before the closed-direction drop is asserted, so the assertion cannot pass
+// merely because the datagram path was never wired up.
+#[tokio::test]
+async fn connect_ip_chained_datagram_on_finished_direction_is_dropped() -> Result<()> {
+    let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+        stream_pair().await?;
+    let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) = stream_pair().await?;
+    let mut downstream_sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+    let mut upstream_sender = upstream.datagrams.as_mut().unwrap().sender.clone();
+    let relay = tokio::spawn(relay_qpx_connect_ip_stream_chained(ChainedConnectIpRelay {
+        downstream: downstream_stream,
+        downstream_datagrams,
+        upstream: upstream_stream,
+        upstream_datagrams,
+        downstream_policy: policy(),
+        upstream_policy: policy(),
+        max_capsule_buffer_bytes: 1024,
+        idle_timeout: WAIT,
+    }));
+
+    let datagram = connect_ip_datagram(&ipv4_test_packet());
+    let mut scratch = BytesMut::new();
+    // Open-direction controls: both peers really receive H3 DATAGRAMs.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    downstream.request_stream.finish().await?;
+    // Receiving FIN here proves the relay finished the upstream send half.
+    assert_completion(&mut upstream.request_stream, false).await?;
+
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_no_datagram(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        "downstream FIN",
+    )
+    .await;
+
+    // The surviving direction still delivers DATAGRAMs to its live peer.
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    upstream.request_stream.finish().await?;
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut downstream.request_stream, false).await?;
+    downstream_task.abort();
+    upstream_task.abort();
+    if let Some(task) = downstream.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_ip_chained_datagram_after_upstream_fin_is_dropped() -> Result<()> {
+    let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+        stream_pair().await?;
+    let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) = stream_pair().await?;
+    let mut downstream_sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+    let mut upstream_sender = upstream.datagrams.as_mut().unwrap().sender.clone();
+    let relay = tokio::spawn(relay_qpx_connect_ip_stream_chained(ChainedConnectIpRelay {
+        downstream: downstream_stream,
+        downstream_datagrams,
+        upstream: upstream_stream,
+        upstream_datagrams,
+        downstream_policy: policy(),
+        upstream_policy: policy(),
+        max_capsule_buffer_bytes: 1024,
+        idle_timeout: WAIT,
+    }));
+
+    let datagram = connect_ip_datagram(&ipv4_test_packet());
+    let mut scratch = BytesMut::new();
+    // Open-direction controls: both peers really receive H3 DATAGRAMs.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    upstream.request_stream.finish().await?;
+    // Receiving FIN here proves the relay finished the downstream send half.
+    assert_completion(&mut downstream.request_stream, false).await?;
+
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_no_datagram(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        "upstream FIN",
+    )
+    .await;
+
+    // The surviving direction still delivers DATAGRAMs to its live peer.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    downstream.request_stream.finish().await?;
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut upstream.request_stream, false).await?;
+    downstream_task.abort();
+    upstream_task.abort();
+    if let Some(task) = downstream.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn connect_ip_chained_capsule_after_peer_fin_is_forwarded() -> Result<()> {
     let (mut downstream, downstream_stream, _, downstream_task) = stream_pair().await?;
@@ -718,6 +894,59 @@ async fn connect_ip_device_packet_after_client_fin_is_forwarded() -> Result<()> 
     ];
     peer.write_all(&packet)?;
     assert_forwarded_datagram(&mut client.request_stream, &packet).await?;
+    drop(peer);
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut client.request_stream, false).await?;
+    server.abort();
+    if let Some(task) = client.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connect_ip_device_datagram_after_client_fin_is_dropped() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut client, stream, relay_datagrams, server) = stream_pair().await?;
+    let (device, peer) = crate::connect_ip::SystemIpDevice::test_pair()?;
+    peer.set_nonblocking(true)?;
+    let mut peer = tokio::net::UnixStream::from_std(peer)?;
+    let relay = tokio::spawn(relay_qpx_connect_ip_device(
+        stream,
+        relay_datagrams,
+        device,
+        policy(),
+        policy(),
+        1024,
+        WAIT,
+    ));
+
+    let packet = ipv4_test_packet();
+    let datagram = connect_ip_datagram(&packet);
+    let mut sender = client.datagrams.as_mut().unwrap().sender.clone();
+    let mut scratch = BytesMut::new();
+    // Open-direction controls: DATAGRAMs reach the device, and device packets
+    // reach the client as H3 DATAGRAMs.
+    sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_device_packet(&mut peer, &packet).await?;
+    peer.write_all(&packet).await?;
+    assert_datagram_received(&mut client.datagrams.as_mut().unwrap().receiver, &datagram).await?;
+
+    client.request_stream.finish().await?;
+    // Let the relay observe the client FIN before injecting the DATAGRAM.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    match timeout(DROP_WAIT, peer.read(&mut [0u8; 64])).await {
+        Err(_) => {}
+        Ok(Ok(read)) => panic!("closed-direction DATAGRAM reached the device: {read} bytes"),
+        Ok(Err(err)) => panic!("device read failed: {err}"),
+    }
+
+    // The device-to-client direction still delivers DATAGRAMs.
+    peer.write_all(&packet).await?;
+    assert_datagram_received(&mut client.datagrams.as_mut().unwrap().receiver, &datagram).await?;
+
     drop(peer);
     timeout(WAIT, relay).await???;
     assert_completion(&mut client.request_stream, false).await?;
