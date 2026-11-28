@@ -337,6 +337,8 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
     Ok(())
 }
 
+// Production relays pass no test synchronization; the inner relay accepts an
+// optional FIN signal so the DATAGRAM regression can close the FIN/DATAGRAM race.
 async fn relay_h3_connect_udp_stream(
     req_stream: ::h3::server::RequestStream<crate::http3::quinn_adapter::BidiStream<Bytes>, Bytes>,
     udp: UdpSocket,
