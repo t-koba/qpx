@@ -722,6 +722,19 @@ runtime:
     let (mut connection, mut sender) = builder
         .build::<_, _, Bytes>(h3_quinn::Connection::new(conn))
         .await?;
+    let (datagram_tx, mut datagram_rx) = tokio::sync::mpsc::channel(8);
+    let datagram_task = {
+        use h3_datagram::datagram_handler::HandleDatagramsExt as _;
+        let mut reader = connection.get_datagram_reader();
+        tokio::spawn(async move {
+            while let Ok(datagram) = reader.read_datagram().await {
+                let payload = Bytes::copy_from_slice(datagram.payload().chunk());
+                if datagram_tx.send(payload).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
     let driver = tokio::spawn(async move {
         let _ = std::future::poll_fn(|cx| connection.poll_close(cx)).await;
     });
@@ -744,15 +757,20 @@ runtime:
                     .status(),
                 http::StatusCode::OK
             );
-            if complete_prefix {
+            let mut relay_peer = None;
+            if complete_prefix || residue.is_empty() {
                 // Unknown capsule must be skipped; the complete DATAGRAM must
                 // still reach the UDP target before the trailing EOF check.
+                // The clean-FIN case needs one datagram to learn the relay's
+                // UDP address so a response can be sent back after the FIN.
                 stream
                     .send_data(Bytes::from_static(&[37, 1, 99, 0, 2, 0, 42]))
                     .await?;
                 let mut packet = [0; 16];
-                let n = timeout(Duration::from_secs(5), target.recv(&mut packet)).await??;
+                let (n, peer) =
+                    timeout(Duration::from_secs(5), target.recv_from(&mut packet)).await??;
                 assert_eq!(&packet[..n], &[42]);
+                relay_peer = Some(peer);
             }
             // Separate DATA writes exercise fragmented arrival as well as a
             // complete capsule followed by partial type, length or value.
@@ -761,24 +779,14 @@ runtime:
             }
             stream.finish().await?;
             if residue.is_empty() {
-                #[cfg(feature = "http3-backend-qpx")]
-                {
-                    // The qpx relay half-closes: a clean client FIN leaves
-                    // the response half open until the idle deadline.
-                    assert!(
-                        timeout(Duration::from_millis(200), stream.recv_data())
-                            .await
-                            .is_err(),
-                        "client FIN must not finish the response half"
-                    );
-                    drop(stream);
-                }
-                #[cfg(not(feature = "http3-backend-qpx"))]
-                {
-                    // The stock h3 relay finishes both halves at clean EOF.
-                    let result = timeout(Duration::from_secs(5), stream.recv_data()).await?;
-                    assert!(result?.is_none(), "complete stream should finish cleanly");
-                }
+                // Both backends must keep the response half open after a clean
+                // client FIN and deliver UDP responses arriving afterwards.
+                target
+                    .send_to(b"post-fin", relay_peer.expect("relay UDP address"))
+                    .await?;
+                assert_connect_udp_post_fin_response(&mut stream, &mut datagram_rx, b"post-fin")
+                    .await?;
+                drop(stream);
             } else {
                 let result = timeout(Duration::from_secs(5), stream.recv_data()).await?;
                 assert!(
@@ -789,6 +797,8 @@ runtime:
             }
         }
     }
+    datagram_task.abort();
+    let _ = datagram_task.await;
     driver.abort();
     let _ = driver.await;
     Ok(())

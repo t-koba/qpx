@@ -140,6 +140,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+h3-datagram.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 qpxf = { path = "../qpxf", default-features = false }

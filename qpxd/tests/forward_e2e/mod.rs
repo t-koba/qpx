@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 #[cfg(feature = "auth-basic")]
 use base64::Engine;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 #[cfg(any(
     feature = "auth-basic",
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
@@ -148,6 +148,72 @@ fn sha256_hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+// Shared CONNECT-UDP post-FIN response fixture. A backend may deliver the
+// UDP reply as an H3 DATAGRAM or as a DATAGRAM capsule; accept either while
+// checking the CONNECT-UDP context ID and payload.
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+async fn assert_connect_udp_post_fin_response(
+    stream: &mut ::h3::client::RequestStream<::h3_quinn::BidiStream<Bytes>, Bytes>,
+    datagrams: &mut tokio::sync::mpsc::Receiver<Bytes>,
+    expected: &[u8],
+) -> Result<()> {
+    use tokio::time::sleep;
+
+    let mut received = Vec::new();
+    let mut stream_done = false;
+    loop {
+        tokio::select! {
+            maybe = stream.recv_data(), if !stream_done => {
+                let Some(chunk) = maybe? else {
+                    stream_done = true;
+                    continue;
+                };
+                received.extend_from_slice(chunk.chunk());
+                let Some((capsule_type, type_len)) = read_short_varint(&received)? else {
+                    continue;
+                };
+                assert_eq!(capsule_type, 0, "expected a DATAGRAM capsule");
+                let Some((len, len_len)) = read_short_varint(&received[type_len..])? else {
+                    continue;
+                };
+                let end = type_len + len_len + len as usize;
+                if received.len() < end {
+                    continue;
+                }
+                let payload = &received[type_len + len_len..end];
+                assert_eq!(payload.first(), Some(&0), "CONNECT-UDP context ID");
+                assert_eq!(&payload[1..], expected);
+                return Ok(());
+            }
+            payload = datagrams.recv() => {
+                let payload = payload.ok_or_else(|| anyhow!("DATAGRAM channel closed"))?;
+                assert_eq!(payload.first(), Some(&0), "CONNECT-UDP context ID");
+                assert_eq!(&payload[1..], expected);
+                return Ok(());
+            }
+            _ = sleep(Duration::from_secs(5)) => {
+                return Err(anyhow!("timed out waiting for the post-FIN UDP response"));
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+fn read_short_varint(buf: &[u8]) -> Result<Option<(u64, usize)>> {
+    let Some(&first) = buf.first() else {
+        return Ok(None);
+    };
+    match first >> 6 {
+        0 => Ok(Some((u64::from(first & 0x3f), 1))),
+        1 if buf.len() >= 2 => Ok(Some((
+            (u64::from(first & 0x3f) << 8) | u64::from(buf[1]),
+            2,
+        ))),
+        1 => Ok(None),
+        _ => Err(anyhow!("test fixture only supports short varints")),
+    }
 }
 
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]

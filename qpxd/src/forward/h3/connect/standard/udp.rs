@@ -353,13 +353,14 @@ async fn relay_h3_connect_udp_stream(
     let mut capsule_buf = CapsuleBuffer::new();
     let mut udp_buf = BytesMut::with_capacity(65_536);
     udp_buf.extend_from_slice(&[0]); // CONNECT-UDP context id = 0
+    let mut req_eof = false;
 
     loop {
         tokio::select! {
             _ = &mut idle_deadline => {
                 break;
             }
-            recv = req_recv.recv_data() => {
+            recv = req_recv.recv_data(), if !req_eof => {
                 match recv? {
                     Some(chunk) => {
                         let bytes = h3_buf_to_bytes(chunk);
@@ -375,19 +376,24 @@ async fn relay_h3_connect_udp_stream(
                             req_recv.stop_sending(::h3::error::Code::H3_MESSAGE_ERROR);
                             return Err(err);
                         }
-                        break;
+                        // The client FIN only closes its send direction:
+                        // UDP responses still reach the response half.
+                        req_eof = true;
                     }
                 }
             }
             payload = async {
-                if let Some(datagrams) = datagrams.as_mut() {
+                // RFC 9297 2.1: after the client FIN its receive side is
+                // closed, so client DATAGRAMs must be silently dropped.
+                if !req_eof && let Some(datagrams) = datagrams.as_mut() {
                     datagrams.receiver.recv().await
                 } else {
                     std::future::pending::<Option<Bytes>>().await
                 }
             } => {
                 let Some(payload) = payload else {
-                    break;
+                    datagrams = None;
+                    continue;
                 };
                 let Some(datagram_payload) = decode_connect_udp_payload(payload.as_ref()) else {
                     continue;
