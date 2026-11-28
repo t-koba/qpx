@@ -483,6 +483,57 @@ mod tests {
         Ok(())
     }
 
+    // After the client FIN its H3 DATAGRAM receive side is closed: a
+    // subsequent client DATAGRAM is dropped, while UDP responses still reach
+    // the live response half.
+    #[tokio::test]
+    async fn connect_udp_local_post_fin_datagrams_are_dropped() -> Result<()> {
+        let mut pair = stream_pair(true).await?;
+        let _tasks = std::mem::take(&mut pair.tasks);
+        let target = UdpSocket::bind("127.0.0.1:0").await?;
+        let relay = UdpSocket::bind("127.0.0.1:0").await?;
+        relay.connect(target.local_addr()?).await?;
+        let relay_task = tokio::spawn(super::super::relay_h3_connect_udp_stream(
+            pair.server,
+            relay,
+            udp_config(),
+            pair.server_datagrams.take(),
+            RateLimitContext::default(),
+            AppliedRateLimits::default(),
+        ));
+        let mut capsule = encode_datagram_capsule_context_header(1)?.to_vec();
+        capsule.extend_from_slice(&[42]);
+        pair.client.send_data(Bytes::from(capsule)).await?;
+        let mut packet = [0; 16];
+        let (n, peer) = timeout(WAIT, target.recv_from(&mut packet)).await??;
+        assert_eq!(&packet[..n], &[42]);
+        pair.client.finish().await?;
+        pair.client_datagrams
+            .as_mut()
+            .unwrap()
+            .send_datagram(Bytes::from_static(&[0, b'x']))?;
+        assert!(
+            timeout(Duration::from_millis(200), target.recv_from(&mut packet))
+                .await
+                .is_err(),
+            "post-FIN client DATAGRAM must not reach the UDP target"
+        );
+        target.send_to(b"post-fin", peer).await?;
+        let response = timeout(
+            WAIT,
+            pair.client_datagram_stream
+                .as_mut()
+                .unwrap()
+                .receiver
+                .recv(),
+        )
+        .await?
+        .expect("post-FIN UDP response");
+        assert_eq!(&response[..], b"\x00post-fin");
+        relay_task.abort();
+        Ok(())
+    }
+
     // The client FIN closes only its send direction; UDP replies arriving
     // afterwards must still reach the response half as capsule DATA.
     #[tokio::test]
