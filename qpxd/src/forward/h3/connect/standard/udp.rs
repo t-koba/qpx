@@ -341,9 +341,31 @@ async fn relay_h3_connect_udp_stream(
     req_stream: ::h3::server::RequestStream<crate::http3::quinn_adapter::BidiStream<Bytes>, Bytes>,
     udp: UdpSocket,
     connect_udp_cfg: ConnectUdpConfig,
+    datagrams: Option<H3StreamDatagrams>,
+    rate_limit_ctx: RateLimitContext,
+    request_limits: AppliedRateLimits,
+) -> Result<()> {
+    relay_h3_connect_udp_stream_inner(
+        req_stream,
+        udp,
+        connect_udp_cfg,
+        datagrams,
+        rate_limit_ctx,
+        request_limits,
+        None,
+    )
+    .await
+}
+
+async fn relay_h3_connect_udp_stream_inner(
+    req_stream: ::h3::server::RequestStream<crate::http3::quinn_adapter::BidiStream<Bytes>, Bytes>,
+    udp: UdpSocket,
+    connect_udp_cfg: ConnectUdpConfig,
     mut datagrams: Option<H3StreamDatagrams>,
     rate_limit_ctx: RateLimitContext,
     request_limits: AppliedRateLimits,
+    // Test-only synchronization: DATAGRAMs are unordered against stream FIN.
+    mut fin_observed: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
     let idle_timeout = Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1));
@@ -379,6 +401,9 @@ async fn relay_h3_connect_udp_stream(
                         // The client FIN only closes its send direction:
                         // UDP responses still reach the response half.
                         req_eof = true;
+                        if let Some(notifier) = fin_observed.take() {
+                            let _ = notifier.send(());
+                        }
                     }
                 }
             }

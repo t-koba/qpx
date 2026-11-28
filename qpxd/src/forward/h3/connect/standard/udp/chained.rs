@@ -493,13 +493,15 @@ mod tests {
         let target = UdpSocket::bind("127.0.0.1:0").await?;
         let relay = UdpSocket::bind("127.0.0.1:0").await?;
         relay.connect(target.local_addr()?).await?;
-        let relay_task = tokio::spawn(super::super::relay_h3_connect_udp_stream(
+        let (fin_tx, fin_rx) = tokio::sync::oneshot::channel();
+        let relay_task = tokio::spawn(super::super::relay_h3_connect_udp_stream_inner(
             pair.server,
             relay,
             udp_config(),
             pair.server_datagrams.take(),
             RateLimitContext::default(),
             AppliedRateLimits::default(),
+            Some(fin_tx),
         ));
         let mut capsule = encode_datagram_capsule_context_header(1)?.to_vec();
         capsule.extend_from_slice(&[42]);
@@ -508,6 +510,7 @@ mod tests {
         let (n, peer) = timeout(WAIT, target.recv_from(&mut packet)).await??;
         assert_eq!(&packet[..n], &[42]);
         pair.client.finish().await?;
+        timeout(WAIT, fin_rx).await??;
         pair.client_datagrams
             .as_mut()
             .unwrap()
