@@ -56,6 +56,17 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         // The deferral writer runs on successful issuance; the manager pass is the
         // matching owner of expired entries, even for SNIs no longer configured.
         sweep_expired_issuance_deferrals(state.as_ref(), SystemTime::now());
+        // Retention is config-driven and must not depend on account availability:
+        // a failing account init must not pin certificates for retired SNIs.
+        let current_operational = state
+            .operational_config_provider
+            .current_operational_config();
+        let snis = desired_acme_snis(current_operational.as_ref());
+        let desired: HashSet<String> = snis.iter().cloned().collect();
+        state.store.retain_snis(&desired);
+        #[cfg(feature = "http3")]
+        state.quic_store.retain_snis(&desired);
+
         let acct = match account.take() {
             Some(a) => a,
             None => match load_or_create_account(state.as_ref()).await {
@@ -68,14 +79,6 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
             },
         };
 
-        let current_operational = state
-            .operational_config_provider
-            .current_operational_config();
-        let snis = desired_acme_snis(current_operational.as_ref());
-        let desired: HashSet<String> = snis.iter().cloned().collect();
-        state.store.retain_snis(&desired);
-        #[cfg(feature = "http3")]
-        state.quic_store.retain_snis(&desired);
         for sni in snis {
             if let Err(err) = ensure_certificate(state.as_ref(), &acct, &sni).await {
                 warn!(sni = %sni, error = ?err, "acme certificate ensure failed");
@@ -2245,5 +2248,145 @@ mod tests {
             assert!(fixture.0.quic_store.get(TEST_SNI).is_some());
             assert!(fixture.0.quic_store.get(retired).is_none());
         }
+    }
+
+    #[cfg(unix)]
+    struct FixedConfigProvider(Arc<Config>);
+
+    #[cfg(unix)]
+    impl ConfigProvider for FixedConfigProvider {
+        fn current_operational_config(&self) -> Arc<Config> {
+            Arc::clone(&self.0)
+        }
+    }
+
+    #[cfg(unix)]
+    struct ManagerFixture {
+        state: Arc<AcmeRuntime>,
+        dir: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl ManagerFixture {
+        fn new(desired_sni: &str) -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let base = fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
+            let dir = base.join(format!(
+                "qpx-acme-manager-{}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            ensure_dir(&dir, 0o700).unwrap();
+            let config_path = dir.join("desired.yaml");
+            fs::write(
+                &config_path,
+                format!(
+                    r#"state_dir: {}
+acme:
+  enabled: true
+  terms_of_service_agreed: true
+  challenge: http-01
+  http01_listen: 127.0.0.1:18080
+edges:
+- kind: reverse
+  name: desired
+  listen: 127.0.0.1:18081
+  tls:
+    certificates:
+    - sni: {desired_sni}
+  routes:
+  - match:
+      path:
+      - /**
+    target:
+      type: upstream
+      upstreams:
+      - http://127.0.0.1:18082
+"#,
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let config = qpx_core::config::load_config(&config_path).unwrap();
+            let state = Arc::new(AcmeRuntime {
+                operational_config_provider: Arc::new(FixedConfigProvider(Arc::new(config))),
+                directory_url: "http://127.0.0.1:1/directory".to_string(),
+                challenge: "http-01".to_string(),
+                renew_before_days: 30,
+                contact_email: None,
+                tos_agreed: true,
+                http01_listen: None,
+                dns_hook: None,
+                account_path: dir.join("account.json"),
+                certs_dir: dir.clone(),
+                store: Arc::new(AcmeCertStore::new()),
+                #[cfg(feature = "http3")]
+                quic_store: Arc::new(crate::AcmeQuicCertStore::new()),
+                tokens: Arc::new(Http01TokenStore::new()),
+                tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
+                issuance_deferrals: Mutex::new(HashMap::new()),
+            });
+            Self { state, dir }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ManagerFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manager_drops_retired_snis_while_account_init_fails() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let retired = "retired.example";
+        let fixture = ManagerFixture::new("desired.example");
+        let state = Arc::clone(&fixture.state);
+
+        let (cert, key) = test_pair();
+        let (cert_path, key_path) = cert_paths_for_sni(&state, retired);
+        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
+        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+        assert!(load_cert_into_store(&state, retired).unwrap());
+        assert!(state.store.get(retired).is_some());
+        #[cfg(feature = "http3")]
+        assert!(state.quic_store.get(retired).is_some());
+
+        // Nonempty, malformed credentials make account init fail locally, before
+        // any ACME client or network access, while retention must still run.
+        fs::write(&state.account_path, b"not-json").unwrap();
+
+        let task = tokio::spawn(run_manager(Arc::clone(&state)));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut dropped = false;
+        while tokio::time::Instant::now() < deadline {
+            let tls_dropped = state.store.get(retired).is_none();
+            #[cfg(feature = "http3")]
+            let quic_dropped = state.quic_store.get(retired).is_none();
+            #[cfg(not(feature = "http3"))]
+            let quic_dropped = true;
+            if tls_dropped && quic_dropped {
+                dropped = true;
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(fs::read(&state.account_path).unwrap(), b"not-json");
+        assert!(
+            dropped,
+            "retired SNI must be dropped while account init fails"
+        );
+        assert!(state.store.get(retired).is_none());
+        #[cfg(feature = "http3")]
+        assert!(state.quic_store.get(retired).is_none());
     }
 }
