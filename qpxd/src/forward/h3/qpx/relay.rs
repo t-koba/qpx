@@ -433,6 +433,12 @@ pub(super) async fn relay_qpx_connect_udp_stream(
                     datagrams = None;
                     continue;
                 };
+                // The client FIN closed its send direction: RFC 9297 2.1
+                // forbids further DATAGRAMs there. Drop them before decoding,
+                // accounting or UDP delivery; the response half stays open.
+                if req_eof {
+                    continue;
+                }
                 let Some(datagram_payload) = decode_connect_udp_payload(payload.as_ref()) else {
                     continue;
                 };
@@ -591,6 +597,12 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                     downstream_datagrams = None;
                     continue;
                 };
+                // The downstream FIN finished our upstream send half; RFC 9297
+                // 2.1 closes DATAGRAMs in that direction as well. Drop them
+                // silently without disturbing the surviving half.
+                if upstream_send_finished {
+                    continue;
+                }
                 let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
@@ -607,7 +619,7 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                 {
                     sent = true;
                 }
-                if !sent && !upstream_send_finished {
+                if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
                     timeout(idle_timeout, upstream_send.send_data(header))
                         .await
@@ -616,9 +628,6 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                         .await
                         .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP upstream capsule payload send timed out"))??;
                 }
-                // A client FIN finished the upstream capsule half, but QUIC
-                // DATAGRAMs are independent: forward them when possible and
-                // drop the unreliable fallback when no capsule half remains.
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -628,6 +637,11 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                     upstream_datagrams = None;
                     continue;
                 };
+                // The upstream FIN finished our downstream send half, so
+                // DATAGRAMs in that direction are dropped before accounting.
+                if downstream_send_finished {
+                    continue;
+                }
                 let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
@@ -644,7 +658,7 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                 {
                     sent = true;
                 }
-                if !sent && !downstream_send_finished {
+                if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
                     timeout(idle_timeout, downstream_send.send_data(header))
                         .await
@@ -653,8 +667,6 @@ pub(super) async fn relay_qpx_connect_udp_stream_chained(
                         .await
                         .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP downstream capsule payload send timed out"))??;
                 }
-                // An upstream FIN does not stop client-bound DATAGRAMs; only
-                // the unavailable capsule fallback is skipped.
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));

@@ -956,3 +956,194 @@ async fn connect_ip_device_datagram_after_client_fin_is_dropped() -> Result<()> 
     }
     Ok(())
 }
+
+// Live H3 DATAGRAM handles on both chained legs prove the closed-direction
+// drop without requiring a broken datagram path to pass the negative check.
+#[tokio::test]
+async fn connect_udp_chained_datagram_on_finished_direction_is_dropped() -> Result<()> {
+    let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+        stream_pair().await?;
+    let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) = stream_pair().await?;
+    let mut downstream_sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+    let mut upstream_sender = upstream.datagrams.as_mut().unwrap().sender.clone();
+    let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
+        downstream_stream,
+        downstream_datagrams,
+        upstream_stream,
+        upstream_datagrams,
+        udp_config(),
+        RateLimitContext::default(),
+        AppliedRateLimits::default(),
+    ));
+
+    let datagram = Bytes::from_static(&[0, b'g', b'o']);
+    let mut scratch = BytesMut::new();
+    // Open-direction controls: both peers really receive H3 DATAGRAMs.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    downstream.request_stream.finish().await?;
+    // FIN at the upstream peer proves the relay finished that send half.
+    assert_completion(&mut upstream.request_stream, false).await?;
+
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_no_datagram(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        "downstream FIN",
+    )
+    .await;
+
+    // The surviving direction still delivers DATAGRAMs to its live peer.
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    upstream.request_stream.finish().await?;
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut downstream.request_stream, false).await?;
+    downstream_task.abort();
+    upstream_task.abort();
+    if let Some(task) = downstream.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_chained_datagram_after_upstream_fin_is_dropped() -> Result<()> {
+    let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+        stream_pair().await?;
+    let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) = stream_pair().await?;
+    let mut downstream_sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+    let mut upstream_sender = upstream.datagrams.as_mut().unwrap().sender.clone();
+    let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
+        downstream_stream,
+        downstream_datagrams,
+        upstream_stream,
+        upstream_datagrams,
+        udp_config(),
+        RateLimitContext::default(),
+        AppliedRateLimits::default(),
+    ));
+
+    let datagram = Bytes::from_static(&[0, b'g', b'o']);
+    let mut scratch = BytesMut::new();
+    // Open-direction controls: both peers really receive H3 DATAGRAMs.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    upstream.request_stream.finish().await?;
+    // FIN at the downstream peer proves the relay finished that send half.
+    assert_completion(&mut downstream.request_stream, false).await?;
+
+    upstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_no_datagram(
+        &mut downstream.datagrams.as_mut().unwrap().receiver,
+        "upstream FIN",
+    )
+    .await;
+
+    // The surviving direction still delivers DATAGRAMs to its live peer.
+    downstream_sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    assert_datagram_received(
+        &mut upstream.datagrams.as_mut().unwrap().receiver,
+        &datagram,
+    )
+    .await?;
+
+    downstream.request_stream.finish().await?;
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut upstream.request_stream, false).await?;
+    downstream_task.abort();
+    upstream_task.abort();
+    if let Some(task) = downstream.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+// The local relay drops client DATAGRAMs after req_eof while UDP responses
+// keep flowing to the still-open client send half.
+#[tokio::test]
+async fn connect_udp_local_datagram_after_client_fin_is_dropped() -> Result<()> {
+    let (mut client, stream, relay_datagrams, server) = stream_pair().await?;
+    let udp = UdpSocket::bind("127.0.0.1:0").await?;
+    let peer = UdpSocket::bind("127.0.0.1:0").await?;
+    udp.connect(peer.local_addr()?).await?;
+    peer.connect(udp.local_addr()?).await?;
+    let relay = tokio::spawn(relay_qpx_connect_udp_stream(
+        stream,
+        udp,
+        udp_config(),
+        relay_datagrams,
+        RateLimitContext::default(),
+        AppliedRateLimits::default(),
+    ));
+
+    let mut sender = client.datagrams.as_mut().unwrap().sender.clone();
+    let mut scratch = BytesMut::new();
+    let mut buf = [0u8; 32];
+    // Both client forms of a datagram reach the UDP peer while the request is open.
+    send_data_capsule(&mut client.request_stream, &[0, b'c', b'a', b'p']).await?;
+    let read = timeout(WAIT, peer.recv(&mut buf)).await??;
+    assert_eq!(&buf[..read], b"cap");
+    let datagram = Bytes::from_static(&[0, b'd', b'a', b't']);
+    sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    let read = timeout(WAIT, peer.recv(&mut buf)).await??;
+    assert_eq!(&buf[..read], b"dat");
+
+    client.request_stream.finish().await?;
+    // Repeat over a short window so the check cannot pass because a DATAGRAM
+    // raced ahead of the relay observing the client FIN.
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+    }
+    match timeout(DROP_WAIT, peer.recv(&mut buf)).await {
+        Err(_) => {}
+        Ok(Ok(read)) => panic!("post-FIN client DATAGRAM reached the UDP peer: {read} bytes"),
+        Ok(Err(err)) => panic!("UDP peer read failed: {err}"),
+    }
+
+    // The FIN closed only the client's send side: UDP responses still arrive.
+    peer.send(b"after-fin").await?;
+    let response = Bytes::from_static(b"\x00after-fin");
+    assert_datagram_received(&mut client.datagrams.as_mut().unwrap().receiver, &response).await?;
+
+    timeout(WAIT, relay).await???;
+    assert_completion(&mut client.request_stream, false).await?;
+    server.abort();
+    if let Some(task) = client.driver {
+        task.abort();
+    }
+    Ok(())
+}
