@@ -106,8 +106,10 @@ pub(super) fn default_health_check_cooldown_ms() -> u64 {
     30000
 }
 
+/// RFC 9298 section 3.1 recommends at least two minutes before closing
+/// inactive UDP sockets. Shared by CONNECT-UDP and CONNECT-IP defaults.
 pub(super) fn default_connect_udp_idle_timeout_secs() -> u64 {
-    30
+    120
 }
 
 pub(super) fn default_connect_udp_max_capsule_buffer_bytes() -> usize {

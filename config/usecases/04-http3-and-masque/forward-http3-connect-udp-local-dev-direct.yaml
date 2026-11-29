@@ -19,5 +19,5 @@ edges:
     listen: 127.0.0.1:18443
     connect_udp:
       enabled: true
-      idle_timeout_secs: 45
+      idle_timeout_secs: 120
       max_capsule_buffer_bytes: 262144

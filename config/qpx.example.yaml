@@ -498,7 +498,7 @@ edges:
     listen: 127.0.0.1:8443
     connect_udp:
       enabled: true
-      idle_timeout_secs: 30
+      idle_timeout_secs: 120
       max_capsule_buffer_bytes: 262144
   ftp:
     max_request_body_bytes: 8388608

@@ -470,3 +470,40 @@ fn load_config_validates_connect_ip_device_and_network_policy() {
     assert!(load_config(&cfg).is_err());
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn load_config_resolves_connect_udp_idle_timeout_default_and_override() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("connect-udp-idle-timeout.yaml");
+    let config = |extra: &str| {
+        format!(
+            r#"edges:
+- kind: forward
+  name: masque
+  listen: 127.0.0.1:18080
+  default_action:
+    type: direct
+  http3:
+    enabled: true
+    listen: 127.0.0.1:18443
+    connect_udp:
+      enabled: true{extra}"#
+        )
+    };
+    let idle_timeout_secs = |config: &Config| {
+        config.edges[0]
+            .as_ingress()
+            .and_then(|edge| edge.http3.as_ref())
+            .and_then(|http3| http3.connect_udp.as_ref())
+            .expect("connect_udp")
+            .idle_timeout_secs
+    };
+    write_config(&cfg, &config("")).expect("write");
+    let loaded = load_config(&cfg).expect("valid CONNECT-UDP configuration");
+    assert_eq!(idle_timeout_secs(&loaded), 120);
+    write_config(&cfg, &config("\n      idle_timeout_secs: 30")).expect("write");
+    let loaded = load_config(&cfg).expect("valid CONNECT-UDP configuration");
+    assert_eq!(idle_timeout_secs(&loaded), 30);
+    fs::remove_dir_all(&dir).ok();
+}

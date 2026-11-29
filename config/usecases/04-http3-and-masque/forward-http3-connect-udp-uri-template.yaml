@@ -27,6 +27,6 @@ edges:
     listen: 127.0.0.1:18445
     connect_udp:
       enabled: true
-      idle_timeout_secs: 20
+      idle_timeout_secs: 120
       max_capsule_buffer_bytes: 262144
       uri_template: "/masque/udp/{target_host}/{target_port}"
