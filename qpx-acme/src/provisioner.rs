@@ -70,7 +70,13 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         let acct = match account.take() {
             Some(a) => a,
             None => match load_or_create_account(state.as_ref()).await {
-                Ok(a) => a,
+                Ok(a) => {
+                    // Account init may have awaited the CA while the operator changed
+                    // the configured SNI set. Recache the account and re-read config
+                    // (including retention) before any post-init issuance.
+                    account = Some(a);
+                    continue;
+                }
                 Err(err) => {
                     warn!(error = ?err, "acme account init failed; retrying");
                     sleep(Duration::from_secs(30)).await;
@@ -1072,6 +1078,27 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn pair_for_sni(sni: &str) -> (rcgen::Certificate, KeyPair) {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec![sni.to_string()]).unwrap();
+        params.not_after = rcgen::date_time_ymd(4096, 1, 1);
+        (params.self_signed(&key).unwrap(), key)
+    }
+
+    #[cfg(unix)]
+    fn write_pair_for_sni(
+        state: &AcmeRuntime,
+        sni: &str,
+        cert: &rcgen::Certificate,
+        key: &KeyPair,
+    ) {
+        let (cert_path, key_path) = cert_paths_for_sni(state, sni);
+        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
+        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+    }
+
+    #[cfg(unix)]
     struct CertFixture(AcmeRuntime);
 
     #[cfg(unix)]
@@ -1112,10 +1139,7 @@ mod tests {
         }
 
         fn write_pair(&self, cert: &rcgen::Certificate, key: &KeyPair) {
-            let (cert_path, key_path) = cert_paths_for_sni(&self.0, TEST_SNI);
-            ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
-            write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
-            write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+            write_pair_for_sni(&self.0, TEST_SNI, cert, key);
         }
 
         fn assert_empty(&self) {
@@ -1134,10 +1158,7 @@ mod tests {
 
     #[cfg(unix)]
     fn test_pair() -> (rcgen::Certificate, KeyPair) {
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(4096, 1, 1);
-        (params.self_signed(&key).unwrap(), key)
+        pair_for_sni(TEST_SNI)
     }
 
     #[cfg(unix)]
@@ -2263,6 +2284,41 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn manager_config(dir: &Path, name: &str, sni: &str) -> Config {
+        let config_path = dir.join(format!("{name}.yaml"));
+        fs::write(
+            &config_path,
+            format!(
+                r#"state_dir: {}
+acme:
+  enabled: true
+  terms_of_service_agreed: true
+  challenge: http-01
+  http01_listen: 127.0.0.1:18080
+edges:
+- kind: reverse
+  name: {name}
+  listen: 127.0.0.1:18081
+  tls:
+    certificates:
+    - sni: {sni}
+  routes:
+  - match:
+      path:
+      - /**
+    target:
+      type: upstream
+      upstreams:
+      - http://127.0.0.1:18082
+"#,
+                dir.display(),
+            ),
+        )
+        .unwrap();
+        qpx_core::config::load_config(&config_path).unwrap()
+    }
+
+    #[cfg(unix)]
     struct ManagerFixture {
         state: Arc<AcmeRuntime>,
         dir: PathBuf,
@@ -2283,37 +2339,7 @@ mod tests {
                 NEXT_ID.fetch_add(1, Ordering::Relaxed)
             ));
             ensure_dir(&dir, 0o700).unwrap();
-            let config_path = dir.join("desired.yaml");
-            fs::write(
-                &config_path,
-                format!(
-                    r#"state_dir: {}
-acme:
-  enabled: true
-  terms_of_service_agreed: true
-  challenge: http-01
-  http01_listen: 127.0.0.1:18080
-edges:
-- kind: reverse
-  name: desired
-  listen: 127.0.0.1:18081
-  tls:
-    certificates:
-    - sni: {desired_sni}
-  routes:
-  - match:
-      path:
-      - /**
-    target:
-      type: upstream
-      upstreams:
-      - http://127.0.0.1:18082
-"#,
-                    dir.display()
-                ),
-            )
-            .unwrap();
-            let config = qpx_core::config::load_config(&config_path).unwrap();
+            let config = manager_config(&dir, "desired", desired_sni);
             let state = Arc::new(AcmeRuntime {
                 operational_config_provider: Arc::new(FixedConfigProvider(Arc::new(config))),
                 directory_url: "http://127.0.0.1:1/directory".to_string(),
@@ -2390,5 +2416,116 @@ edges:
         assert!(state.store.get(retired).is_none());
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(retired).is_none());
+    }
+
+    #[cfg(unix)]
+    struct SwappingConfigProvider {
+        initial: Arc<Config>,
+        updated: Arc<Config>,
+        reads: AtomicU64,
+    }
+
+    #[cfg(unix)]
+    impl ConfigProvider for SwappingConfigProvider {
+        fn current_operational_config(&self) -> Arc<Config> {
+            // The operator swaps A for B while account init is in flight: only
+            // reads after that init (the post-init pass) may see B.
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                Arc::clone(&self.initial)
+            } else {
+                Arc::clone(&self.updated)
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn base64url_no_pad(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+        for chunk in bytes.chunks(3) {
+            let word = (u32::from(chunk[0]) << 16)
+                | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+                | u32::from(chunk.get(2).copied().unwrap_or(0));
+            out.push(char::from(TABLE[((word >> 18) & 63) as usize]));
+            out.push(char::from(TABLE[((word >> 12) & 63) as usize]));
+            if chunk.len() > 1 {
+                out.push(char::from(TABLE[((word >> 6) & 63) as usize]));
+            }
+            if chunk.len() > 2 {
+                out.push(char::from(TABLE[(word & 63) as usize]));
+            }
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    fn write_offline_account(state: &AcmeRuntime) {
+        let key = KeyPair::generate().unwrap();
+        // Cached ACME URLs let credentials restore without fetching a directory,
+        // so account init succeeds locally and never contacts a CA.
+        let credentials = format!(
+            r#"{{"id":"acct","key_pkcs8":"{}","directory":null,"urls":{{"newNonce":"http://127.0.0.1:1/nonce","newAccount":"http://127.0.0.1:1/account","newOrder":"http://127.0.0.1:1/order"}}}}"#,
+            base64url_no_pad(&key.serialize_der())
+        );
+        fs::write(&state.account_path, credentials).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manager_rereads_config_after_account_init_before_issuance() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let retired = "retired.example";
+        let desired = "desired.example";
+        let mut fixture = ManagerFixture::new(desired);
+        let provider = Arc::new(SwappingConfigProvider {
+            initial: Arc::new(manager_config(&fixture.dir, "retired", retired)),
+            updated: Arc::new(manager_config(&fixture.dir, "desired", desired)),
+            reads: AtomicU64::new(0),
+        });
+        Arc::get_mut(&mut fixture.state)
+            .unwrap()
+            .operational_config_provider = provider.clone();
+        let state = Arc::clone(&fixture.state);
+
+        // Both pairs are valid and not due, so no issuance can place a CA order.
+        for sni in [retired, desired] {
+            let (cert, key) = pair_for_sni(sni);
+            write_pair_for_sni(&state, sni, &cert, &key);
+            assert!(load_cert_into_store(&state, sni).unwrap());
+            #[cfg(feature = "http3")]
+            assert!(state.quic_store.get(sni).is_some());
+        }
+        write_offline_account(&state);
+
+        let task = tokio::spawn(run_manager(Arc::clone(&state)));
+        let observed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                #[cfg(feature = "http3")]
+                let quic_retired_dropped = state.quic_store.get(retired).is_none();
+                #[cfg(not(feature = "http3"))]
+                let quic_retired_dropped = true;
+                if state.store.get(retired).is_none()
+                    && quic_retired_dropped
+                    && state.store.get(desired).is_some()
+                    && provider.reads.load(Ordering::SeqCst) >= 2
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            observed.is_ok(),
+            "post-init pass must re-read config B promptly"
+        );
+        assert!(state.store.get(retired).is_none());
+        #[cfg(feature = "http3")]
+        assert!(state.quic_store.get(retired).is_none());
+        assert!(state.store.get(desired).is_some());
+        assert!(provider.reads.load(Ordering::SeqCst) >= 2);
     }
 }
