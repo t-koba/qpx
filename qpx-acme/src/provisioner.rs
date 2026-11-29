@@ -1570,10 +1570,12 @@ mod tests {
         assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
 
         record_issuance_deferral(&fixture.0, TEST_SNI, &cert_path, receipt).unwrap();
-        assert_eq!(
-            deferral_until(&fixture),
-            Some(receipt + POST_ISSUANCE_DEFERRAL)
-        );
+        // Production clamps the post-issuance deferral before the expiry
+        // margin; the fixture's backdated leaf makes that clamp depend on the
+        // wall-clock time of day unless the expectation applies it too.
+        let expected_deadline =
+            (receipt + POST_ISSUANCE_DEFERRAL).min(not_after - POST_ISSUANCE_EXPIRY_MARGIN);
+        assert_eq!(deferral_until(&fixture), Some(expected_deadline));
         for at in [receipt, receipt + Duration::from_secs(3600)] {
             assert!(reuse_or_deferred_certificate(&fixture.0, TEST_SNI, at).unwrap());
             assert_eq!(
