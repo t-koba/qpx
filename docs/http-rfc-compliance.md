@@ -201,12 +201,15 @@ false, non-Boolean, malformed, comma-list, and repeated fields are treated as
 absent; CONNECT-UDP and CONNECT-IP paths that require negotiation reject them.
 Generated negotiation fields remain canonical `Capsule-Protocol: ?1`.
 
-The CONNECT-UDP idle timeout, also shared by CONNECT-IP, defaults to 120
-seconds per RFC 9298 section 3.1's guidance not to close inactive UDP
-sockets after less than two minutes. It remains operator-configurable via
-`connect_udp.idle_timeout_secs`; choosing a shorter value, for example in a
-constrained test or development setup, is a deliberate departure from that
-guidance.
+The CONNECT-UDP idle timeout defaults to 120 seconds per RFC 9298 section 3.1's
+guidance not to close inactive UDP sockets after less than two minutes. It is
+operator-configurable via `connect_udp.idle_timeout_secs`; choosing a shorter
+value, for example in a constrained test or development setup, is a deliberate
+departure from that guidance. CONNECT-IP has its own operator-configurable idle
+timeout, `connect_ip.idle_timeout_secs` (default 120 seconds), which governs both
+CONNECT-IP relay paths: local device termination and the chained stream relay.
+RFC 9298's two-minute guidance applies only to CONNECT-UDP; RFC 9484 defines no
+such floor for CONNECT-IP.
 
 CONNECT-IP control messages and every relayed IP packet are checked against the
 configured address families, source/destination CIDRs, range containment, and

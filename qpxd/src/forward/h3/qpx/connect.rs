@@ -22,7 +22,7 @@ use crate::rate_limit::TransportScope;
 use crate::upstream::connect::connect_tunnel_target;
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
-use qpx_core::config::ActionKind;
+use qpx_core::config::{ActionKind, ConnectIpConfig};
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
 use qpx_http::protocol::semantics::capsule_protocol_enabled;
@@ -317,31 +317,7 @@ async fn handle_qpx_extended_connect_stream(
 ) -> Result<()> {
     let state = handler.runtime.state();
     let mut connect_ip_policies = if protocol_name == "connect-ip" {
-        let sources = handler
-            .connect_ip
-            .allowed_source_cidrs
-            .iter()
-            .map(|value| value.parse())
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let destinations = handler
-            .connect_ip
-            .allowed_destination_cidrs
-            .iter()
-            .map(|value| value.parse())
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Some(ConnectIpRelayPolicies {
-            downstream: qpx_http::connect_ip::ConnectIpPacketPolicy::new(
-                sources.clone(),
-                destinations.clone(),
-                usize::from(handler.connect_ip.mtu),
-            )?,
-            upstream: qpx_http::connect_ip::ConnectIpPacketPolicy::new(
-                destinations,
-                sources,
-                usize::from(handler.connect_ip.mtu),
-            )?,
-            max_capsule_buffer_bytes: handler.connect_ip.max_capsule_buffer_bytes,
-        })
+        Some(build_connect_ip_relay_policies(&handler.connect_ip)?)
     } else {
         None
     };
@@ -478,7 +454,7 @@ async fn handle_qpx_extended_connect_stream(
             policies.downstream,
             policies.upstream,
             policies.max_capsule_buffer_bytes,
-            tunnel_idle_timeout,
+            policies.idle_timeout,
         )
         .await
         {
@@ -570,6 +546,34 @@ struct ConnectIpRelayPolicies {
     downstream: qpx_http::connect_ip::ConnectIpPacketPolicy,
     upstream: qpx_http::connect_ip::ConnectIpPacketPolicy,
     max_capsule_buffer_bytes: usize,
+    idle_timeout: Duration,
+}
+
+fn build_connect_ip_relay_policies(cfg: &ConnectIpConfig) -> Result<ConnectIpRelayPolicies> {
+    let sources = cfg
+        .allowed_source_cidrs
+        .iter()
+        .map(|value| value.parse())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let destinations = cfg
+        .allowed_destination_cidrs
+        .iter()
+        .map(|value| value.parse())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(ConnectIpRelayPolicies {
+        downstream: qpx_http::connect_ip::ConnectIpPacketPolicy::new(
+            sources.clone(),
+            destinations.clone(),
+            usize::from(cfg.mtu),
+        )?,
+        upstream: qpx_http::connect_ip::ConnectIpPacketPolicy::new(
+            destinations,
+            sources,
+            usize::from(cfg.mtu),
+        )?,
+        max_capsule_buffer_bytes: cfg.max_capsule_buffer_bytes,
+        idle_timeout: Duration::from_secs(cfg.idle_timeout_secs.max(1)),
+    })
 }
 
 async fn finish_qpx_extended_connect_stream(
@@ -680,7 +684,7 @@ async fn finish_qpx_extended_connect_stream(
             downstream_policy: policies.downstream,
             upstream_policy: policies.upstream,
             max_capsule_buffer_bytes: policies.max_capsule_buffer_bytes,
-            idle_timeout: tunnel_idle_timeout,
+            idle_timeout: policies.idle_timeout,
         })
         .await
     } else {
@@ -702,6 +706,76 @@ async fn finish_qpx_extended_connect_stream(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connect_ip_relay_idle_timeout_follows_connect_ip_config() {
+        use qpx_core::config::ConnectIpConfig;
+        use tokio::time::Duration;
+
+        const CONFIGURED_IDLE_SECS: u64 = 37;
+        let cfg = ConnectIpConfig {
+            enabled: true,
+            uri_template: "https://example.test/.well-known/masque/ip/{target}/{ipproto}/"
+                .to_owned(),
+            allowed_source_cidrs: vec!["192.0.2.0/24".to_owned()],
+            allowed_destination_cidrs: vec!["198.51.100.0/24".to_owned()],
+            mtu: 1280,
+            idle_timeout_secs: CONFIGURED_IDLE_SECS,
+            max_capsule_buffer_bytes: 256 * 1024,
+            device: None,
+            wintun_dll: None,
+        };
+
+        let policies =
+            super::build_connect_ip_relay_policies(&cfg).expect("CONNECT-IP relay policies");
+        assert_eq!(
+            policies.idle_timeout,
+            Duration::from_secs(CONFIGURED_IDLE_SECS)
+        );
+        let global_tunnel_timeout = Duration::from_millis(300_000);
+        assert_ne!(policies.idle_timeout, global_tunnel_timeout);
+
+        // The relay call sites must use the CONNECT-IP deadline, not the global
+        // tunnel deadline; non-IP relays keep using the global one. Needles are
+        // assembled so the assertions cannot match their own source literals.
+        let source: String = include_str!("connect.rs")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        let needle = |parts: &[&str]| parts.concat();
+        let device_call = needle(&[
+            "relay_qpx_connect_ip_device(",
+            "req_stream,datagrams,device,",
+            "policies.downstream,policies.upstream,",
+            "policies.max_capsule_buffer_bytes,",
+            "policies.",
+            "idle_timeout,)",
+        ]);
+        let chained_call = needle(&["idle_timeout:", "policies.idle_timeout,"]);
+        let non_ip_call = needle(&[
+            "relay_qpx_extended_connect_stream(",
+            "req_stream,datagrams,",
+            "upstream_stream,upstream_datagrams,",
+            "tunnel_idle_timeout,)",
+        ]);
+        let non_ip_tunnel_call = needle(&["Some(", "tunnel_idle_timeout", "),"]);
+        assert!(
+            source.contains(&device_call),
+            "device relay must use the configured CONNECT-IP idle timeout"
+        );
+        assert!(
+            source.contains(&chained_call),
+            "chained relay must use the configured CONNECT-IP idle timeout"
+        );
+        assert!(
+            source.contains(&non_ip_call),
+            "non-IP extended CONNECT relay must keep the global tunnel timeout"
+        );
+        assert!(
+            source.contains(&non_ip_tunnel_call),
+            "non-IP tunnel relay must keep the global tunnel timeout"
+        );
+    }
+
     #[tokio::test]
     async fn connect_ip_missing_device_owner_reply_matches_standard_finalization() {
         use crate::forward::h3::connect::{
