@@ -572,7 +572,9 @@ fn build_connect_ip_relay_policies(cfg: &ConnectIpConfig) -> Result<ConnectIpRel
             usize::from(cfg.mtu),
         )?,
         max_capsule_buffer_bytes: cfg.max_capsule_buffer_bytes,
-        idle_timeout: Duration::from_secs(cfg.idle_timeout_secs.max(1)),
+        idle_timeout: crate::runtime::clamp_timer_duration(Duration::from_secs(
+            cfg.idle_timeout_secs.max(1),
+        )),
     })
 }
 
@@ -773,6 +775,48 @@ mod tests {
         assert!(
             source.contains(&non_ip_tunnel_call),
             "non-IP tunnel relay must keep the global tunnel timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_ip_idle_timeout_uses_one_effective_interval_at_the_timer_limit() {
+        use qpx_core::config::ConnectIpConfig;
+        use tokio::time::{Duration, Instant};
+
+        const THIRTY_ONE_DAYS_SECS: u64 = 31 * 24 * 60 * 60;
+        let cfg = ConnectIpConfig {
+            enabled: true,
+            uri_template: "https://example.test/.well-known/masque/ip/{target}/{ipproto}/"
+                .to_owned(),
+            allowed_source_cidrs: vec!["192.0.2.0/24".to_owned()],
+            allowed_destination_cidrs: vec!["198.51.100.0/24".to_owned()],
+            mtu: 1280,
+            idle_timeout_secs: THIRTY_ONE_DAYS_SECS,
+            max_capsule_buffer_bytes: 256 * 1024,
+            device: None,
+            wintun_dll: None,
+        };
+
+        let policies =
+            super::build_connect_ip_relay_policies(&cfg).expect("CONNECT-IP relay policies");
+        let cap = crate::runtime::MAX_TIMER_DURATION;
+        assert_eq!(
+            policies.idle_timeout, cap,
+            "the configured interval must be clamped before driving either CONNECT-IP timer"
+        );
+        assert_eq!(
+            crate::runtime::clamp_timer_duration(policies.idle_timeout),
+            policies.idle_timeout,
+            "the effective interval must be stable under the activity-reset clamp"
+        );
+
+        let now = Instant::now();
+        let reset_deadline = crate::runtime::tokio_deadline_after(policies.idle_timeout);
+        let reset_interval = reset_deadline.duration_since(now);
+        let drift = reset_interval.abs_diff(cap);
+        assert!(
+            drift <= Duration::from_secs(1),
+            "activity resets must use the same effective interval as the initial sleep"
         );
     }
 
