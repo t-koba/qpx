@@ -808,8 +808,7 @@ fn validate_request_body_length_headers(
     // extended CONNECT / WebTransport never carry a plain Upgrade header.
     if version != Version::HTTP_2 && version != Version::HTTP_3 {
         if headers.contains_key(&transfer_encoding) {
-            let mut saw_coding = false;
-            let mut last_coding: Option<String> = None;
+            let mut codings: Vec<String> = Vec::new();
             for value in headers.get_all(&transfer_encoding) {
                 let raw = value
                     .to_str()
@@ -819,15 +818,16 @@ fn validate_request_body_length_headers(
                     if token.is_empty() {
                         continue;
                     }
-                    saw_coding = true;
-                    last_coding = Some(token.to_ascii_lowercase());
+                    codings.push(token.to_ascii_lowercase());
                 }
             }
-            // Transfer-Encoding without a final "chunked" coding must be rejected
-            // with 400: a proxy that forwards it as Content-Length (or ignores the
-            // trailing codings) creates a CL/TE desync with the next hop.
-            match (saw_coding, last_coding) {
-                (true, Some(last)) if last == "chunked" => {}
+            // RFC 9112 section 6.1 requires "chunked" to be the final coding and
+            // forbids applying it more than once. A proxy that forwards a head
+            // applying it twice (or ignoring trailing codings) creates a CL/TE
+            // desync with the next hop, so reject both cases with 400.
+            let chunked_codings = codings.iter().filter(|coding| *coding == "chunked").count();
+            match codings.last() {
+                Some(last) if last == "chunked" && chunked_codings == 1 => {}
                 _ => return Err(RequestValidationError::InvalidTransferEncoding),
             }
         }

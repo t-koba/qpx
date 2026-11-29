@@ -94,7 +94,10 @@ H1 codec and the reverse listener's raw fast path refuse bare LF in heads. A
 head carrying bare LF, whitespace before a field-name colon, or conflicting
 Transfer-Encoding with Content-Length is rejected before the service runs: the
 edge answers 400 with `Connection: close`, and pipelined bytes after the
-rejected head never reach the service. Chunked trailers are parsed from the body
+rejected head never reach the service. A Transfer-Encoding list whose final
+coding is not `chunked`, or that applies `chunked` more than once (RFC 9112
+section 6.1), is rejected the same way so repeated chunking cannot desync the
+request body against the next hop. Chunked trailers are parsed from the body
 while the service may already be running. A bare LF in trailers stops body
 processing and prevents connection reuse, but RFC 9110 section 6.5 does not let
 a late trailer unmake choices already made from the head or rewrite a response

@@ -905,6 +905,38 @@ fn validate_rejects_h1_chunked_not_final_transfer_encoding() {
 }
 
 #[test]
+fn validate_rejects_h1_repeated_chunked_transfer_encoding() {
+    let req = http::Request::builder()
+        .version(Version::HTTP_11)
+        .method(Method::POST)
+        .uri("http://example.com/upload")
+        .header(HOST, "example.com")
+        .header(TRANSFER_ENCODING, "chunked, chunked")
+        .body(())
+        .expect("request");
+    let req = OwnerRequest::from_http(req);
+    let err = validate_incoming_request(&req).expect_err("repeated chunked must fail");
+    assert_eq!(err, RequestValidationError::InvalidTransferEncoding);
+}
+
+#[test]
+fn validate_rejects_h1_chunked_repeated_across_field_lines() {
+    let req = http::Request::builder()
+        .version(Version::HTTP_11)
+        .method(Method::POST)
+        .uri("http://example.com/upload")
+        .header(HOST, "example.com")
+        .header(TRANSFER_ENCODING, "gzip")
+        .header(TRANSFER_ENCODING, "chunked")
+        .header(TRANSFER_ENCODING, "chunked")
+        .body(())
+        .expect("request");
+    let req = OwnerRequest::from_http(req);
+    let err = validate_incoming_request(&req).expect_err("repeated chunked across lines must fail");
+    assert_eq!(err, RequestValidationError::InvalidTransferEncoding);
+}
+
+#[test]
 fn validate_rejects_h1_transfer_encoding_without_chunked() {
     let req = http::Request::builder()
         .version(Version::HTTP_11)
