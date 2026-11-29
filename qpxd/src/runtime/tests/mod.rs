@@ -207,6 +207,7 @@ fn temp_exporter_shm_path(name: &str) -> String {
         .into_owned()
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn clamped_seconds_duration_is_stable_under_the_timer_clamp() {
     let cap = MAX_TIMER_DURATION;

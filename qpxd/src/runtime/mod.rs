@@ -55,6 +55,7 @@ pub(crate) fn clamp_timer_duration(duration: Duration) -> Duration {
 /// Convert a configured whole-second interval into the effective duration used by
 /// runtime timers: nonzero and clamped to the maximum timer span. A timer that
 /// resets on activity must use this value for both its initial sleep and resets.
+#[cfg(feature = "http3")]
 pub(crate) fn clamped_seconds_duration(secs: u64) -> Duration {
     clamp_timer_duration(Duration::from_secs(secs.max(1)))
 }
