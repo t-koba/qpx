@@ -1153,7 +1153,9 @@ mod tests {
     use std::collections::HashMap;
     #[cfg(unix)]
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    #[cfg(unix)]
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[cfg(unix)]
     const TEST_SNI: &str = "acme.example";
@@ -1385,6 +1387,9 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
                     };
+                    // Accepted sockets inherit O_NONBLOCK on some platforms (macOS/BSD);
+                    // the TLS exchange below expects blocking reads and writes.
+                    stream.set_nonblocking(false).unwrap();
                     let Ok(mut conn) = ServerConnection::new(tls.clone()) else {
                         continue;
                     };
