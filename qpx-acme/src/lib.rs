@@ -74,6 +74,7 @@ pub struct AcmeRuntime {
     pub(crate) tokens: Arc<Http01TokenStore>,
     pub(crate) tls_alpn01: Arc<TlsAlpn01CertStore>,
     pub(crate) issuance_deferrals: Mutex<HashMap<String, SystemTime>>,
+    pub(crate) failure_deferrals: Mutex<HashMap<String, (SystemTime, u32)>>,
 }
 
 static STATE: OnceLock<Arc<AcmeRuntime>> = OnceLock::new();
@@ -139,6 +140,7 @@ pub fn init(
         tokens: Arc::new(Http01TokenStore::new()),
         tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
         issuance_deferrals: Mutex::new(HashMap::new()),
+        failure_deferrals: Mutex::new(HashMap::new()),
     });
 
     let _ = STATE.set(rt.clone());

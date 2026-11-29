@@ -23,15 +23,42 @@ const POST_ISSUANCE_DEFERRAL: Duration = Duration::from_secs(24 * 3600);
 const POST_ISSUANCE_EXPIRY_MARGIN: Duration = Duration::from_secs(3600);
 const MANAGER_PASS_INTERVAL: Duration = Duration::from_secs(3600);
 const MANAGER_WAKEUP_MIN_DELAY: Duration = Duration::from_millis(1);
+const FAILURE_BACKOFF_INITIAL: Duration = Duration::from_secs(3600);
+const FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(24 * 3600);
+
+fn failure_backoff_for_streak(streak: u32) -> Duration {
+    let mut backoff = FAILURE_BACKOFF_INITIAL;
+    for _ in 1..streak {
+        if backoff >= FAILURE_BACKOFF_MAX {
+            break;
+        }
+        backoff = backoff.saturating_mul(2);
+    }
+    backoff.min(FAILURE_BACKOFF_MAX)
+}
 
 // An active deferral is the manager's next deadline: sleeping a full interval past
 // it would suppress the pass that makes the deferred renewal effective. Due and
-// expired deadlines wake on the next pass, with a positive delay to avoid spinning.
+// expired issuance deadlines wake on the next pass, with a positive delay to avoid
+// spinning. Expired failure deadlines are ignored: the next pass retries once and
+// either clears them or records a new future deadline.
 fn manager_pass_delay(state: &AcmeRuntime, now: SystemTime) -> Duration {
-    let Ok(deferrals) = state.issuance_deferrals.lock() else {
-        return MANAGER_PASS_INTERVAL;
-    };
-    let Some(deadline) = deferrals.values().copied().min() else {
+    let issuance_deadline = state
+        .issuance_deferrals
+        .lock()
+        .ok()
+        .and_then(|deferrals| deferrals.values().copied().min());
+    let failure_deadline = state.failure_deferrals.lock().ok().and_then(|deferrals| {
+        deferrals
+            .values()
+            .filter(|(deadline, _)| *deadline > now)
+            .map(|(deadline, _)| *deadline)
+            .min()
+    });
+    let Some(deadline) = (match (issuance_deadline, failure_deadline) {
+        (Some(issuance), Some(failure)) => Some(issuance.min(failure)),
+        (issuance, failure) => issuance.or(failure),
+    }) else {
         return MANAGER_PASS_INTERVAL;
     };
     match deadline.duration_since(now) {
@@ -55,14 +82,17 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
     loop {
         // The deferral writer runs on successful issuance; the manager pass is the
         // matching owner of expired entries, even for SNIs no longer configured.
-        sweep_expired_issuance_deferrals(state.as_ref(), SystemTime::now());
+        let now = SystemTime::now();
+        sweep_expired_issuance_deferrals(state.as_ref(), now);
         // Retention is config-driven and must not depend on account availability:
-        // a failing account init must not pin certificates for retired SNIs.
+        // a failing account init must not pin certificates or failure backoffs for
+        // retired SNIs. Failure entries keep their streak until the next attempt.
         let current_operational = state
             .operational_config_provider
             .current_operational_config();
         let snis = desired_acme_snis(current_operational.as_ref());
         let desired: HashSet<String> = snis.iter().cloned().collect();
+        retain_failure_deferrals(state.as_ref(), &desired);
         state.store.retain_snis(&desired);
         #[cfg(feature = "http3")]
         state.quic_store.retain_snis(&desired);
@@ -85,8 +115,10 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
             },
         };
 
+        let now = SystemTime::now();
         for sni in snis {
-            if let Err(err) = ensure_certificate(state.as_ref(), &acct, &sni).await {
+            if let Err(err) = ensure_certificate_if_eligible(state.as_ref(), &acct, &sni, now).await
+            {
                 warn!(sni = %sni, error = ?err, "acme certificate ensure failed");
             }
         }
@@ -273,6 +305,43 @@ fn deferral_active_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
     }
 }
 
+fn record_failure_deferral(state: &AcmeRuntime, sni: &str, now: SystemTime) {
+    let Ok(mut deferrals) = state.failure_deferrals.lock() else {
+        warn!(sni = %sni, "acme failure deferral state is poisoned");
+        return;
+    };
+    let key = sni.to_ascii_lowercase();
+    let streak = deferrals
+        .get(&key)
+        .map_or(1, |&(_, streak)| streak.saturating_add(1));
+    let Some(deadline) = now.checked_add(failure_backoff_for_streak(streak)) else {
+        warn!(sni = %sni, "acme failure backoff exceeds the clock range");
+        return;
+    };
+    deferrals.insert(key, (deadline, streak));
+}
+
+fn clear_failure_deferral(state: &AcmeRuntime, sni: &str) {
+    if let Ok(mut deferrals) = state.failure_deferrals.lock() {
+        deferrals.remove(&sni.to_ascii_lowercase());
+    }
+}
+
+fn failure_deferral_active_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
+    let Ok(deferrals) = state.failure_deferrals.lock() else {
+        return false;
+    };
+    deferrals
+        .get(&sni.to_ascii_lowercase())
+        .is_some_and(|(deadline, _)| *deadline > now)
+}
+
+fn retain_failure_deferrals(state: &AcmeRuntime, desired: &HashSet<String>) {
+    if let Ok(mut deferrals) = state.failure_deferrals.lock() {
+        deferrals.retain(|sni, _| desired.contains(sni));
+    }
+}
+
 // Records a post-success deferral only for leaves that are already due on receipt.
 fn record_issuance_deferral(
     state: &AcmeRuntime,
@@ -346,6 +415,28 @@ fn account_builder() -> Result<instant_acme::AccountBuilder> {
         return Account::builder_with_root(path).map_err(Into::into);
     }
     Account::builder().map_err(Into::into)
+}
+
+async fn ensure_certificate_if_eligible(
+    state: &AcmeRuntime,
+    account: &Account,
+    sni: &str,
+    now: SystemTime,
+) -> Result<()> {
+    if failure_deferral_active_at(state, sni, now) {
+        info!(sni = %sni, "acme failure backoff active; skipping certificate ensure");
+        return Ok(());
+    }
+    match ensure_certificate(state, account, sni).await {
+        Ok(()) => {
+            clear_failure_deferral(state, sni);
+            Ok(())
+        }
+        Err(err) => {
+            record_failure_deferral(state, sni, now);
+            Err(err)
+        }
+    }
 }
 
 async fn ensure_certificate(state: &AcmeRuntime, account: &Account, sni: &str) -> Result<()> {
@@ -1062,7 +1153,7 @@ mod tests {
     use std::collections::HashMap;
     #[cfg(unix)]
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     #[cfg(unix)]
     const TEST_SNI: &str = "acme.example";
@@ -1135,6 +1226,7 @@ mod tests {
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
                 issuance_deferrals: Mutex::new(HashMap::new()),
+                failure_deferrals: Mutex::new(HashMap::new()),
             })
         }
 
@@ -1209,6 +1301,17 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn failure_entry(fixture: &CertFixture, sni: &str) -> Option<(SystemTime, u32)> {
+        fixture
+            .0
+            .failure_deferrals
+            .lock()
+            .unwrap()
+            .get(&sni.to_ascii_lowercase())
+            .copied()
+    }
+
+    #[cfg(unix)]
     fn deferral_until(fixture: &CertFixture) -> Option<SystemTime> {
         fixture
             .0
@@ -1220,161 +1323,208 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn missing_http01_challenge_leaks_provisioned_token() {
-        use rcgen::{BasicConstraints, ExtendedKeyUsagePurpose, IsCa, KeyUsagePurpose};
-        use rustls::ServerConfig;
-        use rustls::server::ServerConnection;
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::sync::mpsc;
+    struct FakeAcmeCa {
+        directory_url: String,
+        root: PathBuf,
+        new_orders: Arc<AtomicU64>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
 
-        qpx_core::tls::init_rustls_crypto_provider().unwrap();
-        let mut fixture = CertFixture::new();
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca_params = CertificateParams::new(vec![]).unwrap();
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-        let root = fixture.0.certs_dir.join("root.pem");
-        fs::write(&root, ca_cert.pem()).unwrap();
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
-        params.key_usages = vec![
-            KeyUsagePurpose::DigitalSignature,
-            KeyUsagePurpose::KeyEncipherment,
-        ];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let cert = params
-            .signed_by(&key, &rcgen::Issuer::from_params(&ca_params, &ca_key))
-            .unwrap();
-        let tls = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone(), ca_cert.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-            )
-            .unwrap(),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("https://{}", listener.local_addr().unwrap());
-        let directory_url = format!("{base}/dir");
-        let (tx, rx) = mpsc::channel();
-        tx.send(directory_url.clone()).unwrap();
-        let ca = std::thread::spawn(move || {
-            let mut nonce = 0u64;
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let Ok(mut conn) = ServerConnection::new(tls.clone()) else {
-                    break;
-                };
-                let mut request = Vec::new();
-                loop {
-                    if conn.read_tls(&mut stream).unwrap_or(0) == 0 {
-                        break;
+    #[cfg(unix)]
+    impl FakeAcmeCa {
+        fn start(certs_dir: &Path) -> Self {
+            use rcgen::{BasicConstraints, ExtendedKeyUsagePurpose, IsCa, KeyUsagePurpose};
+            use rustls::ServerConfig;
+            use rustls::server::ServerConnection;
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+
+            let ca_key = KeyPair::generate().unwrap();
+            let mut ca_params = CertificateParams::new(vec![]).unwrap();
+            ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+            let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+            let root = certs_dir.join("root.pem");
+            fs::write(&root, ca_cert.pem()).unwrap();
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
+            params.key_usages = vec![
+                KeyUsagePurpose::DigitalSignature,
+                KeyUsagePurpose::KeyEncipherment,
+            ];
+            params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            let cert = params
+                .signed_by(&key, &rcgen::Issuer::from_params(&ca_params, &ca_key))
+                .unwrap();
+            let tls = Arc::new(
+                ServerConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::aws_lc_rs::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone(), ca_cert.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+                )
+                .unwrap(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("https://{}", listener.local_addr().unwrap());
+            let directory_url = format!("{base}/dir");
+            let new_orders = Arc::new(AtomicU64::new(0));
+            let server_orders = Arc::clone(&new_orders);
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_stop = Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                let mut nonce = 0u64;
+                while !server_stop.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    let Ok(mut conn) = ServerConnection::new(tls.clone()) else {
+                        continue;
+                    };
+                    let mut request = Vec::new();
+                    loop {
+                        if conn.read_tls(&mut stream).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if conn.process_new_packets().is_err() {
+                            break;
+                        }
+                        while conn.wants_write() {
+                            conn.write_tls(&mut stream).unwrap();
+                        }
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            match conn.reader().read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => request.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
                     }
-                    if conn.process_new_packets().is_err() {
-                        break;
+                    let head = String::from_utf8_lossy(&request);
+                    let request_line = head.lines().next().unwrap_or("");
+                    let (method, target) = request_line.split_once(' ').unwrap_or(("", ""));
+                    let path = target.split_whitespace().next().unwrap_or("");
+                    nonce += 1;
+                    if method == "POST" && path == "/new-order" {
+                        server_orders.fetch_add(1, Ordering::SeqCst);
                     }
+                    let (status, body, location) = match (method, path) {
+                        ("GET", "/dir") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"newNonce":"{base}/nonce","newAccount":"{base}/account","newOrder":"{base}/new-order"}}"#
+                            ),
+                            None,
+                        ),
+                        ("HEAD", "/nonce") => ("200 OK", String::new(), None),
+                        ("POST", "/account") => {
+                            ("201 Created", String::new(), Some(format!("{base}/acct")))
+                        }
+                        ("POST", "/new-order") => (
+                            "201 Created",
+                            format!(
+                                r#"{{"status":"pending","authorizations":["{base}/auth/1","{base}/auth/2"],"finalize":"{base}/finalize","error":null}}"#
+                            ),
+                            Some(format!("{base}/order")),
+                        ),
+                        ("POST", "/auth/1") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"identifier":{{"type":"dns","value":"{TEST_SNI}"}},"status":"pending","challenges":[{{"type":"http-01","url":"{base}/challenge/1","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"pending","error":null}}]}}"#
+                            ),
+                            Some(format!("{base}/auth/1")),
+                        ),
+                        ("POST", "/challenge/1") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"type":"http-01","url":"{base}/challenge/1","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"processing","error":null}}"#
+                            ),
+                            Some(format!("{base}/challenge/1")),
+                        ),
+                        ("POST", "/auth/2") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"identifier":{{"type":"dns","value":"{TEST_SNI}"}},"status":"pending","challenges":[{{"type":"dns-01","url":"{base}/challenge/2","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"pending","error":null}}]}}"#
+                            ),
+                            Some(format!("{base}/auth/2")),
+                        ),
+                        _ => ("404 Not Found", String::new(), None),
+                    };
+                    let location = location
+                        .map(|v| format!("Location: {v}\r\n"))
+                        .unwrap_or_default();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nReplay-Nonce: n{nonce}\r\nContent-Length: {}\r\nConnection: close\r\n{location}\r\n{body}",
+                        body.len()
+                    );
+                    conn.writer().write_all(response.as_bytes()).unwrap();
+                    conn.send_close_notify();
                     while conn.wants_write() {
                         conn.write_tls(&mut stream).unwrap();
                     }
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.reader().read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => request.extend_from_slice(&buf[..n]),
-                        }
-                    }
-                    if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
                 }
-                let head = String::from_utf8_lossy(&request);
-                let request_line = head.lines().next().unwrap_or("");
-                let (method, target) = request_line.split_once(' ').unwrap_or(("", ""));
-                let path = target.split_whitespace().next().unwrap_or("");
-                nonce += 1;
-                let (status, body, location) = match (method, path) {
-                    ("GET", "/dir") => (
-                        "200 OK",
-                        format!(
-                            r#"{{"newNonce":"{base}/nonce","newAccount":"{base}/account","newOrder":"{base}/new-order"}}"#
-                        ),
-                        None,
-                    ),
-                    ("HEAD", "/nonce") => ("200 OK", String::new(), None),
-                    ("POST", "/account") => {
-                        ("201 Created", String::new(), Some(format!("{base}/acct")))
-                    }
-                    ("POST", "/new-order") => (
-                        "201 Created",
-                        format!(
-                            r#"{{"status":"pending","authorizations":["{base}/auth/1","{base}/auth/2"],"finalize":"{base}/finalize","error":null}}"#
-                        ),
-                        Some(format!("{base}/order")),
-                    ),
-                    ("POST", "/auth/1") => (
-                        "200 OK",
-                        format!(
-                            r#"{{"identifier":{{"type":"dns","value":"{TEST_SNI}"}},"status":"pending","challenges":[{{"type":"http-01","url":"{base}/challenge/1","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"pending","error":null}}]}}"#
-                        ),
-                        Some(format!("{base}/auth/1")),
-                    ),
-                    ("POST", "/challenge/1") => (
-                        "200 OK",
-                        format!(
-                            r#"{{"type":"http-01","url":"{base}/challenge/1","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"processing","error":null}}"#
-                        ),
-                        Some(format!("{base}/challenge/1")),
-                    ),
-                    ("POST", "/auth/2") => (
-                        "200 OK",
-                        format!(
-                            r#"{{"identifier":{{"type":"dns","value":"{TEST_SNI}"}},"status":"pending","challenges":[{{"type":"dns-01","url":"{base}/challenge/2","token":"MDEyMzQ1Njc4OWFiY2RlZg","status":"pending","error":null}}]}}"#
-                        ),
-                        Some(format!("{base}/auth/2")),
-                    ),
-                    _ => ("404 Not Found", String::new(), None),
-                };
-                let location = location
-                    .map(|v| format!("Location: {v}\r\n"))
-                    .unwrap_or_default();
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nReplay-Nonce: n{nonce}\r\nContent-Length: {}\r\nConnection: close\r\n{location}\r\n{body}",
-                    body.len()
-                );
-                conn.writer().write_all(response.as_bytes()).unwrap();
-                conn.send_close_notify();
-                while conn.wants_write() {
-                    conn.write_tls(&mut stream).unwrap();
-                }
-                if path == "/auth/2" {
-                    break;
-                }
+            });
+            Self {
+                directory_url,
+                root,
+                new_orders,
+                stop,
+                thread: Some(thread),
             }
-        });
+        }
 
-        fixture.0.directory_url = rx.recv().unwrap();
+        async fn account(&self) -> Account {
+            Account::builder_with_root(&self.root)
+                .unwrap()
+                .create(
+                    &NewAccount {
+                        contact: &[],
+                        terms_of_service_agreed: true,
+                        only_return_existing: false,
+                    },
+                    self.directory_url.clone(),
+                    None,
+                )
+                .await
+                .unwrap()
+                .0
+        }
+
+        fn new_order_count(&self) -> u64 {
+            self.new_orders.load(Ordering::SeqCst)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeAcmeCa {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_http01_challenge_leaks_provisioned_token() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let mut fixture = CertFixture::new();
+        let ca = FakeAcmeCa::start(&fixture.0.certs_dir);
+        fixture.0.directory_url = ca.directory_url.clone();
         fixture.0.challenge = "http-01".to_string();
-        let (account, _) = Account::builder_with_root(&root)
-            .unwrap()
-            .create(
-                &NewAccount {
-                    contact: &[],
-                    terms_of_service_agreed: true,
-                    only_return_existing: false,
-                },
-                fixture.0.directory_url.clone(),
-                None,
-            )
-            .await
-            .unwrap();
+        let account = ca.account().await;
+
         let err = ensure_certificate(&fixture.0, &account, TEST_SNI)
             .await
             .unwrap_err();
@@ -1386,7 +1536,66 @@ mod tests {
             fixture.0.tokens.get("MDEyMzQ1Njc4OWFiY2RlZg").is_none(),
             "http-01 token was not cleaned up after the missing-challenge error"
         );
-        ca.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failure_deferral_suppresses_new_orders_until_eligible() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let mut fixture = CertFixture::new();
+        let ca = FakeAcmeCa::start(&fixture.0.certs_dir);
+        fixture.0.directory_url = ca.directory_url.clone();
+        let account = ca.account().await;
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let healthy = "healthy.example";
+
+        let err = ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, now)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no http-01 challenge for authorization"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(ca.new_order_count(), 1);
+        assert_eq!(
+            failure_entry(&fixture, TEST_SNI),
+            Some((now + FAILURE_BACKOFF_INITIAL, 1))
+        );
+
+        // Still deferred: the pass returns without touching the CA.
+        ensure_certificate_if_eligible(
+            &fixture.0,
+            &account,
+            TEST_SNI,
+            now + Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ca.new_order_count(), 1);
+
+        // The fake CA rejects validation for every order, so this SNI's ensure also
+        // fails late; what matters is that a non-deferred SNI still opens its own order.
+        let err = ensure_certificate_if_eligible(&fixture.0, &account, healthy, now)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no http-01 challenge for authorization"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(ca.new_order_count(), 2);
+        assert_eq!(failure_entry(&fixture, healthy).unwrap().1, 1);
+        assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
+
+        // Once the first deadline passes, the same SNI retries with a doubled backoff.
+        let retry_at = now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1);
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, retry_at)
+            .await
+            .unwrap_err();
+        assert_eq!(ca.new_order_count(), 3);
+        assert_eq!(
+            failure_entry(&fixture, TEST_SNI),
+            Some((retry_at + 2 * FAILURE_BACKOFF_INITIAL, 2))
+        );
     }
 
     #[cfg(unix)]
@@ -2357,6 +2566,7 @@ edges:
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
                 issuance_deferrals: Mutex::new(HashMap::new()),
+                failure_deferrals: Mutex::new(HashMap::new()),
             });
             Self { state, dir }
         }
@@ -2527,5 +2737,167 @@ edges:
         assert!(state.quic_store.get(retired).is_none());
         assert!(state.store.get(desired).is_some());
         assert!(provider.reads.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failure_backoff_for_streak_doubles_and_caps() {
+        assert_eq!(failure_backoff_for_streak(1), Duration::from_secs(3600));
+        assert_eq!(failure_backoff_for_streak(2), Duration::from_secs(2 * 3600));
+        assert_eq!(failure_backoff_for_streak(3), Duration::from_secs(4 * 3600));
+        assert_eq!(failure_backoff_for_streak(4), Duration::from_secs(8 * 3600));
+        assert_eq!(
+            failure_backoff_for_streak(5),
+            Duration::from_secs(16 * 3600)
+        );
+        assert_eq!(failure_backoff_for_streak(6), FAILURE_BACKOFF_MAX);
+        assert_eq!(failure_backoff_for_streak(u32::MAX), FAILURE_BACKOFF_MAX);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failure_deferrals_are_per_sni_and_cleared() {
+        let fixture = CertFixture::new();
+        let state = &fixture.0;
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let other = "other.example";
+
+        assert!(!failure_deferral_active_at(state, TEST_SNI, now));
+        record_failure_deferral(state, "ACME.Example", now);
+        assert_eq!(
+            failure_entry(&fixture, TEST_SNI),
+            Some((now + FAILURE_BACKOFF_INITIAL, 1))
+        );
+        assert!(failure_deferral_active_at(
+            state,
+            TEST_SNI,
+            now + Duration::from_secs(1)
+        ));
+        assert!(!failure_deferral_active_at(
+            state,
+            TEST_SNI,
+            now + FAILURE_BACKOFF_INITIAL
+        ));
+        assert!(!failure_deferral_active_at(state, other, now));
+
+        record_failure_deferral(state, TEST_SNI, now + FAILURE_BACKOFF_INITIAL);
+        assert_eq!(
+            failure_entry(&fixture, TEST_SNI),
+            Some((now + 3 * FAILURE_BACKOFF_INITIAL, 2))
+        );
+        record_failure_deferral(state, other, now);
+        assert_eq!(
+            failure_entry(&fixture, other),
+            Some((now + FAILURE_BACKOFF_INITIAL, 1))
+        );
+
+        clear_failure_deferral(state, TEST_SNI);
+        assert_eq!(failure_entry(&fixture, TEST_SNI), None);
+        assert!(failure_deferral_active_at(state, other, now));
+
+        {
+            let mut deferrals = state.failure_deferrals.lock().unwrap();
+            deferrals.insert("saturated.example".to_string(), (now, u32::MAX));
+        }
+        record_failure_deferral(state, "saturated.example", now);
+        assert_eq!(
+            failure_entry(&fixture, "saturated.example"),
+            Some((now + FAILURE_BACKOFF_MAX, u32::MAX))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn successful_reuse_clears_failure_deferral() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let fixture = CertFixture::new();
+        let (cert, key) = test_pair();
+        fixture.write_pair(&cert, &key);
+        write_offline_account(&fixture.0);
+        let account = load_or_create_account(&fixture.0).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        record_failure_deferral(&fixture.0, TEST_SNI, now);
+
+        ensure_certificate_if_eligible(
+            &fixture.0,
+            &account,
+            TEST_SNI,
+            now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failure_entry(&fixture, TEST_SNI), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manager_pass_delay_wakes_at_earliest_future_failure_deadline() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let fixture = CertFixture::new();
+        let state = &fixture.0;
+        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
+
+        {
+            let mut deferrals = state.failure_deferrals.lock().unwrap();
+            deferrals.insert(
+                "later.example".to_string(),
+                (now + Duration::from_secs(2 * 3600), 1),
+            );
+            deferrals.insert(
+                "soon.example".to_string(),
+                (now + Duration::from_secs(30 * 60), 1),
+            );
+            deferrals.insert(
+                "expired.example".to_string(),
+                (now - Duration::from_secs(1), 7),
+            );
+        }
+        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(30 * 60));
+
+        {
+            let mut deferrals = state.failure_deferrals.lock().unwrap();
+            deferrals.insert(
+                "soon.example".to_string(),
+                (now - Duration::from_secs(1), 2),
+            );
+            deferrals.insert(
+                "near.example".to_string(),
+                (now + Duration::from_secs(5 * 60), 1),
+            );
+        }
+        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(5 * 60));
+
+        {
+            let mut deferrals = state.failure_deferrals.lock().unwrap();
+            deferrals.clear();
+            deferrals.insert(
+                "expired.example".to_string(),
+                (now - Duration::from_secs(1), 1),
+            );
+        }
+        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
+
+        // Expired issuance deadlines keep their existing minimum-wakeup behaviour.
+        {
+            let mut deferrals = state.issuance_deferrals.lock().unwrap();
+            deferrals.insert("expired.example".to_string(), now - Duration::from_secs(1));
+        }
+        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failure_deferrals_drop_retired_snis() {
+        let fixture = CertFixture::new();
+        let desired: HashSet<String> = ["desired.example".to_string()].into_iter().collect();
+        {
+            let mut deferrals = fixture.0.failure_deferrals.lock().unwrap();
+            deferrals.insert("desired.example".to_string(), (UNIX_EPOCH, 1));
+            deferrals.insert("retired.example".to_string(), (UNIX_EPOCH, 3));
+        }
+        retain_failure_deferrals(&fixture.0, &desired);
+        let deferrals = fixture.0.failure_deferrals.lock().unwrap();
+        assert_eq!(deferrals.get("desired.example"), Some(&(UNIX_EPOCH, 1)));
+        assert!(!deferrals.contains_key("retired.example"));
     }
 }
