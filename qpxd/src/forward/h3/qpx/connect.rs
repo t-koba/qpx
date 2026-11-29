@@ -572,9 +572,7 @@ fn build_connect_ip_relay_policies(cfg: &ConnectIpConfig) -> Result<ConnectIpRel
             usize::from(cfg.mtu),
         )?,
         max_capsule_buffer_bytes: cfg.max_capsule_buffer_bytes,
-        idle_timeout: crate::runtime::clamp_timer_duration(Duration::from_secs(
-            cfg.idle_timeout_secs.max(1),
-        )),
+        idle_timeout: crate::runtime::clamped_seconds_duration(cfg.idle_timeout_secs),
     })
 }
 

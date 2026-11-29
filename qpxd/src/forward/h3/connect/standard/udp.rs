@@ -226,7 +226,8 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
             },
             http::StatusCode::OK.as_u16(),
         );
-        let response_send_timeout = Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1));
+        let response_send_timeout =
+            crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
         timeout(response_send_timeout, req_stream.send_response(response))
             .await
             .map_err(|_| anyhow!("forward HTTP/3 CONNECT-UDP response send timeout"))??;
@@ -317,7 +318,8 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
         },
         http::StatusCode::OK.as_u16(),
     );
-    let response_send_timeout = Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1));
+    let response_send_timeout =
+        crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     timeout(response_send_timeout, req_stream.send_response(response))
         .await
         .map_err(|_| anyhow!("forward HTTP/3 CONNECT-UDP response send timeout"))??;
@@ -370,7 +372,7 @@ async fn relay_h3_connect_udp_stream_inner(
     mut fin_observed: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
-    let idle_timeout = Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1));
+    let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
 

@@ -70,7 +70,7 @@ pub(super) async fn run_connect_udp_relay(
         log_context: &log_context,
         send_timeouts: (
             Duration::from_millis(state.plan.limits.timeouts.h3_read_timeout_ms.max(1)),
-            Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1)),
+            crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs),
         ),
     };
     macro_rules! send_policy {

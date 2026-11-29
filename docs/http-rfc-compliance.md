@@ -208,9 +208,9 @@ value, for example in a constrained test or development setup, is a deliberate
 departure from that guidance. CONNECT-IP has its own operator-configurable idle
 timeout, `connect_ip.idle_timeout_secs` (default 120 seconds), which governs both
 CONNECT-IP relay paths: local device termination and the chained stream relay. The
-runtime clamps the effective interval to 30 days: a larger configured value is
-clamped before both timers start, so the initial idle period and every activity-based
-reset use the same effective interval.
+runtime clamps each effective interval to 30 days: a larger configured value is
+clamped before any idle timer starts, so for both protocols the initial idle period
+and every activity-based reset use the same effective interval.
 RFC 9298's two-minute guidance applies only to CONNECT-UDP; RFC 9484 defines no
 such floor for CONNECT-IP.
 

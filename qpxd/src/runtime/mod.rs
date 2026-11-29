@@ -52,6 +52,13 @@ pub(crate) fn clamp_timer_duration(duration: Duration) -> Duration {
     duration.min(MAX_TIMER_DURATION)
 }
 
+/// Convert a configured whole-second interval into the effective duration used by
+/// runtime timers: nonzero and clamped to the maximum timer span. A timer that
+/// resets on activity must use this value for both its initial sleep and resets.
+pub(crate) fn clamped_seconds_duration(secs: u64) -> Duration {
+    clamp_timer_duration(Duration::from_secs(secs.max(1)))
+}
+
 pub(crate) fn tokio_deadline_after(duration: Duration) -> TokioInstant {
     let now = TokioInstant::now();
     now.checked_add(clamp_timer_duration(duration))

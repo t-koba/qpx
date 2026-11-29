@@ -21,7 +21,7 @@ pub(super) async fn relay_h3_connect_udp_stream_chained(
     let (mut downstream_send, mut downstream_recv) = downstream.split();
     let (mut upstream_send, mut upstream_recv) = upstream.split();
 
-    let idle_timeout = Duration::from_secs(connect_udp_cfg.idle_timeout_secs.max(1));
+    let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
     let mut downstream_eof = false;

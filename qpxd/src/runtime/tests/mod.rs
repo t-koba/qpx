@@ -207,6 +207,32 @@ fn temp_exporter_shm_path(name: &str) -> String {
         .into_owned()
 }
 
+#[test]
+fn clamped_seconds_duration_is_stable_under_the_timer_clamp() {
+    let cap = MAX_TIMER_DURATION;
+    let above_cap = cap.as_secs() + 24 * 60 * 60;
+    let effective = clamped_seconds_duration(above_cap);
+    assert_eq!(
+        effective, cap,
+        "configured intervals above the timer limit must be clamped once"
+    );
+    assert_eq!(
+        clamp_timer_duration(effective),
+        effective,
+        "activity resets must reuse the same effective interval"
+    );
+    assert_eq!(
+        clamped_seconds_duration(30 * 60),
+        Duration::from_secs(30 * 60),
+        "ordinary configured intervals must be unchanged"
+    );
+    assert_eq!(
+        clamped_seconds_duration(0),
+        Duration::from_secs(1),
+        "zero must keep the nonzero floor"
+    );
+}
+
 mod hot_reload;
 mod hot_reload_tail_tests;
 mod named_sets;
