@@ -90,6 +90,12 @@ pub(super) async fn relay_h3_connect_udp_stream_chained(
                     downstream_datagrams = None;
                     continue;
                 };
+                // The downstream FIN finished our upstream send half; RFC 9297
+                // 2.1 closes DATAGRAMs in that direction too. Drop them before
+                // accounting or renewing the idle deadline.
+                if upstream_send_finished {
+                    continue;
+                }
                 let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
@@ -105,7 +111,7 @@ pub(super) async fn relay_h3_connect_udp_stream_chained(
                     && datagrams.sender.send_datagram(payload).is_ok() {
                         sent = true;
                     }
-                if !sent && !upstream_send_finished {
+                if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
                     timeout(idle_timeout, upstream_send.send_data(header))
                         .await
@@ -121,6 +127,12 @@ pub(super) async fn relay_h3_connect_udp_stream_chained(
                     upstream_datagrams = None;
                     continue;
                 };
+                // The upstream FIN finished our downstream send half; RFC 9297
+                // 2.1 closes DATAGRAMs in that direction too. Drop them before
+                // accounting or renewing the idle deadline.
+                if downstream_send_finished {
+                    continue;
+                }
                 let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
@@ -134,7 +146,7 @@ pub(super) async fn relay_h3_connect_udp_stream_chained(
                     && datagrams.sender.send_datagram(payload).is_ok() {
                         sent = true;
                     }
-                if !sent && !downstream_send_finished {
+                if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
                     timeout(idle_timeout, downstream_send.send_data(header))
                         .await
@@ -184,6 +196,22 @@ mod tests {
         ::h3::client::RequestStream<crate::http3::quinn_adapter::BidiStream<Bytes>, Bytes>;
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    // Charge even a single byte of closed-direction DATAGRAM payload would
+    // exceed this quota, so accounting on that direction would fail the relay.
+    fn bounded_udp_byte_quota_limits() -> AppliedRateLimits {
+        use crate::rate_limit::{CompiledRateLimitPlan, RateLimitSet, TransportScope};
+
+        let config = serde_yaml::from_str(
+            "enabled: true\napply_to: [udp]\nkey: global\ntraffic: { quota_bytes: { interval_secs: 60, amount: 1 } }",
+        )
+        .unwrap();
+        CompiledRateLimitPlan::from_sets(
+            RateLimitSet::from_config(Some(&config)),
+            RateLimitSet::default(),
+        )
+        .collect(TransportScope::Udp)
+    }
 
     type SendRequest = ::h3::client::SendRequest<crate::http3::quinn_adapter::OpenStreams, Bytes>;
 
@@ -443,11 +471,26 @@ mod tests {
             downstream.server,
             downstream.server_datagrams.take(),
             upstream.client,
-            upstream.server_datagrams.take(),
+            upstream.client_datagram_stream.take(),
             udp_config(),
             RateLimitContext::default(),
             AppliedRateLimits::default(),
         ));
+
+        // Positive control: the wiring forwards DATAGRAMs while both send
+        // halves are open, before the downstream FIN closes one direction.
+        downstream
+            .client_datagrams
+            .as_mut()
+            .unwrap()
+            .send_datagram(Bytes::from_static(&[0, b'x']))?;
+        let control = timeout(
+            WAIT,
+            upstream.server_datagrams.as_mut().unwrap().receiver.recv(),
+        )
+        .await?
+        .expect("open-direction DATAGRAM must be forwarded");
+        assert_eq!(&control[..], &[0, b'x']);
 
         downstream.client.finish().await?;
         assert_eof!(upstream.server);
@@ -455,16 +498,11 @@ mod tests {
             .client_datagrams
             .as_mut()
             .unwrap()
-            .send_datagram(Bytes::from_static(&[0, b'x']))?;
+            .send_datagram(Bytes::from_static(&[0, b'y']))?;
         assert!(
             timeout(
                 Duration::from_millis(200),
-                upstream
-                    .client_datagram_stream
-                    .as_mut()
-                    .unwrap()
-                    .receiver
-                    .recv()
+                upstream.server_datagrams.as_mut().unwrap().receiver.recv()
             )
             .await
             .is_err(),
@@ -567,6 +605,87 @@ mod tests {
         expected.extend_from_slice(b"post-fin");
         assert_data!(pair.client, expected);
         relay_task.abort();
+        Ok(())
+    }
+
+    // A DATAGRAM on the finished send half must be dropped before bandwidth
+    // accounting: its 2-byte payload does not fit a 1-byte UDP quota.
+    #[tokio::test]
+    async fn connect_udp_chained_closed_direction_datagrams_do_not_consume_quota() -> Result<()> {
+        let mut downstream = stream_pair(true).await?;
+        let mut upstream = stream_pair(true).await?;
+        let tasks = downstream
+            .tasks
+            .drain(..)
+            .chain(upstream.tasks.drain(..))
+            .collect::<Vec<_>>();
+        let relay = tokio::spawn(relay_h3_connect_udp_stream_chained(
+            downstream.server,
+            downstream.server_datagrams.take(),
+            upstream.client,
+            upstream.client_datagram_stream.take(),
+            udp_config(),
+            RateLimitContext::default(),
+            bounded_udp_byte_quota_limits(),
+        ));
+
+        downstream.client.finish().await?;
+        assert_eof!(upstream.server);
+        let sender = downstream.client_datagrams.as_mut().unwrap();
+        for _ in 0..10 {
+            sender.send_datagram(Bytes::from_static(&[0, b'x']))?;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(
+            timeout(WAIT, relay).await??.is_ok(),
+            "closed-direction DATAGRAMs must not consume the UDP byte quota"
+        );
+        for task in tasks {
+            task.abort();
+        }
+        Ok(())
+    }
+
+    // A DATAGRAM on the finished send half must not renew the idle deadline;
+    // a steady stream of them must not keep the relay alive past idle timeout.
+    #[tokio::test]
+    async fn connect_udp_chained_closed_direction_datagrams_do_not_renew_idle() -> Result<()> {
+        let mut downstream = stream_pair(true).await?;
+        let mut upstream = stream_pair(true).await?;
+        let tasks = downstream
+            .tasks
+            .drain(..)
+            .chain(upstream.tasks.drain(..))
+            .collect::<Vec<_>>();
+        let relay = tokio::spawn(relay_h3_connect_udp_stream_chained(
+            downstream.server,
+            downstream.server_datagrams.take(),
+            upstream.client,
+            upstream.client_datagram_stream.take(),
+            udp_config(),
+            RateLimitContext::default(),
+            AppliedRateLimits::default(),
+        ));
+
+        downstream.client.finish().await?;
+        assert_eof!(upstream.server);
+        let mut sender = downstream.client_datagrams.take().unwrap();
+        let sender_task = tokio::spawn(async move {
+            loop {
+                let _ = sender.send_datagram(Bytes::from_static(&[0, b'x']));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+
+        assert!(
+            timeout(Duration::from_millis(2200), relay).await??.is_ok(),
+            "closed-direction DATAGRAMs must not renew the idle deadline"
+        );
+        sender_task.abort();
+        for task in tasks {
+            task.abort();
+        }
         Ok(())
     }
 }
