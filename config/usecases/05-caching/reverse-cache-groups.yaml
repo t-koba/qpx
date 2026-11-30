@@ -23,6 +23,10 @@ edges:
       method:
       - GET
       - HEAD
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
     cache:
       enabled: true
       backend: local-group-cache

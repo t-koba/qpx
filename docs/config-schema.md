@@ -60,7 +60,9 @@ unsafe-method requests. Group identity is scoped to the normalized scheme and
 authority plus the effective cache namespace; this does not synchronize
 independent caches or origins. Cross-process behavior follows the selected
 backend's writer coordination policy, and process-local-only coordination is
-not a fleet-wide guarantee. See
+not a fleet-wide guarantee. Mutation routes returning
+`Cache-Group-Invalidation` must use the same group-enabled cache policy, backend,
+and namespace as the grouped responses. See
 [`reverse-cache-groups.yaml`](../config/usecases/05-caching/reverse-cache-groups.yaml)
 for an opt-in disk-cache example.
 
