@@ -1,4 +1,6 @@
 use super::ca::load_or_generate_ca;
+use rustls::CertificateCompressionAlgorithm;
+use rustls::compress::{CertCompressor, CertDecompressor};
 
 #[test]
 fn mitm_resolver_prewarm_populates_certificate_cache() {
@@ -32,5 +34,47 @@ fn tls_server_configs_disable_early_data() {
     assert_eq!(
         mitm.server_config.max_early_data_size, 0,
         "MITM server config must keep RFC 8470 early data disabled"
+    );
+}
+
+#[test]
+fn tls_configs_advertise_brotli_certificate_compression_only() {
+    crate::tls::init_rustls_crypto_provider().expect("crypto provider");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ca = load_or_generate_ca(dir.path()).expect("ca");
+    let mitm = ca.mitm_config().expect("mitm");
+    let client = ca.client_config(true).expect("client");
+
+    let compressors: Vec<_> = mitm
+        .server_config
+        .cert_compressors
+        .iter()
+        .map(|compressor| CertCompressor::algorithm(*compressor))
+        .collect();
+    assert!(
+        compressors.contains(&CertificateCompressionAlgorithm::Brotli),
+        "server configs must compress TLS 1.3 certificate chains with brotli"
+    );
+    assert!(
+        compressors
+            .iter()
+            .all(|algorithm| *algorithm == CertificateCompressionAlgorithm::Brotli),
+        "only brotli certificate compression is enabled; other peers get an uncompressed chain"
+    );
+
+    let decompressors: Vec<_> = client
+        .cert_decompressors
+        .iter()
+        .map(|decompressor| CertDecompressor::algorithm(*decompressor))
+        .collect();
+    assert!(
+        decompressors.contains(&CertificateCompressionAlgorithm::Brotli),
+        "client configs must accept brotli-compressed TLS 1.3 certificate chains"
+    );
+    assert!(
+        decompressors
+            .iter()
+            .all(|algorithm| *algorithm == CertificateCompressionAlgorithm::Brotli),
+        "clients must not advertise certificate algorithms other than brotli"
     );
 }

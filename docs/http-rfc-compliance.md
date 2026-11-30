@@ -74,7 +74,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | MASQUE and tunnels | 9297, 9298, 9484 | complete | capsules, CONNECT-UDP, CONNECT-IP |
 | WebSocket | 6455, 8441, 9220 | complete | HTTP/1.1, HTTP/2, and HTTP/3 WebSocket paths |
 | WebDAV and CalDAV | 3253, 3744, 4791, 4918, 5323, 5689, 5842 | complete | versioning, ACL, calendars, core DAV, search, MKCOL, bindings |
-| Shared foundations | 3986, 6838, 7301, 8446 | complete / transport-library-with-contract | URI, media types, ALPN, TLS 1.3 |
+| Shared foundations | 3986, 6838, 7301, 8446, 8879 | complete / transport-library-with-contract | URI, media types, ALPN, TLS 1.3, certificate compression |
 
 ### HTTP core
 
@@ -314,6 +314,9 @@ limit responses. It is deliberately not presented as a published RFC.
 | 6838 | native | validated media types in origin/WebDAV/QUERY APIs | codec and qpx-webdav tests |
 | 8446 | transport-library-with-contract | TLS 1.3 policy | TLS unit and interoperability lane |
 | 7301 | transport-library-with-contract | HTTP/1.1, h2, and h3 ALPN selection | TLS/H2/H3 contract tests |
+| 8879 | transport-library-with-contract | rustls offers brotli certificate compression on TCP and QUIC TLS 1.3 listeners; peers not advertising or performing brotli receive an uncompressed chain (fail closed) | qpx-core TLS config tests and TLS/H3 contract lanes |
+
+Zlib certificate compression is intentionally not enabled.
 
 ## Release gates
 
