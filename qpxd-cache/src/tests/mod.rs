@@ -38,6 +38,7 @@ pub(crate) fn canonical_temp_dir() -> std::path::PathBuf {
 pub(crate) struct MockBackend {
     map: Mutex<HashMap<String, Vec<u8>>>,
     gets: Mutex<Vec<String>>,
+    get_failure: Mutex<Option<String>>,
     fenced_put_pause: Mutex<Option<Arc<FencedPutPause>>>,
 }
 
@@ -55,6 +56,7 @@ impl MockBackend {
         Self {
             map: Mutex::new(HashMap::new()),
             gets: Mutex::new(Vec::new()),
+            get_failure: Mutex::new(None),
             fenced_put_pause: Mutex::new(None),
         }
     }
@@ -69,6 +71,10 @@ impl MockBackend {
             claimed: AtomicBool::new(false),
         }));
         (entered, release)
+    }
+
+    fn fail_next_get(&self, key_prefix: &str) {
+        *self.get_failure.lock().expect("get failure") = Some(key_prefix.to_string());
     }
 
     fn key(namespace: &str, key: &str) -> String {
@@ -91,6 +97,17 @@ impl CacheBackend for MockBackend {
             .lock()
             .expect("lock")
             .push(Self::key(namespace, key));
+        let fail = {
+            let mut failure = self.get_failure.lock().expect("get failure");
+            failure
+                .as_ref()
+                .is_some_and(|prefix| key.starts_with(prefix))
+                .then(|| failure.take())
+                .flatten()
+        };
+        if fail.is_some() {
+            return Err(anyhow::anyhow!("injected cache backend read failure"));
+        }
         Ok(self
             .map
             .lock()

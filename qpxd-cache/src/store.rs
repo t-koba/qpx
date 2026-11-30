@@ -401,6 +401,25 @@ impl CacheWriteback {
                 commit.release().await?;
                 result?
             };
+            // The old generation remains grouped until the primary index has
+            // committed the replacement. Remove its exact references while the
+            // new generation's group leases still serialize invalidation.
+            if let (Some(labels), Some(locks)) = (group_labels.as_ref(), group_locks.as_ref()) {
+                for variant_key in &obsolete {
+                    if let Err(err) = locks
+                        .remove_member(
+                            self.backend.as_ref(),
+                            &self.namespace,
+                            labels,
+                            variant_key,
+                            now_millis(),
+                        )
+                        .await
+                    {
+                        warn!(error = ?err, "obsolete cache group membership removal failed");
+                    }
+                }
+            }
             drop(group_locks);
             // Delete I/O must not hold the primary commit lock: the index
             // already excludes these variants, and invalidation coordinates
@@ -413,6 +432,33 @@ impl CacheWriteback {
         // whether the index was updated. Only a definitely unpublished staged
         // generation can be removed; a published or uncertain one expires by TTL.
         if committed.is_err() && publication.may_delete_staged() {
+            if let Some(labels) = group_labels.as_ref() {
+                match super::groups::lock_groups(
+                    self.backend.as_ref(),
+                    &self.namespace,
+                    &origin_scheme,
+                    &origin_authority,
+                    labels,
+                )
+                .await
+                {
+                    Ok(locks) => {
+                        if let Err(err) = locks
+                            .remove_member(
+                                self.backend.as_ref(),
+                                &self.namespace,
+                                labels,
+                                &self.variant_key,
+                                now_millis(),
+                            )
+                            .await
+                        {
+                            warn!(error = ?err, "staged cache group membership cleanup failed");
+                        }
+                    }
+                    Err(err) => warn!(error = ?err, "staged cache group membership lock failed"),
+                }
+            }
             invalidate_revalidated(self.backend.as_ref(), &self.namespace, &self.variant_key).await;
         }
         committed

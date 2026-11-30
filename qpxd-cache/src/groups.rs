@@ -191,7 +191,6 @@ impl GroupLocks {
         ttl_secs: u64,
         now_ms: u64,
     ) -> Result<()> {
-        let identity = super::vary::variant_identity(variant_key);
         let shard = member_shard(variant_key);
         let expires_at_ms = now_ms.saturating_add(ttl_secs.saturating_mul(1_000));
         for entry in &self.entries {
@@ -201,8 +200,7 @@ impl GroupLocks {
             let storage_key = group_shard_key(&entry.base_key, shard);
             let mut index = load_group_index(backend, namespace, &storage_key).await?;
             index.members.retain(|member| {
-                member.expires_at_ms > now_ms
-                    && super::vary::variant_identity(&member.variant_key) != identity
+                member.expires_at_ms > now_ms && member.variant_key != variant_key
             });
             index.members.push(GroupMember {
                 variant_key: variant_key.to_string(),
@@ -243,7 +241,6 @@ impl GroupLocks {
         variant_key: &str,
         now_ms: u64,
     ) -> Result<()> {
-        let identity = super::vary::variant_identity(variant_key);
         let shard = member_shard(variant_key);
         for entry in &self.entries {
             if !labels.contains(&entry.label) {
@@ -252,8 +249,7 @@ impl GroupLocks {
             let storage_key = group_shard_key(&entry.base_key, shard);
             let mut index = load_group_index(backend, namespace, &storage_key).await?;
             index.members.retain(|member| {
-                member.expires_at_ms > now_ms
-                    && super::vary::variant_identity(&member.variant_key) != identity
+                member.expires_at_ms > now_ms && member.variant_key != variant_key
             });
             store_group_index(
                 backend,

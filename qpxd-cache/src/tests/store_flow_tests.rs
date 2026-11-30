@@ -1072,6 +1072,154 @@ async fn not_modified_refresh_moves_group_membership_with_cached_metadata() {
 }
 
 #[tokio::test]
+async fn failed_group_replacement_keeps_old_membership_for_invalidation() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-failed-replacement");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"same-group\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store live grouped response");
+
+    // Group membership is staged before loading/publishing the primary index.
+    // This definite read failure must not detach the still-live old generation.
+    backend.fail_next_get("idx:");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"same-group\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("serve replacement response despite asynchronous cache writeback failure");
+    let namespace = super::util::cache_namespace(&cache_policy, "default");
+    let live_index = load_variant_index(
+        backend.as_ref(),
+        namespace.as_str(),
+        key.primary_hash().as_str(),
+    )
+    .await
+    .expect("live primary index after failed replacement");
+    assert_eq!(live_index.variants.len(), 1);
+    let live_generation = live_index.variants[0].clone();
+    let labels = std::collections::HashSet::from(["same-group".to_string()]);
+    let group_locks = super::groups::lock_groups(
+        backend.as_ref(),
+        namespace.as_str(),
+        "http",
+        "example.com",
+        &labels,
+    )
+    .await
+    .expect("group lock");
+    let members = group_locks
+        .members(
+            backend.as_ref(),
+            namespace.as_str(),
+            &labels,
+            super::util::now_millis(),
+        )
+        .await
+        .expect("live group members after rollback");
+    assert_eq!(
+        members.len(),
+        1,
+        "unpublished generation membership is removed"
+    );
+    assert!(members.contains_key(&live_generation));
+    assert!(lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+    drop(group_locks);
+
+    let trigger = make_get_request("/group-failed-replacement-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"same-group\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("invalidate staged and live generations");
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn same_group_replacement_keeps_new_generation_indexed() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backends = backend_map();
+    let request = make_get_request("/group-same-label-replacement");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    for _ in 0..2 {
+        store_and_drain(
+            &request,
+            &key,
+            &cache_policy,
+            group_response("\"same-group\"", None),
+            timing(),
+            &backends,
+        )
+        .await
+        .expect("replace same-group response");
+    }
+    let trigger = make_get_request("/group-same-label-replacement-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"same-group\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("invalidate replacement group");
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
 async fn group_invalidation_waits_for_an_inflight_grouped_publication() {
     let mut cache_policy = policy();
     cache_policy.enable_cache_groups = true;
