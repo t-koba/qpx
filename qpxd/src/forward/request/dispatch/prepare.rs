@@ -7,7 +7,8 @@ use super::types::{
     ForwardDispatchPrepareInput, ForwardDispatchPrepareOutcome, ForwardDispatchReady,
 };
 use crate::http::dispatch::{
-    DispatchError, ProxyKind, concurrency_limited_response_for_parts_with_limits,
+    DispatchError, ProxyKind, QueryCacheKeyPrepareError,
+    concurrency_limited_response_for_parts_with_limits, incremental_refused_response,
     prepare_http_module_local_response,
 };
 use crate::http::protocol::forwarded::apply_forwarded_policy;
@@ -91,15 +92,33 @@ pub(super) async fn prepare_forward_dispatch(
             crate::http::capture::stream::limit_response_body_for_plan(response, selected_plan);
         return Ok(ForwardDispatchPrepareOutcome::Response(Box::new(response)));
     }
+    let request_version = req.version();
     let (req_out, request_headers_snapshot, cache_lookup_key, cache_target_key) =
-        prepare_forward_cache_keys(
+        match prepare_forward_cache_keys(
             req,
             action,
             cache_policy,
             selected_plan.streaming.max_request_body_bytes,
             Duration::from_millis(selected_plan.streaming.body_read_timeout_ms),
         )
-        .await?;
+        .await
+        {
+            Ok(keys) => keys,
+            Err(QueryCacheKeyPrepareError::IncrementalRefused) => {
+                let response = incremental_refused_response(
+                    request_method,
+                    request_version,
+                    proxy_name,
+                    Some(audit),
+                )?;
+                let response = crate::http::capture::stream::limit_response_body_for_plan(
+                    response,
+                    selected_plan,
+                );
+                return Ok(ForwardDispatchPrepareOutcome::Response(Box::new(response)));
+            }
+            Err(error) => return Err(anyhow::Error::new(error).into()),
+        };
     req = req_out;
     let upstream = resolve_upstream(action, &state, listener_name)
         .map_err(|err| DispatchError::UpstreamUnavailable(err.to_string()))?;

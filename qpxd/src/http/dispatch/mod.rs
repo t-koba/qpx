@@ -21,7 +21,7 @@ pub(crate) use audit::{DispatchAuditContext, annotate_dispatch_response};
 pub(crate) use audit_builder::{DispatchAuditInput, build_dispatch_audit_context};
 pub(crate) use cache::{
     DispatchCacheCollapseOutcome, DispatchCacheLookupOutcome, DispatchCacheWriteInput,
-    DispatchCachedResponseInput, dispatch_cache_collapse_continue,
+    DispatchCachedResponseInput, QueryCacheKeyPrepareError, dispatch_cache_collapse_continue,
     dispatch_cache_collapse_response, finalize_dispatch_cached_response,
     finalize_dispatch_stale_if_error_response, prepare_query_aware_cache_key_pair,
     write_dispatch_cache_result,
@@ -48,8 +48,8 @@ pub(crate) use metrics::{
 };
 pub(crate) use outcome::DispatchOutcome;
 pub(crate) use prepare::response::{
-    annotated_local_response, annotated_max_forwards_response, prepare_http_module_local_response,
-    request_body_too_large_response,
+    annotated_local_response, annotated_max_forwards_response, incremental_refused_response,
+    prepare_http_module_local_response, request_body_too_large_response,
 };
 pub(crate) use prepare::{
     DispatchRequestPrepareInput, PreparedDispatchRequest, prepare_dispatch_request,

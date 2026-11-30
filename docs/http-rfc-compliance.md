@@ -64,6 +64,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 |---|---|---|---|
 | HTTP semantics and versions | 9110, 9111, 9112, 9113, 9114 | complete / transport-library-with-contract | semantics, cache, HTTP/1.1, HTTP/2, HTTP/3 |
 | Methods and status codes | 5789, 6585, 7725, 8297, 10008 | complete | PATCH, additional status codes, Early Hints, QUERY |
+| Incremental refusal | 10036 | complete | refusal of QUERY cache-key whole-body buffering: `Incremental: ?1` yields 501 with Proxy-Status `error="incremental_refused"`; no general incremental forwarding support |
 | Early data | 8470 | not-enabled | all listeners pin `max_early_data_size = 0`; no Early-Data/425 relay or replay-safety classification |
 | Fields and metadata | 6265, 6266, 7239, 7240, 7838, 8288, 8594, 8942, 9209, 9440, 9651, 9745, 9842 | complete | cookies, disposition, forwarding, preferences, links, Client Hints, client certificates, proxy metadata, structured fields, dictionary compression |
 | Cache extensions | 5861, 8246, 9211, 9213 | complete | stale controls, immutable, Cache-Status, targeted controls |
@@ -123,6 +124,7 @@ and bare-LF trailer regressions in the H1 codec tests.
 |---|---|---|---|
 | 5789 | native | PATCH semantics, invalidation, `Accept-Patch` | `protocol::method`, RFC contract suite |
 | 10008 | native | safe/idempotent QUERY, `Accept-Query`, content-derived cache key; never 0-RTT | `accept_query` tests, `query_cache_digest_includes_content_and_representation_metadata`, `query_content_digest_selects_variant_without_fragmenting_primary_index`, `query_is_safe_idempotent_and_content_keyed` |
+| 10036 | native | RFC 10036 Sec 3 Boolean `Incremental: ?1` on a cached QUERY is refused before body buffering with 501 and Proxy-Status `error="incremental_refused"`; `?0`, absent, malformed/non-Boolean, non-QUERY and cache-disabled paths are unchanged | `incremental_tests`, `forward_query_cache_tests`, reverse query-cache tests, `proxy_status::tests` |
 | 6585 | native | 428 policy, 429, 431, CAPPORT-only 511 | qpxd protocol/config tests and RFC contract suite |
 | 7725 | native | policy-generated 451 with legal-information `Link` | API metadata and local-response contract tests |
 | 8297 | native | generation and relay of 103 across supported HTTP paths; raw reverse HTTP/1 emits hints before waiting for the final head | informational-response RFC scenarios and downstream/origin handshake regression |

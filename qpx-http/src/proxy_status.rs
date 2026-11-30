@@ -1,7 +1,7 @@
 //! RFC 9209 `Proxy-Status` field handling.
 
 use crate::structured_fields::{
-    BareItem, Item, ListEntry, ListSerializer, SfvString, Token, parse_ordinary_list_fields,
+    BareItem, Item, Key, ListEntry, ListSerializer, SfvString, Token, parse_ordinary_list_fields,
 };
 use http::{HeaderName, HeaderValue};
 use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName};
@@ -18,6 +18,8 @@ pub enum ProxyStatusError {
     InvalidMember,
     #[error("proxy identifier is not a valid RFC 9651 String")]
     InvalidProxyIdentifier,
+    #[error("Proxy-Status error type is not a valid RFC 9651 String")]
+    InvalidErrorType,
     #[error("Proxy-Status cannot be represented as an HTTP field value")]
     InvalidHeaderValue,
 }
@@ -46,6 +48,41 @@ pub fn append_proxy_status(
     }
     let bare_item = proxy_identifier_bare_item(proxy_identifier)?;
     list.push(ListEntry::Item(Item::new(bare_item)));
+    let mut serializer = ListSerializer::new();
+    serializer.members(&list);
+    let value = serializer
+        .finish()
+        .ok_or(ProxyStatusError::InvalidHeaderValue)?;
+    headers.ordinary_remove(&name);
+    headers.ordinary_insert(
+        name,
+        HeaderValue::from_str(&value).map_err(|_| ProxyStatusError::InvalidHeaderValue)?,
+    );
+    Ok(())
+}
+
+/// Attaches an RFC 9209 `error` parameter to the last proxy member of an
+/// existing Proxy-Status list, appending `proxy_identifier` first if no field
+/// is present. Existing members and parameters are preserved.
+pub fn append_proxy_status_error(
+    headers: &mut impl OrdinaryHeaderMut,
+    proxy_identifier: &str,
+    error: &str,
+) -> Result<(), ProxyStatusError> {
+    let name = OrdinaryHeaderName::try_from(PROXY_STATUS.clone()).expect("ordinary");
+    if headers.ordinary_values(&name).next().is_none() {
+        append_proxy_status(headers, proxy_identifier)?;
+    }
+    let mut list = parse_ordinary_list_fields(headers, &name)
+        .map_err(|error| ProxyStatusError::StructuredField(error.to_string()))?
+        .ok_or(ProxyStatusError::InvalidMember)?;
+    let Some(ListEntry::Item(item)) = list.last_mut() else {
+        return Err(ProxyStatusError::InvalidMember);
+    };
+    let key = Key::try_from("error".to_string()).expect("valid parameter key");
+    let error =
+        SfvString::try_from(error.to_string()).map_err(|_| ProxyStatusError::InvalidErrorType)?;
+    item.params.insert(key, BareItem::String(error));
     let mut serializer = ListSerializer::new();
     serializer.members(&list);
     let value = serializer
@@ -177,6 +214,30 @@ mod tests {
         let mut headers = HeaderMap::new();
         append_proxy_status(&mut headers, "qpx edge").expect("append");
         assert_eq!(headers.get("proxy-status").expect("field"), "\"qpx edge\"");
+    }
+
+    #[test]
+    fn appends_error_parameter_to_current_proxy_member() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "proxy-status",
+            HeaderValue::from_static("upstream;received-status=200, qpx"),
+        );
+        append_proxy_status_error(&mut headers, "qpx", "incremental_refused").expect("error param");
+        assert_eq!(
+            headers.get("proxy-status").expect("field"),
+            "upstream;received-status=200, qpx;error=\"incremental_refused\""
+        );
+    }
+
+    #[test]
+    fn appends_error_parameter_when_field_is_absent() {
+        let mut headers = HeaderMap::new();
+        append_proxy_status_error(&mut headers, "qpx", "incremental_refused").expect("error param");
+        assert_eq!(
+            headers.get("proxy-status").expect("field"),
+            "qpx;error=\"incremental_refused\""
+        );
     }
 
     #[test]

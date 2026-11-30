@@ -14,6 +14,30 @@ use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
 use std::time::Duration;
 
+/// RFC 10036 Sec 4.1: an intermediary that cannot forward incrementally
+/// refuses the request with 501 and an RFC 9209 error type instead of silently
+/// buffering the whole body.
+pub(crate) fn incremental_refused_response(
+    method: &Method,
+    version: http::Version,
+    proxy_name: &str,
+    audit: Option<&DispatchAuditContext>,
+) -> Result<OwnerResponse<Body>> {
+    let mut response = OwnerResponse::new(Body::from("incremental forwarding refused"));
+    *response.status_mut() = StatusCode::NOT_IMPLEMENTED;
+    let mut response = finalize_response_for_request(method, version, proxy_name, response, false);
+    qpx_http::proxy_status::append_proxy_status_error(
+        response.headers_mut(),
+        proxy_name,
+        "incremental_refused",
+    )
+    .map_err(|error| anyhow::anyhow!("failed to emit Proxy-Status error: {error}"))?;
+    if let Some(audit) = audit {
+        annotate_dispatch_response(&mut response, audit, DispatchOutcome::Error, &[]);
+    }
+    Ok(response)
+}
+
 pub(crate) fn request_body_too_large_response(
     method: &Method,
     version: http::Version,
@@ -98,4 +122,27 @@ pub(crate) fn annotated_local_response(
     );
     annotate_dispatch_response(&mut response, audit, outcome, &[]);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_refusal_is_not_implemented_with_proxy_status_error() {
+        let response =
+            incremental_refused_response(&Method::QUERY, http::Version::HTTP_11, "edge.test", None)
+                .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let name = qpx_core::http_message::OrdinaryHeaderName::try_from("proxy-status")
+            .expect("ordinary field name");
+        let value =
+            qpx_core::http_message::OrdinaryHeaderMut::ordinary_values(response.headers(), &name)
+                .next()
+                .expect("proxy-status field");
+        assert_eq!(
+            value.to_str().expect("field text"),
+            "edge.test;error=\"incremental_refused\""
+        );
+    }
 }

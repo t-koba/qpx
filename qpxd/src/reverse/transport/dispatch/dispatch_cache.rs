@@ -6,10 +6,11 @@ use crate::http::capture::cache_flow::{
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
-    DispatchCollapsedCacheDecisionInput, DispatchOutcome, cache_decision_is_hit,
-    dispatch_cache_collapse_continue, dispatch_cache_collapse_response,
+    DispatchCollapsedCacheDecisionInput, DispatchOutcome, QueryCacheKeyPrepareError,
+    cache_decision_is_hit, dispatch_cache_collapse_continue, dispatch_cache_collapse_response,
     finalize_dispatch_cache_decision, finalize_dispatch_collapsed_cache_decision,
-    prepare_query_aware_cache_key_pair, record_cache_lookup_duration, record_cache_lookup_result,
+    incremental_refused_response, prepare_query_aware_cache_key_pair, record_cache_lookup_duration,
+    record_cache_lookup_result,
 };
 use crate::reverse::router::HttpRoute;
 use crate::runtime;
@@ -25,6 +26,17 @@ use qpxd_cache::CacheRequestKey;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::time::{Duration, timeout};
+
+fn incremental_refused_outcome(
+    request_method: &Method,
+    request_version: http::Version,
+    proxy_name: &str,
+    audit_ctx: &DispatchAuditContext,
+) -> Result<ReverseCacheOutcome> {
+    Ok(ReverseCacheOutcome::Response(Box::new(
+        incremental_refused_response(request_method, request_version, proxy_name, Some(audit_ctx))?,
+    )))
+}
 
 pub(super) async fn prepare_reverse_cache(
     input: ReverseCacheInput<'_>,
@@ -60,14 +72,26 @@ pub(super) async fn prepare_reverse_cache(
     let cache_default_scheme = if conn.tls_terminated { "https" } else { "http" };
     let max_body_bytes = route.plan.streaming.max_request_body_bytes;
     let body_read_timeout = Duration::from_millis(route.plan.streaming.body_read_timeout_ms);
-    let (buffered, cache_lookup_key, cache_target_key) = prepare_query_aware_cache_key_pair(
+    let (buffered, cache_lookup_key, cache_target_key) = match prepare_query_aware_cache_key_pair(
         req,
         request_cache_policy,
         cache_default_scheme,
         max_body_bytes,
         body_read_timeout,
     )
-    .await?;
+    .await
+    {
+        Ok(keys) => keys,
+        Err(QueryCacheKeyPrepareError::IncrementalRefused) => {
+            return incremental_refused_outcome(
+                request_method,
+                request_version,
+                proxy_name,
+                audit_ctx,
+            );
+        }
+        Err(error) => return Err(error.into()),
+    };
     req = buffered;
     let mut request_headers_snapshot = None;
     let mut revalidation_state = None;
@@ -527,6 +551,40 @@ mod query_cache_tests {
             .await
             .unwrap()
             .1
+    }
+
+    #[test]
+    fn reverse_incremental_refusal_is_not_implemented_with_proxy_status_error() {
+        let audit = DispatchAuditContext::new(
+            None,
+            crate::http::dispatch::ProxyKind::Reverse,
+            None,
+            "127.0.0.1:0".parse().unwrap(),
+            Method::QUERY,
+            None,
+            Default::default(),
+        );
+        let outcome = incremental_refused_outcome(
+            &Method::QUERY,
+            http::Version::HTTP_11,
+            "edge.test",
+            &audit,
+        )
+        .expect("refusal response");
+        let ReverseCacheOutcome::Response(response) = outcome else {
+            panic!("incremental refusal must produce a response, not continue");
+        };
+        assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED);
+        let name = qpx_core::http_message::OrdinaryHeaderName::try_from("proxy-status")
+            .expect("ordinary field name");
+        let value =
+            qpx_core::http_message::OrdinaryHeaderMut::ordinary_values(response.headers(), &name)
+                .next()
+                .expect("proxy-status field");
+        assert_eq!(
+            value.to_str().expect("field text"),
+            "edge.test;error=\"incremental_refused\""
+        );
     }
 
     #[tokio::test]

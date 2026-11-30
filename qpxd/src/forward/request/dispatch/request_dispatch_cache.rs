@@ -7,9 +7,10 @@ use crate::http::capture::cache_flow::{
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
     DispatchCacheLookupOutcome, DispatchCollapsedCacheDecisionInput, DispatchOutcome,
-    cache_decision_is_hit, dispatch_cache_collapse_continue, dispatch_cache_collapse_response,
-    finalize_dispatch_cache_decision, finalize_dispatch_collapsed_cache_decision,
-    prepare_query_aware_cache_key_pair, record_cache_lookup_duration, record_cache_lookup_result,
+    QueryCacheKeyPrepareError, cache_decision_is_hit, dispatch_cache_collapse_continue,
+    dispatch_cache_collapse_response, finalize_dispatch_cache_decision,
+    finalize_dispatch_collapsed_cache_decision, prepare_query_aware_cache_key_pair,
+    record_cache_lookup_duration, record_cache_lookup_result,
 };
 use crate::runtime::Runtime;
 use crate::upstream::http1::proxy_http1_request;
@@ -260,12 +261,15 @@ pub(super) async fn prepare_forward_cache_keys(
     cache_policy: Option<&qpx_core::config::CachePolicyConfig>,
     max_request_body_bytes: usize,
     body_read_timeout: Duration,
-) -> Result<(
-    Request<Body>,
-    Option<Request<()>>,
-    Option<CacheRequestKey>,
-    Option<CacheRequestKey>,
-)> {
+) -> std::result::Result<
+    (
+        Request<Body>,
+        Option<Request<()>>,
+        Option<CacheRequestKey>,
+        Option<CacheRequestKey>,
+    ),
+    QueryCacheKeyPrepareError,
+> {
     let cache_applicable = cache_policy.is_some()
         && matches!(
             action.kind,
@@ -296,13 +300,16 @@ mod forward_query_cache_tests {
     use super::*;
     use qpx_core::http_message::Request as OwnerRequest;
 
-    async fn forward_keys(content_type: &str, body: &'static str) -> Option<CacheRequestKey> {
-        let action = qpx_core::config::ActionConfig {
+    fn action() -> qpx_core::config::ActionConfig {
+        qpx_core::config::ActionConfig {
             kind: ActionKind::Direct,
             upstream: None,
             local_response: None,
-        };
-        let policy = qpx_core::config::CachePolicyConfig {
+        }
+    }
+
+    fn policy() -> qpx_core::config::CachePolicyConfig {
+        qpx_core::config::CachePolicyConfig {
             enabled: true,
             backend: "test".to_string(),
             namespace: None,
@@ -310,32 +317,75 @@ mod forward_query_cache_tests {
             max_object_bytes: 1024 * 1024,
             allow_set_cookie_store: false,
             allow_authorization_without_vary_store: false,
-        };
-        let req = OwnerRequest::from_http(
-            http::Request::builder()
-                .method(Method::QUERY)
-                .uri("http://example.com/search")
-                .header(http::header::CONTENT_TYPE, content_type)
-                .body(Body::from(body))
-                .unwrap(),
-        );
-        let (_, _, lookup, _) =
-            prepare_forward_cache_keys(req, &action, Some(&policy), 1024, Duration::from_secs(1))
-                .await
-                .unwrap();
-        lookup
+        }
+    }
+
+    async fn forward_keys(
+        content_type: &str,
+        body: &'static str,
+        incremental: Option<&str>,
+    ) -> std::result::Result<Option<CacheRequestKey>, QueryCacheKeyPrepareError> {
+        let mut builder = http::Request::builder()
+            .method(Method::QUERY)
+            .uri("http://example.com/search")
+            .header(http::header::CONTENT_TYPE, content_type);
+        if let Some(value) = incremental {
+            builder = builder.header("incremental", value);
+        }
+        let req = OwnerRequest::from_http(builder.body(Body::from(body)).unwrap());
+        let (_, _, lookup, _) = prepare_forward_cache_keys(
+            req,
+            &action(),
+            Some(&policy()),
+            1024,
+            Duration::from_secs(1),
+        )
+        .await?;
+        Ok(lookup)
     }
 
     #[tokio::test]
     async fn forward_query_keys_differ_by_body_and_content_type() {
-        let first = forward_keys("application/sql", "select 1").await.unwrap();
-        let other_body = forward_keys("application/sql", "select 2").await.unwrap();
-        let other_type = forward_keys("text/plain", "select 1").await.unwrap();
-        let same = forward_keys("application/sql", "select 1").await.unwrap();
+        let first = forward_keys("application/sql", "select 1", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let other_body = forward_keys("application/sql", "select 2", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let other_type = forward_keys("text/plain", "select 1", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let same = forward_keys("application/sql", "select 1", None)
+            .await
+            .unwrap()
+            .unwrap();
         assert_ne!(first.content_digest, other_body.content_digest);
         assert_ne!(first.content_digest, other_type.content_digest);
         assert_eq!(first.content_digest, same.content_digest);
         // Same primary index (shared URI), distinct variants (content digest).
         assert_eq!(first.primary_hash(), other_body.primary_hash());
+    }
+
+    #[tokio::test]
+    async fn forward_query_incremental_refusal_precedes_body_buffering() {
+        let result = forward_keys("application/sql", "select 1", Some("?1")).await;
+        assert!(matches!(
+            result,
+            Err(QueryCacheKeyPrepareError::IncrementalRefused)
+        ));
+    }
+
+    #[tokio::test]
+    async fn forward_query_non_true_incremental_still_buffers() {
+        for value in ["?0", "not-boolean", "?1, ?0"] {
+            let key = forward_keys("application/sql", "select 1", Some(value))
+                .await
+                .expect("non-true Incremental must not refuse")
+                .expect("content-derived key");
+            assert!(key.content_digest.expect("digest").starts_with("sha-256:"));
+        }
     }
 }

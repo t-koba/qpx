@@ -9,13 +9,47 @@ use anyhow::{Result, anyhow};
 use http::header::{CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE};
 use hyper::Method;
 use qpx_core::http_message::{
-    OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
+    OrdinaryHeaderMut, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
 use qpxd_cache::CacheRequestKey;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use thiserror::Error;
+
+/// Outcome of preparing cache keys when a request asks for incremental
+/// forwarding. Refusal is distinct from an ordinary buffering failure so the
+/// two dispatch call sites can return RFC 10036 Sec 4.1's 501 error instead of
+/// a generic 500.
+#[derive(Debug, Error)]
+pub(crate) enum QueryCacheKeyPrepareError {
+    #[error("incremental forwarding refused")]
+    IncrementalRefused,
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+/// RFC 10036 Sec 3: only a Boolean true Structured Field Item requests
+/// incremental forwarding. Absent, false, non-Boolean, malformed or repeated
+/// fields are ignored.
+fn requests_incremental(req: &OwnerRequest<Body>) -> bool {
+    let name = OrdinaryHeaderName::try_from("incremental").expect("ordinary");
+    let mut values = req.headers().ordinary_values(&name);
+    let Some(value) = values.next() else {
+        return false;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    let Ok(item) = qpx_http::structured_fields::parse_item(value.as_bytes()) else {
+        return false;
+    };
+    matches!(
+        item.bare_item,
+        qpx_http::structured_fields::BareItem::Boolean(true)
+    )
+}
 
 pub(crate) enum DispatchCacheLookupOutcome {
     // Both payloads are large (`OwnerResponse<Body>` and a `RevalidationState` embedding a
@@ -102,23 +136,31 @@ pub(crate) async fn buffer_query_for_cache_key(
 
 /// Derives cache keys for GET-like and QUERY requests. QUERY bodies are
 /// buffered and bound to the RFC 10008 Sec 2.7 content digest; an over-limit
-/// body fails closed via the helper error. Shared by forward and reverse
-/// dispatch so both bind QUERY entries to request content, not the URI alone.
+/// body fails closed via the helper error. A QUERY carrying `Incremental: ?1`
+/// is refused before any body read (RFC 10036 Sec 4.1). Shared by forward and
+/// reverse dispatch so both bind QUERY entries to request content, not the URI
+/// alone.
 pub(crate) async fn prepare_query_aware_cache_key_pair(
     req: OwnerRequest<Body>,
     cache_policy: Option<&qpx_core::config::CachePolicyConfig>,
     cache_default_scheme: &str,
     max_body_bytes: usize,
     body_read_timeout: Duration,
-) -> Result<(
-    OwnerRequest<Body>,
-    Option<CacheRequestKey>,
-    Option<CacheRequestKey>,
-)> {
+) -> std::result::Result<
+    (
+        OwnerRequest<Body>,
+        Option<CacheRequestKey>,
+        Option<CacheRequestKey>,
+    ),
+    QueryCacheKeyPrepareError,
+> {
     if cache_policy.is_none() {
         return Ok((req, None, None));
     }
     if *req.method() == Method::QUERY {
+        if requests_incremental(&req) {
+            return Err(QueryCacheKeyPrepareError::IncrementalRefused);
+        }
         let (req, digest) =
             buffer_query_for_cache_key(req, max_body_bytes, body_read_timeout).await?;
         let (lookup, target) =
@@ -306,4 +348,109 @@ pub(crate) async fn write_dispatch_cache_result(
     )
     .await?;
     Ok(input.response)
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    use hyper::Request;
+
+    fn policy() -> qpx_core::config::CachePolicyConfig {
+        qpx_core::config::CachePolicyConfig {
+            enabled: true,
+            backend: "test".to_string(),
+            namespace: None,
+            default_ttl_secs: None,
+            max_object_bytes: 1024 * 1024,
+            allow_set_cookie_store: false,
+            allow_authorization_without_vary_store: false,
+        }
+    }
+
+    fn request(method: Method, incremental: Option<&str>, body: Body) -> OwnerRequest<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri("http://example.com/search");
+        if let Some(value) = incremental {
+            builder = builder.header("incremental", value);
+        }
+        OwnerRequest::from_http(builder.body(body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn incremental_true_query_refuses_before_reading_body() {
+        // An unread channel body with a live sender would time out if any
+        // whole-body buffering were attempted.
+        let (_sender, body) = Body::channel();
+        let result = prepare_query_aware_cache_key_pair(
+            request(Method::QUERY, Some("?1"), body),
+            Some(&policy()),
+            "http",
+            1024,
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(QueryCacheKeyPrepareError::IncrementalRefused)
+        ));
+    }
+
+    #[tokio::test]
+    async fn other_incremental_values_and_absence_keep_query_buffering() {
+        for value in [
+            None,
+            Some("?0"),
+            Some("not-boolean"),
+            Some("1"),
+            Some("?1, ?0"),
+        ] {
+            let (req, lookup, target) = prepare_query_aware_cache_key_pair(
+                request(Method::QUERY, value, Body::from("select 1")),
+                Some(&policy()),
+                "http",
+                1024,
+                Duration::from_millis(20),
+            )
+            .await
+            .expect("query body must still be buffered");
+            let digest = lookup.expect("lookup key").content_digest;
+            assert_eq!(digest, target.expect("target key").content_digest);
+            assert!(digest.expect("digest").starts_with("sha-256:"));
+            let (_, mut body) = req.into_head_and_body();
+            let mut replayed = Vec::new();
+            while let Some(chunk) = body.data().await {
+                replayed.extend_from_slice(&chunk.expect("body chunk"));
+            }
+            assert_eq!(replayed, b"select 1");
+        }
+    }
+
+    #[tokio::test]
+    async fn incremental_true_is_ignored_off_the_query_cache_buffering_path() {
+        let (_sender, body) = Body::channel();
+        let (_, lookup, target) = prepare_query_aware_cache_key_pair(
+            request(Method::GET, Some("?1"), body),
+            Some(&policy()),
+            "http",
+            1024,
+            Duration::from_millis(20),
+        )
+        .await
+        .expect("non-QUERY must not be refused");
+        assert!(lookup.expect("lookup key").content_digest.is_none());
+        assert!(target.expect("target key").content_digest.is_none());
+
+        let (_sender, body) = Body::channel();
+        let (_, lookup, target) = prepare_query_aware_cache_key_pair(
+            request(Method::QUERY, Some("?1"), body),
+            None,
+            "http",
+            1024,
+            Duration::from_millis(20),
+        )
+        .await
+        .expect("cache-disabled route must not be refused");
+        assert!(lookup.is_none() && target.is_none());
+    }
 }
