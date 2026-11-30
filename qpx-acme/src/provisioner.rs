@@ -420,11 +420,25 @@ async fn ensure_certificate_if_eligible(
     sni: &str,
     now: impl Fn() -> SystemTime,
 ) -> Result<()> {
+    // Local validation and reuse make no CA request, so they stay available
+    // during failure backoff: restoring a valid pair recovers immediately
+    // instead of waiting out the CA-side deadline.
+    match reuse_or_deferred_certificate(state, sni, now()) {
+        Ok(true) => {
+            clear_failure_deferral(state, sni);
+            return Ok(());
+        }
+        Ok(false) => {}
+        Err(err) => {
+            warn!(sni = %sni, error = ?err, "cannot reuse persisted acme certificate; attempting renewal");
+        }
+    }
+
     // Each SNI is checked when its turn arrives, and a failed attempt records
     // its deadline when the CA work actually completes. Earlier names in the
     // pass or a slow attempt must not consume the post-failure interval.
     if failure_deferral_active_at(state, sni, now()) {
-        info!(sni = %sni, "acme failure backoff active; skipping certificate ensure");
+        info!(sni = %sni, "acme failure backoff active; skipping certificate order");
         return Ok(());
     }
     match ensure_certificate(state, account, sni).await {
@@ -441,14 +455,6 @@ async fn ensure_certificate_if_eligible(
 
 async fn ensure_certificate(state: &AcmeRuntime, account: &Account, sni: &str) -> Result<()> {
     let (cert_path, key_path) = cert_paths_for_sni(state, sni);
-    match reuse_or_deferred_certificate(state, sni, SystemTime::now()) {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(err) => {
-            warn!(sni = %sni, error = ?err, "cannot reuse persisted acme certificate; attempting renewal");
-        }
-    }
-
     info!(sni = %sni, "acme issuing/renewing certificate");
     let identifiers = vec![Identifier::Dns(sni.to_string())];
     let mut order = account
@@ -2825,6 +2831,34 @@ edges:
         })
         .await
         .unwrap();
+        assert_eq!(failure_entry(&fixture, TEST_SNI), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_reuse_recovers_during_failure_backoff() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let fixture = CertFixture::new();
+        let (cert, key) = test_pair();
+        fixture.write_pair(&cert, &key);
+        write_offline_account(&fixture.0);
+        let account = load_or_create_account(&fixture.0).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mid_backoff = now + Duration::from_secs(60);
+        record_failure_deferral(&fixture.0, TEST_SNI, now);
+        assert!(failure_deferral_active_at(
+            &fixture.0,
+            TEST_SNI,
+            mid_backoff
+        ));
+        assert!(fixture.0.store.get(TEST_SNI).is_none());
+
+        // Offline account: success proves no CA order was attempted.
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || mid_backoff)
+            .await
+            .unwrap();
+
+        assert!(fixture.0.store.get(TEST_SNI).is_some());
         assert_eq!(failure_entry(&fixture, TEST_SNI), None);
     }
 

@@ -167,10 +167,12 @@ hour before `not_after`; while it is active the hourly manager skips a new order
 only if the persisted pair is still usable; missing, mismatched, future-dated,
 expired or unreadable material still triggers immediate recovery. The deferral is
 not persisted and is lost on restart. A failed certificate ensure records a separate
-in-memory per-SNI failure backoff: the manager skips that SNI for one hour measured
-from that failed attempt's completion, doubling after each consecutive failure up to a
-24-hour ceiling, and clears the streak after a
-successful issuance or reuse. Like the post-success deferral, it is lost on restart.
+in-memory per-SNI failure backoff: the manager skips new orders for that SNI for one
+hour measured from that failed attempt's completion, doubling after each consecutive
+failure up to a 24-hour ceiling, and clears the streak after a successful issuance or
+reuse. Local validation and reuse of a persisted pair remain available during that
+backoff, so restoring a valid pair recovers without waiting for the deadline. Like the
+post-success deferral, it is lost on restart.
 qpx does not query ACME Renewal Information (ARI) or randomize the hourly manager
 loop, so these guards are not a general no-churn guarantee for private or backdated
 profiles. A
