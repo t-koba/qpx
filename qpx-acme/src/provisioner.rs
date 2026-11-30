@@ -96,20 +96,29 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
 
         let acct = match account.take() {
             Some(a) => a,
-            None => match load_or_create_account(state.as_ref()).await {
-                Ok(a) => {
-                    // Account init may have awaited the CA while the operator changed
-                    // the configured SNI set. Recache the account and re-read config
-                    // (including retention) before any post-init issuance.
-                    account = Some(a);
-                    continue;
+            None => {
+                // Local validation/reuse needs no CA account. A pair restored
+                // after startup must become available even while account init
+                // keeps failing; the loader still checks validity and key match.
+                let reuse_now = SystemTime::now();
+                for sni in &snis {
+                    reuse_local_certificate(state.as_ref(), sni, reuse_now);
                 }
-                Err(err) => {
-                    warn!(error = ?err, "acme account init failed; retrying");
-                    sleep(Duration::from_secs(30)).await;
-                    continue;
+                match load_or_create_account(state.as_ref()).await {
+                    Ok(a) => {
+                        // Account init may have awaited the CA while the operator changed
+                        // the configured SNI set. Recache the account and re-read config
+                        // (including retention) before any post-init issuance.
+                        account = Some(a);
+                        continue;
+                    }
+                    Err(err) => {
+                        warn!(error = ?err, "acme account init failed; retrying");
+                        sleep(Duration::from_secs(30)).await;
+                        continue;
+                    }
                 }
-            },
+            }
         };
 
         for sni in snis {
@@ -414,6 +423,23 @@ fn account_builder() -> Result<instant_acme::AccountBuilder> {
     Account::builder().map_err(Into::into)
 }
 
+/// Validates and loads a persisted pair without contacting the CA.
+/// A successful reuse clears the failure streak; unusable material is
+/// reported by the existing loader and falls through to the order path.
+fn reuse_local_certificate(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
+    match reuse_or_deferred_certificate(state, sni, now) {
+        Ok(true) => {
+            clear_failure_deferral(state, sni);
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            warn!(sni = %sni, error = ?err, "cannot reuse persisted acme certificate; attempting renewal");
+            false
+        }
+    }
+}
+
 async fn ensure_certificate_if_eligible(
     state: &AcmeRuntime,
     account: &Account,
@@ -423,15 +449,8 @@ async fn ensure_certificate_if_eligible(
     // Local validation and reuse make no CA request, so they stay available
     // during failure backoff: restoring a valid pair recovers immediately
     // instead of waiting out the CA-side deadline.
-    match reuse_or_deferred_certificate(state, sni, now()) {
-        Ok(true) => {
-            clear_failure_deferral(state, sni);
-            return Ok(());
-        }
-        Ok(false) => {}
-        Err(err) => {
-            warn!(sni = %sni, error = ?err, "cannot reuse persisted acme certificate; attempting renewal");
-        }
+    if reuse_local_certificate(state, sni, now()) {
+        return Ok(());
     }
 
     // Each SNI is checked when its turn arrives, and a failed attempt records
@@ -2605,6 +2624,14 @@ edges:
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(retired).is_some());
 
+        // A valid pair restored after startup must be loaded even though
+        // account init will keep failing; the loader still validates it.
+        let desired = "desired.example";
+        let (cert_path, key_path) = cert_paths_for_sni(&state, desired);
+        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
+        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+
         // Nonempty, malformed credentials make account init fail locally, before
         // any ACME client or network access, while retention must still run.
         fs::write(&state.account_path, b"not-json").unwrap();
@@ -2612,7 +2639,14 @@ edges:
         let task = tokio::spawn(run_manager(Arc::clone(&state)));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         let mut dropped = false;
+        let mut reused = false;
         while tokio::time::Instant::now() < deadline {
+            reused |= state.store.get(desired).is_some();
+            #[cfg(feature = "http3")]
+            let quic_reused = state.quic_store.get(desired).is_some();
+            #[cfg(not(feature = "http3"))]
+            let quic_reused = true;
+            reused |= quic_reused;
             let tls_dropped = state.store.get(retired).is_none();
             #[cfg(feature = "http3")]
             let quic_dropped = state.quic_store.get(retired).is_none();
@@ -2631,6 +2665,11 @@ edges:
             dropped,
             "retired SNI must be dropped while account init fails"
         );
+        assert!(
+            reused,
+            "desired pair restored after startup must be reused while account init fails"
+        );
+        assert!(state.store.get(desired).is_some());
         assert!(state.store.get(retired).is_none());
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(retired).is_none());
