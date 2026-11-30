@@ -97,12 +97,15 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         let acct = match account.take() {
             Some(a) => a,
             None => {
-                // Local validation/reuse needs no CA account. A pair restored
-                // after startup must become available even while account init
-                // keeps failing; the loader still checks validity and key match.
-                let reuse_now = SystemTime::now();
+                // Serving valid local material must not wait on CA account
+                // availability or on a post-issuance deferral: a pair restored
+                // after startup is loaded by the validating loader directly.
+                // Renewal due is decided only after an account exists; failure
+                // backoffs and order eligibility are left untouched here.
                 for sni in &snis {
-                    reuse_local_certificate(state.as_ref(), sni, reuse_now);
+                    if let Err(err) = load_cert_into_store(state.as_ref(), sni) {
+                        warn!(sni = %sni, error = ?err, "failed to load local acme cert while account init is pending");
+                    }
                 }
                 match load_or_create_account(state.as_ref()).await {
                     Ok(a) => {
@@ -1300,6 +1303,7 @@ mod tests {
 
     #[cfg(unix)]
     fn pair_valid_from_to(
+        sni: &str,
         not_before: SystemTime,
         not_after: SystemTime,
     ) -> (rcgen::Certificate, KeyPair) {
@@ -1307,7 +1311,7 @@ mod tests {
         let (year, month, day) = unix_days_to_ymd(to_secs(not_before));
         let (end_year, end_month, end_day) = unix_days_to_ymd(to_secs(not_after));
         let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
+        let mut params = CertificateParams::new(vec![sni.to_string()]).unwrap();
         params.not_before = rcgen::date_time_ymd(year, month, day);
         params.not_after = rcgen::date_time_ymd(end_year, end_month, end_day);
         (params.self_signed(&key).unwrap(), key)
@@ -1315,6 +1319,11 @@ mod tests {
 
     #[cfg(unix)]
     fn backdated_due_pair() -> (rcgen::Certificate, KeyPair) {
+        backdated_due_pair_for_sni(TEST_SNI)
+    }
+
+    #[cfg(unix)]
+    fn backdated_due_pair_for_sni(sni: &str) -> (rcgen::Certificate, KeyPair) {
         // Six-day leaf backdated four days: still valid, but due under the default
         // 30-day lead because the lead is clamped to half of its lifetime.
         let today = SystemTime::now()
@@ -1324,7 +1333,7 @@ mod tests {
             / 86_400
             * 86_400;
         let issued = UNIX_EPOCH + Duration::from_secs(today - 4 * 86_400);
-        pair_valid_from_to(issued, issued + Duration::from_secs(6 * 86_400))
+        pair_valid_from_to(sni, issued, issued + Duration::from_secs(6 * 86_400))
     }
 
     #[cfg(unix)]
@@ -2685,6 +2694,50 @@ edges:
         assert!(state.store.get(retired).is_none());
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(retired).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manager_loads_due_local_pair_while_account_init_fails() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let desired = "desired.example";
+        let fixture = ManagerFixture::new(desired);
+        let state = Arc::clone(&fixture.state);
+
+        // A restored, still-valid pair inside its renewal window must be served
+        // without an issuance deferral or an available CA account.
+        let (cert, key) = backdated_due_pair_for_sni(desired);
+        let (cert_path, key_path) = cert_paths_for_sni(&state, desired);
+        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
+        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+        fs::write(&state.account_path, b"not-json").unwrap();
+
+        let task = tokio::spawn(run_manager(Arc::clone(&state)));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut loaded = false;
+        while tokio::time::Instant::now() < deadline {
+            let tls_loaded = state.store.get(desired).is_some();
+            #[cfg(feature = "http3")]
+            let quic_loaded = state.quic_store.get(desired).is_some();
+            #[cfg(not(feature = "http3"))]
+            let quic_loaded = true;
+            if tls_loaded && quic_loaded {
+                loaded = true;
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            loaded,
+            "due but valid local pair must be served while account init fails"
+        );
+        #[cfg(feature = "http3")]
+        assert!(state.quic_store.get(desired).is_some());
+        assert!(state.issuance_deferrals.lock().unwrap().is_empty());
+        assert!(state.failure_deferrals.lock().unwrap().is_empty());
     }
 
     #[cfg(unix)]
