@@ -583,7 +583,7 @@ mod query_cache_tests {
                 .expect("proxy-status field");
         assert_eq!(
             value.to_str().expect("field text"),
-            "edge.test;error=\"incremental_refused\""
+            "edge.test;error=incremental_refused"
         );
     }
 

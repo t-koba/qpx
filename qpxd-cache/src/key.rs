@@ -402,8 +402,12 @@ mod tests {
         // be served on a coalesced connection to another origin.
         let first = owner_request(Method::GET, "/asset", Some("first.example"));
         let second = owner_request(Method::GET, "/asset", Some("second.example"));
-        let first_key = CacheRequestKey::for_lookup(&first, "http").unwrap().unwrap();
-        let second_key = CacheRequestKey::for_lookup(&second, "http").unwrap().unwrap();
+        let first_key = CacheRequestKey::for_lookup(&first, "http")
+            .unwrap()
+            .unwrap();
+        let second_key = CacheRequestKey::for_lookup(&second, "http")
+            .unwrap()
+            .unwrap();
         assert_ne!(
             first_key.primary_hash(),
             second_key.primary_hash(),

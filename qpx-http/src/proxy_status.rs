@@ -18,7 +18,7 @@ pub enum ProxyStatusError {
     InvalidMember,
     #[error("proxy identifier is not a valid RFC 9651 String")]
     InvalidProxyIdentifier,
-    #[error("Proxy-Status error type is not a valid RFC 9651 String")]
+    #[error("Proxy-Status error type is not a valid RFC 9651 Token")]
     InvalidErrorType,
     #[error("Proxy-Status cannot be represented as an HTTP field value")]
     InvalidHeaderValue,
@@ -81,8 +81,8 @@ pub fn append_proxy_status_error(
     };
     let key = Key::try_from("error".to_string()).expect("valid parameter key");
     let error =
-        SfvString::try_from(error.to_string()).map_err(|_| ProxyStatusError::InvalidErrorType)?;
-    item.params.insert(key, BareItem::String(error));
+        Token::try_from(error.to_string()).map_err(|_| ProxyStatusError::InvalidErrorType)?;
+    item.params.insert(key, BareItem::Token(error));
     let mut serializer = ListSerializer::new();
     serializer.members(&list);
     let value = serializer
@@ -226,8 +226,15 @@ mod tests {
         append_proxy_status_error(&mut headers, "qpx", "incremental_refused").expect("error param");
         assert_eq!(
             headers.get("proxy-status").expect("field"),
-            "upstream;received-status=200, qpx;error=\"incremental_refused\""
+            "upstream;received-status=200, qpx;error=incremental_refused"
         );
+    }
+
+    #[test]
+    fn rejects_non_token_error_type() {
+        let mut headers = HeaderMap::new();
+        let result = append_proxy_status_error(&mut headers, "qpx", "not a token");
+        assert!(matches!(result, Err(ProxyStatusError::InvalidErrorType)));
     }
 
     #[test]
@@ -236,7 +243,7 @@ mod tests {
         append_proxy_status_error(&mut headers, "qpx", "incremental_refused").expect("error param");
         assert_eq!(
             headers.get("proxy-status").expect("field"),
-            "qpx;error=\"incremental_refused\""
+            "qpx;error=incremental_refused"
         );
     }
 
