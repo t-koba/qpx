@@ -136,7 +136,7 @@ internal compatibility re-exports.
 | `http3/` | QUIC/HTTP/3 support: `listener/`, `server/`, `qpx_stream/` clean-room adapters, `quinn_socket/` upgrade broker, capsules/datagrams, drain limits |
 | `upstream/` | outbound connections: `origin/` direct origins (HTTP/1, H2, pooled H3), `pool/` chained-proxy pools, `raw_http1/` |
 | `pool/` | generic pool plumbing shared by the concrete pools: `registry.rs`, `evict.rs`, `single_flight.rs` |
-| `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, WebTransport relays): metrics, idle/low-speed policy |
+| `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, WebTransport relays): metrics, idle-timeout and byte-limit policies |
 | `policy_context/` | trusted identity (`identity/`), `signed_assertion/` JWS/JWT verification, `decision_service/` external authorization, audit records, crypto helpers |
 | `destination/` | destination intelligence: category/reputation/application classification |
 | `rate_limit/` | sharded token buckets for requests/traffic/sessions |
