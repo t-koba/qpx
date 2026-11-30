@@ -39,22 +39,19 @@ fn failure_backoff_for_streak(streak: u32) -> Duration {
 
 // An active deferral is the manager's next deadline: sleeping a full interval past
 // it would suppress the pass that makes the deferred renewal effective. Due and
-// expired issuance deadlines wake on the next pass, with a positive delay to avoid
-// spinning. Expired failure deadlines are ignored: the next pass retries once and
-// either clears them or records a new future deadline.
+// expired deadlines wake on the next pass with a positive delay to avoid spinning;
+// a deadline that became due during a pass must not be omitted from this wakeup.
 fn manager_pass_delay(state: &AcmeRuntime, now: SystemTime) -> Duration {
     let issuance_deadline = state
         .issuance_deferrals
         .lock()
         .ok()
         .and_then(|deferrals| deferrals.values().copied().min());
-    let failure_deadline = state.failure_deferrals.lock().ok().and_then(|deferrals| {
-        deferrals
-            .values()
-            .filter(|(deadline, _)| *deadline > now)
-            .map(|(deadline, _)| *deadline)
-            .min()
-    });
+    let failure_deadline = state
+        .failure_deferrals
+        .lock()
+        .ok()
+        .and_then(|deferrals| deferrals.values().map(|(deadline, _)| *deadline).min());
     let Some(deadline) = (match (issuance_deadline, failure_deadline) {
         (Some(issuance), Some(failure)) => Some(issuance.min(failure)),
         (issuance, failure) => issuance.or(failure),
@@ -115,9 +112,9 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
             },
         };
 
-        let now = SystemTime::now();
         for sni in snis {
-            if let Err(err) = ensure_certificate_if_eligible(state.as_ref(), &acct, &sni, now).await
+            if let Err(err) =
+                ensure_certificate_if_eligible(state.as_ref(), &acct, &sni, SystemTime::now).await
             {
                 warn!(sni = %sni, error = ?err, "acme certificate ensure failed");
             }
@@ -421,9 +418,12 @@ async fn ensure_certificate_if_eligible(
     state: &AcmeRuntime,
     account: &Account,
     sni: &str,
-    now: SystemTime,
+    now: impl Fn() -> SystemTime,
 ) -> Result<()> {
-    if failure_deferral_active_at(state, sni, now) {
+    // Each SNI is checked when its turn arrives, and a failed attempt records
+    // its deadline when the CA work actually completes. Earlier names in the
+    // pass or a slow attempt must not consume the post-failure interval.
+    if failure_deferral_active_at(state, sni, now()) {
         info!(sni = %sni, "acme failure backoff active; skipping certificate ensure");
         return Ok(());
     }
@@ -433,7 +433,7 @@ async fn ensure_certificate_if_eligible(
             Ok(())
         }
         Err(err) => {
-            record_failure_deferral(state, sni, now);
+            record_failure_deferral(state, sni, now());
             Err(err)
         }
     }
@@ -1554,7 +1554,7 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let healthy = "healthy.example";
 
-        let err = ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, now)
+        let err = ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || now)
             .await
             .unwrap_err();
         assert!(
@@ -1568,19 +1568,16 @@ mod tests {
         );
 
         // Still deferred: the pass returns without touching the CA.
-        ensure_certificate_if_eligible(
-            &fixture.0,
-            &account,
-            TEST_SNI,
-            now + Duration::from_secs(60),
-        )
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || {
+            now + Duration::from_secs(60)
+        })
         .await
         .unwrap();
         assert_eq!(ca.new_order_count(), 1);
 
         // The fake CA rejects validation for every order, so this SNI's ensure also
         // fails late; what matters is that a non-deferred SNI still opens its own order.
-        let err = ensure_certificate_if_eligible(&fixture.0, &account, healthy, now)
+        let err = ensure_certificate_if_eligible(&fixture.0, &account, healthy, || now)
             .await
             .unwrap_err();
         assert!(
@@ -1593,7 +1590,7 @@ mod tests {
 
         // Once the first deadline passes, the same SNI retries with a doubled backoff.
         let retry_at = now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1);
-        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, retry_at)
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || retry_at)
             .await
             .unwrap_err();
         assert_eq!(ca.new_order_count(), 3);
@@ -2823,12 +2820,9 @@ edges:
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         record_failure_deferral(&fixture.0, TEST_SNI, now);
 
-        ensure_certificate_if_eligible(
-            &fixture.0,
-            &account,
-            TEST_SNI,
-            now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1),
-        )
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || {
+            now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1)
+        })
         .await
         .unwrap();
         assert_eq!(failure_entry(&fixture, TEST_SNI), None);
@@ -2853,8 +2847,8 @@ edges:
                 (now + Duration::from_secs(30 * 60), 1),
             );
             deferrals.insert(
-                "expired.example".to_string(),
-                (now - Duration::from_secs(1), 7),
+                "later_still.example".to_string(),
+                (now + Duration::from_secs(3 * 3600), 7),
             );
         }
         assert_eq!(manager_pass_delay(state, now), Duration::from_secs(30 * 60));
@@ -2863,7 +2857,7 @@ edges:
             let mut deferrals = state.failure_deferrals.lock().unwrap();
             deferrals.insert(
                 "soon.example".to_string(),
-                (now - Duration::from_secs(1), 2),
+                (now + Duration::from_secs(2 * 3600), 2),
             );
             deferrals.insert(
                 "near.example".to_string(),
@@ -2880,7 +2874,8 @@ edges:
                 (now - Duration::from_secs(1), 1),
             );
         }
-        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
+        // A deadline that expired during a pass is due now, not an hour from now.
+        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
 
         // Expired issuance deadlines keep their existing minimum-wakeup behaviour.
         {
@@ -2904,5 +2899,38 @@ edges:
         let deferrals = fixture.0.failure_deferrals.lock().unwrap();
         assert_eq!(deferrals.get("desired.example"), Some(&(UNIX_EPOCH, 1)));
         assert!(!deferrals.contains_key("retired.example"));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failure_backoff_starts_at_failure_completion_not_pass_start() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let mut fixture = CertFixture::new();
+        let ca = FakeAcmeCa::start(&fixture.0.certs_dir);
+        fixture.0.directory_url = ca.directory_url.clone();
+        let account = ca.account().await;
+        let pass_start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let slow_work = Duration::from_secs(90);
+        let reads = std::cell::Cell::new(0usize);
+        // The first read is the eligibility check; the second is the deadline
+        // written after the failing CA round trip has completed.
+        let clock = || {
+            let read = reads.get();
+            reads.set(read + 1);
+            if read == 0 {
+                pass_start
+            } else {
+                pass_start + slow_work
+            }
+        };
+
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, clock)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            failure_entry(&fixture, TEST_SNI),
+            Some((pass_start + slow_work + FAILURE_BACKOFF_INITIAL, 1)),
+            "work done before failure must not consume the post-failure interval"
+        );
     }
 }
