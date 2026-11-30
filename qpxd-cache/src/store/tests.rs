@@ -15,7 +15,7 @@ fn test_policy() -> CachePolicyConfig {
 }
 
 #[test]
-fn must_understand_allows_storage_when_status_requirements_are_understood() {
+fn no_store_is_rejected_even_when_status_requirements_are_understood() {
     let request = qpx_core::http_message::Request::from_http(
         hyper::Request::builder()
             .method(Method::GET)
@@ -31,6 +31,40 @@ fn must_understand_allows_storage_when_status_requirements_are_understood() {
                 CACHE_CONTROL,
                 "public, no-store, max-age=60, must-understand",
             )
+            .header(CONTENT_LENGTH, "2")
+            .body(Body::from("ok"))
+            .expect("response"),
+    );
+    let directives = parse_response_directives(response.headers());
+    assert!(directives.must_understand);
+    assert!(!is_response_storable(
+        request.headers(),
+        request.method(),
+        None,
+        &ResponseHead {
+            status: response.status(),
+            headers: response.headers(),
+        },
+        &test_policy(),
+        Some(60),
+        &directives,
+    ));
+}
+
+#[test]
+fn must_understand_allows_storage_of_understood_status_without_no_store() {
+    let request = qpx_core::http_message::Request::from_http(
+        hyper::Request::builder()
+            .method(Method::GET)
+            .uri("http://example.com/cache")
+            .header(HOST, "example.com")
+            .body(())
+            .expect("request"),
+    );
+    let response = qpx_core::http_message::Response::from_http(
+        http::Response::builder()
+            .status(StatusCode::OK)
+            .header(CACHE_CONTROL, "public, max-age=60, must-understand")
             .header(CONTENT_LENGTH, "2")
             .body(Body::from("ok"))
             .expect("response"),
@@ -64,10 +98,7 @@ fn must_understand_rejects_statuses_with_unimplemented_storage_requirements() {
     let response = qpx_core::http_message::Response::from_http(
         http::Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
-            .header(
-                CACHE_CONTROL,
-                "public, no-store, max-age=60, must-understand",
-            )
+            .header(CACHE_CONTROL, "public, max-age=60, must-understand")
             .header(CONTENT_LENGTH, "2")
             .body(Body::from("ok"))
             .expect("response"),
@@ -101,10 +132,7 @@ fn must_understand_rejects_unknown_final_status_codes() {
     let response = qpx_core::http_message::Response::from_http(
         http::Response::builder()
             .status(StatusCode::from_u16(299).expect("status"))
-            .header(
-                CACHE_CONTROL,
-                "public, no-store, max-age=60, must-understand",
-            )
+            .header(CACHE_CONTROL, "public, max-age=60, must-understand")
             .header(CONTENT_LENGTH, "2")
             .body(Body::from("ok"))
             .expect("response"),

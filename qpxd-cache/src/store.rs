@@ -831,9 +831,11 @@ pub(super) fn is_response_storable(
     if directives.must_understand && !understands_status_requirements {
         return false;
     }
-    if (directives.no_store && !(directives.must_understand && understands_status_requirements))
-        || (directives.private && directives.private_fields.is_empty())
-    {
+    // RFC 9111 §5.2.2.5: no-store forbids storage unconditionally.
+    // must-understand (§5.2.2.3) only limits storage to status codes whose
+    // requirements this cache implements; it is never an escape hatch from
+    // an explicit no-store directive.
+    if directives.no_store || (directives.private && directives.private_fields.is_empty()) {
         return false;
     }
     if response.headers.contains_key(&ord(SET_COOKIE.as_str())) {
