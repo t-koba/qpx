@@ -98,12 +98,10 @@ pub(crate) fn cache_status_header(
     const SFV_MAX_INTEGER: u64 = 999_999_999_999_999;
     let value = match state {
         "HIT" => match ttl {
-            Some(ttl) if ttl <= SFV_MAX_INTEGER => format!("qpx; hit; ttl={ttl}"),
-            Some(ttl) => {
-                return Err(anyhow!(
-                    "Cache-Status ttl {ttl} exceeds the RFC 9651 integer range"
-                ));
-            }
+            // Delta-seconds saturate at u64::MAX, but RFC 9651 integers stop at
+            // SFV_MAX_INTEGER. Clamp the reported ttl instead of failing the
+            // whole response: a longer remaining lifetime is still a hit.
+            Some(ttl) => format!("qpx; hit; ttl={}", ttl.min(SFV_MAX_INTEGER)),
             None => "qpx; hit".to_string(),
         },
         "MISS" => "qpx; fwd=miss".to_string(),
@@ -787,7 +785,13 @@ mod cache_status_tests {
             qpx_http::structured_fields::parse_list(value.as_bytes())
                 .expect("parse generated Cache-Status");
         }
-        assert!(cache_status_header("HIT", Some(u64::MAX)).is_err());
+        let saturated = cache_status_header("HIT", Some(u64::MAX)).expect("clamped ttl");
+        assert_eq!(
+            saturated.to_str().expect("valid header text"),
+            "qpx; hit; ttl=999999999999999"
+        );
+        qpx_http::structured_fields::parse_list(saturated.as_bytes())
+            .expect("parse clamped Cache-Status");
     }
 
     #[test]
