@@ -277,6 +277,13 @@ where
             headers.remove(TRAILER);
             ResponseBodyKind::Empty
         } else if has_chunked {
+            // RFC 9112 section 6.3: Transfer-Encoding overrides Content-Length,
+            // and a sender must remove the received Content-Length before
+            // forwarding the message. Otherwise a downstream recipient that
+            // frames by Content-Length disagrees with this chunked body.
+            // The declaration was parsed above, so an invalid one is still
+            // refused rather than silently dropped.
+            headers.remove(CONTENT_LENGTH);
             ResponseBodyKind::Chunked
         } else if let Some(length) = declared_length {
             // RFC 9110 section 8.6: the value a sender writes is one

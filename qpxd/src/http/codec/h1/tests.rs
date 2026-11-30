@@ -2751,3 +2751,31 @@ async fn raw_http1_zero_length_with_chunked_transfer_encoding_uses_chunked_fallb
     assert!(!text.contains("Content-Length:"), "{text}");
     assert!(text.ends_with("\r\n\r\n1\r\na\r\n0\r\n\r\n"), "{text}");
 }
+
+#[tokio::test]
+async fn h1_chunked_response_drops_conflicting_content_length() {
+    // RFC 9112 section 6.3: a sender must remove the received Content-Length
+    // before forwarding a message that carries Transfer-Encoding. Leaving both
+    // lets a downstream client that frames by Content-Length read a different
+    // message boundary than this chunked body.
+    let wire = send_owned_h1_response(
+        Method::GET,
+        Response::builder()
+            .header(CONTENT_LENGTH, "3")
+            .header(TRANSFER_ENCODING, "chunked")
+            .body(Body::from("hello"))
+            .unwrap(),
+        &[],
+    )
+    .await;
+    let text = String::from_utf8_lossy(&wire);
+    assert!(
+        !text.to_ascii_lowercase().contains("content-length:"),
+        "conflicting length leaked: {text:?}"
+    );
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+    );
+    assert!(text.ends_with("5\r\nhello\r\n0\r\n\r\n"), "{text:?}");
+}

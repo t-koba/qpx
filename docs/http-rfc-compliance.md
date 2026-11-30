@@ -105,13 +105,17 @@ whose head has been committed; RFC 9112 section 7.1.2 does not require a 400 for
 a malformed trailer. qpx therefore does not promise a particular status or
 `Connection` header when a trailer failure is discovered after the response has
 started. A request whose framing the H1 upstream writer rejects is dropped
-rather than returned to the connection pool. Evidence:
+rather than returned to the connection pool. A response egressing as
+`chunked` drops any `Content-Length` it arrived with, including when both
+fields were received together (RFC 9112 section 6.3), so a downstream
+recipient cannot frame the same bytes by a different boundary. Evidence:
 `raw_fast_path_rejects_bare_lf_head_and_accepts_crlf_head`,
 `request_head_parser_rejects_bare_lf_line_endings`,
 `request_head_parser_rejects_whitespace_before_field_name_colon`,
 `invalid_request_head_framing_is_rejected_and_closes_without_reaching_service`,
-`framing_rejected_h1_request_never_recycles_upstream_connection`, and the
-existing CL+TE and bare-LF trailer regressions in the H1 codec tests.
+`framing_rejected_h1_request_never_recycles_upstream_connection`,
+`h1_chunked_response_drops_conflicting_content_length`, and the existing CL+TE
+and bare-LF trailer regressions in the H1 codec tests.
 
 ## Methods, status codes, and fields
 
