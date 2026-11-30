@@ -396,6 +396,22 @@ mod tests {
     }
 
     #[test]
+    fn primary_cache_key_is_scoped_to_request_host() {
+        // The cache lookup key must be derived from each request's own
+        // authority, never from connection state, so one origin's entry cannot
+        // be served on a coalesced connection to another origin.
+        let first = owner_request(Method::GET, "/asset", Some("first.example"));
+        let second = owner_request(Method::GET, "/asset", Some("second.example"));
+        let first_key = CacheRequestKey::for_lookup(&first, "http").unwrap().unwrap();
+        let second_key = CacheRequestKey::for_lookup(&second, "http").unwrap().unwrap();
+        assert_ne!(
+            first_key.primary_hash(),
+            second_key.primary_hash(),
+            "same path on two hosts must not share a cache entry"
+        );
+    }
+
+    #[test]
     fn ipv6_authority_normalization_preserves_uri_and_host_semantics() {
         let absolute_request = owner_request(
             Method::GET,

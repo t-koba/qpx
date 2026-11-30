@@ -113,6 +113,35 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_second_origin_authority_is_checked_per_request() {
+        // A connection established to origin A (SNI = first.example) can be
+        // coalesced by a client whose certificate also covers origin B. Each
+        // request must be re-evaluated against its own authority: a second
+        // origin's :authority must not inherit origin A's routing.
+        let policy = ReverseTlsHostPolicy {
+            enforce_sni_host_match: true,
+            exception_globs: None,
+        };
+        let connection_sni = "first.example";
+
+        let first_origin = req_with_host("first.example");
+        assert!(
+            policy
+                .validate_request(&first_origin, Some(connection_sni), true)
+                .is_ok(),
+            "first-origin request on its own connection must be allowed"
+        );
+
+        let coalesced = req_with_host("second.example");
+        assert!(
+            policy
+                .validate_request(&coalesced, Some(connection_sni), true)
+                .is_err(),
+            "coalesced second-origin authority must not be served on origin A's connection"
+        );
+    }
+
+    #[test]
     fn plain_http_skips_sni_host_enforcement() {
         let policy = ReverseTlsHostPolicy {
             enforce_sni_host_match: true,
