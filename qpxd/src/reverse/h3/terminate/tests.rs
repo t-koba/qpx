@@ -4,7 +4,7 @@ use crate::tls::sniff::extract_client_hello_info_from_handshake;
 use qpx_core::config::{
     AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, IdentityConfig,
     MatchConfig, MessagesConfig, ReverseEdgeConfig, ReverseRouteConfig, RuleConfig, RuntimeConfig,
-    SystemLogConfig, UpstreamConfig,
+    SystemLogConfig,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -56,14 +56,22 @@ impl ServerCertVerifier for NoVerifier {
     }
 }
 
-fn build_reloadable_reverse_with_filter(connection_filter: Vec<RuleConfig>) -> ReloadableReverse {
+#[derive(Default)]
+struct ReverseTestOptions {
+    enforce_sni_host_match: bool,
+}
+
+fn build_reloadable_reverse_with_filter(
+    connection_filter: Vec<RuleConfig>,
+    options: ReverseTestOptions,
+) -> ReloadableReverse {
     let reverse_cfg = ReverseEdgeConfig {
         name: "test".to_string(),
         listen: "127.0.0.1:0".to_string(),
         tls: None,
         http3: None,
         xdp: None,
-        enforce_sni_host_match: false,
+        enforce_sni_host_match: options.enforce_sni_host_match,
         sni_host_exceptions: Vec::new(),
         policy_context: None,
         connection_filter,
@@ -74,9 +82,12 @@ fn build_reloadable_reverse_with_filter(connection_filter: Vec<RuleConfig>) -> R
         routes: vec![ReverseRouteConfig {
             name: Some("route".to_string()),
             r#match: MatchConfig::default(),
-            target: qpx_core::config::ReverseRouteTargetConfig::Upstream {
-                upstreams: vec!["upstream".to_string()],
-                lb: "round_robin".to_string(),
+            target: qpx_core::config::ReverseRouteTargetConfig::LocalResponse {
+                response: Box::new(qpx_core::config::LocalResponseConfig {
+                    status: 200,
+                    body: "ok".to_string(),
+                    ..Default::default()
+                }),
             },
             mirrors: Vec::new(),
             headers: None,
@@ -130,14 +141,7 @@ fn build_reloadable_reverse_with_filter(connection_filter: Vec<RuleConfig>) -> R
         traffic: qpx_core::config::TrafficConfig::default(),
         acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
-        upstreams: vec![UpstreamConfig {
-            name: "upstream".to_string(),
-            url: "http://127.0.0.1:18080".to_string(),
-            tls_trust_profile: None,
-            tls_trust: None,
-            discovery: None,
-            resilience: None,
-        }],
+        upstreams: Vec::new(),
         caches: Vec::new(),
     };
     let runtime = Runtime::new(config).expect("runtime");
@@ -151,23 +155,26 @@ fn build_reloadable_reverse_with_filter(connection_filter: Vec<RuleConfig>) -> R
 
 #[tokio::test]
 async fn reverse_quic_connection_filter_matches_client_hello_metadata() {
-    let reverse = build_reloadable_reverse_with_filter(vec![RuleConfig {
-        name: "block-quic".to_string(),
-        r#match: Some(MatchConfig {
-            sni: vec!["blocked.example".to_string()],
-            alpn: vec!["h3".to_string()],
-            tls_version: vec!["tls1.3".to_string()],
-            ..Default::default()
-        }),
-        auth: None,
-        action: Some(ActionConfig {
-            kind: ActionKind::Block,
-            upstream: None,
-            local_response: None,
-        }),
-        headers: None,
-        rate_limit: None,
-    }]);
+    let reverse = build_reloadable_reverse_with_filter(
+        vec![RuleConfig {
+            name: "block-quic".to_string(),
+            r#match: Some(MatchConfig {
+                sni: vec!["blocked.example".to_string()],
+                alpn: vec!["h3".to_string()],
+                tls_version: vec!["tls1.3".to_string()],
+                ..Default::default()
+            }),
+            auth: None,
+            action: Some(ActionConfig {
+                kind: ActionKind::Block,
+                upstream: None,
+                local_response: None,
+            }),
+            headers: None,
+            rate_limit: None,
+        }],
+        ReverseTestOptions::default(),
+    );
     let packet = build_client_initial("blocked.example", Some(b"h3"));
     let client_hello = crate::transparent::quic::extract_quic_client_hello_info(packet.as_slice())
         .expect("client hello");
@@ -191,21 +198,24 @@ async fn reverse_quic_connection_filter_matches_client_hello_metadata() {
 
 #[tokio::test]
 async fn filter_quic_recv_batch_drops_blocked_initials_and_compacts_batch() {
-    let reverse = build_reloadable_reverse_with_filter(vec![RuleConfig {
-        name: "block-quic".to_string(),
-        r#match: Some(MatchConfig {
-            sni: vec!["blocked.example".to_string()],
-            ..Default::default()
-        }),
-        auth: None,
-        action: Some(ActionConfig {
-            kind: ActionKind::Block,
-            upstream: None,
-            local_response: None,
-        }),
-        headers: None,
-        rate_limit: None,
-    }]);
+    let reverse = build_reloadable_reverse_with_filter(
+        vec![RuleConfig {
+            name: "block-quic".to_string(),
+            r#match: Some(MatchConfig {
+                sni: vec!["blocked.example".to_string()],
+                ..Default::default()
+            }),
+            auth: None,
+            action: Some(ActionConfig {
+                kind: ActionKind::Block,
+                upstream: None,
+                local_response: None,
+            }),
+            headers: None,
+            rate_limit: None,
+        }],
+        ReverseTestOptions::default(),
+    );
     let blocked = build_client_initial("blocked.example", Some(b"h3"));
     let allowed = build_client_initial("allowed.example", Some(b"h3"));
     assert_eq!(
@@ -371,4 +381,42 @@ fn encode_quic_varint(value: u64, out: &mut Vec<u8>) -> Result<(), &'static str>
         _ => return Err("value too large"),
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn h3_dispatch_checks_each_authority_and_maps_mismatch_to_421() {
+    let reverse = build_reloadable_reverse_with_filter(
+        Vec::new(),
+        ReverseTestOptions {
+            enforce_sni_host_match: true,
+            ..Default::default()
+        },
+    );
+    let handler = ReverseH3Handler { reverse };
+    let conn = crate::http3::listener::H3ConnInfo {
+        remote_addr: "127.0.0.1:54000".parse().expect("remote address"),
+        dst_port: 443,
+        tls_sni: Some(Arc::<str>::from("first.example")),
+        peer_certificates: None,
+    };
+    let request = |authority: &str| {
+        qpx_core::http_message::Request::from_http(
+            http::Request::builder()
+                .method("GET")
+                .version(http::Version::HTTP_3)
+                .uri(format!("https://{authority}/resource"))
+                .body(Body::empty())
+                .expect("H3 request"),
+        )
+    };
+
+    let first = handler
+        .handle_http(request("first.example"), conn.clone())
+        .await;
+    assert_eq!(first.status(), http::StatusCode::OK);
+
+    // Reuse one connection's TLS SNI while the next stream names a different
+    // authority; the request must be rejected through the real H3 dispatch path.
+    let second = handler.handle_http(request("second.example"), conn).await;
+    assert_eq!(second.status(), http::StatusCode::MISDIRECTED_REQUEST);
 }
