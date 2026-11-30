@@ -314,7 +314,7 @@ limit responses. It is deliberately not presented as a published RFC.
 | 6838 | native | validated media types in origin/WebDAV/QUERY APIs | codec and qpx-webdav tests |
 | 8446 | transport-library-with-contract | TLS 1.3 policy | TLS unit and interoperability lane |
 | 7301 | transport-library-with-contract | HTTP/1.1, h2, and h3 ALPN selection | TLS/H2/H3 contract tests |
-| 8879 | transport-library-with-contract | rustls offers brotli certificate compression on TCP and QUIC TLS 1.3 listeners; peers not advertising or performing brotli receive an uncompressed chain (fail closed) | qpx-core TLS config tests and TLS/H3 contract lanes |
+| 8879 | transport-library-with-contract | rustls installs brotli certificate compression on TCP and QUIC TLS 1.3 configs; peers that do not negotiate brotli receive the ordinary uncompressed certificate chain | qpx-core TLS config test (algorithm lists only; no wire, browser, or compression handshake assertion) |
 
 Zlib certificate compression is intentionally not enabled.
 
