@@ -1,5 +1,6 @@
+use super::entry::primary_from_variant_key;
 use super::key::normalize_url_authority;
-use super::types::{CacheBackend, CacheRequestKey, cache_body_storage_key};
+use super::types::{CacheBackend, CacheRequestKey, INDEX_TTL_SECS, cache_body_storage_key};
 use super::util::{cache_namespace, load_variant_index};
 use super::vary::index_storage_key;
 use super::vary::variant_storage_key;
@@ -21,10 +22,7 @@ pub async fn maybe_invalidate(
     policy: &CachePolicyConfig,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<()> {
-    if !policy.enabled
-        || !is_unsafe_method(request_method)
-        || !is_invalidation_status(response_status)
-    {
+    if !policy.enabled {
         return Ok(());
     }
     let Some(key) = target_key else {
@@ -33,24 +31,192 @@ pub async fn maybe_invalidate(
     let Some(backend) = backends.get(policy.backend.as_str()) else {
         return Ok(());
     };
-
-    // RFC 9110 §7.6.1: a Connection-nominated Location/Content-Location is
-    // hop-by-hop and must not purge another primary.
+    let target_invalidation =
+        is_unsafe_method(request_method) && is_invalidation_status(response_status);
     let mut invalidation_headers = response_headers.clone();
     sanitize_hop_by_hop_headers(&mut invalidation_headers, false);
+    let group_labels = if policy.enable_cache_groups && is_unsafe_method(request_method) {
+        super::groups::parse_group_labels(
+            &invalidation_headers,
+            super::groups::CACHE_GROUP_INVALIDATION,
+        )
+        .filter(|labels| !labels.is_empty())
+    } else {
+        None
+    };
+    if !target_invalidation && group_labels.is_none() {
+        return Ok(());
+    }
 
     let namespace = cache_namespace(policy, "default");
-    let mut keys = invalidation_keys_for_target(key);
-    keys.extend(collect_invalidation_targets(key, &invalidation_headers));
-    let mut seen = HashSet::new();
-    for k in keys {
-        let primary = k.primary_hash_arc();
-        if !seen.insert(primary.clone()) {
-            continue;
+    let namespace = namespace.as_str();
+    if target_invalidation {
+        // RFC 9110 §7.6.1: a Connection-nominated Location/Content-Location is
+        // hop-by-hop and must not purge another primary.
+        let mut keys = invalidation_keys_for_target(key);
+        keys.extend(collect_invalidation_targets(key, &invalidation_headers));
+        let mut seen = HashSet::new();
+        for target in keys {
+            let primary = target.primary_hash_arc();
+            if !seen.insert(primary.clone()) {
+                continue;
+            }
+            invalidate_primary(backend.as_ref(), namespace, primary.as_ref()).await?;
         }
-        invalidate_primary(backend.as_ref(), namespace, primary.as_ref()).await?;
+    }
+
+    if let Some(labels) = group_labels {
+        let locks = super::groups::lock_groups(
+            backend.as_ref(),
+            namespace,
+            &key.scheme,
+            &key.authority,
+            &labels,
+        )
+        .await?;
+        let candidates = locks
+            .members(
+                backend.as_ref(),
+                namespace,
+                &labels,
+                super::util::now_millis(),
+            )
+            .await?;
+        let variant_keys: Vec<_> = candidates.keys().cloned().collect();
+        let metadata = backend
+            .get_decoded_response_metadata_many(namespace, &variant_keys)
+            .await?;
+        if metadata.len() != variant_keys.len() {
+            return Err(anyhow::anyhow!(
+                "cache backend returned {} group response metadata values for {} keys",
+                metadata.len(),
+                variant_keys.len()
+            ));
+        }
+        let mut actions = Vec::new();
+        for (variant_key, envelope) in variant_keys.into_iter().zip(metadata) {
+            let Some(indexed_groups) = candidates.get(&variant_key) else {
+                continue;
+            };
+            let current_groups = envelope.and_then(|envelope| envelope.headers.cache_groups());
+            let matches = current_groups.as_ref().is_some_and(|stored_groups| {
+                stored_groups
+                    .iter()
+                    .any(|group| indexed_groups.contains(group) && labels.contains(group))
+            });
+            actions.push((variant_key, indexed_groups.clone(), matches));
+        }
+        for (variant_key, indexed_groups, matches) in actions {
+            if matches {
+                invalidate_variant(backend.as_ref(), namespace, &variant_key).await?;
+            }
+            locks
+                .remove_member(
+                    backend.as_ref(),
+                    namespace,
+                    &indexed_groups,
+                    &variant_key,
+                    super::util::now_millis(),
+                )
+                .await?;
+        }
     }
     Ok(())
+}
+
+pub(crate) async fn invalidate_variant(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    variant_key: &str,
+) -> Result<bool> {
+    let Some(primary) = primary_from_variant_key(variant_key) else {
+        return Ok(false);
+    };
+    let (retired, body_key) = {
+        let commit = crate::store::commit::lock(backend, namespace, primary).await?;
+        commit.validate().await?;
+        let (token, fence_key) = commit.fence();
+        let mut index = load_variant_index(backend, namespace, primary).await?;
+        if !index
+            .variants
+            .iter()
+            .any(|candidate| candidate == variant_key)
+        {
+            return Ok(false);
+        }
+        backend
+            .retire_fenced(namespace, variant_key, token, fence_key)
+            .await?;
+        index.variants.retain(|candidate| candidate != variant_key);
+        if index.variants.is_empty() {
+            backend
+                .delete_fenced(
+                    namespace,
+                    index_storage_key(primary).as_str(),
+                    token,
+                    fence_key,
+                )
+                .await?;
+        } else {
+            let metadata = backend
+                .get_decoded_response_metadata_many(namespace, &index.variants)
+                .await?;
+            if metadata.len() != index.variants.len() {
+                return Err(anyhow::anyhow!(
+                    "cache backend returned {} response metadata values for {} variants",
+                    metadata.len(),
+                    index.variants.len()
+                ));
+            }
+            let now = super::util::now_millis();
+            let mut max_ttl = INDEX_TTL_SECS;
+            let mut live_variants = Vec::with_capacity(index.variants.len());
+            for (candidate, envelope) in index.variants.into_iter().zip(metadata) {
+                let Some(envelope) = envelope else { continue };
+                let retention = super::store::object_retention_ttl_secs(
+                    envelope.freshness_lifetime_secs,
+                    envelope.response_directives(),
+                );
+                let expires_at = envelope
+                    .stored_at_ms
+                    .saturating_add(retention.saturating_mul(1_000));
+                if expires_at <= now {
+                    continue;
+                }
+                max_ttl = max_ttl.max(expires_at.saturating_sub(now).saturating_add(999) / 1_000);
+                live_variants.push(candidate);
+            }
+            index.variants = live_variants;
+            if index.variants.is_empty() {
+                backend
+                    .delete_fenced(
+                        namespace,
+                        index_storage_key(primary).as_str(),
+                        token,
+                        fence_key,
+                    )
+                    .await?;
+            } else {
+                backend
+                    .put_fenced(
+                        namespace,
+                        index_storage_key(primary).as_str(),
+                        &serde_json::to_vec(&index)?,
+                        max_ttl,
+                        token,
+                        fence_key,
+                    )
+                    .await?;
+            }
+        }
+        commit.validate().await?;
+        (true, super::types::cache_body_storage_key(variant_key))
+    };
+    if retired {
+        let _ = backend.delete(namespace, variant_key).await;
+        let _ = backend.delete(namespace, body_key.as_str()).await;
+    }
+    Ok(retired)
 }
 
 pub async fn purge_cache_key(
@@ -65,6 +231,7 @@ pub async fn purge_cache_key(
         return Ok(false);
     };
     let namespace = cache_namespace(policy, "default");
+    let namespace = namespace.as_str();
     let mut seen = HashSet::new();
     for target in invalidation_keys_for_target(key) {
         let primary = target.primary_hash_arc();

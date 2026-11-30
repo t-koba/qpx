@@ -23,7 +23,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::sync::{Notify, Semaphore};
 
 // Disk-cache fixtures need physical ancestors: system temp paths may contain
 // symlinks (for example /var on macOS), which the cache correctly rejects.
@@ -36,6 +38,14 @@ pub(crate) fn canonical_temp_dir() -> std::path::PathBuf {
 pub(crate) struct MockBackend {
     map: Mutex<HashMap<String, Vec<u8>>>,
     gets: Mutex<Vec<String>>,
+    fenced_put_pause: Mutex<Option<Arc<FencedPutPause>>>,
+}
+
+struct FencedPutPause {
+    key_prefix: String,
+    entered: Arc<Notify>,
+    release: Arc<Semaphore>,
+    claimed: AtomicBool,
 }
 
 struct DefaultPutObjectBackend;
@@ -45,7 +55,20 @@ impl MockBackend {
         Self {
             map: Mutex::new(HashMap::new()),
             gets: Mutex::new(Vec::new()),
+            fenced_put_pause: Mutex::new(None),
         }
+    }
+
+    fn pause_fenced_put(&self, key_prefix: &str) -> (Arc<Notify>, Arc<Semaphore>) {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Semaphore::new(0));
+        *self.fenced_put_pause.lock().expect("pause") = Some(Arc::new(FencedPutPause {
+            key_prefix: key_prefix.to_string(),
+            entered: entered.clone(),
+            release: release.clone(),
+            claimed: AtomicBool::new(false),
+        }));
+        (entered, release)
     }
 
     fn key(namespace: &str, key: &str) -> String {
@@ -184,6 +207,26 @@ impl CacheBackend for MockBackend {
         Ok(Some(CachedBodyStream::from_body_for_backend(len, body)))
     }
 
+    async fn put_fenced(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &[u8],
+        ttl_secs: u64,
+        _token: Option<&str>,
+        _fence_key: Option<&str>,
+    ) -> Result<()> {
+        let pause = self.fenced_put_pause.lock().expect("pause").clone();
+        if let Some(pause) = pause
+            && key.starts_with(&pause.key_prefix)
+            && !pause.claimed.swap(true, Ordering::SeqCst)
+        {
+            pause.entered.notify_one();
+            pause.release.acquire().await?.forget();
+        }
+        self.put(namespace, key, value, ttl_secs).await
+    }
+
     async fn delete(&self, namespace: &str, key: &str) -> Result<()> {
         self.map
             .lock()
@@ -225,6 +268,7 @@ fn policy() -> CachePolicyConfig {
         max_object_bytes: 1024 * 1024,
         allow_set_cookie_store: false,
         allow_authorization_without_vary_store: false,
+        enable_cache_groups: false,
     }
 }
 

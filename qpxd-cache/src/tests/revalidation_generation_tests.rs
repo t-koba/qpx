@@ -369,6 +369,7 @@ async fn writeback_keeps_published_generation_when_lease_release_fails() {
             .unwrap();
         let policy = policy();
         let namespace = super::util::cache_namespace(&policy, "default");
+        let namespace = namespace.as_str();
         let collapse = test_request_collapse();
         let RequestCollapseJoin::Leader(leader) = collapse.begin(&key) else {
             panic!("leader")
@@ -480,6 +481,7 @@ async fn retired_legacy_canonical_does_not_resurface_after_short_generation_inde
                 .expect("cache key");
             let cache_policy = policy();
             let namespace = super::util::cache_namespace(&cache_policy, "default");
+            let namespace = namespace.as_str();
             let (legacy_key, legacy_body) =
                 seed_legacy_canonical(inner.as_ref(), namespace, &key).await;
 
@@ -633,6 +635,7 @@ async fn legacy_304_persists_merged_policy_in_a_generation() {
                     ..policy()
                 };
                 let namespace = super::util::cache_namespace(&policy, "default");
+                let namespace = namespace.as_str();
                 let (canonical, bytes) =
                     seed_legacy_canonical(inner.as_ref(), namespace, &key).await;
                 let mut refresh_request = http::Request::builder()
@@ -763,6 +766,7 @@ async fn staged_legacy_refresh_loses_to_replacement_even_after_index_eviction() 
                 ..policy()
             };
             let namespace = super::util::cache_namespace(&policy, "default");
+            let namespace = namespace.as_str();
             seed_legacy_canonical(inner.as_ref(), namespace, &key).await;
             let mut refresh_request = make_get_request("/legacy-stage");
             refresh_request.headers_mut().insert(
@@ -885,6 +889,7 @@ async fn delayed_legacy_revalidation_cannot_restore_retired_canonical_after_inde
             let legacy_key = variant_storage_key(key.primary_hash().as_str(), &[]);
             let cache_policy = policy();
             let namespace = super::util::cache_namespace(&cache_policy, "default");
+            let namespace = namespace.as_str();
             let body = Bytes::from_static(b"legacy body");
             let headers = crate::types::CachedHeaders::from_pairs(vec![
                 (
@@ -1319,6 +1324,7 @@ async fn stalled_legacy_body_timeout_releases_producer_without_publishing() {
                 ..policy()
             };
             let namespace = super::util::cache_namespace(&policy, "default");
+            let namespace = namespace.as_str();
             let (legacy_key, _) = seed_legacy_canonical(inner.as_ref(), namespace, &key).await;
             let stalled_body_key = cache_body_storage_key(&legacy_key);
             let stalled = Arc::new(StalledLegacyBackend {
@@ -1453,6 +1459,7 @@ async fn invalidation_reports_failed_canonical_retirement_before_304_commit() {
                 ..policy()
             };
             let namespace = super::util::cache_namespace(&cache_policy, "default");
+            let namespace = namespace.as_str();
             let (legacy_key, legacy_body) =
                 seed_legacy_canonical(inner.as_ref(), namespace, &key).await;
             let mut refresh_request = make_get_request("/legacy-retire-failure-invalidate");
@@ -1631,6 +1638,7 @@ async fn migration_invalidation_race(modes: &[(bool, bool)]) {
                 ..policy()
             };
             let namespace = super::util::cache_namespace(&cache_policy, "default");
+            let namespace = namespace.as_str();
             // Long-lived canonical entry replaced by a short-lived 304 refresh.
             // A small body keeps the interleaving deterministic without the
             // 2MiB spool used by the retirement tests.

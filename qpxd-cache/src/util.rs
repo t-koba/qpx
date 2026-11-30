@@ -81,13 +81,18 @@ pub async fn load_variant_index(
     Ok(parsed)
 }
 
-pub fn cache_namespace<'a>(policy: &'a CachePolicyConfig, fallback: &'a str) -> &'a str {
-    policy
+pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
+    let namespace = policy
         .namespace
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(fallback)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback);
+    if policy.enable_cache_groups {
+        format!("{namespace}:cache-groups-v1")
+    } else {
+        namespace.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -117,5 +122,24 @@ mod tests {
         let err = writer_lease_renewal_interval(MIN_WRITER_LEASE_TTL_MS - 1)
             .expect_err("sub-resolution lease must be rejected");
         assert!(err.to_string().contains("at least 30"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod cache_namespace_tests {
+    use super::*;
+
+    #[test]
+    fn cache_groups_use_an_isolated_versioned_namespace() {
+        let disabled: CachePolicyConfig =
+            serde_json::from_str(r#"{"namespace":"tenant-a"}"#).expect("default cache policy");
+        let enabled: CachePolicyConfig =
+            serde_json::from_str(r#"{"namespace":"tenant-a","enable_cache_groups":true}"#)
+                .expect("group-enabled cache policy");
+        assert_eq!(cache_namespace(&disabled, "default"), "tenant-a");
+        assert_eq!(
+            cache_namespace(&enabled, "default"),
+            "tenant-a:cache-groups-v1"
+        );
     }
 }

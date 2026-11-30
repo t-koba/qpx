@@ -27,6 +27,7 @@ async fn lookup_fetches_body_only_for_matching_vary_variant() {
         .expect("some key");
     let policy = policy();
     let namespace = super::util::cache_namespace(&policy, "default");
+    let namespace = namespace.as_str();
     let primary = key.primary_hash();
     // Vary selector values use the byte-faithful encoding from vary.rs
     // (absence `\x00` vs present `\x01` + joined values).

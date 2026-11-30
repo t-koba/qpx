@@ -11,6 +11,7 @@ fn test_policy() -> CachePolicyConfig {
         max_object_bytes: 1024 * 1024,
         allow_set_cookie_store: false,
         allow_authorization_without_vary_store: false,
+        enable_cache_groups: false,
     }
 }
 
@@ -402,6 +403,7 @@ async fn canonical_writeback_remains_available_after_index_eviction() {
             .unwrap();
         let policy = test_policy();
         let namespace = cache_namespace(&policy, "default");
+        let namespace = namespace.as_str();
         let canonical = variant_storage_key(&key.primary_hash(), &[]);
         for body in ["old", "new"] {
             let admission = CacheWritebackAdmission::with_default_capacity();
@@ -422,6 +424,9 @@ async fn canonical_writeback_remains_available_after_index_eviction() {
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 ttl: 60,
+                group_labels: None,
+                origin_scheme: "http".into(),
+                origin_authority: "example.com".into(),
                 max_cacheable_body_bytes: 1024,
                 body_read_timeout: Duration::from_secs(1),
                 _request_collapse_guard: None,

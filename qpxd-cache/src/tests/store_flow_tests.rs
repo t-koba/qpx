@@ -615,6 +615,9 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
     let state = RevalidationState {
         backend,
         namespace: "ns".to_string(),
+
+        group_origin_scheme: Arc::from("http"),
+        group_origin_authority: Arc::from("example.com"),
         variant_key: "obj:reval:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -711,4 +714,501 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         .await
         .expect("body");
     assert_eq!(body.as_ref(), b"hello");
+}
+
+fn group_response(group: &str, vary: Option<&str>) -> Response<Body> {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(CACHE_CONTROL, "public, max-age=60")
+        .header("cache-groups", group)
+        .header(CONTENT_LENGTH, "4");
+    if let Some(vary) = vary {
+        builder = builder.header(VARY, vary);
+    }
+    builder.body(Body::from("body")).expect("group response")
+}
+
+fn language_request(path: &str, language: &str) -> OwnerRequest<()> {
+    OwnerRequest::from_http(
+        http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://example.com{path}"))
+            .header(HOST, "example.com")
+            .header("accept-language", language)
+            .body(())
+            .expect("request"),
+    )
+}
+
+async fn lookup_is_hit(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+) -> bool {
+    matches!(
+        lookup(request, key, policy, backends, &test_revalidations())
+            .await
+            .expect("lookup"),
+        LookupOutcome::Hit(_)
+    )
+}
+
+#[tokio::test]
+async fn opt_in_group_invalidation_targets_only_matching_vary_variants() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backends = backend_map();
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    let requests = [
+        language_request("/grouped", "en"),
+        language_request("/grouped", "fr"),
+        language_request("/grouped", "es"),
+    ];
+    let keys: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            CacheRequestKey::for_lookup(request, "http")
+                .expect("key")
+                .expect("some key")
+        })
+        .collect();
+    for ((request, key), group) in
+        requests
+            .iter()
+            .zip(&keys)
+            .zip(["\"catalog\"", "\"catalog\", \"offers\"", "\"offers\""])
+    {
+        store_and_drain(
+            request,
+            key,
+            &cache_policy,
+            group_response(group, Some("accept-language")),
+            timing(),
+            &backends,
+        )
+        .await
+        .expect("store grouped response");
+    }
+    for (request, key) in requests.iter().zip(&keys) {
+        assert!(lookup_is_hit(request, key, &cache_policy, &backends).await);
+    }
+
+    let trigger = make_get_request("/invalidate-group");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"catalog\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("group invalidation");
+
+    assert!(!lookup_is_hit(&requests[0], &keys[0], &cache_policy, &backends).await);
+    assert!(!lookup_is_hit(&requests[1], &keys[1], &cache_policy, &backends).await);
+    assert!(lookup_is_hit(&requests[2], &keys[2], &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn cache_group_invalidation_is_opt_in_and_origin_scoped() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backends = backend_map();
+    let request = make_get_request("/group-origin");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let other = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(Method::GET)
+            .uri("http://other.example/group-origin")
+            .header(HOST, "other.example")
+            .body(())
+            .expect("request"),
+    );
+    let other_key = CacheRequestKey::for_lookup(&other, "http")
+        .expect("key")
+        .expect("some key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    for (request, key) in [(&request, &key), (&other, &other_key)] {
+        store_and_drain(
+            request,
+            key,
+            &cache_policy,
+            group_response("\"shared-label\"", None),
+            timing(),
+            &backends,
+        )
+        .await
+        .expect("store response");
+    }
+
+    let trigger = make_get_request("/group-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"shared-label\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("group invalidation");
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+    assert!(lookup_is_hit(&other, &other_key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn cache_group_invalidation_ignores_safe_methods_and_disabled_policy() {
+    let backends = backend_map();
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    let mut enabled = policy();
+    enabled.enable_cache_groups = true;
+    let safe_request = make_get_request("/group-safe-method");
+    let safe_key = CacheRequestKey::for_lookup(&safe_request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &safe_request,
+        &safe_key,
+        &enabled,
+        group_response("\"g\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store enabled group response");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"g\""),
+    );
+    let owned = owned_headers(&headers);
+    let target_key = CacheRequestKey::for_target(&safe_request, "http")
+        .expect("key")
+        .expect("some key");
+    maybe_invalidate(
+        &Method::GET,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned,
+        Some(&target_key),
+        &enabled,
+        &backends,
+    )
+    .await
+    .expect("safe method ignored");
+    assert!(lookup_is_hit(&safe_request, &safe_key, &enabled, &backends).await);
+
+    let disabled = policy();
+    let request = make_get_request("/group-disabled");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &request,
+        &key,
+        &disabled,
+        group_response("\"g\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store when feature disabled");
+    let mut enabled = disabled.clone();
+    enabled.enable_cache_groups = true;
+    assert!(
+        !lookup_is_hit(&request, &key, &enabled, &backends).await,
+        "the versioned group namespace must not serve pre-existing unindexed entries"
+    );
+    let target_key = CacheRequestKey::for_target(&request, "http")
+        .expect("key")
+        .expect("some key");
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned,
+        Some(&target_key),
+        &disabled,
+        &backends,
+    )
+    .await
+    .expect("disabled policy ignores group invalidation");
+    assert!(lookup_is_hit(&request, &key, &disabled, &backends).await);
+}
+
+#[tokio::test]
+async fn not_modified_refresh_moves_group_membership_with_cached_metadata() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backends = backend_map();
+    let request = language_request("/group-revalidation", "en");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CACHE_CONTROL, "public, no-cache, max-age=60")
+            .header("cache-groups", "\"old\"")
+            .header(VARY, "accept-language")
+            .header(CONTENT_LENGTH, "4")
+            .header(http::header::ETAG, "\"v1\"")
+            .body(Body::from("body"))
+            .expect("response"),
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store stale response");
+
+    let state = match lookup(
+        &request,
+        &key,
+        &cache_policy,
+        &backends,
+        &test_revalidations(),
+    )
+    .await
+    .expect("lookup")
+    {
+        LookupOutcome::Revalidate(state) => state,
+        other => panic!("expected revalidation, got {other:?}"),
+    };
+    let response = revalidate_not_modified(
+        &request,
+        &cache_policy,
+        qpx_core::http_message::Response::from_http(
+            Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(CACHE_CONTROL, "public, max-age=60")
+                .header("cache-groups", "\"new\"")
+                .body(Body::empty())
+                .expect("304"),
+        ),
+        state,
+        0,
+        Duration::from_secs(1),
+        &backends,
+    )
+    .await
+    .expect("revalidate");
+    let _ = qpx_http::body::to_bytes(response.into_http_for_library().into_body())
+        .await
+        .expect("read revalidated body");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let trigger = make_get_request("/group-revalidation-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let invalidate = |group: &'static str| {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "cache-group-invalidation",
+            http::HeaderValue::from_static(group),
+        );
+        owned_headers(&headers)
+    };
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &invalidate("\"old\""),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("old group invalidation");
+    assert!(lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &invalidate("\"new\""),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("new group invalidation");
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn group_invalidation_waits_for_an_inflight_grouped_publication() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let (entered, release) = backend.pause_fenced_put("idx:");
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-race");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let writer_policy = cache_policy.clone();
+    let writer_backends = backends.clone();
+    let writer_key = key.clone();
+    let writer = tokio::spawn(async move {
+        store_and_drain(
+            &request,
+            &writer_key,
+            &writer_policy,
+            group_response("\"race\"", None),
+            CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(1),
+                request_collapse_guard: None,
+            },
+            &writer_backends,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("writer reached the primary index publication");
+
+    let trigger = make_get_request("/group-race-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"race\""),
+    );
+    let invalidation_headers = owned_headers(&headers);
+    let invalidation_policy = cache_policy.clone();
+    let invalidation_backends = backends.clone();
+    let invalidator = tokio::spawn(async move {
+        maybe_invalidate(
+            &Method::POST,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &invalidation_headers,
+            Some(&target_key),
+            &invalidation_policy,
+            &invalidation_backends,
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        !invalidator.is_finished(),
+        "invalidation must wait for the publication's group lease"
+    );
+    release.add_permits(1);
+    writer.await.expect("writer task").expect("store response");
+    invalidator
+        .await
+        .expect("invalidation task")
+        .expect("invalidation");
+    assert!(
+        !lookup_is_hit(
+            &make_get_request("/group-race"),
+            &key,
+            &cache_policy,
+            &backends
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn replacement_drops_old_group_membership_and_indexes_the_new_group() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backends = backend_map();
+    let request = make_get_request("/group-replacement");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    for group in ["\"old\"", "\"new\""] {
+        store_and_drain(
+            &request,
+            &key,
+            &cache_policy,
+            group_response(group, None),
+            timing(),
+            &backends,
+        )
+        .await
+        .expect("store replacement");
+    }
+    let trigger = make_get_request("/group-replacement-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("key")
+        .expect("some key");
+    let invalidate = |group: &'static str| {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "cache-group-invalidation",
+            http::HeaderValue::from_static(group),
+        );
+        owned_headers(&headers)
+    };
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &invalidate("\"old\""),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("stale old group is ignored");
+    assert!(lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &invalidate("\"new\""),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("new group invalidation");
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
 }

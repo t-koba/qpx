@@ -1,0 +1,45 @@
+state_dir: "${QPX_STATE_DIR:-~/.local/share/qpx}"
+caches:
+- name: local-group-cache
+  kind: disk
+  writer_mode: single_instance # opt in to shared only on a lock-supporting Unix filesystem
+  commit_lock_stripes: 64 # all shared clients of this root must agree
+  path: "${QPX_DISK_CACHE_DIR:-./.qpx-cache}"
+  max_bytes: 1073741824
+  sweep_interval_secs: 60
+  timeout_ms: 1500
+  max_object_bytes: 2097152
+edges:
+- kind: reverse
+  name: grouped-site
+  listen: 127.0.0.1:8443
+  routes:
+  - match:
+      host:
+      - cache.example.local
+      path:
+      - "/assets/*"
+      - "/docs/*"
+      method:
+      - GET
+      - HEAD
+    cache:
+      enabled: true
+      backend: local-group-cache
+      namespace: reverse-grouped-site-assets
+      default_ttl_secs: 300
+      max_object_bytes: 2097152
+      # RFC 9875 labels are shared across tenants on this origin; enable only
+      # when that invalidation boundary is intended.
+      enable_cache_groups: true
+    target:
+      type: upstream
+      upstreams:
+      - http://127.0.0.1:18080
+  - match:
+      host:
+      - cache.example.local
+    target:
+      type: upstream
+      upstreams:
+      - http://127.0.0.1:18081

@@ -3,6 +3,7 @@ mod backend_http;
 mod backend_redis;
 mod directives;
 mod freshness;
+mod groups;
 mod hash;
 mod vary;
 

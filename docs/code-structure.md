@@ -49,7 +49,8 @@ qpx-h3            clean-room HTTP/3 backend crate (`http3-backend-qpx`)
 qpx-wasm          WASI/wasmtime executor used by qpxf's `wasm` feature
 qpx-observability logging init, metrics endpoint, trace context, access log
 qpxd-cache        RFC 9111 proxy cache: entries, freshness, Vary, invalidation,
-                  in-memory / Redis / HTTP object-storage backends
+                  opt-in RFC 9875 Cache Groups,
+                  in-memory / disk / Redis / HTTP object-storage backends
 qpx-webdav        WebDAV / CalDAV origin semantics for qpxd: ACL, resource model,
                   filesystem / Redb stores, locks and versions
 qpxd              daemon: forward / reverse / transparent HTTP proxy
@@ -162,9 +163,9 @@ internal compatibility re-exports.
   (`tokio_util::sync::CancellationToken`), protocol helpers, sharding, TLS
   glue. Grown incrementally as self-contained modules are lifted out of
   `qpxd`; `qpxd` imports them directly from this crate (no compat re-exports).
-- `qpxd-cache`: RFC 9111 + RFC 5861 cache: `entry.rs`, `freshness.rs`,
-  `vary.rs`, `store/`, `lookup_ops.rs`, `invalidate.rs`, `directives.rs`,
-  backends (`backend_redis/`, `backend_http/`), `metrics.rs`.
+- `qpxd-cache`: RFC 9111 + RFC 5861 cache and opt-in RFC 9875 Cache Groups:
+  `entry.rs`, `freshness.rs`, `vary.rs`, `groups.rs`, `store/`, `lookup_ops.rs`,
+  `invalidate.rs`, `directives.rs`, disk / Redis / HTTP backends, `metrics.rs`.
 - `qpx-auth`: `authenticator.rs`, `digest.rs` nonce store, `ldap.rs` with
   RFC 4515 escaping, `local.rs` (zeroized credentials), bounded `cache.rs`,
   `util.rs` constant-time compares.

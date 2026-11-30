@@ -441,6 +441,8 @@ pub struct RevalidationState {
     pub backend: Arc<dyn CacheBackend>,
     pub namespace: String,
     pub variant_key: String,
+    pub(crate) group_origin_scheme: Arc<str>,
+    pub(crate) group_origin_authority: Arc<str>,
     pub request_method: Method,
     pub request_directives: RequestDirectives,
     pub(super) envelope: CachedResponseEnvelope,

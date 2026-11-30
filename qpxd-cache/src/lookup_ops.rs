@@ -71,6 +71,7 @@ pub async fn lookup(
     };
 
     let namespace = cache_namespace(policy, "default");
+    let namespace = namespace.as_str();
     if can_use_hot_response_candidate(request_method, &req) {
         let storage_key = key.primary_index_storage_key_arc();
         let now = now_millis();
@@ -175,6 +176,8 @@ pub async fn lookup(
                     backend: backend.clone(),
                     namespace: namespace.to_string(),
                     variant_key: variant_key.clone(),
+                    group_origin_scheme: key.scheme.clone(),
+                    group_origin_authority: key.authority.clone(),
                     request_method: request_method.clone(),
                     request_directives: req.clone(),
                     stale_if_error_secs,
@@ -231,6 +234,8 @@ pub async fn lookup(
                     backend: backend.clone(),
                     namespace: namespace.to_string(),
                     variant_key: variant_key.clone(),
+                    group_origin_scheme: key.scheme.clone(),
+                    group_origin_authority: key.authority.clone(),
                     request_method: request_method.clone(),
                     request_directives: req.clone(),
                     envelope: (*envelope).clone(),

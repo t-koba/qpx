@@ -31,7 +31,7 @@ use qpx_http::protocol::semantics::sanitize_hop_by_hop_headers;
 fn ord(name: &str) -> OrdinaryHeaderName {
     OrdinaryHeaderName::try_from(name).expect("ordinary header name")
 }
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -198,6 +198,7 @@ pub async fn maybe_store(
         &vary_values,
     ));
     let namespace = cache_namespace(policy, "default");
+    let namespace = namespace.as_str();
     let ttl = object_retention_ttl_secs(freshness_lifetime_secs, &resp_directives);
     let writeback = CacheWriteback {
         backend: backend.clone(),
@@ -213,6 +214,13 @@ pub async fn maybe_store(
         vary_headers: vary,
         vary_values,
         ttl,
+        group_labels: policy
+            .enable_cache_groups
+            .then(|| super::groups::parse_group_labels(&cache_headers, super::groups::CACHE_GROUPS))
+            .flatten()
+            .filter(|labels| !labels.is_empty()),
+        origin_scheme: storage_key.scheme.to_string(),
+        origin_authority: storage_key.authority.to_string(),
         max_cacheable_body_bytes,
         body_read_timeout: context.timing.body_read_timeout,
         _request_collapse_guard: context.timing.request_collapse_guard,
@@ -260,6 +268,9 @@ struct CacheWriteback {
     vary_headers: Vec<String>,
     vary_values: Vec<(String, VarySelector)>,
     ttl: u64,
+    group_labels: Option<HashSet<String>>,
+    origin_scheme: String,
+    origin_authority: String,
     max_cacheable_body_bytes: usize,
     body_read_timeout: Duration,
     _request_collapse_guard: Option<RequestCollapseGuard>,
@@ -268,6 +279,9 @@ struct CacheWriteback {
 
 impl CacheWriteback {
     async fn store(self, body: Body) -> Result<()> {
+        let group_labels = self.group_labels.clone();
+        let origin_scheme = self.origin_scheme.clone();
+        let origin_authority = self.origin_authority.clone();
         let CacheWriteback {
             status,
             headers,
@@ -313,6 +327,32 @@ impl CacheWriteback {
         let mut publication = IndexPublication::Unpublished;
         let committed: Result<()> = async {
             staged?;
+            let group_locks = if let Some(labels) = group_labels.as_ref() {
+                Some(
+                    super::groups::lock_groups(
+                        self.backend.as_ref(),
+                        &self.namespace,
+                        &origin_scheme,
+                        &origin_authority,
+                        labels,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            if let (Some(labels), Some(locks)) = (group_labels.as_ref(), group_locks.as_ref()) {
+                locks
+                    .add_member(
+                        self.backend.as_ref(),
+                        &self.namespace,
+                        labels,
+                        &self.variant_key,
+                        self.ttl,
+                        now_millis(),
+                    )
+                    .await?;
+            }
             let obsolete = {
                 let commit = commit::lock(
                     self.backend.as_ref(),
@@ -361,6 +401,7 @@ impl CacheWriteback {
                 commit.release().await?;
                 result?
             };
+            drop(group_locks);
             // Delete I/O must not hold the primary commit lock: the index
             // already excludes these variants, and invalidation coordinates
             // through the same lock before this point.
@@ -505,6 +546,12 @@ pub async fn revalidate_not_modified<B>(
         response_header_values: std::sync::OnceLock::new(),
     };
 
+    let group_refresh = policy.enable_cache_groups.then(|| CacheGroupRefresh {
+        scheme: state.group_origin_scheme.clone(),
+        authority: state.group_origin_authority.clone(),
+        old_labels: state.envelope.headers.cache_groups().unwrap_or_default(),
+        new_labels: updated.headers.cache_groups().unwrap_or_default(),
+    });
     let req = parse_request_directives(request_headers);
     let range = active_range(&req, &updated);
     let stream_range = range.and_then(|range| resolve_range(range, updated.body_len));
@@ -576,6 +623,7 @@ pub async fn revalidate_not_modified<B>(
                             &payload,
                             ttl,
                             legacy,
+                            group_refresh,
                         )
                         .await;
                     }
@@ -596,6 +644,7 @@ pub async fn revalidate_not_modified<B>(
             &payload,
             ttl,
             legacy,
+            group_refresh,
         )
         .await;
     } else {
@@ -611,6 +660,14 @@ struct LegacyRefresh {
     body_read_timeout: Duration,
 }
 
+#[derive(Clone)]
+struct CacheGroupRefresh {
+    scheme: Arc<str>,
+    authority: Arc<str>,
+    old_labels: HashSet<String>,
+    new_labels: HashSet<String>,
+}
+
 async fn update_revalidated_metadata(
     backend: &dyn CacheBackend,
     namespace: &str,
@@ -618,16 +675,98 @@ async fn update_revalidated_metadata(
     payload: &[u8],
     ttl: u64,
     legacy: Option<LegacyRefresh>,
+    group_refresh: Option<CacheGroupRefresh>,
 ) {
-    let Some(legacy) = legacy else {
-        let _ = backend.put(namespace, variant_key, payload, ttl).await;
-        return;
+    let new_labels = group_refresh
+        .as_ref()
+        .map(|refresh| refresh.new_labels.clone())
+        .unwrap_or_default();
+    let group_locks = if let Some(refresh) = group_refresh.as_ref() {
+        let labels: HashSet<_> = refresh.old_labels.union(&new_labels).cloned().collect();
+        if labels.is_empty() {
+            None
+        } else {
+            match super::groups::lock_groups(
+                backend,
+                namespace,
+                &refresh.scheme,
+                &refresh.authority,
+                &labels,
+            )
+            .await
+            {
+                Ok(locks) => Some(locks),
+                Err(err) => {
+                    warn!(error = ?err, "cache group lock failed during revalidation");
+                    return;
+                }
+            }
+        }
+    } else {
+        None
     };
-    if let Err(err) =
-        migrate_revalidated_legacy(backend, namespace, variant_key, payload, ttl, legacy).await
-    {
-        warn!(error = ?err, "legacy cache revalidation migration failed");
+
+    if let Some(legacy) = legacy {
+        let group_registration = group_locks.as_ref().map(|locks| GroupRegistration {
+            locks,
+            labels: &new_labels,
+        });
+        if let Err(err) = migrate_revalidated_legacy(
+            backend,
+            namespace,
+            variant_key,
+            payload,
+            ttl,
+            legacy,
+            group_registration,
+        )
+        .await
+        {
+            warn!(error = ?err, "legacy cache revalidation migration failed");
+        }
+        return;
     }
+
+    if let Some(locks) = group_locks.as_ref()
+        && let Err(err) = locks
+            .add_member(
+                backend,
+                namespace,
+                &new_labels,
+                variant_key,
+                ttl,
+                now_millis(),
+            )
+            .await
+    {
+        warn!(error = ?err, "cache group index update failed during revalidation");
+        return;
+    }
+    if backend
+        .put(namespace, variant_key, payload, ttl)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    if let (Some(refresh), Some(locks)) = (group_refresh, group_locks.as_ref()) {
+        let obsolete: HashSet<_> = refresh
+            .old_labels
+            .difference(&new_labels)
+            .cloned()
+            .collect();
+        if let Err(err) = locks
+            .remove_member(backend, namespace, &obsolete, variant_key, now_millis())
+            .await
+        {
+            warn!(error = ?err, "stale cache group index removal failed during revalidation");
+        }
+    }
+}
+
+struct GroupRegistration<'a> {
+    locks: &'a super::groups::GroupLocks,
+    labels: &'a HashSet<String>,
 }
 
 /// A bare canonical fallback is mutable and must never be refreshed in place:
@@ -641,6 +780,7 @@ async fn migrate_revalidated_legacy(
     payload: &[u8],
     ttl: u64,
     legacy: LegacyRefresh,
+    group_registration: Option<GroupRegistration<'_>>,
 ) -> Result<()> {
     let Some(primary) = primary_from_variant_key(variant_key) else {
         return Ok(());
@@ -701,6 +841,19 @@ async fn migrate_revalidated_legacy(
     let mut publication = IndexPublication::Unpublished;
     let committed = async {
         staged?;
+        if let Some(registration) = group_registration {
+            registration
+                .locks
+                .add_member(
+                    backend,
+                    namespace,
+                    registration.labels,
+                    &generation,
+                    ttl,
+                    now_millis(),
+                )
+                .await?;
+        }
         let committed_pair: (bool, Vec<String>) = {
             let commit = commit::lock(backend, namespace, primary).await?;
             commit.validate().await?;
@@ -799,7 +952,10 @@ async fn invalidate_revalidated(backend: &dyn CacheBackend, namespace: &str, var
         .await;
 }
 
-fn object_retention_ttl_secs(freshness_lifetime_secs: u64, directives: &ResponseDirectives) -> u64 {
+pub(crate) fn object_retention_ttl_secs(
+    freshness_lifetime_secs: u64,
+    directives: &ResponseDirectives,
+) -> u64 {
     let extra = directives
         .stale_while_revalidate
         .unwrap_or(0)

@@ -46,6 +46,10 @@ impl CachedHeaders {
         crate::directives::parse_response_directives(self.map())
     }
 
+    pub(crate) fn cache_groups(&self) -> Option<HashSet<String>> {
+        crate::groups::parse_group_labels(self.map(), crate::groups::CACHE_GROUPS)
+    }
+
     pub(crate) fn vary_spec(&self) -> VarySpec {
         crate::vary::parse_vary(self.map())
     }

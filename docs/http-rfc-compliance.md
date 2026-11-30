@@ -67,7 +67,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Incremental refusal | 10036 | complete | refusal of QUERY cache-key whole-body buffering: `Incremental: ?1` yields 501 with Proxy-Status `error=incremental_refused`; no general incremental forwarding support |
 | Early data | 8470 | not-enabled | all listeners pin `max_early_data_size = 0`; no Early-Data/425 relay or replay-safety classification |
 | Fields and metadata | 6265, 6266, 7239, 7240, 7838, 8288, 8594, 8942, 9209, 9440, 9651, 9745, 9842 | complete | cookies, disposition, forwarding, preferences, links, Client Hints, client certificates, proxy metadata, structured fields, dictionary compression |
-| Cache extensions | 5861, 8246, 9211, 9213 | complete | stale controls, immutable, Cache-Status, targeted controls |
+| Cache extensions | 5861, 8246, 9211, 9213, 9875 | complete / opt-in | stale controls, immutable, Cache-Status, targeted controls, origin-scoped Cache Groups |
 | Authentication and integrity | 6750, 6797, 7616, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, Basic/Digest, signatures, digests, optimistic-data safety |
 | Provider-neutral security interfaces | 6749, 7517, 7519, 7662, 8705 | external-authority | client credentials, JWK/JWKS, JWT, introspection, mTLS client authentication |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
@@ -83,6 +83,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 |---|---|---|---|
 | 9110 | native | shared semantics, methods, status codes, fields, conditional requests, ranges, authentication framework, and one canonical Content-Length field line at every writer | `qpx-http` protocol tests and `qpxd/tests/http_rfc_contract.rs` |
 | 9111 | native | cache keying, freshness, validation, invalidation, Vary, Age, and warning behavior | `qpxd-cache` unit/scenario tests and RFC cache contracts |
+| 9875 | native / opt-in | combined RFC 9651 String lists for Cache-Groups and Cache-Group-Invalidation; group invalidation of matching Vary generations is scoped to normalized origin and cache namespace, applies only to unsafe-method responses, and is disabled by default | `groups::tests`, cache-group storage/revalidation/invalidation tests; no cross-origin or independent-cache synchronization |
 | 9112 | native | strict HTTP/1.1 framing, connection lifecycle, trailers, Upgrade, CONNECT, absolute-form authority/target handling, and empty-path/asterisk-form OPTIONS normalization | H1 codec tests, target-form validation, smuggling regressions, configured-upstream/direct-origin E2E, and the Hyper H1 `max_header_size` helper (`qpx-http` `protocol::common`, fixture-derived allowance, unset preserves Hyper default) |
 | 9113 | transport-library-with-contract | pinned h2 transport with non-poisoning low-contention stream locks; HTTP/2 framing, stream lifecycle, extended CONNECT, limits, and forward/reverse/transparent paths | qpxd HTTP/2 codec lifecycle tests; HTTP/2 contract, E2E, and comparative performance suites |
 | 9114 | transport-library-with-contract | HTTP semantics over QUIC, control streams, settings, QPACK, request pseudo-header validation (:authority/Host same-value and :path form), H3 errors, and backend parity | qpx-h3 unit/E2E and external H3 matrix |

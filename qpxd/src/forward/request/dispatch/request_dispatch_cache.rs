@@ -317,6 +317,7 @@ mod forward_query_cache_tests {
             max_object_bytes: 1024 * 1024,
             allow_set_cookie_store: false,
             allow_authorization_without_vary_store: false,
+            enable_cache_groups: false,
         }
     }
 

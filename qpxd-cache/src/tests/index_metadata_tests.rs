@@ -8,6 +8,7 @@ async fn purge_cache_key_removes_variant_objects_and_index() {
         .expect("target key");
     let policy = policy();
     let namespace = super::util::cache_namespace(&policy, "default");
+    let namespace = namespace.as_str();
     let backend = Arc::new(MockBackend::new());
     let primary = key.primary_hash();
     let variant = variant_storage_key(primary.as_str(), &[]);
@@ -273,6 +274,7 @@ async fn purge_request_key_removes_cached_get_target() {
     let purge_key = get_key.with_method_group("PURGE");
     let policy = policy();
     let namespace = super::util::cache_namespace(&policy, "default");
+    let namespace = namespace.as_str();
     let backend = Arc::new(MockBackend::new());
     let get_primary = get_key.primary_hash();
     let variant = variant_storage_key(get_primary.as_str(), &[]);

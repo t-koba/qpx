@@ -1361,6 +1361,7 @@ mod tests {
                 max_object_bytes: 1024 * 1024,
                 allow_set_cookie_store: false,
                 allow_authorization_without_vary_store: false,
+                enable_cache_groups: false,
             }),
             capture: None,
             rate_limit: None,
@@ -1579,6 +1580,7 @@ mod tests {
             max_object_bytes: 1024 * 1024,
             allow_set_cookie_store: false,
             allow_authorization_without_vary_store: false,
+            enable_cache_groups: false,
         };
         let reference = qpxd_cache::lookup(
             &snapshot_request,

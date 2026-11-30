@@ -37,8 +37,8 @@ qpx runs continuous performance regression tests. These CI results are used to d
   `qpxd explain` visibility into buffering cost.
 - **HTTP modules**: built-in response compression, internal subrequests, cache
   purge endpoints, and a public in-process module API.
-- **Caching**: RFC 9111 + RFC 5861 proxy cache with in-memory, Redis, and HTTP
-  object-storage backends.
+- **Caching**: RFC 9111 + RFC 5861 proxy cache with opt-in RFC 9875 Cache
+  Groups and in-memory, disk, Redis, and HTTP object-storage backends.
 - **Capture and observability**: structured logs, Prometheus metrics, optional
   OpenTelemetry, shared-memory capture export from `qpxd`, PCAPNG generation by
   `qpxr`, and client streaming by `qpxc`.

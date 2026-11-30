@@ -47,6 +47,23 @@ stored under sharded SHA-256 filenames with atomic same-directory renames.
 alone is never treated as cross-process safety. Remote backends enforce one
 writer per namespace with a backend lease during publication, independently of
 that setting; `writer_mode: shared` stays rejected for them.
+
+### RFC 9875 Cache Groups
+
+`CachePolicyConfig.enable_cache_groups` is opt-in and defaults to `false`.
+Enable it only when origin tenants sharing a normalized origin are allowed to
+invalidate one another's grouped responses: RFC 9875 group labels are not an
+authorization boundary. With the option enabled, qpx uses a separate versioned
+cache namespace, tracks stored `Cache-Groups` on Vary-specific responses, and
+applies a valid `Cache-Group-Invalidation` list only to responses to
+unsafe-method requests. Group identity is scoped to the normalized scheme and
+authority plus the effective cache namespace; this does not synchronize
+independent caches or origins. Cross-process behavior follows the selected
+backend's writer coordination policy, and process-local-only coordination is
+not a fleet-wide guarantee. See
+[`reverse-cache-groups.yaml`](../config/usecases/05-caching/reverse-cache-groups.yaml)
+for an opt-in disk-cache example.
+
 Remote leases are bounded by `writer_lease_ttl_ms` (default `5000`, minimum
 `30`). TTLs below `30` ms are rejected because one third of the TTL would be
 shorter than the 10 ms heartbeat timer tick and the first renewal could be
