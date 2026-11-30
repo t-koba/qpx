@@ -425,6 +425,7 @@ async fn canonical_writeback_remains_available_after_index_eviction() {
                 vary_values: Vec::new(),
                 ttl: 60,
                 group_labels: None,
+                cache_groups_enabled: false,
                 origin_scheme: "http".into(),
                 origin_authority: "example.com".into(),
                 max_cacheable_body_bytes: 1024,

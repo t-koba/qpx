@@ -716,6 +716,77 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
     assert_eq!(body.as_ref(), b"hello");
 }
 
+#[tokio::test]
+async fn replacement_without_cache_groups_removes_old_group_membership() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-replacement-without-groups");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"old\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store grouped response");
+    let ungrouped = Response::builder()
+        .status(StatusCode::OK)
+        .header(CACHE_CONTROL, "public, max-age=60")
+        .header(CONTENT_LENGTH, "4")
+        .body(Body::from("body"))
+        .expect("ungrouped response");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        ungrouped,
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("replace with ungrouped response");
+    assert!(
+        group_members(&backend, &cache_policy, "old")
+            .await
+            .expect("old group index after removal")
+            .is_empty()
+    );
+    assert!(lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+async fn group_members(
+    backend: &MockBackend,
+    policy: &CachePolicyConfig,
+    label: &str,
+) -> anyhow::Result<std::collections::HashMap<String, std::collections::HashSet<String>>> {
+    let namespace = super::util::cache_namespace(policy, "default");
+    let labels = std::collections::HashSet::from([label.to_string()]);
+    let locks =
+        super::groups::lock_groups(backend, namespace.as_str(), "http", "example.com", &labels)
+            .await?;
+    locks
+        .members(
+            backend,
+            namespace.as_str(),
+            &labels,
+            super::util::now_millis(),
+        )
+        .await
+}
+
 fn group_response(group: &str, vary: Option<&str>) -> Response<Body> {
     let mut builder = Response::builder()
         .status(StatusCode::OK)
@@ -1175,7 +1246,6 @@ async fn failed_group_replacement_keeps_old_membership_for_invalidation() {
 async fn same_group_replacement_keeps_new_generation_indexed() {
     let mut cache_policy = policy();
     cache_policy.enable_cache_groups = true;
-    let backends = backend_map();
     let request = make_get_request("/group-same-label-replacement");
     let key = CacheRequestKey::for_lookup(&request, "http")
         .expect("key")
@@ -1185,7 +1255,10 @@ async fn same_group_replacement_keeps_new_generation_indexed() {
         body_read_timeout: Duration::from_secs(1),
         request_collapse_guard: None,
     };
-    for _ in 0..2 {
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    for _ in 0..8 {
         store_and_drain(
             &request,
             &key,
@@ -1197,6 +1270,14 @@ async fn same_group_replacement_keeps_new_generation_indexed() {
         .await
         .expect("replace same-group response");
     }
+    let members = group_members(&backend, &cache_policy, "same-group")
+        .await
+        .expect("group members after repeated replacement");
+    assert_eq!(
+        members.len(),
+        1,
+        "only the current response generation remains indexed"
+    );
     let trigger = make_get_request("/group-same-label-replacement-trigger");
     let target_key = CacheRequestKey::for_target(&trigger, "http")
         .expect("key")
@@ -1302,7 +1383,9 @@ async fn group_invalidation_waits_for_an_inflight_grouped_publication() {
 async fn replacement_drops_old_group_membership_and_indexes_the_new_group() {
     let mut cache_policy = policy();
     cache_policy.enable_cache_groups = true;
-    let backends = backend_map();
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
     let request = make_get_request("/group-replacement");
     let key = CacheRequestKey::for_lookup(&request, "http")
         .expect("key")
@@ -1324,6 +1407,19 @@ async fn replacement_drops_old_group_membership_and_indexes_the_new_group() {
         .await
         .expect("store replacement");
     }
+    assert!(
+        group_members(&backend, &cache_policy, "old")
+            .await
+            .expect("old group index")
+            .is_empty()
+    );
+    assert_eq!(
+        group_members(&backend, &cache_policy, "new")
+            .await
+            .expect("new group index")
+            .len(),
+        1
+    );
     let trigger = make_get_request("/group-replacement-trigger");
     let target_key = CacheRequestKey::for_target(&trigger, "http")
         .expect("key")

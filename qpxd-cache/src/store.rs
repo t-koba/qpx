@@ -219,6 +219,7 @@ pub async fn maybe_store(
             .then(|| super::groups::parse_group_labels(&cache_headers, super::groups::CACHE_GROUPS))
             .flatten()
             .filter(|labels| !labels.is_empty()),
+        cache_groups_enabled: policy.enable_cache_groups,
         origin_scheme: storage_key.scheme.to_string(),
         origin_authority: storage_key.authority.to_string(),
         max_cacheable_body_bytes,
@@ -254,6 +255,36 @@ pub async fn maybe_store(
     Ok(response)
 }
 
+async fn remove_group_memberships(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    origin_scheme: &str,
+    origin_authority: &str,
+    memberships: Vec<(String, HashSet<String>)>,
+) {
+    for (variant_key, labels) in memberships {
+        match super::groups::lock_groups(
+            backend,
+            namespace,
+            origin_scheme,
+            origin_authority,
+            &labels,
+        )
+        .await
+        {
+            Ok(locks) => {
+                if let Err(err) = locks
+                    .remove_member(backend, namespace, &labels, &variant_key, now_millis())
+                    .await
+                {
+                    warn!(error = ?err, "obsolete cache group membership removal failed");
+                }
+            }
+            Err(err) => warn!(error = ?err, "obsolete cache group membership lock failed"),
+        }
+    }
+}
+
 struct CacheWriteback {
     backend: Arc<dyn CacheBackend>,
     namespace: String,
@@ -269,6 +300,7 @@ struct CacheWriteback {
     vary_values: Vec<(String, VarySelector)>,
     ttl: u64,
     group_labels: Option<HashSet<String>>,
+    cache_groups_enabled: bool,
     origin_scheme: String,
     origin_authority: String,
     max_cacheable_body_bytes: usize,
@@ -280,6 +312,7 @@ struct CacheWriteback {
 impl CacheWriteback {
     async fn store(self, body: Body) -> Result<()> {
         let group_labels = self.group_labels.clone();
+        let cache_groups_enabled = self.cache_groups_enabled;
         let origin_scheme = self.origin_scheme.clone();
         let origin_authority = self.origin_authority.clone();
         let CacheWriteback {
@@ -325,6 +358,7 @@ impl CacheWriteback {
         // backend producers/writers must release their operation permits first.
         let staged = response_put.await;
         let mut publication = IndexPublication::Unpublished;
+        let mut published_group_cleanup = Vec::new();
         let committed: Result<()> = async {
             staged?;
             let group_locks = if let Some(labels) = group_labels.as_ref() {
@@ -353,7 +387,7 @@ impl CacheWriteback {
                     )
                     .await?;
             }
-            let obsolete = {
+            let (obsolete, old_group_memberships) = {
                 let commit = commit::lock(
                     self.backend.as_ref(),
                     &self.namespace,
@@ -370,17 +404,57 @@ impl CacheWriteback {
                     )
                     .await?;
                     let legacy_key = variant_storage_key(&self.storage_primary, &[]);
-                    if legacy_key != self.variant_key {
-                        self.backend
-                            .retire_fenced(&self.namespace, &legacy_key, token, fence_key)
-                            .await?;
-                    }
+                    let superseded = if cache_groups_enabled {
+                        index
+                            .variants
+                            .iter()
+                            .filter(|key| {
+                                key.as_str() != self.variant_key
+                                    && super::vary::variant_identity(key)
+                                        == super::vary::variant_identity(&self.variant_key)
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
                     let obsolete = upsert_variant_with_cap(&mut index, &self.variant_key)
                         .into_iter()
                         // Retirement must preserve a historical body's active readers
                         // even when that canonical key was listed in an old index.
                         .filter(|key| key != &legacy_key)
                         .collect::<Vec<_>>();
+                    let old_group_memberships = if cache_groups_enabled {
+                        let mut cleanup_keys = superseded;
+                        cleanup_keys.extend(obsolete.iter().cloned());
+                        cleanup_keys.sort();
+                        cleanup_keys.dedup();
+                        if cleanup_keys.is_empty() {
+                            Vec::new()
+                        } else {
+                            let metadata = self
+                                .backend
+                                .get_decoded_response_metadata_many(&self.namespace, &cleanup_keys)
+                                .await?;
+                            cleanup_keys
+                                .into_iter()
+                                .zip(metadata)
+                                .filter_map(|(key, envelope)| {
+                                    envelope.map(|envelope| {
+                                        (key, envelope.headers.cache_groups().unwrap_or_default())
+                                    })
+                                })
+                                .filter(|(_, labels)| !labels.is_empty())
+                                .collect::<Vec<_>>()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    if legacy_key != self.variant_key {
+                        self.backend
+                            .retire_fenced(&self.namespace, &legacy_key, token, fence_key)
+                            .await?;
+                    }
                     track_index_publication(
                         &mut publication,
                         self.backend
@@ -394,33 +468,29 @@ impl CacheWriteback {
                             )
                             .await,
                     )?;
-                    Ok::<_, anyhow::Error>(obsolete)
+                    Ok::<_, anyhow::Error>((obsolete, old_group_memberships))
                 }
                 .await;
+                if let Ok((_, memberships)) = &result {
+                    published_group_cleanup = memberships.clone();
+                }
                 commit.validate().await?;
                 commit.release().await?;
                 result?
             };
-            // The old generation remains grouped until the primary index has
-            // committed the replacement. Remove its exact references while the
-            // new generation's group leases still serialize invalidation.
-            if let (Some(labels), Some(locks)) = (group_labels.as_ref(), group_locks.as_ref()) {
-                for variant_key in &obsolete {
-                    if let Err(err) = locks
-                        .remove_member(
-                            self.backend.as_ref(),
-                            &self.namespace,
-                            labels,
-                            variant_key,
-                            now_millis(),
-                        )
-                        .await
-                    {
-                        warn!(error = ?err, "obsolete cache group membership removal failed");
-                    }
-                }
-            }
+            // Remove references to all generations that the new primary index
+            // replaced or evicted, using each stored response's own labels.
+            // Group locks are acquired after releasing the primary lease to
+            // preserve lock order and avoid holding unrelated group locks.
             drop(group_locks);
+            remove_group_memberships(
+                self.backend.as_ref(),
+                &self.namespace,
+                &origin_scheme,
+                &origin_authority,
+                old_group_memberships,
+            )
+            .await;
             // Delete I/O must not hold the primary commit lock: the index
             // already excludes these variants, and invalidation coordinates
             // through the same lock before this point.
@@ -428,6 +498,19 @@ impl CacheWriteback {
             Ok(())
         }
         .await;
+        // A lease can fail after the index write is confirmed. In that case the
+        // live index has already replaced the old entries, so clean their group
+        // memberships even though the writeback reports the lease error.
+        if committed.is_err() && publication == IndexPublication::Published {
+            remove_group_memberships(
+                self.backend.as_ref(),
+                &self.namespace,
+                &origin_scheme,
+                &origin_authority,
+                published_group_cleanup,
+            )
+            .await;
+        }
         // Lease validate/release and acknowledgement errors are independent of
         // whether the index was updated. Only a definitely unpublished staged
         // generation can be removed; a published or uncertain one expires by TTL.
