@@ -25,8 +25,8 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install HTTP/2 diagnostic packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nginx nghttp2-client openssl curl python3
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y nginx nghttp2-client openssl curl python3
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
       - name: checkout pinned previous release

@@ -29,8 +29,8 @@ jobs:
           components: rust-src
       - name: install sanitizer toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y clang llvm
       - uses: Swatinem/rust-cache@v2
       - name: run shm ring tests under asan
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpx-core --lib shm_ring --no-default-features --features ipc-support -- --nocapture
@@ -48,8 +48,8 @@ jobs:
           toolchain: nightly-2026-07-15
       - name: install fuzzing toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y clang llvm
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:

@@ -3503,7 +3503,7 @@ fn ci_acceptance_violations(
         "runs-on: ubuntu-latest",
         "scripts/check-perf-runner.sh",
         "target/perf/runner.jsonl",
-        "sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk",
+        "sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk",
         "cargo build -p qpxd --release --locked",
         "python3 scripts/test-perf-policy.py",
         "python3 scripts/test-streaming-reference-comparison.py",
@@ -6181,7 +6181,7 @@ mod tests {
             runs-on: ubuntu-latest
             scripts/check-perf-runner.sh
             target/perf/runner.jsonl
-            sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk
+            sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk
             cargo build -p qpxd --release --locked
             target/perf/http2-compare-logs/**
             scripts/perf-audit-streaming-compare.sh "$QPX_STREAMING_COMPARE_JSON"

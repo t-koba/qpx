@@ -462,7 +462,7 @@ require .github/workflows/ci.yml 'cargo test -p qpxd --release --test perf_smoke
 require .github/workflows/ci.yml 'runs-on: ubuntu-latest'
 require .github/workflows/ci.yml 'scripts/check-perf-runner.sh'
 require .github/workflows/ci.yml 'QPX_PERF_RUNNER_JSON: ${{ github.workspace }}/target/perf/runner.jsonl'
-require .github/workflows/ci.yml 'sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk'
+require .github/workflows/ci.yml 'sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk'
 require .github/workflows/ci.yml 'cargo build -p qpxd --release --locked --features http3-backend-qpx'
 reject_step_value .github/workflows/ci.yml 'external proxy comparison bench' 'CARGO_PROFILE_RELEASE_'
 require .github/workflows/ci.yml 'CARGO_PROFILE_RELEASE_DEBUG: "1"'

@@ -126,8 +126,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y netcat-openbsd lsof curl openssl procps
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y netcat-openbsd lsof curl openssl procps
       - name: build qpxd (no warnings)
         env:
           RUSTFLAGS: "-D warnings"
@@ -187,8 +187,8 @@ jobs:
           shared-key: provider-neutral-matrix
       - name: install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y curl jq netcat-openbsd python3
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y curl jq netcat-openbsd python3
       - name: build the single qpxd binary used by every provider
         env:
           RUSTFLAGS: "-D warnings"
@@ -209,8 +209,8 @@ jobs:
           shared-key: webdav-external-compliance
       - name: install build and runtime dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y automake autoconf libtool make gcc jq netcat-openbsd python3 python3-venv
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y automake autoconf libtool make gcc jq netcat-openbsd python3 python3-venv
       - name: build qpxd
         env:
           RUSTFLAGS: "-D warnings"
@@ -275,8 +275,8 @@ jobs:
           shared-key: external-h3-${{ matrix.backend }}-${{ matrix.client }}
       - name: install common dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
       - name: build qpxd backend
         env:
           RUSTFLAGS: "-D warnings"
@@ -371,8 +371,8 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install qpx-only perf packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y valgrind jq nginx nghttp2-client openssl
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y valgrind jq nginx nghttp2-client openssl
       - name: criterion streaming throughput bench
         id: criterion_streaming_throughput_bench
         continue-on-error: true
@@ -510,8 +510,8 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
       - name: check streaming performance and confirmation fixtures
@@ -607,8 +607,8 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
       - name: checkout pinned previous release
