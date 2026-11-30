@@ -69,7 +69,9 @@ pub fn append_proxy_status_error(
     proxy_identifier: &str,
     error: &str,
 ) -> Result<(), ProxyStatusError> {
-    let name = OrdinaryHeaderName::try_from(PROXY_STATUS.clone()).expect("ordinary");
+    let Ok(name) = OrdinaryHeaderName::try_from(PROXY_STATUS.clone()) else {
+        return Err(ProxyStatusError::InvalidMember);
+    };
     if headers.ordinary_values(&name).next().is_none() {
         append_proxy_status(headers, proxy_identifier)?;
     }
@@ -79,7 +81,9 @@ pub fn append_proxy_status_error(
     let Some(ListEntry::Item(item)) = list.last_mut() else {
         return Err(ProxyStatusError::InvalidMember);
     };
-    let key = Key::try_from("error".to_string()).expect("valid parameter key");
+    let Ok(key) = Key::try_from("error".to_string()) else {
+        return Err(ProxyStatusError::InvalidMember);
+    };
     let error =
         Token::try_from(error.to_string()).map_err(|_| ProxyStatusError::InvalidErrorType)?;
     item.params.insert(key, BareItem::Token(error));

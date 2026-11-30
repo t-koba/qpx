@@ -34,7 +34,9 @@ pub(crate) enum QueryCacheKeyPrepareError {
 /// incremental forwarding. Absent, false, non-Boolean, malformed or repeated
 /// fields are ignored.
 fn requests_incremental(req: &OwnerRequest<Body>) -> bool {
-    let name = OrdinaryHeaderName::try_from("incremental").expect("ordinary");
+    let Ok(name) = OrdinaryHeaderName::try_from("incremental") else {
+        return false;
+    };
     let mut values = req.headers().ordinary_values(&name);
     let Some(value) = values.next() else {
         return false;
