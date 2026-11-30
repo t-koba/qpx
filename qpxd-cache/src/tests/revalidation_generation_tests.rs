@@ -1533,7 +1533,10 @@ async fn invalidation_reports_failed_canonical_retirement_before_304_commit() {
             let invalidation = crate::invalidate::invalidate_primary(
                 backend.as_ref(),
                 namespace,
+                "http",
+                "example.com",
                 primary.as_str(),
+                false,
             )
             .await;
             assert!(
@@ -1781,7 +1784,10 @@ async fn migration_invalidation_race(modes: &[(bool, bool)]) {
                 crate::invalidate::invalidate_primary(
                     backend_for_invalidation.as_ref(),
                     &namespace_owned,
+                    "http",
+                    "example.com",
                     primary.as_str(),
+                    false,
                 )
                 .await
                 .expect("invalidation under migration lock")
@@ -1954,7 +1960,10 @@ async fn shared_disk_warm_readers_observe_independent_publication_and_invalidati
         crate::invalidate::invalidate_primary(
             writer.as_ref(),
             &namespace,
+            "http",
+            "example.com",
             key.primary_hash().as_str(),
+            false,
         )
         .await
         .unwrap();

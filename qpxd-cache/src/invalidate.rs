@@ -61,7 +61,15 @@ pub async fn maybe_invalidate(
             if !seen.insert(primary.clone()) {
                 continue;
             }
-            invalidate_primary(backend.as_ref(), namespace, primary.as_ref()).await?;
+            invalidate_primary(
+                backend.as_ref(),
+                namespace,
+                target.scheme.as_ref(),
+                target.authority.as_ref(),
+                primary.as_ref(),
+                policy.enable_cache_groups,
+            )
+            .await?;
         }
     }
 
@@ -98,28 +106,46 @@ pub async fn maybe_invalidate(
             let Some(indexed_groups) = candidates.get(&variant_key) else {
                 continue;
             };
-            let current_groups = envelope.and_then(|envelope| envelope.headers.cache_groups());
-            let matches = current_groups.as_ref().is_some_and(|stored_groups| {
-                stored_groups
-                    .iter()
-                    .any(|group| indexed_groups.contains(group) && labels.contains(group))
-            });
-            actions.push((variant_key, indexed_groups.clone(), matches));
+            let current_groups = envelope
+                .and_then(|envelope| envelope.headers.cache_groups())
+                .unwrap_or_default();
+            let matches = current_groups
+                .iter()
+                .any(|group| indexed_groups.contains(group) && labels.contains(group));
+            actions.push((variant_key, indexed_groups.clone(), current_groups, matches));
         }
-        for (variant_key, indexed_groups, matches) in actions {
+        let mut retired_memberships = Vec::new();
+        for (variant_key, indexed_groups, current_groups, matches) in actions {
             if matches {
+                // The selected group lock is acquired before the primary lock,
+                // matching writers. Drop it before locking any other groups.
                 invalidate_variant(backend.as_ref(), namespace, &variant_key).await?;
+                let all_groups = indexed_groups.union(&current_groups).cloned().collect();
+                retired_memberships.push((variant_key, all_groups));
+            } else {
+                // A group index entry whose stored response no longer carries
+                // that group is stale; the selected group lock prevents a
+                // writer from re-registering it until this removal completes.
+                locks
+                    .remove_member(
+                        backend.as_ref(),
+                        namespace,
+                        &indexed_groups,
+                        &variant_key,
+                        super::util::now_millis(),
+                    )
+                    .await?;
             }
-            locks
-                .remove_member(
-                    backend.as_ref(),
-                    namespace,
-                    &indexed_groups,
-                    &variant_key,
-                    super::util::now_millis(),
-                )
-                .await?;
         }
+        drop(locks);
+        super::groups::remove_memberships(
+            backend.as_ref(),
+            namespace,
+            key.scheme.as_ref(),
+            key.authority.as_ref(),
+            retired_memberships,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -238,7 +264,15 @@ pub async fn purge_cache_key(
         if !seen.insert(primary.clone()) {
             continue;
         }
-        invalidate_primary(backend.as_ref(), namespace, primary.as_ref()).await?;
+        invalidate_primary(
+            backend.as_ref(),
+            namespace,
+            key.scheme.as_ref(),
+            key.authority.as_ref(),
+            primary.as_ref(),
+            policy.enable_cache_groups,
+        )
+        .await?;
     }
     Ok(true)
 }
@@ -246,23 +280,77 @@ pub async fn purge_cache_key(
 pub async fn invalidate_primary(
     backend: &dyn CacheBackend,
     namespace: &str,
+    origin_scheme: &str,
+    origin_authority: &str,
     primary: &str,
+    cache_groups_enabled: bool,
 ) -> Result<()> {
-    // Retire the canonical fallback and remove the index while coordinated
-    // with writeback/migration. Expensive per-object cleanup can run afterward:
-    // no new lookup can discover the retired fallback or an unindexed variant.
-    // Shared disk supplies an OS lease and remote backends a protocol lease;
-    // local single-instance backends use only the process-local registry.
-    let (variants, default_variant) = {
+    let default_variant = variant_storage_key(primary, &[]);
+    let mut locked_labels = HashSet::new();
+    loop {
+        // Stores and revalidation acquire all relevant group locks before the
+        // primary lock. Doing the same here lets us remove memberships without
+        // a lock inversion and prevents a late refresh from reviving them.
+        let group_locks = if cache_groups_enabled {
+            Some(
+                super::groups::lock_groups(
+                    backend,
+                    namespace,
+                    origin_scheme,
+                    origin_authority,
+                    &locked_labels,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let commit = crate::store::commit::lock(backend, namespace, primary).await?;
         commit.validate().await?;
+        let variants = load_variant_index(backend, namespace, primary)
+            .await?
+            .variants;
+        let mut metadata_keys = variants.clone();
+        metadata_keys.push(default_variant.clone());
+        metadata_keys.sort_unstable();
+        metadata_keys.dedup();
+        let memberships = if cache_groups_enabled {
+            let metadata = backend
+                .get_decoded_response_metadata_many(namespace, &metadata_keys)
+                .await?;
+            if metadata.len() != metadata_keys.len() {
+                return Err(anyhow::anyhow!(
+                    "cache backend returned {} response metadata values for {} keys",
+                    metadata.len(),
+                    metadata_keys.len()
+                ));
+            }
+            let memberships: Vec<_> = metadata_keys
+                .into_iter()
+                .zip(metadata)
+                .filter_map(|(variant_key, envelope)| {
+                    let labels = envelope?.headers.cache_groups().unwrap_or_default();
+                    (!labels.is_empty()).then_some((variant_key, labels))
+                })
+                .collect();
+            let discovered: HashSet<_> = memberships
+                .iter()
+                .flat_map(|(_, labels)| labels.iter().cloned())
+                .collect();
+            if !discovered.is_subset(&locked_labels) {
+                commit.release().await?;
+                drop(group_locks);
+                locked_labels.extend(discovered);
+                continue;
+            }
+            Some(memberships)
+        } else {
+            None
+        };
+
         let (token, fence_key) = commit.fence();
-        let index = load_variant_index(backend, namespace, primary).await?;
-        let default_variant = variant_storage_key(primary, &[]);
         // Do not claim invalidation if the canonical fallback could not be
-        // retired. Returning here keeps the index untouched and releases the
-        // lock only with an explicit error, so an in-flight 304 cannot race a
-        // falsely successful invalidation.
+        // retired; an in-flight 304 must not race a falsely successful purge.
         backend
             .retire_fenced(namespace, default_variant.as_str(), token, fence_key)
             .await?;
@@ -277,23 +365,40 @@ pub async fn invalidate_primary(
         if commit.has_backend_lease() {
             deleted?;
         }
+        if let (Some(memberships), Some(locks)) = (memberships, group_locks.as_ref()) {
+            for (variant_key, labels) in memberships {
+                locks
+                    .remove_member(
+                        backend,
+                        namespace,
+                        &labels,
+                        &variant_key,
+                        super::util::now_millis(),
+                    )
+                    .await?;
+            }
+        }
         commit.validate().await?;
-        (index.variants, default_variant)
-    };
-    for variant in variants {
-        let _ = backend.delete(namespace, variant.as_str()).await;
+        commit.release().await?;
+        drop(group_locks);
+        // Retire bytes after the primary index and group indexes no longer
+        // reference the exact generations; the canonical fallback is handled
+        // separately because it is not necessarily part of the variant index.
+        for variant in &variants {
+            let _ = backend.delete(namespace, variant.as_str()).await;
+            let _ = backend
+                .delete(namespace, cache_body_storage_key(variant.as_str()).as_str())
+                .await;
+        }
+        let _ = backend.delete(namespace, default_variant.as_str()).await;
         let _ = backend
-            .delete(namespace, cache_body_storage_key(variant.as_str()).as_str())
+            .delete(
+                namespace,
+                cache_body_storage_key(default_variant.as_str()).as_str(),
+            )
             .await;
+        break;
     }
-    // Preserve existing invalidation behavior for the canonical body's bytes.
-    let _ = backend.delete(namespace, default_variant.as_str()).await;
-    let _ = backend
-        .delete(
-            namespace,
-            cache_body_storage_key(default_variant.as_str()).as_str(),
-        )
-        .await;
     Ok(())
 }
 

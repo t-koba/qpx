@@ -77,6 +77,39 @@ pub(crate) async fn lock_groups(
     Ok(GroupLocks { entries })
 }
 
+pub(crate) async fn remove_memberships(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    scheme: &str,
+    authority: &str,
+    memberships: Vec<(String, HashSet<String>)>,
+) -> Result<()> {
+    let labels: HashSet<_> = memberships
+        .iter()
+        .flat_map(|(_, labels)| labels.iter().cloned())
+        .collect();
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let locks = lock_groups(backend, namespace, scheme, authority, &labels).await?;
+    let mut first_error = None;
+    for (variant_key, labels) in memberships {
+        if let Err(error) = locks
+            .remove_member(
+                backend,
+                namespace,
+                &labels,
+                &variant_key,
+                crate::util::now_millis(),
+            )
+            .await
+        {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct GroupIndex {
     members: Vec<GroupMember>,

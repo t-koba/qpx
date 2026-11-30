@@ -767,6 +767,322 @@ async fn replacement_without_cache_groups_removes_old_group_membership() {
     assert!(lookup_is_hit(&request, &key, &cache_policy, &backends).await);
 }
 
+#[tokio::test]
+async fn primary_purge_removes_cache_group_membership() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-purge");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"purged\"", None),
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store grouped response");
+    let members = group_members(&backend, &cache_policy, "purged")
+        .await
+        .expect("group index before purge");
+    assert_eq!(members.len(), 1);
+
+    let purge_key = CacheRequestKey::for_target(&request, "http")
+        .expect("purge key")
+        .expect("some purge key");
+    assert!(
+        purge_cache_key(&purge_key, &cache_policy, &backends)
+            .await
+            .expect("purge")
+    );
+    assert!(
+        group_members(&backend, &cache_policy, "purged")
+            .await
+            .expect("group index after purge")
+            .is_empty()
+    );
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn purged_generation_cannot_be_revalidated_back_into_group_indexes() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = language_request("/group-purged-revalidation", "en");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CACHE_CONTROL, "public, no-cache, max-age=60")
+            .header("cache-groups", "\"old\"")
+            .header(VARY, "accept-language")
+            .header(CONTENT_LENGTH, "4")
+            .header(http::header::ETAG, "\"v1\"")
+            .body(Body::from("body"))
+            .expect("response"),
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store stale response");
+    let state = match lookup(
+        &request,
+        &key,
+        &cache_policy,
+        &backends,
+        &test_revalidations(),
+    )
+    .await
+    .expect("lookup")
+    {
+        LookupOutcome::Revalidate(state) => state,
+        other => panic!("expected revalidation, got {other:?}"),
+    };
+    let response = revalidate_not_modified(
+        &request,
+        &cache_policy,
+        qpx_core::http_message::Response::from_http(
+            Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(CACHE_CONTROL, "public, max-age=60")
+                .header("cache-groups", "\"new\"")
+                .body(Body::empty())
+                .expect("304"),
+        ),
+        state,
+        0,
+        Duration::from_secs(1),
+        &backends,
+    )
+    .await
+    .expect("revalidate");
+    assert_eq!(
+        response.headers().get(&ord("cache-groups")).unwrap(),
+        "\"new\""
+    );
+    assert_eq!(
+        group_members(&backend, &cache_policy, "old")
+            .await
+            .expect("old group before purge")
+            .len(),
+        1
+    );
+
+    let purge_key = CacheRequestKey::for_target(&request, "http")
+        .expect("purge key")
+        .expect("some purge key");
+    assert!(
+        purge_cache_key(&purge_key, &cache_policy, &backends)
+            .await
+            .expect("purge")
+    );
+    assert!(
+        group_members(&backend, &cache_policy, "old")
+            .await
+            .expect("old group after purge")
+            .is_empty()
+    );
+    assert!(
+        group_members(&backend, &cache_policy, "new")
+            .await
+            .expect("new group before body delivery")
+            .is_empty()
+    );
+
+    let _ = qpx_http::body::to_bytes(response.into_http_for_library().into_body())
+        .await
+        .expect("read revalidated body");
+    assert!(
+        group_members(&backend, &cache_policy, "new")
+            .await
+            .expect("new group after body delivery")
+            .is_empty()
+    );
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn partial_group_invalidation_removes_memberships_from_all_response_groups() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-a-and-b");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let survivor_request = make_get_request("/group-b-survivor");
+    let survivor_key = CacheRequestKey::for_lookup(&survivor_request, "http")
+        .expect("survivor key")
+        .expect("some survivor key");
+    let timing = || CacheStoreTiming {
+        response_delay_secs: 0,
+        body_read_timeout: Duration::from_secs(1),
+        request_collapse_guard: None,
+    };
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"group-a\", \"group-b\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store response in both groups");
+    store_and_drain(
+        &survivor_request,
+        &survivor_key,
+        &cache_policy,
+        group_response("\"group-b\"", None),
+        timing(),
+        &backends,
+    )
+    .await
+    .expect("store surviving group-b response");
+
+    let group_a_before = group_members(&backend, &cache_policy, "group-a")
+        .await
+        .expect("group-a index");
+    let group_b_before = group_members(&backend, &cache_policy, "group-b")
+        .await
+        .expect("group-b index");
+    assert_eq!(group_a_before.len(), 1);
+    assert_eq!(group_b_before.len(), 2);
+    let retired_key = group_a_before
+        .keys()
+        .next()
+        .expect("retired generation")
+        .clone();
+    let survivor_generation = group_b_before
+        .keys()
+        .find(|variant_key| *variant_key != &retired_key)
+        .expect("surviving generation")
+        .clone();
+
+    let trigger = make_get_request("/group-invalidation-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("trigger key")
+        .expect("some trigger key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"group-a\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("invalidate only group-a");
+
+    assert!(
+        group_members(&backend, &cache_policy, "group-a")
+            .await
+            .expect("group-a index after invalidation")
+            .is_empty()
+    );
+    let group_b_after = group_members(&backend, &cache_policy, "group-b")
+        .await
+        .expect("group-b index after invalidation");
+    assert_eq!(group_b_after.len(), 1);
+    assert!(group_b_after.contains_key(&survivor_generation));
+    assert!(!group_b_after.contains_key(&retired_key));
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+    assert!(lookup_is_hit(&survivor_request, &survivor_key, &cache_policy, &backends).await);
+}
+
+#[tokio::test]
+async fn partial_group_invalidation_removes_membership_without_response_metadata() {
+    let mut cache_policy = policy();
+    cache_policy.enable_cache_groups = true;
+    let backend = Arc::new(MockBackend::new());
+    let backends: HashMap<String, Arc<dyn CacheBackend>> =
+        HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let request = make_get_request("/group-missing-metadata");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    store_and_drain(
+        &request,
+        &key,
+        &cache_policy,
+        group_response("\"group-a\"", None),
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store grouped response");
+    let members = group_members(&backend, &cache_policy, "group-a")
+        .await
+        .expect("group-a index");
+    let variant_key = members.keys().next().expect("grouped generation").clone();
+    let namespace = super::util::cache_namespace(&cache_policy, "default");
+    backend
+        .delete(namespace.as_str(), &variant_key)
+        .await
+        .expect("remove expired response metadata");
+
+    let trigger = make_get_request("/group-missing-metadata-trigger");
+    let target_key = CacheRequestKey::for_target(&trigger, "http")
+        .expect("trigger key")
+        .expect("some trigger key");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cache-group-invalidation",
+        http::HeaderValue::from_static("\"group-a\""),
+    );
+    maybe_invalidate(
+        &Method::POST,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &owned_headers(&headers),
+        Some(&target_key),
+        &cache_policy,
+        &backends,
+    )
+    .await
+    .expect("invalidate group without metadata");
+
+    assert!(
+        group_members(&backend, &cache_policy, "group-a")
+            .await
+            .expect("group-a after invalidation")
+            .is_empty()
+    );
+    assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
+}
+
 async fn group_members(
     backend: &MockBackend,
     policy: &CachePolicyConfig,

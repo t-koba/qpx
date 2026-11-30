@@ -496,9 +496,16 @@ mod tests {
         })
         .await;
         drop(waiter); // cancellation must leave no blocking OS waiter behind
-        let error = crate::invalidate::invalidate_primary(&second, "ns", "primary")
-            .await
-            .unwrap_err();
+        let error = crate::invalidate::invalidate_primary(
+            &second,
+            "ns",
+            "http",
+            "example.com",
+            "primary",
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("timed out"));
         assert_eq!(
             second
@@ -518,9 +525,16 @@ mod tests {
         fs::remove_file(&index_path).unwrap();
         fs::create_dir(&index_path).unwrap();
         assert!(
-            crate::invalidate::invalidate_primary(&second, "ns", "primary")
-                .await
-                .is_err()
+            crate::invalidate::invalidate_primary(
+                &second,
+                "ns",
+                "http",
+                "example.com",
+                "primary",
+                false
+            )
+            .await
+            .is_err()
         );
         let mut mismatch = cfg.clone();
         mismatch.commit_lock_stripes = 2;

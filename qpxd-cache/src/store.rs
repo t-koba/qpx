@@ -262,26 +262,16 @@ async fn remove_group_memberships(
     origin_authority: &str,
     memberships: Vec<(String, HashSet<String>)>,
 ) {
-    for (variant_key, labels) in memberships {
-        match super::groups::lock_groups(
-            backend,
-            namespace,
-            origin_scheme,
-            origin_authority,
-            &labels,
-        )
-        .await
-        {
-            Ok(locks) => {
-                if let Err(err) = locks
-                    .remove_member(backend, namespace, &labels, &variant_key, now_millis())
-                    .await
-                {
-                    warn!(error = ?err, "obsolete cache group membership removal failed");
-                }
-            }
-            Err(err) => warn!(error = ?err, "obsolete cache group membership lock failed"),
-        }
+    if let Err(err) = super::groups::remove_memberships(
+        backend,
+        namespace,
+        origin_scheme,
+        origin_authority,
+        memberships,
+    )
+    .await
+    {
+        warn!(error = ?err, "obsolete cache group membership removal failed");
     }
 }
 
@@ -856,6 +846,43 @@ async fn update_revalidated_metadata(
         return;
     }
 
+    // Revalidation and invalidation share the same group-before-primary lock
+    // order when Cache Groups are enabled. Do not add membership or refresh
+    // metadata after the primary index has retired this exact generation.
+    let commit = if group_refresh.is_some() {
+        let Some(primary) = primary_from_variant_key(variant_key) else {
+            return;
+        };
+        let commit = match commit::lock(backend, namespace, primary).await {
+            Ok(commit) => commit,
+            Err(err) => {
+                warn!(error = ?err, "cache commit lock failed during revalidation");
+                return;
+            }
+        };
+        if let Err(err) = commit.validate().await {
+            warn!(error = ?err, "cache commit lease failed during revalidation");
+            return;
+        }
+        let index = match load_variant_index(backend, namespace, primary).await {
+            Ok(index) => index,
+            Err(err) => {
+                warn!(error = ?err, "cache variant index read failed during revalidation");
+                return;
+            }
+        };
+        if !index
+            .variants
+            .iter()
+            .any(|candidate| candidate == variant_key)
+        {
+            return;
+        }
+        Some(commit)
+    } else {
+        None
+    };
+
     if let Some(locks) = group_locks.as_ref()
         && let Err(err) = locks
             .add_member(
@@ -889,6 +916,15 @@ async fn update_revalidated_metadata(
             .await
         {
             warn!(error = ?err, "stale cache group index removal failed during revalidation");
+        }
+    }
+    if let Some(commit) = commit {
+        if let Err(err) = commit.validate().await {
+            warn!(error = ?err, "cache commit lease failed after revalidation");
+            return;
+        }
+        if let Err(err) = commit.release().await {
+            warn!(error = ?err, "cache commit release failed after revalidation");
         }
     }
 }
