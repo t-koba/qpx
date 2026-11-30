@@ -5,7 +5,7 @@ use super::prepare_initial::{InitialReverseScan, initial_scan_reverse_routes};
 use super::prepare_scan::{observe_body_and_rescan_reverse_routes, reverse_prefilter_context};
 use crate::http::dispatch::request_body_too_large_response;
 use crate::http::protocol::base_fields::BaseRequestFields;
-use crate::reverse::transport::{InterimList, ReverseConnInfo};
+use crate::reverse::transport::{InterimList, ReverseConnInfo, empty_interim_response};
 use anyhow::Result;
 use hyper::Method;
 use qpx_core::http_message::Request as OwnerRequest;
@@ -112,6 +112,17 @@ pub(super) async fn prepare_reverse_request(
         Ok(initial) => initial,
         Err(response) => return Ok(Err(response)),
     };
+    if (selection.observation_plan.needs_body || selection.observation_plan.needs_size)
+        && crate::http::dispatch::requests_incremental(&req)
+    {
+        let response = crate::http::dispatch::incremental_refused_response(
+            &base.method,
+            req.version(),
+            state.plan.identity.proxy_name.as_ref(),
+            None,
+        )?;
+        return Ok(Err(empty_interim_response(response)));
+    }
 
     let (observed_req, request_rpc) = match observe_body_and_rescan_reverse_routes(
         req,

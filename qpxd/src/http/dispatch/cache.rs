@@ -33,7 +33,7 @@ pub(crate) enum QueryCacheKeyPrepareError {
 /// RFC 10036 Sec 3: only a Boolean true Structured Field Item requests
 /// incremental forwarding. Absent, false, non-Boolean, malformed or repeated
 /// fields are ignored.
-fn requests_incremental(req: &OwnerRequest<Body>) -> bool {
+pub(crate) fn requests_incremental(req: &OwnerRequest<Body>) -> bool {
     let Ok(name) = OrdinaryHeaderName::try_from("incremental") else {
         return false;
     };

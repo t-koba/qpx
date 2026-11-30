@@ -12,7 +12,10 @@ use rustls::quic::{Keys, Version};
 use rustls::{CipherSuite, Side};
 use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use std::io::IoSliceMut;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 
 #[derive(Debug)]
 struct NoVerifier;
@@ -59,6 +62,7 @@ impl ServerCertVerifier for NoVerifier {
 #[derive(Default)]
 struct ReverseTestOptions {
     enforce_sni_host_match: bool,
+    guard_json_body: bool,
 }
 
 fn build_reloadable_reverse_with_filter(
@@ -103,14 +107,16 @@ fn build_reloadable_reverse_with_filter(
             affinity: None,
             policy_context: None,
             http: None,
-            http_guard_profile: None,
+            http_guard_profile: options.guard_json_body.then(|| "json-body".to_string()),
             destination_resolution: None,
             resilience: None,
             http_modules: Vec::new(),
             streaming: None,
             grpc: None,
             sse: None,
-            streaming_requirement: None,
+            streaming_requirement: options
+                .guard_json_body
+                .then_some(qpx_core::config::StreamingRequirement::Preferred),
         }],
         tls_passthrough_routes: Vec::new(),
     };
@@ -137,7 +143,24 @@ fn build_reloadable_reverse_with_filter(
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
+        http: qpx_core::config::HttpGlobalConfig {
+            guard_profiles: if options.guard_json_body {
+                vec![qpx_core::config::HttpGuardProfileConfig {
+                    name: "json-body".to_string(),
+                    normalize: Default::default(),
+                    protocol_safety: Default::default(),
+                    limits: Default::default(),
+                    json: qpx_core::config::HttpGuardJsonConfig {
+                        max_depth: Some(4),
+                        ..Default::default()
+                    },
+                    multipart: Default::default(),
+                }]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        },
         traffic: qpx_core::config::TrafficConfig::default(),
         acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
@@ -419,4 +442,97 @@ async fn h3_dispatch_checks_each_authority_and_maps_mismatch_to_421() {
     // authority; the request must be rejected through the real H3 dispatch path.
     let second = handler.handle_http(request("second.example"), conn).await;
     assert_eq!(second.status(), http::StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[derive(Debug)]
+struct ReadCountingBody(Arc<AtomicUsize>);
+
+impl http_body::Body for ReadCountingBody {
+    type Data = bytes::Bytes;
+    type Error = qpx_http::body::BodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(None)
+    }
+}
+
+#[tokio::test]
+async fn incremental_guard_observation_is_refused_before_body_polling() {
+    let reverse = build_reloadable_reverse_with_filter(
+        Vec::new(),
+        ReverseTestOptions {
+            guard_json_body: true,
+            ..Default::default()
+        },
+    );
+    let handler = ReverseH3Handler { reverse };
+    let conn = crate::http3::listener::H3ConnInfo {
+        remote_addr: "127.0.0.1:54000".parse().expect("remote address"),
+        dst_port: 443,
+        tls_sni: Some(Arc::<str>::from("first.example")),
+        peer_certificates: None,
+    };
+    let polls = Arc::new(AtomicUsize::new(0));
+    let request = qpx_core::http_message::Request::from_http(
+        http::Request::builder()
+            .method("POST")
+            .version(http::Version::HTTP_3)
+            .uri("https://first.example/resource")
+            .header("content-type", "application/json")
+            .header("incremental", "?1")
+            .body(Body::wrap(ReadCountingBody(polls.clone())))
+            .expect("incremental request"),
+    );
+
+    let response = handler.handle_http(request, conn.clone()).await;
+    assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED);
+    let proxy_status = qpx_core::http_message::OrdinaryHeaderName::try_from("proxy-status")
+        .expect("ordinary header");
+    assert!(
+        response
+            .headers()
+            .get(&proxy_status)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("error=incremental_refused"))
+    );
+    assert_eq!(polls.load(Ordering::Relaxed), 0);
+
+    // False and malformed values do not bypass the guard: its invalid-JSON
+    // rejection remains observable instead of being converted to 501.
+    for incremental in [Some("?0"), Some("not-a-boolean"), None] {
+        let mut builder = http::Request::builder()
+            .method("POST")
+            .version(http::Version::HTTP_3)
+            .uri("https://first.example/resource")
+            .header("content-type", "application/json");
+        if let Some(value) = incremental {
+            builder = builder.header("incremental", value);
+        }
+        let request = qpx_core::http_message::Request::from_http(
+            builder.body(Body::from("not-json")).expect("guard request"),
+        );
+        let response = handler.handle_http(request, conn.clone()).await;
+        assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
+    }
+
+    // With no route-body inspection, Incremental remains untouched by the
+    // guard-specific refusal path.
+    let unguarded = ReverseH3Handler {
+        reverse: build_reloadable_reverse_with_filter(Vec::new(), ReverseTestOptions::default()),
+    };
+    let request = qpx_core::http_message::Request::from_http(
+        http::Request::builder()
+            .method("POST")
+            .version(http::Version::HTTP_3)
+            .uri("https://first.example/resource")
+            .header("incremental", "?1")
+            .body(Body::from("body"))
+            .expect("unguarded request"),
+    );
+    let response = unguarded.handle_http(request, conn).await;
+    assert_eq!(response.status(), http::StatusCode::OK);
 }
