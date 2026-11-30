@@ -1,7 +1,25 @@
 use super::*;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+struct PollCountingBody(StdArc<AtomicUsize>);
+
+impl http_body::Body for PollCountingBody {
+    type Data = bytes::Bytes;
+    type Error = qpx_http::body::BodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Poll::Ready(None)
+    }
+}
 
 #[tokio::test]
-async fn route_match_uses_actual_chunked_request_size() {
+async fn route_size_match_does_not_buffer_known_length_incremental_request() {
     let reverse_cfg = ReverseEdgeConfig {
         name: "test".to_string(),
         listen: "127.0.0.1:0".to_string(),
@@ -163,13 +181,56 @@ async fn route_match_uses_actual_chunked_request_size() {
 
     let (_, response) = handle_request_with_interim(
         request,
-        reverse,
+        reverse.clone(),
         ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345), 80),
     )
     .await
     .expect("response");
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let connection =
+        || ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345), 80);
+    let incremental_request = |content_length: Option<&str>, body| {
+        let mut builder = http::Request::builder()
+            .method(Method::POST)
+            .uri("/upload")
+            .header("host", "reverse.test")
+            .header("incremental", "?1")
+            .version(http::Version::HTTP_11);
+        if let Some(content_length) = content_length {
+            builder = builder.header("content-length", content_length);
+        }
+        Request::from_http(builder.body(body).expect("incremental request"))
+    };
+
+    let known_size_polls = StdArc::new(AtomicUsize::new(0));
+    let request = incremental_request(
+        Some("4"),
+        Body::wrap(PollCountingBody(known_size_polls.clone())),
+    );
+    let (_, response) = handle_request_with_interim(request, reverse.clone(), connection())
+        .await
+        .expect("known-size incremental response");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(known_size_polls.load(Ordering::SeqCst), 0);
+
+    let unknown_size_polls = StdArc::new(AtomicUsize::new(0));
+    let request = incremental_request(
+        None,
+        Body::wrap(PollCountingBody(unknown_size_polls.clone())),
+    );
+    let (_, response) = handle_request_with_interim(request, reverse.clone(), connection())
+        .await
+        .expect("unknown-size incremental response");
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(unknown_size_polls.load(Ordering::SeqCst), 0);
+
+    let request = incremental_request(None, Body::empty());
+    let (_, response) = handle_request_with_interim(request, reverse, connection())
+        .await
+        .expect("empty incremental response");
+    assert_eq!(response.status(), StatusCode::CONFLICT);
 }
 
 #[tokio::test]

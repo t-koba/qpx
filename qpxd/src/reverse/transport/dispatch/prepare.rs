@@ -3,10 +3,12 @@ use super::prepare_early::{EarlyReversePrepare, check_early_reverse_prepare};
 use super::prepare_finalize::finalize_reverse_route_selection;
 use super::prepare_initial::{InitialReverseScan, initial_scan_reverse_routes};
 use super::prepare_scan::{observe_body_and_rescan_reverse_routes, reverse_prefilter_context};
+use crate::http::body::size::observed_request_size;
 use crate::http::dispatch::request_body_too_large_response;
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::reverse::transport::{InterimList, ReverseConnInfo, empty_interim_response};
 use anyhow::Result;
+use http_body::Body as _;
 use hyper::Method;
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::http_message::Response;
@@ -112,9 +114,11 @@ pub(super) async fn prepare_reverse_request(
         Ok(initial) => initial,
         Err(response) => return Ok(Err(response)),
     };
-    if (selection.observation_plan.needs_body || selection.observation_plan.needs_size)
-        && crate::http::dispatch::requests_incremental(&req)
-    {
+    let requires_body_buffering = selection.observation_plan.needs_body
+        || (selection.observation_plan.needs_size
+            && observed_request_size(&req).is_none()
+            && !req.body().is_end_stream());
+    if requires_body_buffering && crate::http::dispatch::requests_incremental(&req) {
         let response = crate::http::dispatch::incremental_refused_response(
             &base.method,
             req.version(),
