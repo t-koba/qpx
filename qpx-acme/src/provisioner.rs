@@ -460,6 +460,11 @@ async fn ensure_certificate_if_eligible(
     // its deadline when the CA work actually completes. Earlier names in the
     // pass or a slow attempt must not consume the post-failure interval.
     if failure_deferral_active_at(state, sni, now()) {
+        // Serving validated local material is separate from renewal eligibility:
+        // a pair restored during backoff can be installed without a CA order.
+        if let Err(err) = load_cert_into_store(state, sni) {
+            warn!(sni = %sni, error = ?err, "failed to load restored acme certificate during failure backoff");
+        }
         info!(sni = %sni, "acme failure backoff active; skipping certificate order");
         return Ok(());
     }
@@ -1876,6 +1881,61 @@ mod tests {
             failure_entry(&fixture, TEST_SNI),
             Some((retry_at + 2 * FAILURE_BACKOFF_INITIAL, 2))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restored_due_pair_is_served_during_failure_backoff() {
+        qpx_core::tls::init_rustls_crypto_provider().unwrap();
+        let mut fixture = CertFixture::new();
+        let ca = FakeAcmeCa::start(&fixture.0.certs_dir);
+        fixture.0.directory_url = ca.directory_url.clone();
+        let account = ca.account().await;
+        let now = SystemTime::now();
+
+        let err = ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || now)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no http-01 challenge for authorization"),
+            "unexpected error: {err:#}"
+        );
+        let entry = (now + FAILURE_BACKOFF_INITIAL, 1);
+        assert_eq!(failure_entry(&fixture, TEST_SNI), Some(entry));
+        assert_eq!(ca.new_order_count(), 1);
+        fixture.assert_empty();
+
+        // The restored pair is still valid but already due under the configured
+        // lead, so ordinary reuse declines it; only the validating loader serves it.
+        let (cert, key) = backdated_due_pair();
+        fixture.write_pair(&cert, &key);
+        assert!(matches!(
+            reuse_decision_at(&fixture.0, TEST_SNI, now).unwrap(),
+            ReuseDecision::Due
+        ));
+        fixture.assert_empty();
+
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || {
+            now + Duration::from_secs(60)
+        })
+        .await
+        .unwrap();
+
+        let loaded = fixture
+            .0
+            .store
+            .get(TEST_SNI)
+            .expect("restored pair was not installed");
+        assert_eq!(loaded.cert, vec![cert.der().clone()]);
+        loaded.keys_match().unwrap();
+        #[cfg(feature = "http3")]
+        {
+            let loaded = fixture.0.quic_store.get(TEST_SNI).unwrap();
+            assert_eq!(loaded.cert, vec![cert.der().clone()]);
+            loaded.keys_match().unwrap();
+        }
+        assert_eq!(failure_entry(&fixture, TEST_SNI), Some(entry));
+        assert_eq!(ca.new_order_count(), 1);
     }
 
     #[cfg(unix)]
