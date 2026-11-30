@@ -65,7 +65,8 @@ check_crate() {
 # AcmeDnsHookConfig exposes `timeout_secs` (default 60) to bound DNS challenge hooks.
 # qpx-core intentionally exposes `canonical_fields_for_serialization`, the narrow
 # owner-based header serialization API used by IPC request metadata.
-check_crate qpx-core 3676f3412e28763a1f06be49d48c937d1af5902445dec71685507d44e4d0572c
+# CachePolicyConfig exposes `enable_cache_groups` (default false) for opt-in RFC 9875 support.
+check_crate qpx-core bb157042f131e803d0cc4f5645d2c52919bf827df24a7a77fa289cc34efa3684
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
