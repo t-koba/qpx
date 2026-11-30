@@ -1613,6 +1613,24 @@ mod tests {
         assert_eq!(failure_entry(&fixture, healthy).unwrap().1, 1);
         assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
 
+        // Restore a valid pair for the healthy SNI while the other name is
+        // deferred. Local validation installs it without another CA order and
+        // clears that name's streak; the failing name stays deferred.
+        let (cert, key) = test_pair();
+        let (cert_path, key_path) = cert_paths_for_sni(&fixture.0, healthy);
+        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
+        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+        ensure_certificate_if_eligible(&fixture.0, &account, healthy, || now)
+            .await
+            .unwrap();
+        assert!(fixture.0.store.get(healthy).is_some());
+        #[cfg(feature = "http3")]
+        assert!(fixture.0.quic_store.get(healthy).is_some());
+        assert_eq!(failure_entry(&fixture, healthy), None);
+        assert_eq!(ca.new_order_count(), 2);
+        assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
+
         // Once the first deadline passes, the same SNI retries with a doubled backoff.
         let retry_at = now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1);
         ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || retry_at)
@@ -2982,17 +3000,20 @@ edges:
         fixture.0.directory_url = ca.directory_url.clone();
         let account = ca.account().await;
         let pass_start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let slow_work = Duration::from_secs(90);
+        let eligibility = pass_start + Duration::from_secs(60);
+        let ca_work = Duration::from_secs(90);
+        let completion = eligibility + ca_work;
         let reads = std::cell::Cell::new(0usize);
-        // The first read is the eligibility check; the second is the deadline
-        // written after the failing CA round trip has completed.
+        // Reads in order: local reuse, per-SNI eligibility, failure completion.
+        // The last two must differ or this test cannot detect a deadline dated
+        // at eligibility time instead of completion time.
         let clock = || {
             let read = reads.get();
             reads.set(read + 1);
-            if read == 0 {
-                pass_start
-            } else {
-                pass_start + slow_work
+            match read {
+                0 => pass_start,
+                1 => eligibility,
+                _ => completion,
             }
         };
 
@@ -3000,10 +3021,11 @@ edges:
             .await
             .unwrap_err();
 
+        assert_eq!(reads.get(), 3);
         assert_eq!(
             failure_entry(&fixture, TEST_SNI),
-            Some((pass_start + slow_work + FAILURE_BACKOFF_INITIAL, 1)),
-            "work done before failure must not consume the post-failure interval"
+            Some((completion + FAILURE_BACKOFF_INITIAL, 1)),
+            "deadline must start when the failing CA attempt completes"
         );
     }
 }
