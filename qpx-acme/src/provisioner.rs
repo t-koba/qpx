@@ -1359,19 +1359,80 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[derive(Clone)]
+    struct IssuedCert {
+        der: Vec<u8>,
+        pem: String,
+    }
+
+    #[cfg(unix)]
     struct FakeAcmeCa {
         directory_url: String,
         root: PathBuf,
         new_orders: Arc<AtomicU64>,
+        issued_cert: Arc<Mutex<Option<IssuedCert>>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     #[cfg(unix)]
+    fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+        let mut accumulator = 0u32;
+        let mut bits = 0u32;
+        let mut decoded = Vec::new();
+        for byte in input.bytes() {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'-' => 62,
+                b'_' => 63,
+                _ => return None,
+            };
+            accumulator = (accumulator << 6) | u32::from(value);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                decoded.push((accumulator >> bits) as u8);
+            }
+        }
+        Some(decoded)
+    }
+
+    #[cfg(unix)]
+    fn jws_payload(body: &[u8]) -> Option<Vec<u8>> {
+        let envelope: serde_json::Value = serde_json::from_slice(body).ok()?;
+        decode_base64url(envelope.get("payload")?.as_str()?)
+    }
+
+    #[cfg(unix)]
+    fn acme_dns_identifier(payload: &[u8]) -> Option<String> {
+        let request: serde_json::Value = serde_json::from_slice(payload).ok()?;
+        request
+            .get("identifiers")?
+            .get(0)?
+            .get("value")?
+            .as_str()
+            .map(str::to_string)
+    }
+
+    #[cfg(unix)]
     impl FakeAcmeCa {
         fn start(certs_dir: &Path) -> Self {
-            use rcgen::{BasicConstraints, ExtendedKeyUsagePurpose, IsCa, KeyUsagePurpose};
+            Self::start_with_success(certs_dir, None)
+        }
+
+        fn start_issuing_for(certs_dir: &Path, sni: &str) -> Self {
+            Self::start_with_success(certs_dir, Some(sni))
+        }
+
+        fn start_with_success(certs_dir: &Path, success_sni: Option<&str>) -> Self {
+            use rcgen::{
+                BasicConstraints, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, IsCa,
+                KeyUsagePurpose,
+            };
             use rustls::ServerConfig;
+            use rustls::pki_types::CertificateSigningRequestDer;
             use rustls::server::ServerConnection;
             use std::io::{Read, Write};
             use std::net::TcpListener;
@@ -1383,6 +1444,7 @@ mod tests {
             let ca_cert = ca_params.self_signed(&ca_key).unwrap();
             let root = certs_dir.join("root.pem");
             fs::write(&root, ca_cert.pem()).unwrap();
+            let ca_cert_pem = ca_cert.pem();
             let key = KeyPair::generate().unwrap();
             let mut params = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
             params.key_usages = vec![
@@ -1414,6 +1476,13 @@ mod tests {
             let server_orders = Arc::clone(&new_orders);
             let stop = Arc::new(AtomicBool::new(false));
             let server_stop = Arc::clone(&stop);
+            let success_sni = success_sni.map(str::to_string);
+            let challenge_ready = Arc::new(AtomicBool::new(false));
+            let server_challenge_ready = Arc::clone(&challenge_ready);
+            let finalized = Arc::new(AtomicBool::new(false));
+            let server_finalized = Arc::clone(&finalized);
+            let issued_cert = Arc::new(Mutex::new(None));
+            let server_issued_cert = Arc::clone(&issued_cert);
             let thread = std::thread::spawn(move || {
                 let mut nonce = 0u64;
                 while !server_stop.load(Ordering::Relaxed) {
@@ -1428,6 +1497,8 @@ mod tests {
                         continue;
                     };
                     let mut request = Vec::new();
+                    let mut body_start = None;
+                    let mut content_length = 0usize;
                     loop {
                         if conn.read_tls(&mut stream).unwrap_or(0) == 0 {
                             break;
@@ -1445,11 +1516,28 @@ mod tests {
                                 Ok(n) => request.extend_from_slice(&buf[..n]),
                             }
                         }
-                        if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
+                        if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                            body_start = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&request[..pos]);
+                            content_length = head
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse().ok())?
+                                })
+                                .unwrap_or(0);
+                            if request.len() >= pos + 4 + content_length {
+                                break;
+                            }
                         }
                     }
-                    let head = String::from_utf8_lossy(&request);
+                    let Some(body_start) = body_start else {
+                        continue;
+                    };
+                    let body_end = body_start + content_length.min(request.len() - body_start);
+                    let body = &request[body_start..body_end];
+                    let head = String::from_utf8_lossy(&request[..body_start]);
                     let request_line = head.lines().next().unwrap_or("");
                     let (method, target) = request_line.split_once(' ').unwrap_or(("", ""));
                     let path = target.split_whitespace().next().unwrap_or("");
@@ -1469,13 +1557,29 @@ mod tests {
                         ("POST", "/account") => {
                             ("201 Created", String::new(), Some(format!("{base}/acct")))
                         }
-                        ("POST", "/new-order") => (
-                            "201 Created",
-                            format!(
-                                r#"{{"status":"pending","authorizations":["{base}/auth/1","{base}/auth/2"],"finalize":"{base}/finalize","error":null}}"#
-                            ),
-                            Some(format!("{base}/order")),
-                        ),
+                        ("POST", "/new-order") => {
+                            let requested =
+                                jws_payload(body).as_deref().and_then(acme_dns_identifier);
+                            if success_sni.is_some()
+                                && success_sni.as_deref() == requested.as_deref()
+                            {
+                                (
+                                    "201 Created",
+                                    format!(
+                                        r#"{{"status":"pending","authorizations":["{base}/auth/ok"],"finalize":"{base}/finalize/ok","error":null}}"#
+                                    ),
+                                    Some(format!("{base}/order/ok")),
+                                )
+                            } else {
+                                (
+                                    "201 Created",
+                                    format!(
+                                        r#"{{"status":"pending","authorizations":["{base}/auth/1","{base}/auth/2"],"finalize":"{base}/finalize","error":null}}"#
+                                    ),
+                                    Some(format!("{base}/order")),
+                                )
+                            }
+                        }
                         ("POST", "/auth/1") => (
                             "200 OK",
                             format!(
@@ -1497,6 +1601,96 @@ mod tests {
                             ),
                             Some(format!("{base}/auth/2")),
                         ),
+                        ("POST", "/auth/ok") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"identifier":{{"type":"dns","value":"{}"}},"status":"pending","challenges":[{{"type":"http-01","url":"{base}/challenge/ok","token":"SEALTHEALTHYTOKEN","status":"pending","error":null}}]}}"#,
+                                success_sni.as_deref().unwrap_or_default()
+                            ),
+                            Some(format!("{base}/auth/ok")),
+                        ),
+                        ("POST", "/challenge/ok") => {
+                            server_challenge_ready.store(true, Ordering::SeqCst);
+                            (
+                                "200 OK",
+                                format!(
+                                    r#"{{"type":"http-01","url":"{base}/challenge/ok","token":"SEALTHEALTHYTOKEN","status":"processing","error":null}}"#
+                                ),
+                                Some(format!("{base}/challenge/ok")),
+                            )
+                        }
+                        ("POST", "/order/ok") => {
+                            let status = if !server_challenge_ready.load(Ordering::SeqCst) {
+                                "pending"
+                            } else if server_finalized.load(Ordering::SeqCst) {
+                                "valid"
+                            } else {
+                                "ready"
+                            };
+                            let certificate = if server_finalized.load(Ordering::SeqCst) {
+                                format!(r#""certificate":"{base}/cert/ok","#)
+                            } else {
+                                String::new()
+                            };
+                            (
+                                "200 OK",
+                                format!(
+                                    r#"{{"status":"{status}","authorizations":[],"finalize":"{base}/finalize/ok",{certificate}"error":null}}"#
+                                ),
+                                Some(format!("{base}/order/ok")),
+                            )
+                        }
+                        ("POST", "/finalize/ok") => {
+                            // instant-acme generates the private key in `finalize()`; issue a
+                            // certificate for that CSR so the key qpx writes actually matches.
+                            let csr_der = jws_payload(body)
+                                .and_then(|payload| {
+                                    let request: serde_json::Value =
+                                        serde_json::from_slice(&payload).ok()?;
+                                    decode_base64url(request.get("csr")?.as_str()?)
+                                })
+                                .expect("finalize request must contain a CSR");
+                            let csr = CertificateSigningRequestParams::from_der(
+                                &CertificateSigningRequestDer::from(csr_der),
+                            )
+                            .expect("fake CA cannot parse CSR");
+                            let mut issued_params = csr.params;
+                            let sni = success_sni
+                                .as_deref()
+                                .expect("issuing CA must know the SNI");
+                            issued_params.subject_alt_names =
+                                CertificateParams::new(vec![sni.to_string()])
+                                    .unwrap()
+                                    .subject_alt_names;
+                            let issued = issued_params
+                                .signed_by(
+                                    &csr.public_key,
+                                    &rcgen::Issuer::from_params(&ca_params, &ca_key),
+                                )
+                                .expect("fake CA cannot issue certificate");
+                            *server_issued_cert.lock().unwrap() = Some(IssuedCert {
+                                der: issued.der().to_vec(),
+                                pem: format!("{}{}", issued.pem(), ca_cert_pem),
+                            });
+                            server_finalized.store(true, Ordering::SeqCst);
+                            (
+                                "200 OK",
+                                format!(
+                                    r#"{{"status":"processing","authorizations":[],"finalize":"{base}/finalize/ok","certificate":"{base}/cert/ok","error":null}}"#
+                                ),
+                                Some(format!("{base}/finalize/ok")),
+                            )
+                        }
+                        ("POST", "/cert/ok") => (
+                            "200 OK",
+                            server_issued_cert
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .expect("certificate requested before finalize")
+                                .pem,
+                            None,
+                        ),
                         _ => ("404 Not Found", String::new(), None),
                     };
                     let location = location
@@ -1517,9 +1711,18 @@ mod tests {
                 directory_url,
                 root,
                 new_orders,
+                issued_cert,
                 stop,
                 thread: Some(thread),
             }
+        }
+
+        fn issued_cert(&self) -> IssuedCert {
+            self.issued_cert
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("fake CA did not issue a certificate")
         }
 
         async fn account(&self) -> Account {
@@ -1582,11 +1785,11 @@ mod tests {
     async fn failure_deferral_suppresses_new_orders_until_eligible() {
         qpx_core::tls::init_rustls_crypto_provider().unwrap();
         let mut fixture = CertFixture::new();
-        let ca = FakeAcmeCa::start(&fixture.0.certs_dir);
+        let healthy = "healthy.example";
+        let ca = FakeAcmeCa::start_issuing_for(&fixture.0.certs_dir, healthy);
         fixture.0.directory_url = ca.directory_url.clone();
         let account = ca.account().await;
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let healthy = "healthy.example";
 
         let err = ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || now)
             .await
@@ -1609,34 +1812,57 @@ mod tests {
         .unwrap();
         assert_eq!(ca.new_order_count(), 1);
 
-        // The fake CA rejects validation for every order, so this SNI's ensure also
-        // fails late; what matters is that a non-deferred SNI still opens its own order.
-        let err = ensure_certificate_if_eligible(&fixture.0, &account, healthy, || now)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("no http-01 challenge for authorization"),
-            "unexpected error: {err:#}"
-        );
-        assert_eq!(ca.new_order_count(), 2);
-        assert_eq!(failure_entry(&fixture, healthy).unwrap().1, 1);
-        assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
-
-        // Restore a valid pair for the healthy SNI while the other name is
-        // deferred. Local validation installs it without another CA order and
-        // clears that name's streak; the failing name stays deferred.
-        let (cert, key) = test_pair();
-        let (cert_path, key_path) = cert_paths_for_sni(&fixture.0, healthy);
-        ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
-        write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
-        write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
+        // A different SNI opens its own order. The fake CA issues a certificate
+        // for that order's CSR, so this completes a real issuance and installation.
         ensure_certificate_if_eligible(&fixture.0, &account, healthy, || now)
             .await
             .unwrap();
-        assert!(fixture.0.store.get(healthy).is_some());
-        #[cfg(feature = "http3")]
-        assert!(fixture.0.quic_store.get(healthy).is_some());
+        assert_eq!(ca.new_order_count(), 2);
         assert_eq!(failure_entry(&fixture, healthy), None);
+        assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
+        assert!(fixture.0.store.get(TEST_SNI).is_none());
+        #[cfg(feature = "http3")]
+        assert!(fixture.0.quic_store.get(TEST_SNI).is_none());
+
+        let issued = ca.issued_cert();
+        let loaded = fixture
+            .0
+            .store
+            .get(healthy)
+            .expect("issued certificate was not installed");
+        assert_eq!(
+            loaded.cert.len(),
+            2,
+            "expected the leaf and the CA certificate"
+        );
+        assert_eq!(loaded.cert[0].as_ref(), issued.der);
+        loaded.keys_match().unwrap();
+        #[cfg(feature = "http3")]
+        {
+            let loaded = fixture.0.quic_store.get(healthy).unwrap();
+            assert_eq!(loaded.cert[0].as_ref(), issued.der);
+            loaded.keys_match().unwrap();
+        }
+        let (_, cert) = x509_parser::parse_x509_certificate(&issued.der).unwrap();
+        let san = cert.subject_alternative_name().unwrap().unwrap();
+        assert!(
+            san.value.general_names.iter().any(|name| matches!(
+                name,
+                x509_parser::extensions::GeneralName::DNSName("healthy.example")
+            )),
+            "issued certificate has no SAN for {healthy}"
+        );
+
+        // Reuse of the freshly issued pair needs no order; the failing name stays
+        // deferred during that same interval.
+        ensure_certificate_if_eligible(&fixture.0, &account, healthy, || now)
+            .await
+            .unwrap();
+        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || {
+            now + Duration::from_secs(120)
+        })
+        .await
+        .unwrap();
         assert_eq!(ca.new_order_count(), 2);
         assert_eq!(failure_entry(&fixture, TEST_SNI).unwrap().1, 1);
 
