@@ -260,7 +260,6 @@ WebTransport bidi streams:
 - `qpx_tunnel_duration_seconds{protocol,listener,route,close_reason}`
 - `qpx_tunnel_resets_total{protocol,listener,route,reason}`
 - `qpx_tunnel_idle_timeouts_total{protocol,listener,route}`
-- `qpx_tunnel_low_speed_timeouts_total{protocol,listener,route}`
 - `qpx_tunnel_backpressure_seconds_total{protocol,listener,route,direction}`
 
 Generic stream aliases (`qpx_streams_active`, `qpx_stream_bytes_total`,
