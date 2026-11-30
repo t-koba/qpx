@@ -2657,14 +2657,7 @@ edges:
         let task = tokio::spawn(run_manager(Arc::clone(&state)));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         let mut dropped = false;
-        let mut reused = false;
         while tokio::time::Instant::now() < deadline {
-            reused |= state.store.get(desired).is_some();
-            #[cfg(feature = "http3")]
-            let quic_reused = state.quic_store.get(desired).is_some();
-            #[cfg(not(feature = "http3"))]
-            let quic_reused = true;
-            reused |= quic_reused;
             let tls_dropped = state.store.get(retired).is_none();
             #[cfg(feature = "http3")]
             let quic_dropped = state.quic_store.get(retired).is_none();
@@ -2684,10 +2677,11 @@ edges:
             "retired SNI must be dropped while account init fails"
         );
         assert!(
-            reused,
+            state.store.get(desired).is_some(),
             "desired pair restored after startup must be reused while account init fails"
         );
-        assert!(state.store.get(desired).is_some());
+        #[cfg(feature = "http3")]
+        assert!(state.quic_store.get(desired).is_some());
         assert!(state.store.get(retired).is_none());
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(retired).is_none());
