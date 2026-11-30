@@ -187,6 +187,50 @@ fn must_understand_rejects_unknown_final_status_codes() {
 }
 
 #[test]
+fn rfc_6585_statuses_are_never_stored_even_with_must_understand_override() {
+    let request = qpx_core::http_message::Request::from_http(
+        hyper::Request::builder()
+            .method(Method::GET)
+            .uri("http://example.com/cache")
+            .header(HOST, "example.com")
+            .body(())
+            .expect("request"),
+    );
+    for code in [428, 429, 431, 511] {
+        let status = StatusCode::from_u16(code).expect("status");
+        for cache_control in [
+            "public, max-age=60",
+            "public, no-store, max-age=60, must-understand",
+        ] {
+            let response = qpx_core::http_message::Response::from_http(
+                http::Response::builder()
+                    .status(status)
+                    .header(CACHE_CONTROL, cache_control)
+                    .header(CONTENT_LENGTH, "2")
+                    .body(Body::from("ok"))
+                    .expect("response"),
+            );
+            let directives = parse_response_directives(response.headers());
+            assert!(
+                !is_response_storable(
+                    request.headers(),
+                    request.method(),
+                    None,
+                    &ResponseHead {
+                        status: response.status(),
+                        headers: response.headers(),
+                    },
+                    &test_policy(),
+                    Some(60),
+                    &directives,
+                ),
+                "status {code} must not be stored with {cache_control}"
+            );
+        }
+    }
+}
+
+#[test]
 fn body_length_expectation_matches_no_body_response_semantics() {
     let mut headers = http::HeaderMap::new();
     headers.insert(CONTENT_LENGTH, http::HeaderValue::from_static("123"));

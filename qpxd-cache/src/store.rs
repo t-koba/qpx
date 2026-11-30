@@ -814,6 +814,18 @@ pub(super) struct ResponseHead<'a> {
     pub(super) headers: &'a OwnedHeaders,
 }
 
+/// RFC 6585 §§3-6: 428, 429, 431 and 511 MUST NOT be stored by a cache,
+/// independently of freshness or any cache directive.
+fn status_forbids_storage(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::PRECONDITION_REQUIRED
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+            | StatusCode::NETWORK_AUTHENTICATION_REQUIRED
+    )
+}
+
 pub(super) fn is_response_storable(
     request_headers: &OwnedHeaders,
     request_method: &Method,
@@ -826,6 +838,9 @@ pub(super) fn is_response_storable(
     if freshness_lifetime.is_none() {
         return false;
     };
+    if status_forbids_storage(response.status) {
+        return false;
+    }
     let understands_status_requirements =
         cache_understands_status_storage_requirements(response.status);
     if directives.must_understand && !understands_status_requirements {
@@ -1006,9 +1021,6 @@ fn cache_understands_status_storage_requirements(status: StatusCode) -> bool {
             | StatusCode::LOCKED
             | StatusCode::FAILED_DEPENDENCY
             | StatusCode::UPGRADE_REQUIRED
-            | StatusCode::PRECONDITION_REQUIRED
-            | StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
             | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
             | StatusCode::INTERNAL_SERVER_ERROR
             | StatusCode::NOT_IMPLEMENTED
@@ -1020,7 +1032,6 @@ fn cache_understands_status_storage_requirements(status: StatusCode) -> bool {
             | StatusCode::INSUFFICIENT_STORAGE
             | StatusCode::LOOP_DETECTED
             | StatusCode::NOT_EXTENDED
-            | StatusCode::NETWORK_AUTHENTICATION_REQUIRED
     )
 }
 
