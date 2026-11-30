@@ -56,9 +56,9 @@ caches:
     if origin_hits.load(Ordering::SeqCst) != 1 {
         return Err(anyhow!("expected exactly 1 origin hit after first request"));
     }
-    // Vary-less stores publish only the variant metadata and body; the
-    // variant index is gone for the common case.
-    wait_for_cache_store_entries(cache_store.clone(), 2).await?;
+    // Lookup reads the authoritative variant index, which is published after
+    // the body and metadata, so wait for that index before requesting a HIT.
+    wait_for_cache_index_publications(cache_store.clone(), 1).await?;
     let (_, headers2, _) = send_http1_and_read_response(proxy_addr, h1_req.as_bytes()).await?;
     assert_header_present_contains(&headers2, "cache-status", "hit");
     if origin_hits.load(Ordering::SeqCst) != 1 {
@@ -90,7 +90,7 @@ caches:
             "expected stale ETag representation to be cached, got {prime_status:?} {prime_body:?}"
         ));
     }
-    wait_for_cache_store_entries(cache_store.clone(), 4).await?;
+    wait_for_cache_index_publications(cache_store.clone(), 2).await?;
 
     let client_condition_req = format!(
         "GET {conditional_uri} HTTP/1.1\r\nHost: {origin_addr}\r\nIf-None-Match: \"v2\"\r\n\r\n"
@@ -116,7 +116,7 @@ caches:
             "expected stale SWR representation to be cached, got {status:?} {body:?}"
         ));
     }
-    wait_for_cache_store_entries(cache_store.clone(), 6).await?;
+    wait_for_cache_index_publications(cache_store.clone(), 3).await?;
 
     let swr_req =
         format!("GET {swr_uri} HTTP/1.1\r\nHost: {origin_addr}\r\nIf-None-Match: \"v2\"\r\n\r\n");

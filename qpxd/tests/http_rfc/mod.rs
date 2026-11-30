@@ -624,10 +624,23 @@ async fn start_http_cache_backend() -> Result<(SocketAddr, oneshot::Sender<()>, 
     Ok((addr, shutdown_tx, store))
 }
 
-async fn wait_for_cache_store_entries(store: TestCacheStore, min_entries: usize) -> Result<()> {
+async fn wait_for_cache_index_publications(
+    store: TestCacheStore,
+    min_indices: usize,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if store.lock().await.len() >= min_entries {
+        let indices = store
+            .lock()
+            .await
+            .keys()
+            .filter(|key| {
+                key.rsplit('/')
+                    .next()
+                    .is_some_and(|suffix| suffix.starts_with("idx:"))
+            })
+            .count();
+        if indices >= min_indices {
             return Ok(());
         }
         if Instant::now() >= deadline {
