@@ -15,7 +15,7 @@ fn test_policy() -> CachePolicyConfig {
 }
 
 #[test]
-fn no_store_is_rejected_even_when_status_requirements_are_understood() {
+fn no_store_is_ignored_with_must_understand_when_status_requirements_are_understood() {
     let request = qpx_core::http_message::Request::from_http(
         hyper::Request::builder()
             .method(Method::GET)
@@ -37,6 +37,39 @@ fn no_store_is_rejected_even_when_status_requirements_are_understood() {
     );
     let directives = parse_response_directives(response.headers());
     assert!(directives.must_understand);
+    assert!(is_response_storable(
+        request.headers(),
+        request.method(),
+        None,
+        &ResponseHead {
+            status: response.status(),
+            headers: response.headers(),
+        },
+        &test_policy(),
+        Some(60),
+        &directives,
+    ));
+}
+
+#[test]
+fn no_store_without_must_understand_is_rejected() {
+    let request = qpx_core::http_message::Request::from_http(
+        hyper::Request::builder()
+            .method(Method::GET)
+            .uri("http://example.com/cache")
+            .header(HOST, "example.com")
+            .body(())
+            .expect("request"),
+    );
+    let response = qpx_core::http_message::Response::from_http(
+        http::Response::builder()
+            .status(StatusCode::OK)
+            .header(CACHE_CONTROL, "public, no-store, max-age=60")
+            .header(CONTENT_LENGTH, "2")
+            .body(Body::from("ok"))
+            .expect("response"),
+    );
+    let directives = parse_response_directives(response.headers());
     assert!(!is_response_storable(
         request.headers(),
         request.method(),
