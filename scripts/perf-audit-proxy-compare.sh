@@ -1311,6 +1311,7 @@ run_one() {
 local expected = ${body_bytes}
 local threads = {}
 local next_thread_index = 0
+local request_identity = ""
 
 setup = function(thread)
   thread:set("thread_index", next_thread_index)
@@ -1322,8 +1323,17 @@ init = function(args)
   responses = 0
   non_200 = 0
   bad_length = 0
-  first_bad_length_status = 0
-  first_bad_length_bytes = -2
+  first_rejected_status = 0
+  first_rejected_bytes = -2
+  first_rejected_request = ""
+  first_rejected_content_type = "other"
+  local local_target = string.sub("${request_target}", 1, 128)
+  local request_path = string.match(local_target, "^[^?]*")
+  if request_path == nil or request_path == "" then request_path = "/" end
+  request_path = string.sub(string.gsub(request_path, "[^%w%._/%-]", "?"), 1, 96)
+  local request_host = string.gsub(string.sub("${request_host}", 1, 64), "[^%w%.%-]", "?")
+  if request_host == "" then request_host = "unknown" end
+  request_identity = "GET@" .. request_host .. request_path
   cache_result_errors = 0
   request_sequence = 0
   request_namespace = (args and args[1]) or "default"
@@ -1343,16 +1353,15 @@ response = function(status, headers, body)
   if status ~= 200 then
     non_200 = non_200 + 1
   end
-  if body == nil or string.len(body) ~= expected then
+  local invalid_length = body == nil or string.len(body) ~= expected
+  local response_bytes = body == nil and -1 or string.len(body)
+  if invalid_length then
     bad_length = bad_length + 1
-    if first_bad_length_bytes == -2 then
-      first_bad_length_status = status
-      first_bad_length_bytes = body == nil and -1 or string.len(body)
-    end
   end
+  local invalid_cache_result = false
   if "${expected_cache_result}" ~= "" then
     local matched = false
-    for name, value in pairs(headers) do
+    for name, value in pairs(headers or {}) do
       local header = string.lower(name)
       local result = string.lower(value)
       if header == "${expected_cache_header}" and string.find(result, "${expected_cache_result}", 1, true) then
@@ -1367,6 +1376,23 @@ response = function(status, headers, body)
     end
     if not matched then
       cache_result_errors = cache_result_errors + 1
+      invalid_cache_result = true
+    end
+  end
+  if first_rejected_bytes == -2 and (status ~= 200 or invalid_length or invalid_cache_result) then
+    first_rejected_status = status
+    first_rejected_bytes = response_bytes
+    first_rejected_request = request_identity
+    first_rejected_content_type = "other"
+    for name, value in pairs(headers or {}) do
+      if string.lower(name) == "content-type" and type(value) == "string" then
+        local media_type = string.match(string.sub(value, 1, 64):lower(), "^%s*([^;%s]+)")
+        if media_type == "text/plain" or media_type == "text/html"
+            or media_type == "application/json" or media_type == "application/octet-stream" then
+          first_rejected_content_type = media_type
+        end
+        break
+      end
     end
   end
 end
@@ -1377,26 +1403,32 @@ done = function(summary, latency, requests)
   local total_non_200 = 0
   local total_bad_length = 0
   local total_cache_result_errors = 0
-  local first_bad_status = 0
-  local first_bad_bytes = -2
+  local first_rejected_status = 0
+  local first_rejected_bytes = -2
+  local first_rejected_request = "unknown"
+  local first_rejected_content_type = "other"
   for _, thread in ipairs(threads) do
     total_responses = total_responses + tonumber(thread:get("responses") or 0)
     total_non_200 = total_non_200 + tonumber(thread:get("non_200") or 0)
     total_bad_length = total_bad_length + tonumber(thread:get("bad_length") or 0)
     total_cache_result_errors = total_cache_result_errors + tonumber(thread:get("cache_result_errors") or 0)
-    local thread_bad_bytes = tonumber(thread:get("first_bad_length_bytes") or -2)
-    if first_bad_bytes == -2 and thread_bad_bytes ~= -2 then
-      first_bad_status = tonumber(thread:get("first_bad_length_status") or 0)
-      first_bad_bytes = thread_bad_bytes
+    local thread_rejected_bytes = tonumber(thread:get("first_rejected_bytes") or -2)
+    if first_rejected_bytes == -2 and thread_rejected_bytes ~= -2 then
+      first_rejected_status = tonumber(thread:get("first_rejected_status") or 0)
+      first_rejected_bytes = thread_rejected_bytes
+      first_rejected_request = thread:get("first_rejected_request") or "unknown"
+      first_rejected_content_type = thread:get("first_rejected_content_type") or "other"
     end
   end
   io.write(string.format("qpx_complete_requests %d\n", total_responses))
   io.write(string.format("qpx_summary_requests %d\n", summary.requests))
   io.write(string.format("qpx_non_2xx_responses %d\n", total_non_200))
   io.write(string.format("qpx_bad_length_responses %d\n", total_bad_length))
-  if first_bad_bytes ~= -2 then
-    io.write(string.format("qpx_first_bad_length_status %d\n", first_bad_status))
-    io.write(string.format("qpx_first_bad_length_bytes %d\n", first_bad_bytes))
+  if first_rejected_bytes ~= -2 then
+    io.write(string.format("qpx_first_rejected_response_status %d\n", first_rejected_status))
+    io.write(string.format("qpx_first_rejected_response_bytes %d\n", first_rejected_bytes))
+    io.write("qpx_first_rejected_response_request " .. first_rejected_request .. "\n")
+    io.write("qpx_first_rejected_response_content_type " .. first_rejected_content_type .. "\n")
   end
   io.write(string.format("qpx_cache_result_errors %d\n", total_cache_result_errors))
   io.write(string.format("qpx_requests_per_sec %.6f\n", summary.requests / seconds))

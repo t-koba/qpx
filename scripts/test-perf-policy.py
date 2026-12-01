@@ -1124,10 +1124,11 @@ h2load() {{
         self.assertEqual(process.returncode, 0, process.stderr)
 
     def proxy_sample(self, proxy, name, read_errors=18, changes=None, cache_header="", cache_result="", admission_metric=None,
-                     requested_attempts=1, requested_min=1):
+                     requested_attempts=1, requested_min=1, request_target="/bench-4", request_host="bench.local"):
         metrics = dict(qpx_complete_requests=9302, qpx_summary_requests=9302, qpx_non_2xx_responses=0,
-                       qpx_bad_length_responses=0, qpx_first_bad_length_status=None,
-                       qpx_first_bad_length_bytes=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
+                       qpx_bad_length_responses=0, qpx_first_rejected_response_status=None,
+                       qpx_first_rejected_response_bytes=None, qpx_first_rejected_response_request=None,
+                       qpx_first_rejected_response_content_type=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
                        qpx_transfer_kbytes_per_sec=100, qpx_latency_p50_ms=1, qpx_latency_p90_ms=1,
                        qpx_latency_p95_ms=1, qpx_latency_p99_ms=1, qpx_latency_p999_ms=1)
         metrics.update(changes or {})
@@ -1166,7 +1167,7 @@ h2load() {{
                 "}\n"
             )
         command = "\n".join(
-            f"CURRENT_SAMPLE_ROUND={round_number}; run_one proxy_cache_miss_http1 {proxy} 1234 reverse /bench-4 bench.local 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}"
+            f"CURRENT_SAMPLE_ROUND={round_number}; run_one proxy_cache_miss_http1 {proxy} 1234 reverse {shlex.quote(request_target)} {shlex.quote(request_host)} 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}"
             for round_number in range(1, len(sample_paths) + 1)
         )
         return self.shell("perf-audit-proxy-compare.sh", ("extract_metric", "parse_cache_admission_metric", "require_cache_admission_metric_zero", "fetch_cache_admission_metrics_file", "scrape_cache_admission_metric", "scrape_cache_admission_metric_zero", "read_error_rate_allowed", "retryable_reference_sample_can_meet_minimum", "json_number_or_null", "run_one"),
@@ -1184,12 +1185,16 @@ h2load() {{
             self.assertEqual(process.returncode, 1, process.stderr)
         process, _ = self.proxy_sample(
             "apache", "bad-length-diagnostics", read_errors=0,
-            changes={"qpx_bad_length_responses": 1, "qpx_first_bad_length_status": 200,
-                     "qpx_first_bad_length_bytes": 0}
+            changes={"qpx_bad_length_responses": 1, "qpx_first_rejected_response_status": 200,
+                     "qpx_first_rejected_response_bytes": 0,
+                     "qpx_first_rejected_response_request": "GET@bench.local/bench-4",
+                     "qpx_first_rejected_response_content_type": "text/plain"}
         )
         self.assertEqual(process.returncode, 1, process.stderr)
-        self.assertIn("qpx_first_bad_length_status 200", process.stderr)
-        self.assertIn("qpx_first_bad_length_bytes 0", process.stderr)
+        self.assertIn("qpx_first_rejected_response_status 200", process.stderr)
+        self.assertIn("qpx_first_rejected_response_bytes 0", process.stderr)
+        self.assertIn("qpx_first_rejected_response_request GET@bench.local/bench-4", process.stderr)
+        self.assertIn("qpx_first_rejected_response_content_type text/plain", process.stderr)
         # Keep the existing 1000ppm ceiling: 9/9302 allowed, 10/9302 invalid.
         for read_errors, expected in ((9, 0), (10, 75)):
             process, _ = self.proxy_sample("apache", str(read_errors), read_errors=read_errors)
@@ -1269,7 +1274,10 @@ curl() {{
         lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
         lua.lua_tolstring.restype = ctypes.c_char_p
         lua.lua_close.argtypes = [ctypes.c_void_p]
-        process, directory = self.proxy_sample("qpxd-cache", "lua", read_errors=0, cache_header="cache-status", cache_result="miss")
+        process, directory = self.proxy_sample(
+            "qpxd-cache", "lua", read_errors=0, cache_header="cache-status", cache_result="miss",
+            request_target="/bench-4?token=SECRET",
+        )
         self.assertEqual(process.returncode, 0, process.stderr)
         generated = next(directory.glob("*.lua")).read_text()
         tests = '''
@@ -1287,9 +1295,54 @@ check({["X-Qpx-Cache"]="HIT"}, "abcd", 200, 1, 0, 0)
 check({["X-Qpx-Cache"]="MISSISH"}, "abcd", 200, 1, 0, 0)
 check({}, "abcd", 200, 1, 0, 0)
 check({["X-Qpx-Cache"]="MISS"}, "bad-body", 200, 0, 1, 0)
-assert(first_bad_length_status == 200, "first bad status")
-assert(first_bad_length_bytes == 8, "first bad body bytes")
+assert(first_rejected_status == 200, "first rejected status")
+assert(first_rejected_bytes == 8, "first rejected body bytes")
 check({["X-Qpx-Cache"]="MISS"}, "abcd", 500, 0, 0, 1)
+
+local captured = {}
+io.write = function(...)
+  for index = 1, select("#", ...) do
+    captured[#captured + 1] = tostring(select(index, ...))
+  end
+end
+local worker = {values = {}}
+function worker:set(key, value) self.values[key] = value end
+function worker:get(key)
+  if self.values[key] ~= nil then return self.values[key] end
+  return _G[key]
+end
+setup(worker)
+local latency = {percentile = function(_, _) return 1 end}
+init({})
+response(200, {["X-Qpx-Cache"]="MISS"}, "abcd")
+done({duration = 1000000, requests = 1, bytes = 4}, latency, {})
+local valid_output = table.concat(captured)
+assert(not string.find(valid_output, "qpx_first_rejected_response", 1, true), "valid response has no rejection diagnostic")
+
+captured = {}
+init({})
+response(500, {["Content-Type"]="text/html; charset=utf-8", ["Set-Cookie"]="sid=COOKIE-SECRET"}, "BODY-SECRET")
+done({duration = 1000000, requests = 1, bytes = 11}, latency, {})
+local invalid_output = table.concat(captured)
+assert(
+  string.find(invalid_output, "qpx_first_rejected_response_status 500", 1, true),
+  "rejected response status"
+)
+assert(
+  string.find(invalid_output, "qpx_first_rejected_response_bytes 11", 1, true),
+  "rejected response length"
+)
+assert(
+  string.find(invalid_output, "qpx_first_rejected_response_request GET@bench.local/bench-4", 1, true),
+  "sanitized fixture identity"
+)
+assert(
+  string.find(invalid_output, "qpx_first_rejected_response_content_type text/html", 1, true),
+  "allowlisted content type"
+)
+assert(not string.find(invalid_output, "token=SECRET", 1, true), "query data omitted")
+assert(not string.find(invalid_output, "COOKIE-SECRET", 1, true), "cookie omitted")
+assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
 '''
         state = lua.luaL_newstate()
         try:
