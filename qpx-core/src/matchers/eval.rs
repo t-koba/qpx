@@ -249,6 +249,7 @@ impl CompiledMatch {
                 .unwrap_or(false)
     }
 
+    /// Returns whether the configured response-size predicate matches `size`.
     pub fn matches_response_size(&self, size: Option<u64>) -> bool {
         match_optional_numeric(&self.response_size, size)
     }
