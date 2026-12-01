@@ -2,7 +2,8 @@ state_dir: "${QPX_STATE_DIR}"
 edges:
 - kind: reverse
   name: external-h3-interop
-  listen: "[::]:18443"
+  # Keep TCP off the HTTP/3 smoke port so marker success cannot be TCP fallback.
+  listen: "[::]:18444"
   tls:
     certificates:
     - sni: localhost

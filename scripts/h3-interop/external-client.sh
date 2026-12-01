@@ -8,7 +8,8 @@ CLIENT="${1:?client name is required}"
 TMP_DIR="$(make_temp_dir qpx-h3-external)"
 QPXD_PID=""
 EXPECTED="qpx-h3-external-interop"
-URL="https://localhost:18443/"
+H3_PORT=18443
+URL="https://localhost:${H3_PORT}/"
 
 cleanup() {
   if [[ -n "$QPXD_PID" ]]; then kill "$QPXD_PID" 2>/dev/null || true; fi
@@ -55,7 +56,7 @@ case "$CLIENT" in
     : "${NGTCP2_CLIENT_BIN:?NGTCP2_CLIENT_BIN is required}"
     mkdir -p "$TMP_DIR/ngtcp2-output"
     timeout 45 "$NGTCP2_CLIENT_BIN" --exit-on-first-stream-close \
-      --download="$TMP_DIR/ngtcp2-output" localhost 18443 "$URL"
+      --download="$TMP_DIR/ngtcp2-output" localhost "$H3_PORT" "$URL"
     cp "$TMP_DIR/ngtcp2-output/index.html" "$TMP_DIR/client.out"
     ;;
   quiche)
@@ -69,7 +70,7 @@ case "$CLIENT" in
     : "${CHROMIUM_BIN:?CHROMIUM_BIN is required}"
     chromium_status=0
     timeout 45 "$CHROMIUM_BIN" --headless --disable-gpu --no-sandbox \
-      --enable-quic --origin-to-force-quic-on=localhost:18443 \
+      --enable-quic --origin-to-force-quic-on="localhost:${H3_PORT}" \
       --log-net-log="$TMP_DIR/chromium-netlog.json" \
       --ignore-certificate-errors-spki-list="$SPKI_HASH" --dump-dom "$URL" >"$TMP_DIR/client.out" || chromium_status=$?
     if [ "$chromium_status" -ne 0 ]; then
@@ -87,6 +88,13 @@ case "$CLIENT" in
     exit 2
     ;;
 esac
+
+# The success marker must not be satisfiable by a TCP fallback. Keep this
+# check next to the request so the fixture cannot silently lose H3-only proof.
+if timeout 2 bash -c "exec 3<>/dev/tcp/localhost/${H3_PORT}" 2>/dev/null; then
+  echo "HTTP/3 test port ${H3_PORT} unexpectedly accepts TCP" >&2
+  exit 1
+fi
 
 if ! grep -q "$EXPECTED" "$TMP_DIR/client.out"; then
   cat "$TMP_DIR/client.out" >&2
