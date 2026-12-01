@@ -1,52 +1,41 @@
-# qpxd Crate Boundary Refactor Spike
+# Crate Boundaries
 
-This note records the Phase 3f boundary decision from `plan-p3.md`. Splitting
-`qpxd` into member crates is useful only when it improves dependency direction,
-compile boundaries, and ownership clarity. It must not become a cosmetic source
-movement exercise.
+qpx is a Rust workspace. Crate boundaries make ownership and dependency
+direction explicit; they are not targets for source-line counts or cosmetic
+code movement.
 
-## Current Decision
+## Current Ownership
 
-Keep `qpxd` as a single crate for the current Phase 3 pass while the dispatch,
-pool, TLS, response policy, streaming, DATAGRAM, and capture boundaries are
-still being tightened inside the crate.
+- `qpx-core` owns shared configuration, validation, policy/matcher types, and
+  low-level protocol utilities.
+- `qpx-http` owns reusable HTTP runtime primitives such as body channels and
+  spooling, protocol helpers, sharding, and TLS glue. It is independent of the
+  daemon.
+- `qpxd-cache` owns the RFC 9111 cache implementation and storage backends.
+  `qpxd` owns request-path cache orchestration and policy integration.
+- `qpx-h3` owns qpx's HTTP/3 transport implementation.
+- `qpxd` owns runtime assembly, listeners, ingress-specific forwarding and
+  reverse state machines, transparent proxying, the HTTP/3 broker, and upstream
+  clients.
+- `qpx-auth`, `qpx-acme`, `qpx-observability`, `qpx-webdav`, `qpx-wasm`,
+  `qpxf`, `qpxr`, and `qpxc` own their respective auth, certificate,
+  telemetry, WebDAV, WASM, execution, capture-reader, and capture-client
+  concerns.
+- `xtask` owns repository structure gates and advisory size reporting.
 
-The current gate posture is intentional: shared primitives live in narrower
-modules, and `cargo xtask structure` rejects drifting those primitives back into
-mode-specific implementations. Splitting before those dependencies are acyclic
-would create facade crates or compatibility glue without improving the design.
+The root `Cargo.toml` defines workspace membership. Each crate manifest is the
+source of truth for dependency direction; `cargo xtask structure` checks the
+configured structural rules.
 
-do not split qpxd solely to move LOC. The LOC budget is advisory; a split is
-acceptable only when the resulting crate boundary carries a real invariant.
+## Future Changes
 
-## Split Criteria
+Extract additional code only when a stable, acyclic boundary carries a real
+invariant or enables reuse without adding facade or compatibility layers. Keep
+mode-specific request state machines and runtime wiring in `qpxd`. A split must
+preserve behavior and default hot-path performance, with targeted tests covering
+the affected protocol and ownership boundary.
 
-A future member crate extraction is acceptable only when all of the following
-are true:
-
-- no feature loss;
-- no default hot-path performance regression;
-- Cargo-enforced dependency direction is stronger than the current module gate;
-- extract only acyclic boundaries;
-- keep qpxd as wiring for CLI, runtime assembly, and process lifecycle;
-- tests and existing `xtask` gates prove the moved code still preserves capture,
-  streaming, cache, retry, TLS, and HTTP/3 semantics.
-
-Good candidates are modules whose public surface is already stable and whose
-dependencies point inward: cache storage primitives, reusable HTTP protocol
-helpers, typed metrics, or qpx-core-owned TLS construction. Bad candidates are
-request state machines whose control flow still depends on forward, reverse, or
-transparent mode facts.
-
-## Non Goals
-
-The following are not valid reasons to create a crate:
-
-- satisfying an arbitrary file or crate length target;
-- hiding duplicated code behind a new facade;
-- preserving a deprecated call shape through compatibility wrappers;
-- moving mode-specific orchestration into a generic request dispatcher;
-- introducing new public API solely because Cargo needs a crate boundary.
-
-When a boundary is ready, the extraction should delete redundant module-level
-branches and keep the same behavior behind a smaller, clearer API.
+Do not create a crate solely to reduce a file or crate's size, to satisfy an
+arbitrary LOC target, or to hide duplicated logic. When a boundary is justified,
+simplify the code it touches and remove the old duplicate rather than retaining
+parallel implementations.
