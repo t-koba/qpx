@@ -7,6 +7,7 @@ use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::http::response_carrier::ResponseCarrier;
 use anyhow::{Result, anyhow};
 use http::header::{CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE};
+use http_body::Body as HttpBody;
 use hyper::Method;
 use qpx_core::http_message::{
     OrdinaryHeaderMut, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
@@ -139,9 +140,10 @@ pub(crate) async fn buffer_query_for_cache_key(
 /// Derives cache keys for GET-like and QUERY requests. QUERY bodies are
 /// buffered and bound to the RFC 10008 Sec 2.7 content digest; an over-limit
 /// body fails closed via the helper error. A QUERY carrying `Incremental: ?1`
-/// is refused before any body read (RFC 10036 Sec 4.1). Shared by forward and
-/// reverse dispatch so both bind QUERY entries to request content, not the URI
-/// alone.
+/// with a live body is refused before any body read (RFC 10036 Sec 4.1); an
+/// already-ended body has no content or trailers left to buffer. Shared by
+/// forward and reverse dispatch so both bind QUERY entries to request content,
+/// not the URI alone.
 pub(crate) async fn prepare_query_aware_cache_key_pair(
     req: OwnerRequest<Body>,
     cache_policy: Option<&qpx_core::config::CachePolicyConfig>,
@@ -160,7 +162,7 @@ pub(crate) async fn prepare_query_aware_cache_key_pair(
         return Ok((req, None, None));
     }
     if *req.method() == Method::QUERY {
-        if requests_incremental(&req) {
+        if requests_incremental(&req) && !HttpBody::is_end_stream(req.body()) {
             return Err(QueryCacheKeyPrepareError::IncrementalRefused);
         }
         let (req, digest) =
@@ -397,6 +399,28 @@ mod incremental_tests {
             result,
             Err(QueryCacheKeyPrepareError::IncrementalRefused)
         ));
+    }
+
+    #[tokio::test]
+    async fn incremental_true_query_allows_an_already_ended_body() {
+        let (req, lookup, target) = prepare_query_aware_cache_key_pair(
+            request(Method::QUERY, Some("?1"), Body::empty()),
+            Some(&policy()),
+            "http",
+            1024,
+            Duration::from_millis(20),
+        )
+        .await
+        .expect("an ended body requires no incremental buffering");
+        let lookup_digest = lookup.expect("lookup key").content_digest;
+        assert_eq!(lookup_digest, target.expect("target key").content_digest);
+        assert!(
+            lookup_digest
+                .expect("empty-query digest")
+                .starts_with("sha-256:")
+        );
+        let (_, mut body) = req.into_head_and_body();
+        assert!(body.data().await.is_none());
     }
 
     #[tokio::test]
