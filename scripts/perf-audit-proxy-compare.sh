@@ -159,7 +159,14 @@ default_scale_workers() {
 copy_bounded_log_artifact() {
   local source="$1"
   local destination="$2"
+  local line_count
   if [ ! -f "$source" ]; then
+    return
+  fi
+  line_count="$(wc -l < "$source")"
+  # Copy small logs once instead of repeating their overlapping head and tail.
+  if (( line_count <= ARTIFACT_LOG_HEAD_LINES + ARTIFACT_LOG_TAIL_LINES )); then
+    cat "$source" >"$destination"
     return
   fi
   {
