@@ -187,6 +187,12 @@ collect_artifacts() {
       cp "$source" "$LOG_ARTIFACT_DIR/"
     fi
   done
+  for source in "$TMP_DIR/backend-nginx/logs/error.log" "$TMP_DIR/lighttpd/logs/error.log"; do
+    if [ -f "$source" ]; then
+      name="$(basename "$(dirname "$(dirname "$source")")")"
+      copy_bounded_log_artifact "$source" "$LOG_ARTIFACT_DIR/${name}-error.sample.log"
+    fi
+  done
   cp "$TMP_DIR"/*.wrk "$LOG_ARTIFACT_DIR"/ 2>/dev/null || true
   cp "$TMP_DIR"/*.threads.csv "$LOG_ARTIFACT_DIR"/ 2>/dev/null || true
   cp "$TMP_DIR"/*.lua "$LOG_ARTIFACT_DIR"/ 2>/dev/null || true
