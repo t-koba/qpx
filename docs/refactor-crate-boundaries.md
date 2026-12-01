@@ -4,38 +4,46 @@ qpx is a Rust workspace. Crate boundaries make ownership and dependency
 direction explicit; they are not targets for source-line counts or cosmetic
 code movement.
 
-## Current Ownership
+## Current Decision
 
-- `qpx-core` owns shared configuration, validation, policy/matcher types, and
-  low-level protocol utilities.
-- `qpx-http` owns reusable HTTP runtime primitives such as body channels and
-  spooling, protocol helpers, sharding, and TLS glue. It is independent of the
-  daemon.
-- `qpxd-cache` owns the RFC 9111 cache implementation and storage backends.
-  `qpxd` owns request-path cache orchestration and policy integration.
-- `qpx-h3` owns qpx's HTTP/3 transport implementation.
-- `qpxd` owns runtime assembly, listeners, ingress-specific forwarding and
-  reverse state machines, transparent proxying, the HTTP/3 broker, and upstream
-  clients.
-- `qpx-auth`, `qpx-acme`, `qpx-observability`, `qpx-webdav`, `qpx-wasm`,
-  `qpxf`, `qpxr`, and `qpxc` own their respective auth, certificate,
-  telemetry, WebDAV, WASM, execution, capture-reader, and capture-client
-  concerns.
-- `xtask` owns repository structure gates and advisory size reporting.
+`qpx-http` and `qpxd-cache` are existing workspace crates. `qpx-http` owns
+reusable HTTP runtime primitives, including body channels and spooling,
+protocol helpers, sharding, and TLS glue. `qpxd-cache` owns the RFC 9111 cache
+implementation and storage backends. `qpxd` consumes both: it owns request-path
+cache orchestration and policy integration, runtime assembly, listeners,
+ingress-specific forwarding and reverse state machines, transparent proxying,
+the HTTP/3 broker, and upstream clients.
+
+Other workspace ownership is split by concern: `qpx-core` owns shared
+configuration, validation, policy/matcher types, and low-level protocol
+utilities; `qpx-h3` owns qpx's HTTP/3 transport implementation; `qpx-auth`,
+`qpx-acme`, `qpx-observability`, `qpx-webdav`, `qpx-wasm`, `qpxf`, `qpxr`, and
+`qpxc` own auth, certificate, telemetry, WebDAV, WASM, execution,
+capture-reader, and capture-client concerns. `xtask` owns repository structure
+gates and advisory size reporting.
 
 The root `Cargo.toml` defines workspace membership. Each crate manifest is the
 source of truth for dependency direction; `cargo xtask structure` checks the
 configured structural rules.
 
-## Future Changes
+## Split Criteria
 
-Extract additional code only when a stable, acyclic boundary carries a real
-invariant or enables reuse without adding facade or compatibility layers. Keep
-mode-specific request state machines and runtime wiring in `qpxd`. A split must
-preserve behavior and default hot-path performance, with targeted tests covering
-the affected protocol and ownership boundary.
+Any additional extraction must satisfy all of the following:
 
-Do not create a crate solely to reduce a file or crate's size, to satisfy an
-arbitrary LOC target, or to hide duplicated logic. When a boundary is justified,
-simplify the code it touches and remove the old duplicate rather than retaining
-parallel implementations.
+- no feature loss;
+- no default hot-path performance regression;
+- Cargo-enforced dependency direction stronger than the existing module gate;
+- extract only acyclic boundaries;
+- keep qpxd as wiring for CLI, runtime assembly, and process lifecycle, while
+  retaining mode-specific request state machines in the daemon;
+- targeted tests and structural gates preserve the affected protocol and
+  ownership invariants.
+
+A boundary must carry a real invariant or enable reuse without facade or
+compatibility layers. Keep mode-specific orchestration in `qpxd`, and simplify
+the code a split touches rather than retaining parallel implementations.
+
+## Non Goals
+
+Do not create a crate solely to reduce a file or crate's size, satisfy an
+arbitrary LOC target, or hide duplicated logic. In particular, do not split qpxd solely to move LOC. File and workspace size reports are advisory, not pass/fail gates.
