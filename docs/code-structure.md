@@ -68,9 +68,11 @@ participate in the proxy data path.
 
 HTTP/3 is split by build-time backend selection inside `qpxd`:
 `http3-backend-h3` (default, upstream `h3` crate) and `http3-backend-qpx`
-(clean-room `qpx-h3`, full QPX-owned advanced HTTP/3 surface including
-WebTransport relay). Reverse HTTP/3 passthrough is backend-neutral raw
-UDP/QUIC session routing inside `qpxd`.
+(clean-room `qpx-h3`, including the legacy draft-05 WebTransport relay).
+Current-draft WebTransport is not supported, and browser interoperability is
+not established; see the [interoperability matrix](interoperability-matrix.md#legacy-webtransport).
+Reverse HTTP/3 passthrough is backend-neutral raw UDP/QUIC session routing
+inside `qpxd`.
 
 The YAML schema is canonical and edge-oriented: `qpx-core` deserializes
 canonical input (`telemetry`, `security`, `http`, `traffic`, `caches`,
@@ -130,14 +132,14 @@ internal compatibility re-exports.
 | Directory | Responsibility |
 |---|---|
 | `server/` | listener startup, accept loops, server-set lifecycle, connection_filter |
-| `forward/` | explicit proxy: `request/` dispatch, `connect/` CONNECT + H2 extended CONNECT, `policy/` auth + rule evaluation, `h3/` forward HTTP/3 (`backend_h3.rs` and clean-room `qpx/` with `connect/`, webtransport, relay) |
+| `forward/` | explicit proxy: `request/` dispatch, `connect/` CONNECT + H2 extended CONNECT, `policy/` auth + rule evaluation, `h3/` forward HTTP/3 (`backend_h3.rs` and clean-room `qpx/` with `connect/`, legacy WebTransport, relay) |
 | `reverse/` | reverse proxy: `listener/` TCP/TLS accept, `router/` route compile + match, `transport/` request handling with `dispatch/` stages and response rules, `health/` active probes, `tls/` termination glue, `h3/` terminate + backend-neutral passthrough |
 | `transparent/` | intercepted traffic: `http/` plain-HTTP path with `dispatch/`, `tls_path/` tunnel/block/MITM decisions, `udp/` UDP/QUIC session routing |
 | `http/` | shared HTTP mechanics: `protocol/` (HTTP semantics, l7 finalize, header control, addresses), `codec/` HTTP/1 codecs, `body/` body channels + observation/spooling, `dispatch/` shared dispatch stages (audit, access, guard, rate limit, decision_service deny, cache flow, response policy, websocket), `modules/` public in-process module API + built-ins, `mitm/` decrypted-path dispatch, `policy/` shared policy evaluation, `rpc/` gRPC / gRPC-Web / Connect observation + local responses, `capture/`, `pipeline/`, `local_response.rs` |
 | `http3/` | QUIC/HTTP/3 support: `listener/`, `server/`, `qpx_stream/` clean-room adapters, `quinn_socket/` upgrade broker, capsules/datagrams, drain limits |
 | `upstream/` | outbound connections: `origin/` direct origins (HTTP/1, H2, pooled H3), `pool/` chained-proxy pools, `raw_http1/` |
 | `pool/` | generic pool plumbing shared by the concrete pools: `registry.rs`, `evict.rs`, `single_flight.rs` |
-| `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, WebTransport relays): metrics, idle-timeout and byte-limit policies |
+| `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, legacy WebTransport relays): metrics, idle-timeout and byte-limit policies |
 | `policy_context/` | trusted identity (`identity/`), `signed_assertion/` JWS/JWT verification, `decision_service/` external authorization, audit records, crypto helpers |
 | `destination/` | destination intelligence: category/reputation/application classification |
 | `rate_limit/` | sharded token buckets for requests/traffic/sessions |
@@ -176,7 +178,7 @@ internal compatibility re-exports.
   security checks (`logging/security.rs`).
 - `qpx-h3`: clean-room HTTP/3 protocol runtime: QPACK, control streams,
   request/response streaming, CONNECT-UDP / MASQUE, extended CONNECT,
-  WebTransport.
+  legacy draft-05 WebTransport.
 - `qpx-wasm`: wasmtime engine wrapper with module/stdin/memory/time limits.
 
 ## Executor and capture tooling

@@ -20,7 +20,6 @@ HTTP substrate:
 - QPACK per RFC 9204
 - HTTP Datagrams / Capsules per RFC 9297
 - CONNECT-UDP per RFC 9298
-- WebTransport: `qpx-h3` sends and parses the legacy draft-05 `ENABLE_WEBTRANSPORT` (`0x2b603742`) and `WEBTRANSPORT_MAX_SESSIONS` (`0x2b603743`) SETTINGS identifiers. This records those identifiers only: current-draft negotiation is not implemented, and repository e2e coverage is not browser-interoperability evidence.
 
 QPX product lanes:
 
@@ -28,7 +27,6 @@ QPX product lanes:
 - reverse HTTP/3 passthrough
 - generic HTTP/3 extended CONNECT
 - CONNECT-UDP / MASQUE relay
-- WebTransport relay
 - forward / reverse / transparent / MITM HTTP response-stage policy
 
 RPC lanes:
@@ -37,6 +35,15 @@ RPC lanes:
 - gRPC streaming
 - Connect unary/streaming
 - gRPC-Web unary/streaming
+
+## Legacy WebTransport
+
+The retained `qpx-h3` relay is legacy draft-05 only. It sends and parses the
+legacy `ENABLE_WEBTRANSPORT` (`0x2b603742`) and `WEBTRANSPORT_MAX_SESSIONS`
+(`0x2b603743`) SETTINGS identifiers. Current-draft negotiation, `RESET_STREAM_AT` final-size handling, and the
+required flow-control capsules are not implemented.
+Repository end-to-end tests cover the legacy path only and do not establish
+browser interoperability. See [external client coverage](qpx-h3-interop.md).
 
 ## Release benchmark lanes
 
@@ -49,7 +56,7 @@ The release benchmark gate should continue to measure, at minimum:
 - reverse HTTP/3 passthrough
 - CONNECT-UDP
 - generic HTTP/3 extended CONNECT
-- WebTransport relay
+- legacy draft-05 WebTransport relay (internal performance regression only)
 - gRPC unary
 - gRPC streaming
 

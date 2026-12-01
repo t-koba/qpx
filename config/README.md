@@ -46,7 +46,7 @@ edges:
 HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not select the backend.
 
 - `http3-backend-h3` is the default upstream-`h3` backend. Use it for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, upstream HTTP/3 chaining, and non-WebTransport extended CONNECT.
-- `http3-backend-qpx` is the clean-room backend. Use it when you need WebTransport relay, or when you want the clean-room backend to carry the full QPX-owned advanced HTTP/3 surface: CONNECT-UDP / MASQUE, generic extended CONNECT, and reverse terminate.
+- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended CONNECT, and reverse terminate. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
 - Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
 ## Security defaults (important)
@@ -102,11 +102,11 @@ HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not se
 - `reverse-rpc-aware-policy.yaml`: response-stage RPC-aware policy for `gRPC`, `Connect`, and `gRPC-Web`, including protocol-correct local responses.
 
 ### 04-http3-and-masque (`config/usecases/04-http3-and-masque`)
-- `forward-http3-connect-udp.yaml`: forward HTTP/3 + CONNECT-UDP (MASQUE) sample (safe default deny). Works with either backend; choose `http3-backend-qpx` if the same build also needs WebTransport relay.
+- `forward-http3-connect-udp.yaml`: forward HTTP/3 + CONNECT-UDP (MASQUE) sample (safe default deny). Works with either backend.
 - `forward-http3-connect-udp-local-dev-direct.yaml`: development-only allow-by-default HTTP/3 + CONNECT-UDP (loopback only). Works with either backend.
 - `forward-http3-connect-udp-uri-template.yaml`: CONNECT-UDP URI template enforcement sample. Works with either backend.
 - `forward-http3-extended-connect.yaml`: generic non-WebTransport HTTP/3 extended CONNECT sample, covering both direct relay and chained upstream proxying. Works with either backend.
-- `forward-http3-webtransport.yaml`: forward HTTP/3 WebTransport relay sample. Use `http3-backend-qpx`.
+- `forward-http3-webtransport.yaml`: retained internal example for the legacy draft-05 WebTransport code path in `http3-backend-qpx`; it is not a supported current-draft or browser-interoperable deployment.
 
 ### 05-caching (`config/usecases/05-caching`)
 - `forward-redis.yaml`: forward cache with Redis (`redis://`).
@@ -252,7 +252,7 @@ cargo build -p qpxd -p qpxf
 - SNI/ALPN policy enforces on the plaintext outer ClientHello (`sni`, `alpn`): this build has no encrypted-inner decryption, so under Encrypted Client Hello the inner name stays invisible and the outer value is the decision value (fail-closed default).
 - `resilience.outlier_detection.consecutive_failures.resets` counts transport resets alongside 5xx/timeouts for ejection decisions on named upstreams.
 - `reverse-tls-acme-letsencrypt.yaml` now also shows `acme.directory_url` for staging/private ACME endpoints.
-- Transport-aware shaping uses one canonical surface: `rate_limit` / `rate_limit_profiles` with `apply_to`, `requests`, `traffic`, and `sessions`. WebTransport supports session-wide `webtransport` plus `webtransport_bidi`, `webtransport_uni`, `webtransport_datagram`, and direction-specific `*_downstream` / `*_upstream` scopes.
+- Transport-aware shaping uses one canonical surface: `rate_limit` / `rate_limit_profiles` with `apply_to`, `requests`, `traffic`, and `sessions`. The `webtransport`, `webtransport_bidi`, `webtransport_uni`, `webtransport_datagram`, and direction-specific `*_downstream` / `*_upstream` scopes apply only to the retained legacy draft-05 handler; they do not enable current-draft WebTransport.
 - Reverse-route retry/ejection/concurrency policy is expressed with `resilience`; named upstreams use the same `resilience` surface. `resilience.outlier_detection.success_rate` and `resilience.half_open` are not implemented and fail validation when set. `resilience.outlier_detection.latency.p95_ms` ejects when the trailing-100-request p95 reaches the threshold, so one slow request cannot eject while the p95 stays fast; `latency.min_requests` (default 100) is the minimum observed requests before the p95 can eject.
 - On reverse routes, `resilience.retry.budget` is optional; named upstream `resilience` rejects it because retry routing belongs to reverse routes. When omitted, retry credit is unchanged: a compiled route starts with `max(1, attempts - 1)` tokens, the balance caps at eight times that seed, every retry spends one token and every qualifying non-5xx upstream response credits one token. When set, it requires `retry_percent` in `1..=100` and `burst_tokens` in `1..=42949672` (`u32::MAX / 100`); the balance starts at zero, a retry spends 100 units, a qualifying response credits `retry_percent` units, and the balance caps at `100 * burst_tokens` units. Qualifying responses are accepted primary HTTP/IPC upstream responses on the first route attempt, judged by the original final 2xx/3xx head (including 304) before module and response-rule rewrites; 4xx/5xx, retries, errors, local/synthetic/cache/stale responses, health probes and mirror responses do not credit. This bounds granted retries by `floor(retry_percent * qualifying_successes / 100)` over every request prefix. The balance is per process and per compiled route: all requests routed through the same compiled route share it, and a config reload that recompiles the route starts a fresh balance. There are no timestamps, random refill or background tasks.
 - Response-stage rules live under `edges[].http.response_rules` and `edges[kind=reverse].routes[].http.response_rules`; matching and ordinary response effects are shared across forward, MITM, transparent HTTP, and reverse paths. `effects.retry.suppress` is narrower: it only suppresses a configured reverse-route retry after a matching 5xx response when another attempt is available. It does not add retries to forward/MITM/transparent paths or suppress retries after upstream transport errors/timeouts; it has no effect on local-response rules or routes with one attempt.

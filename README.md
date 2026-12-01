@@ -22,7 +22,7 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, FTP-over-HTTP, WebSocket upgrade, HTTP/3
-  CONNECT-UDP / MASQUE, and generic extended CONNECT.
+  CONNECT-UDP / MASQUE, and generic non-WebTransport extended CONNECT.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
@@ -81,8 +81,12 @@ for small runnable profiles. The full sample index is
 - `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,
   CONNECT, CONNECT-UDP / MASQUE, upstream HTTP/3 proxying, and non-WebTransport
   extended CONNECT.
-- `http3-backend-qpx` enables the clean-room `qpx-h3` backend and the full
-  QPX-owned advanced HTTP/3 surface, including WebTransport relay.
+- `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
+  HTTP/3 use cases. Its retained WebTransport relay is legacy draft-05 only.
+  Current-draft settings, `RESET_STREAM_AT` final-size handling, and the
+  required flow-control capsules are not implemented; browser interoperability
+  is not established. See the
+  [interoperability matrix](docs/interoperability-matrix.md#legacy-webtransport).
 - Reverse HTTP/3 passthrough is backend-neutral because it is raw UDP/QUIC
   session routing inside `qpxd`.
 

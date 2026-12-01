@@ -115,10 +115,10 @@ reload for compatible config edits.
   multi-socket accept fan-out.
 - `runtime.tcp_backlog` controls listen queue depth.
 - `runtime.max_h3_streams_per_connection` caps concurrent HTTP/3 request
-  (bidirectional) streams and associated WebTransport sessions per QUIC
-  connection; it does not bound unidirectional streams. Values above the QUIC
-  API's u32 stream-count ceiling are clamped. Changes restart listeners during
-  configuration reload, because the cap is advertised by the QUIC transport.
+  (bidirectional) streams and associated legacy draft-05 WebTransport sessions
+  per QUIC connection; it does not bound unidirectional streams. Values above
+  the QUIC API's u32 stream-count ceiling are clamped. Changes restart listeners
+  during configuration reload, because the cap is advertised by the QUIC transport.
 - `runtime.upstream_http_timeout_ms` is the default dial/request timeout for
   upstream HTTP and reverse route proxying. It also bounds the total lifetime
   of non-gRPC HTTP/3 qpx request-body relays when no route-specific timeout is
@@ -157,8 +157,10 @@ reload for compatible config edits.
   terminating H3 listener and either backend. On the QPX backend it also sizes
   the accepted-unidirectional-stream semaphore, so raising it above
   `runtime.max_h3_streams_per_connection` takes effect; on the standard backend
-  it is the transport-advertised cap. Raise it for WebTransport multiplexing;
-  lower it, never below 3, to bound per-connection stream memory.
+  it is the transport-advertised cap. For internal legacy draft-05 experiments,
+  raise it to allow more unidirectional streams; this does not make current-draft
+  WebTransport supported. Lower it, never below 3, to bound per-connection
+  stream memory.
   Values below 3 are rejected because HTTP/3 requires the control, QPACK
   encoder and QPACK decoder unidirectional streams. It does not apply to
   upstream/client transports or QUIC passthrough. Changes restart listeners

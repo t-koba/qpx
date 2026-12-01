@@ -112,8 +112,10 @@ deadlines upstream.
 For SSE, keep compression disabled, use `flush_policy: low_latency`, and set
 `idle_timeout_ms` higher than the longest expected heartbeat gap.
 
-WebTransport uses its own datagram and associated stream capacities under
-`runtime.webtransport_*`.
+Only the retained legacy draft-05 WebTransport code path uses its own datagram
+and associated stream capacities under `runtime.webtransport_*`; it is not a
+supported current-draft implementation. These settings do not enable
+[current-draft WebTransport](interoperability-matrix.md#legacy-webtransport).
 
 HTTP/3 upstream relay is enabled with `h3://` upstream URLs when the
 `http3-backend-h3` feature is active. HTTPS upstream discovery also records
@@ -122,8 +124,8 @@ same-host `Alt-Svc: h3=":port"` alternatives and DNS HTTPS records with
 retaining HTTPS fallback. Cross-host Alt-Svc alternatives are intentionally not
 used. `h3_origin_pool_max_connections_per_origin` and
 `h3_origin_pool_max_inflight_streams_per_connection` tune H3 origin pools; with
-the qpx HTTP/3 backend they also tune upstream qpx-h3 CONNECT/WebTransport
-session pooling.
+the qpx HTTP/3 backend they also tune upstream qpx-h3 session pooling for
+CONNECT and legacy draft-05 WebTransport.
 
 The default hot path is streaming-first: routes do not buffer bodies unless a
 feature explicitly requires exact body inspection or retry templating.
@@ -253,7 +255,7 @@ materialization.
 
 Tunnel observability emits the common tunnel metric family across TCP CONNECT,
 WebSocket upgrade tunnels, HTTP/2 and HTTP/3 extended CONNECT, and
-WebTransport bidi streams:
+legacy draft-05 WebTransport bidi streams:
 
 - `qpx_tunnel_active{protocol,listener,route}`
 - `qpx_tunnel_bytes_total{protocol,listener,route,direction}`

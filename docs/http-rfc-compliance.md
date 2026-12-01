@@ -306,8 +306,9 @@ tests, and `scripts/e2e-browser-origin.sh` using an unmodified headless browser.
 RateLimit and RateLimit-Policy fields implement the current IETF draft syntax
 behind `experimental_rate_limit_fields: true`. The opt-in requires fixed quota
 metadata, preserves Retry-After, marks generated 429 responses private and
-non-storable, and covers request, CONNECT, HTTP/3 tunnel, and WebTransport rate
-limit responses. It is deliberately not presented as a published RFC.
+non-storable, and covers rate limit responses for requests, CONNECT, HTTP/3
+tunnels, and the legacy draft-05 WebTransport relay. It is deliberately not
+presented as a published RFC.
 
 ## Shared foundations
 
@@ -333,11 +334,16 @@ All gates below must pass on one commit before a release is published:
 6. HTTP/1.1, HTTP/2, and HTTP/3 RFC contract matrix, including the
    Content-Length sender rule: one field line whose value is the resolved
    decimal
-7. H3, WebSocket, CONNECT-UDP, CONNECT-IP, and WebTransport interop
+7. H3, WebSocket, CONNECT-UDP, and CONNECT-IP interop
 8. DAV litmus and CalDAV tester against a real qpxd listener and filesystem/redb
 9. memory, file-descriptor, queue, and p95 performance budgets
 10. provider-neutral authorization and resource-server contract tests
 11. real-browser CORS, Fetch Metadata, browser-security-field, and Reporting API contracts
+
+The [legacy draft-05 WebTransport relay](interoperability-matrix.md#legacy-webtransport)
+retains internal regression and benchmark coverage, not an interoperability
+claim. Current-draft WebTransport is not supported, and browser interoperability
+is not established.
 
 Platform-specific CONNECT-IP gates run on their native OS. A cross-check that
 stops before Rust compilation because the host lacks a Windows SDK is not a

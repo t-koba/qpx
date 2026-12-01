@@ -58,7 +58,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `forward-http3-connect-udp-local-dev-direct.yaml`: loopback-only local-dev MASQUE.
 - `forward-http3-connect-udp-uri-template.yaml`: strict URI-template-controlled CONNECT-UDP.
 - `forward-http3-extended-connect.yaml`: generic non-WebTransport extended CONNECT.
-- `forward-http3-webtransport.yaml`: WebTransport relay.
+- `forward-http3-webtransport.yaml`: retained internal example for the legacy draft-05 WebTransport code path in `http3-backend-qpx`; not a supported current-draft or browser-interoperable deployment.
 
 ## 05-caching
 
