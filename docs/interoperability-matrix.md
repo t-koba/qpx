@@ -6,7 +6,7 @@ Acceptance is based on:
 
 - standards-driven interoperability
 - use-case preservation
-- release benchmark non-regression
+- CI performance regression checks
 
 Not on internal behavioral equivalence with earlier config shapes.
 
@@ -45,9 +45,9 @@ required flow-control capsules are not implemented.
 Repository end-to-end tests cover the legacy path only and do not establish
 browser interoperability. See [external client coverage](qpx-h3-interop.md).
 
-## Release benchmark lanes
+## CI performance audit lanes
 
-The release benchmark gate should continue to measure, at minimum:
+The current throughput / p95 lanes include:
 
 - forward CONNECT
 - reverse upstream HTTP/1
@@ -60,22 +60,22 @@ The release benchmark gate should continue to measure, at minimum:
 - gRPC unary
 - gRPC streaming
 
-These are the current throughput / p95 lanes implemented in:
+These lanes are implemented in:
 
 - `qpxd/tests/perf_smoke.rs`
 - `qpxd/tests/advanced_transport_perf.rs`
 
-and enforced on the self-hosted reference host in the `release` workflow.
+The `ci` workflow runs the audits in its three `perf audit (...)` jobs on
+`ubuntu-latest`. The jobs check runner capacity with
+`scripts/check-perf-runner.sh` and fail when benchmark evaluations fail. These
+are CI regression checks, not a release-time benchmark gate; the workflows do
+not configure a self-hosted reference host.
 
-## Release-mode RPC smoke lanes
+## Other CI smoke coverage
 
-The release workflow also reruns these higher-value protocol-correctness checks on the same reference host:
-
-- RPC-aware trailer/local-response correctness (`gRPC`, `gRPC-Web`)
-
-## Current always-on smoke coverage
-
-The repo already keeps these lower-cost regression lanes live in CI/local validation:
+The CI workspace, performance-audit, and end-to-end jobs run the existing
+RPC/trailer and local-response checks. The repo also keeps these smoke lanes
+in CI or local validation:
 
 - `qpxd/tests/perf_smoke.rs`
 - `scripts/e2e-control-plane.sh`
@@ -84,4 +84,14 @@ The repo already keeps these lower-cost regression lanes live in CI/local valida
 - `scripts/check-config-samples.sh`
 - `scripts/e2e-config-samples.sh`
 
-These smoke lanes are early warning only in regular CI. Release acceptance is enforced separately on the self-hosted reference host through the `release` workflow's `benchmark_gate` job, which reruns the release-mode benchmark lanes before packaging artifacts.
+The release workflow does not rerun these suites on a separate host.
+
+## Release workflow
+
+For tag-triggered releases, `.github/workflows/release.yml` waits for the
+`HTTP RFC compliance release gate` check on the exact tag commit to succeed
+before building and packaging artifacts for the target matrix.
+`.github/workflows/ci.yml` produces that gate by requiring its configured
+test, performance-audit, and release-preflight jobs. The release workflow
+does not run the performance lanes or a `benchmark_gate` job. Its
+`workflow_dispatch` path does not execute the tag-only gate check.
