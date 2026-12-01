@@ -28,7 +28,7 @@ fn stale_can_be_served_with_max_stale() {
 }
 
 #[test]
-fn immutable_fresh_response_ignores_request_no_cache() {
+fn immutable_fresh_response_respects_request_no_cache() {
     let req = RequestDirectives {
         no_cache: true,
         ..RequestDirectives::default()
@@ -52,7 +52,17 @@ fn immutable_fresh_response_ignores_request_no_cache() {
     };
 
     let disposition = classify_for_request(&req, &envelope, 30_000);
-    assert!(matches!(disposition, CacheEntryDisposition::ServeFresh));
+    assert!(matches!(
+        disposition,
+        CacheEntryDisposition::RequiresRevalidation
+    ));
+
+    let ordinary_req = RequestDirectives::default();
+    let ordinary_disposition = classify_for_request(&ordinary_req, &envelope, 30_000);
+    assert!(matches!(
+        ordinary_disposition,
+        CacheEntryDisposition::ServeFresh
+    ));
 }
 
 #[test]

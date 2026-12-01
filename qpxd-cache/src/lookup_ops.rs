@@ -534,7 +534,7 @@ pub fn classify_for_request(
     };
     let fresh = fresh_by_age && fresh_by_req && fresh_by_min_fresh;
 
-    if fresh && (!req.no_cache || resp.immutable) && !resp.no_cache {
+    if fresh && !req.no_cache && !resp.no_cache {
         return CacheEntryDisposition::ServeFresh;
     }
 
