@@ -343,6 +343,17 @@ mod tests {
 
                     assert_eq!(owned.status(), standard.status());
                     assert_eq!(owned.version(), standard.version());
+                    let owned_date = owned
+                        .headers_mut()
+                        .remove(http::header::DATE)
+                        .expect("owned finalization adds Date");
+                    let standard_date = standard
+                        .headers_mut()
+                        .remove(http::header::DATE)
+                        .expect("standard finalization adds Date");
+                    assert!(httpdate::parse_http_date(owned_date.to_str().unwrap()).is_ok());
+                    assert!(httpdate::parse_http_date(standard_date.to_str().unwrap()).is_ok());
+                    // Generated Date values can differ at a wall-clock-second boundary.
                     assert_eq!(owned.headers(), standard.headers());
                     assert!(
                         owned
