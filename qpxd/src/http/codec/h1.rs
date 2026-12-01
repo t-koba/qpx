@@ -1,5 +1,5 @@
 use crate::http::codec::h1_common::{
-    MAX_HEADER_BYTES, has_only_chunked_transfer_encoding, http1_keep_alive, parse_header_map,
+    MAX_HEADER_BYTES, has_only_chunked_transfer_encoding, http1_keep_alive,
     parse_header_map_recycled, parse_version,
 };
 use crate::http::codec::h1_request_body::{
@@ -557,25 +557,7 @@ struct RequestHeaderFieldsTooLarge;
 
 #[doc(hidden)]
 pub(crate) fn fuzz_parse_http1_request_head(bytes: &[u8]) {
-    let mut headers = [httparse::EMPTY_HEADER; 128];
-    let mut request = httparse::Request::new(&mut headers);
-    if let Ok(httparse::Status::Complete(_)) = request.parse(bytes) {
-        let _ = request
-            .method
-            .and_then(|method| method.parse::<Method>().ok());
-        let _ = request.path.and_then(|target| {
-            target
-                .parse::<Uri>()
-                .or_else(|_| Uri::builder().path_and_query(target).build())
-                .ok()
-        });
-        let _ = parse_version(request.version, "missing HTTP version");
-        if let Ok(headers) = parse_header_map(request.headers) {
-            let _ = determine_request_body_kind(&headers, Version::HTTP_11);
-            let _ = http1_keep_alive(Version::HTTP_11, &headers);
-            let _ = request_has_upgrade(&headers);
-        }
-    }
+    let _ = try_parse_http1_request_head(bytes);
 }
 
 fn request_has_upgrade(headers: &HeaderMap) -> bool {
