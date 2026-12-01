@@ -5,13 +5,12 @@ transparent proxy modes with HTTP/1.1, HTTP/2, HTTP/3, TLS inspection, caching,
 policy enforcement, observability, PCAPNG capture, and a separate function
 executor for CGI / WASM / FastCGI / SCGI workloads.
 
-qpx is a traffic-processing edge and policy enforcement point. In production,
-identity should normally arrive from an external IdP, mTLS gateway, signed
-assertion, or `decision_service`; qpx enforces policy from that trusted context.
-Built-in Basic/Digest/LDAP auth is kept for labs, small deployments, and local
-edge use.
-
-qpx is a policy enforcement point, protocol gateway, and observability edge. It is not intended to be the primary enterprise authentication authority: production identity should normally come from an external IdP, mTLS gateway, signed assertion, or `decision_service`, with qpx enforcing policy from that trusted context. Built-in auth is primarily for lab, small deployment, and local edge use cases.
+qpx is a traffic-processing edge, protocol gateway, observability edge, and
+policy enforcement point, not a primary enterprise authentication authority. In
+production, identity should normally arrive from an external IdP, mTLS gateway,
+signed assertion, or `decision_service`; qpx enforces policy from that trusted
+context. Built-in Basic/Digest/LDAP auth is for labs, small deployments, and
+local edge use.
 
 qpx uses bounded, backpressure-aware body streams for HTTP/3 request and response relay. Streaming-aware policies cover gRPC, gRPC-Web, Connect, and SSE without requiring qpx to become an application authentication authority. Buffering modules must opt in explicitly and can be rejected by route-level streaming requirements.
 
