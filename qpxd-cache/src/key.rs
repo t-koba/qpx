@@ -196,8 +196,9 @@ impl CacheRequestKey {
         self.primary_index_storage_key_arc()
     }
 
-    /// Storage key of the canonical Vary-less variant. Vary-less responses
-    /// publish no variant index, so lookups probe this deterministic key.
+    /// Storage key of the canonical Vary-less variant. Current writes publish
+    /// a variant index; lookups probe this key when it is empty or absent,
+    /// including for historical Vary-less stores.
     pub fn primary_default_variant_storage_key(&self) -> Arc<str> {
         self.primary_default_variant_storage_key
             .get_or_init(|| {
