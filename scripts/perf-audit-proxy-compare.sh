@@ -1312,6 +1312,23 @@ local expected = ${body_bytes}
 local threads = {}
 local next_thread_index = 0
 local request_identity = ""
+local ffi = require("ffi")
+ffi.cdef[[
+  typedef struct { long tv_sec; long tv_nsec; } qpx_proxy_timespec;
+  int clock_gettime(int clock_id, qpx_proxy_timespec *tp);
+]]
+-- CLOCK_MONOTONIC IDs for supported Linux/macOS runners; other platforms
+-- use the explicitly labeled registration-order fallback.
+local monotonic_clock_id = ffi.os == "Linux" and 1 or (ffi.os == "OSX" and 6 or nil)
+local monotonic_timespec = ffi.new("qpx_proxy_timespec[1]")
+qpx_monotonic_time = function()
+  if monotonic_clock_id == nil then return nil, nil end
+  local ok, result = pcall(function()
+    return ffi.C.clock_gettime(monotonic_clock_id, monotonic_timespec)
+  end)
+  if not ok or result ~= 0 then return nil, nil end
+  return tonumber(monotonic_timespec[0].tv_sec), tonumber(monotonic_timespec[0].tv_nsec)
+end
 
 setup = function(thread)
   thread:set("thread_index", next_thread_index)
@@ -1323,10 +1340,12 @@ init = function(args)
   responses = 0
   non_200 = 0
   bad_length = 0
-  first_rejected_status = 0
-  first_rejected_bytes = -2
-  first_rejected_request = ""
-  first_rejected_content_type = "other"
+  worker_first_rejected_status = 0
+  worker_first_rejected_bytes = -2
+  worker_first_rejected_request = ""
+  worker_first_rejected_content_type = "other"
+  worker_first_rejected_seconds = -1
+  worker_first_rejected_nanoseconds = -1
   local local_target = string.sub("${request_target}", 1, 128)
   local request_path = string.match(local_target, "^[^?]*")
   if request_path == nil or request_path == "" then request_path = "/" end
@@ -1379,17 +1398,21 @@ response = function(status, headers, body)
       invalid_cache_result = true
     end
   end
-  if first_rejected_bytes == -2 and (status ~= 200 or invalid_length or invalid_cache_result) then
-    first_rejected_status = status
-    first_rejected_bytes = response_bytes
-    first_rejected_request = request_identity
-    first_rejected_content_type = "other"
+  if worker_first_rejected_bytes == -2 and (status ~= 200 or invalid_length or invalid_cache_result) then
+    worker_first_rejected_status = status
+    worker_first_rejected_bytes = response_bytes
+    worker_first_rejected_request = request_identity
+    worker_first_rejected_content_type = "other"
+    -- Timestamp only this worker's first rejection; valid responses do no clock work.
+    local timestamp_seconds, timestamp_nanoseconds = qpx_monotonic_time()
+    worker_first_rejected_seconds = timestamp_seconds or -1
+    worker_first_rejected_nanoseconds = timestamp_nanoseconds or -1
     for name, value in pairs(headers or {}) do
       if string.lower(name) == "content-type" and type(value) == "string" then
         local media_type = string.match(string.sub(value, 1, 64):lower(), "^%s*([^;%s]+)")
         if media_type == "text/plain" or media_type == "text/html"
             or media_type == "application/json" or media_type == "application/octet-stream" then
-          first_rejected_content_type = media_type
+          worker_first_rejected_content_type = media_type
         end
         break
       end
@@ -1403,32 +1426,55 @@ done = function(summary, latency, requests)
   local total_non_200 = 0
   local total_bad_length = 0
   local total_cache_result_errors = 0
-  local first_rejected_status = 0
-  local first_rejected_bytes = -2
-  local first_rejected_request = "unknown"
-  local first_rejected_content_type = "other"
+  local rejected_responses = {}
   for _, thread in ipairs(threads) do
     total_responses = total_responses + tonumber(thread:get("responses") or 0)
     total_non_200 = total_non_200 + tonumber(thread:get("non_200") or 0)
     total_bad_length = total_bad_length + tonumber(thread:get("bad_length") or 0)
     total_cache_result_errors = total_cache_result_errors + tonumber(thread:get("cache_result_errors") or 0)
-    local thread_rejected_bytes = tonumber(thread:get("first_rejected_bytes") or -2)
-    if first_rejected_bytes == -2 and thread_rejected_bytes ~= -2 then
-      first_rejected_status = tonumber(thread:get("first_rejected_status") or 0)
-      first_rejected_bytes = thread_rejected_bytes
-      first_rejected_request = thread:get("first_rejected_request") or "unknown"
-      first_rejected_content_type = thread:get("first_rejected_content_type") or "other"
+    local thread_worker_first_rejected_bytes = tonumber(thread:get("worker_first_rejected_bytes") or -2)
+    if thread_worker_first_rejected_bytes ~= -2 then
+      table.insert(rejected_responses, {
+        status = tonumber(thread:get("worker_first_rejected_status") or 0),
+        bytes = thread_worker_first_rejected_bytes,
+        request = thread:get("worker_first_rejected_request") or "unknown",
+        content_type = thread:get("worker_first_rejected_content_type") or "other",
+        seconds = tonumber(thread:get("worker_first_rejected_seconds") or -1),
+        nanoseconds = tonumber(thread:get("worker_first_rejected_nanoseconds") or -1),
+      })
     end
+  end
+  local selected_rejected = rejected_responses[1]
+  local selection = "worker_registration_order"
+  local monotonic_times_available = selected_rejected ~= nil
+  for _, rejected in ipairs(rejected_responses) do
+    if rejected.seconds < 0 or rejected.nanoseconds < 0 then
+      monotonic_times_available = false
+      break
+    end
+  end
+  if monotonic_times_available then
+    -- Equal clock readings are tied by registration order, as in the list above.
+    for index = 2, #rejected_responses do
+      local rejected = rejected_responses[index]
+      if rejected.seconds < selected_rejected.seconds
+          or (rejected.seconds == selected_rejected.seconds
+              and rejected.nanoseconds < selected_rejected.nanoseconds) then
+        selected_rejected = rejected
+      end
+    end
+    selection = "monotonic_clock_earliest"
   end
   io.write(string.format("qpx_complete_requests %d\n", total_responses))
   io.write(string.format("qpx_summary_requests %d\n", summary.requests))
   io.write(string.format("qpx_non_2xx_responses %d\n", total_non_200))
   io.write(string.format("qpx_bad_length_responses %d\n", total_bad_length))
-  if first_rejected_bytes ~= -2 then
-    io.write(string.format("qpx_first_rejected_response_status %d\n", first_rejected_status))
-    io.write(string.format("qpx_first_rejected_response_bytes %d\n", first_rejected_bytes))
-    io.write("qpx_first_rejected_response_request " .. first_rejected_request .. "\n")
-    io.write("qpx_first_rejected_response_content_type " .. first_rejected_content_type .. "\n")
+  if selected_rejected ~= nil then
+    io.write("qpx_rejection_diagnostic_selection " .. selection .. "\n")
+    io.write(string.format("qpx_selected_rejected_response_status %d\n", selected_rejected.status))
+    io.write(string.format("qpx_selected_rejected_response_bytes %d\n", selected_rejected.bytes))
+    io.write("qpx_selected_rejected_response_request " .. selected_rejected.request .. "\n")
+    io.write("qpx_selected_rejected_response_content_type " .. selected_rejected.content_type .. "\n")
   end
   io.write(string.format("qpx_cache_result_errors %d\n", total_cache_result_errors))
   io.write(string.format("qpx_requests_per_sec %.6f\n", summary.requests / seconds))

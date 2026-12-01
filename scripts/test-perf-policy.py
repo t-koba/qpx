@@ -1126,9 +1126,9 @@ h2load() {{
     def proxy_sample(self, proxy, name, read_errors=18, changes=None, cache_header="", cache_result="", admission_metric=None,
                      requested_attempts=1, requested_min=1, request_target="/bench-4", request_host="bench.local"):
         metrics = dict(qpx_complete_requests=9302, qpx_summary_requests=9302, qpx_non_2xx_responses=0,
-                       qpx_bad_length_responses=0, qpx_first_rejected_response_status=None,
-                       qpx_first_rejected_response_bytes=None, qpx_first_rejected_response_request=None,
-                       qpx_first_rejected_response_content_type=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
+                       qpx_bad_length_responses=0, qpx_rejection_diagnostic_selection=None, qpx_selected_rejected_response_status=None,
+                       qpx_selected_rejected_response_bytes=None, qpx_selected_rejected_response_request=None,
+                       qpx_selected_rejected_response_content_type=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
                        qpx_transfer_kbytes_per_sec=100, qpx_latency_p50_ms=1, qpx_latency_p90_ms=1,
                        qpx_latency_p95_ms=1, qpx_latency_p99_ms=1, qpx_latency_p999_ms=1)
         metrics.update(changes or {})
@@ -1185,16 +1185,18 @@ h2load() {{
             self.assertEqual(process.returncode, 1, process.stderr)
         process, _ = self.proxy_sample(
             "apache", "bad-length-diagnostics", read_errors=0,
-            changes={"qpx_bad_length_responses": 1, "qpx_first_rejected_response_status": 200,
-                     "qpx_first_rejected_response_bytes": 0,
-                     "qpx_first_rejected_response_request": "GET@bench.local/bench-4",
-                     "qpx_first_rejected_response_content_type": "text/plain"}
+            changes={"qpx_bad_length_responses": 1, "qpx_selected_rejected_response_status": 200,
+                     "qpx_selected_rejected_response_bytes": 0,
+                     "qpx_selected_rejected_response_request": "GET@bench.local/bench-4",
+                     "qpx_selected_rejected_response_content_type": "text/plain",
+                     "qpx_rejection_diagnostic_selection": "monotonic_clock_earliest"}
         )
         self.assertEqual(process.returncode, 1, process.stderr)
-        self.assertIn("qpx_first_rejected_response_status 200", process.stderr)
-        self.assertIn("qpx_first_rejected_response_bytes 0", process.stderr)
-        self.assertIn("qpx_first_rejected_response_request GET@bench.local/bench-4", process.stderr)
-        self.assertIn("qpx_first_rejected_response_content_type text/plain", process.stderr)
+        self.assertIn("qpx_selected_rejected_response_status 200", process.stderr)
+        self.assertIn("qpx_selected_rejected_response_bytes 0", process.stderr)
+        self.assertIn("qpx_selected_rejected_response_request GET@bench.local/bench-4", process.stderr)
+        self.assertIn("qpx_selected_rejected_response_content_type text/plain", process.stderr)
+        self.assertIn("qpx_rejection_diagnostic_selection monotonic_clock_earliest", process.stderr)
         # Keep the existing 1000ppm ceiling: 9/9302 allowed, 10/9302 invalid.
         for read_errors, expected in ((9, 0), (10, 75)):
             process, _ = self.proxy_sample("apache", str(read_errors), read_errors=read_errors)
@@ -1281,6 +1283,12 @@ curl() {{
         self.assertEqual(process.returncode, 0, process.stderr)
         generated = next(directory.glob("*.lua")).read_text()
         tests = '''
+local real_monotonic_time = qpx_monotonic_time
+local monotonic_calls = 0
+qpx_monotonic_time = function()
+  monotonic_calls = monotonic_calls + 1
+  return real_monotonic_time()
+end
 local function check(headers, body, status, errors, lengths, non200)
   init({})
   response(status, headers, body)
@@ -1289,14 +1297,15 @@ local function check(headers, body, status, errors, lengths, non200)
   assert(non_200 == non200, "HTTP status")
 end
 check({["Cache-Status"]="qpx; fwd=uri-miss"}, "abcd", 200, 0, 0, 0)
+assert(monotonic_calls == 0, "valid response does not read the monotonic clock")
 check({["X-Qpx-Cache"]="MISS"}, "abcd", 200, 0, 0, 0)
 check({["x-qpx-cache"]=" miss "}, "abcd", 200, 0, 0, 0)
 check({["X-Qpx-Cache"]="HIT"}, "abcd", 200, 1, 0, 0)
 check({["X-Qpx-Cache"]="MISSISH"}, "abcd", 200, 1, 0, 0)
 check({}, "abcd", 200, 1, 0, 0)
 check({["X-Qpx-Cache"]="MISS"}, "bad-body", 200, 0, 1, 0)
-assert(first_rejected_status == 200, "first rejected status")
-assert(first_rejected_bytes == 8, "first rejected body bytes")
+assert(worker_first_rejected_status == 200, "first rejected status")
+assert(worker_first_rejected_bytes == 8, "first rejected body bytes")
 check({["X-Qpx-Cache"]="MISS"}, "abcd", 500, 0, 0, 1)
 
 local captured = {}
@@ -1313,11 +1322,14 @@ function worker:get(key)
 end
 setup(worker)
 local latency = {percentile = function(_, _) return 1 end}
+monotonic_calls = 0
 init({})
 response(200, {["X-Qpx-Cache"]="MISS"}, "abcd")
+assert(monotonic_calls == 0, "success path avoids clock reads")
 done({duration = 1000000, requests = 1, bytes = 4}, latency, {})
 local valid_output = table.concat(captured)
-assert(not string.find(valid_output, "qpx_first_rejected_response", 1, true), "valid response has no rejection diagnostic")
+assert(not string.find(valid_output, "qpx_selected_rejected_response", 1, true), "valid response has no rejection diagnostic")
+assert(not string.find(valid_output, "qpx_rejection_diagnostic_selection", 1, true), "valid response has no selection label")
 
 captured = {}
 init({})
@@ -1325,21 +1337,84 @@ response(500, {["Content-Type"]="text/html; charset=utf-8", ["Set-Cookie"]="sid=
 done({duration = 1000000, requests = 1, bytes = 11}, latency, {})
 local invalid_output = table.concat(captured)
 assert(
-  string.find(invalid_output, "qpx_first_rejected_response_status 500", 1, true),
+  string.find(invalid_output, "qpx_selected_rejected_response_status 500", 1, true),
   "rejected response status"
 )
 assert(
-  string.find(invalid_output, "qpx_first_rejected_response_bytes 11", 1, true),
+  string.find(invalid_output, "qpx_selected_rejected_response_bytes 11", 1, true),
   "rejected response length"
 )
 assert(
-  string.find(invalid_output, "qpx_first_rejected_response_request GET@bench.local/bench-4", 1, true),
+  string.find(invalid_output, "qpx_selected_rejected_response_request GET@bench.local/bench-4", 1, true),
   "sanitized fixture identity"
 )
 assert(
-  string.find(invalid_output, "qpx_first_rejected_response_content_type text/html", 1, true),
+  string.find(invalid_output, "qpx_selected_rejected_response_content_type text/html", 1, true),
   "allowlisted content type"
 )
+assert(
+  string.find(invalid_output, "qpx_rejection_diagnostic_selection monotonic_clock_earliest", 1, true),
+  "monotonic selection policy is explicit"
+)
+
+-- The second-registered worker rejects at t=10; the first-registered worker
+-- rejects later at t=20. Only one timestamp is recorded for each worker.
+worker.values.worker_first_rejected_bytes = -2
+local mock_times = {{100, 10}, {100, 20}}
+local mock_time_index = 1
+qpx_monotonic_time = function()
+  local timestamp = mock_times[mock_time_index]
+  mock_time_index = mock_time_index + 1
+  return timestamp[1], timestamp[2]
+end
+local function new_worker()
+  local thread = {values = {worker_first_rejected_bytes = -2}}
+  function thread:set(key, value) self.values[key] = value end
+  function thread:get(key) return self.values[key] end
+  return thread
+end
+local function capture_worker(thread)
+  for _, key in ipairs({
+    "responses", "non_200", "bad_length", "cache_result_errors",
+    "worker_first_rejected_status", "worker_first_rejected_bytes",
+    "worker_first_rejected_request", "worker_first_rejected_content_type",
+    "worker_first_rejected_seconds", "worker_first_rejected_nanoseconds",
+  }) do
+    thread.values[key] = _G[key]
+  end
+end
+local registered_first = new_worker()
+local registered_second = new_worker()
+setup(registered_first)
+setup(registered_second)
+init({})
+response(503, {["Content-Type"]="text/plain"}, "abcd")
+capture_worker(registered_second)
+init({})
+response(500, {["Content-Type"]="text/html"}, "abcd")
+capture_worker(registered_first)
+assert(registered_second.values.worker_first_rejected_nanoseconds < registered_first.values.worker_first_rejected_nanoseconds,
+       "fixture reverses rejection and registration order")
+captured = {}
+done({duration = 1000000, requests = 2, bytes = 22}, latency, {})
+local selected_output = table.concat(captured)
+assert(string.find(selected_output, "qpx_selected_rejected_response_status 503", 1, true), "earliest registered-later rejection selected")
+assert(string.find(selected_output, "qpx_selected_rejected_response_content_type text/plain", 1, true), "earliest worker metadata")
+assert(string.find(selected_output, "qpx_rejection_diagnostic_selection monotonic_clock_earliest", 1, true), "monotonic selection order emitted")
+assert(not string.find(selected_output, "qpx_first_rejected_response", 1, true), "no misleading field name")
+assert(not string.find(selected_output, "qpx_selected_rejected_response_content_type text/html", 1, true), "later rejection not selected")
+
+local untimed_worker = new_worker()
+setup(untimed_worker)
+qpx_monotonic_time = function() return nil, nil end
+init({})
+response(502, {["Content-Type"]="text/plain"}, "abcd")
+capture_worker(untimed_worker)
+captured = {}
+done({duration = 1000000, requests = 3, bytes = 33}, latency, {})
+local fallback_output = table.concat(captured)
+assert(string.find(fallback_output, "qpx_rejection_diagnostic_selection worker_registration_order", 1, true), "clock failure is labeled as registration-order selection")
+assert(string.find(fallback_output, "qpx_selected_rejected_response_status 500", 1, true), "clock failure uses deterministic fallback")
 assert(not string.find(invalid_output, "token=SECRET", 1, true), "query data omitted")
 assert(not string.find(invalid_output, "COOKIE-SECRET", 1, true), "cookie omitted")
 assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
