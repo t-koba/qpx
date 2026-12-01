@@ -111,16 +111,21 @@ fn h3_bidi_stream_limit(configured: usize) -> u32 {
     (configured.min(u32::MAX as usize) as u32).max(1)
 }
 
+fn configure_h3_server_tls(mut tls: quinn::rustls::ServerConfig) -> quinn::rustls::ServerConfig {
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    // Disable 0-RTT by default to avoid replay risks on non-idempotent requests.
+    tls.max_early_data_size = 0;
+    tls
+}
+
 pub(crate) fn build_h3_server_config_from_tls(
-    mut tls: quinn::rustls::ServerConfig,
+    tls: quinn::rustls::ServerConfig,
     limits: &H3ChannelLimits,
 ) -> Result<quinn::ServerConfig> {
     let (stream_receive, connection_receive, send) = h3_flow_control_windows(limits)?;
     let max_uni_streams = u32::try_from(limits.max_uni_streams)
         .map_err(|_| anyhow!("runtime.h3_max_uni_streams exceeds the QUIC API stream bound"))?;
-    tls.alpn_protocols = vec![b"h3".to_vec()];
-    // Disable 0-RTT by default to avoid replay risks on non-idempotent requests.
-    tls.max_early_data_size = 0;
+    let tls = configure_h3_server_tls(tls);
 
     let quic_crypto = QuicServerConfig::try_from(tls)
         .map_err(|_| anyhow!("failed to build QUIC server crypto"))?;
@@ -203,6 +208,18 @@ mod tests {
                     )),
                 )?,
         )
+    }
+
+    #[test]
+    fn h3_server_tls_config_disables_early_data() -> Result<()> {
+        let mut tls = test_h3_server_tls_config()?;
+        tls.max_early_data_size = 1024;
+        let tls = configure_h3_server_tls(tls);
+        assert_eq!(
+            tls.max_early_data_size, 0,
+            "QUIC server TLS config must keep RFC 8470 early data disabled"
+        );
+        Ok(())
     }
 
     #[test]

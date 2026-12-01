@@ -10,6 +10,13 @@ pub(in crate::reverse) type ReverseTlsAcceptor = tokio_rustls::TlsAcceptor;
 pub(in crate::reverse) fn build_tls_acceptor(
     reverse: &ReverseEdgeConfig,
 ) -> Result<ReverseTlsAcceptor> {
+    Ok(tokio_rustls::TlsAcceptor::from(build_rustls_server_config(
+        reverse,
+    )?))
+}
+
+#[cfg(feature = "tls-rustls")]
+fn build_rustls_server_config(reverse: &ReverseEdgeConfig) -> Result<Arc<rustls::ServerConfig>> {
     use qpx_core::tls::load_cert_chain;
     use rustls::server::WebPkiClientVerifier;
     use rustls::{RootCertStore, ServerConfig as RustlsServerConfig};
@@ -48,7 +55,7 @@ pub(in crate::reverse) fn build_tls_acceptor(
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     #[cfg(feature = "acme")]
     config.alpn_protocols.push(b"acme-tls/1".to_vec());
-    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+    Ok(Arc::new(config))
 }
 
 #[cfg(feature = "tls-rustls")]
@@ -278,6 +285,20 @@ mod tests {
         assert_eq!(selected.cert[0].as_ref(), pair.cert.der().as_ref());
         assert!(resolve_for_sni(&resolver, "example.test").is_none());
         assert!(resolve_for_sni(&resolver, "a.shop.example.test").is_none());
+    }
+
+    #[test]
+    fn reverse_tls_server_config_disables_early_data() {
+        qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
+        let reverse: qpx_core::config::ReverseEdgeConfig = serde_yaml::from_str(
+            "name: reverse\nlisten: 127.0.0.1:8443\ntls:\n  certificates: []\n",
+        )
+        .expect("reverse TLS config");
+        let server = build_rustls_server_config(&reverse).expect("reverse server config");
+        assert_eq!(
+            server.max_early_data_size, 0,
+            "reverse TLS server config must keep RFC 8470 early data disabled"
+        );
     }
 }
 

@@ -30,6 +30,16 @@ fn tls_server_configs_disable_early_data() {
     crate::tls::init_rustls_crypto_provider().expect("crypto provider");
     let dir = tempfile::tempdir().expect("tempdir");
     let ca = load_or_generate_ca(dir.path()).expect("ca");
+    let tcp = crate::tls::build_server_config(
+        crate::tls::load_cert_chain(&ca.cert_path()).expect("TCP certificate"),
+        crate::tls::load_private_key(&ca.key_path()).expect("TCP private key"),
+    )
+    .expect("TCP server config");
+    assert_eq!(
+        tcp.max_early_data_size, 0,
+        "TCP server config must keep RFC 8470 early data disabled"
+    );
+
     let mitm = ca.mitm_config().expect("mitm");
     assert_eq!(
         mitm.server_config.max_early_data_size, 0,
