@@ -1098,17 +1098,37 @@ h2load() {{
         process = self.h2_sample("nginx", "clean", clean=True)
         self.assertEqual(process.returncode, 0, process.stderr)
 
-    def proxy_sample(self, proxy, name, read_errors=18, changes=None, cache_header="", cache_result="", admission_metric=None):
+    def proxy_sample(self, proxy, name, read_errors=18, changes=None, cache_header="", cache_result="", admission_metric=None,
+                     requested_attempts=1, requested_min=1):
         metrics = dict(qpx_complete_requests=9302, qpx_summary_requests=9302, qpx_non_2xx_responses=0,
                        qpx_bad_length_responses=0, qpx_first_bad_length_status=None,
                        qpx_first_bad_length_bytes=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
                        qpx_transfer_kbytes_per_sec=100, qpx_latency_p50_ms=1, qpx_latency_p90_ms=1,
                        qpx_latency_p95_ms=1, qpx_latency_p99_ms=1, qpx_latency_p999_ms=1)
         metrics.update(changes or {})
-        sample_path = self.directory / (name + ".wrk")
-        sample_path.write_text(f"Latency 1.00ms 1ms 1ms\nSocket errors: connect 0, read {read_errors}, write 0, timeout 0\n"
-                               + "".join(f"{key} {value}\n" for key, value in metrics.items() if value is not None))
-        prelude = f"wrk() {{ cat {shlex.quote(str(sample_path))}; }}\nexpect_cache_hit() {{ :; }}\n"
+        read_error_rounds = list(read_errors) if isinstance(read_errors, (list, tuple)) else [read_errors]
+        sample_paths = []
+        for index, round_read_errors in enumerate(read_error_rounds, start=1):
+            sample_path = self.directory / f"{name}-{index}.wrk"
+            sample_path.write_text(
+                f"Latency 1.00ms 1ms 1ms\nSocket errors: connect 0, read {round_read_errors}, write 0, timeout 0\n"
+                + "".join(f"{key} {value}\n" for key, value in metrics.items() if value is not None)
+            )
+            sample_paths.append(sample_path)
+        wrk_cases = "".join(
+            f"    {2 * index}) cat {shlex.quote(str(sample_path))} ;;\n"
+            for index, sample_path in enumerate(sample_paths, start=1)
+        )
+        prelude = (
+            f"REQUESTED_SAMPLE_ATTEMPTS={requested_attempts}\n"
+            f"REQUESTED_MIN_VALID_SAMPLES={requested_min}\n"
+            "WRK_CALLS=0\n"
+            "wrk() {\n"
+            "  WRK_CALLS=$((WRK_CALLS + 1))\n"
+            "  case \"$WRK_CALLS\" in\n"
+            + wrk_cases
+            + "    *) : ;;\n  esac\n}\nexpect_cache_hit() { :; }\n"
+        )
         if admission_metric is not None:
             prelude += (
                 "CACHE_ADMISSION_METRICS_PORT=19093\n"
@@ -1120,9 +1140,12 @@ h2load() {{
                 f"  printf '%s\\n' {shlex.quote(admission_metric)} >\"$output\"\n"
                 "}\n"
             )
-        return self.shell("perf-audit-proxy-compare.sh", ("extract_metric", "parse_cache_admission_metric", "require_cache_admission_metric_zero", "fetch_cache_admission_metrics_file", "scrape_cache_admission_metric", "scrape_cache_admission_metric_zero", "read_error_rate_allowed", "json_number_or_null", "run_one"),
-                          f"run_one proxy_cache_miss_http1 {proxy} 1234 reverse /bench-4 bench.local 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}",
-                          name, prelude)
+        command = "\n".join(
+            f"CURRENT_SAMPLE_ROUND={round_number}; run_one proxy_cache_miss_http1 {proxy} 1234 reverse /bench-4 bench.local 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}"
+            for round_number in range(1, len(sample_paths) + 1)
+        )
+        return self.shell("perf-audit-proxy-compare.sh", ("extract_metric", "parse_cache_admission_metric", "require_cache_admission_metric_zero", "fetch_cache_admission_metrics_file", "scrape_cache_admission_metric", "scrape_cache_admission_metric_zero", "read_error_rate_allowed", "retryable_reference_sample_can_meet_minimum", "json_number_or_null", "run_one"),
+                          command, name, prelude)
 
     def test_proxy_reference_read_overrun_is_retryable_not_qpx_or_wrong_response(self):
         for proxy in ("apache", "nginx", "qpxd", "qpxd-cache"):
@@ -1146,6 +1169,28 @@ h2load() {{
         for read_errors, expected in ((9, 0), (10, 75)):
             process, _ = self.proxy_sample("apache", str(read_errors), read_errors=read_errors)
             self.assertEqual(process.returncode, expected, process.stderr)
+
+    def test_proxy_reference_read_overrun_discards_only_a_round_when_minimum_remains_reachable(self):
+        process, directory = self.proxy_sample(
+            "apache", "retryable-rounds", read_errors=[10, 0, 0],
+            requested_attempts=3, requested_min=2,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn("reference read-error overrun discarded", process.stderr)
+        records = [json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines()]
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(record["valid"] for record in records))
+
+    def test_proxy_reference_read_overrun_fails_when_minimum_is_unreachable(self):
+        process, directory = self.proxy_sample(
+            "apache", "insufficient-rounds", read_errors=[10, 0, 10],
+            requested_attempts=3, requested_min=2,
+        )
+        self.assertEqual(process.returncode, 75, process.stderr)
+        self.assertIn("too few rounds to meet the valid-sample minimum", process.stderr)
+        records = [json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines()]
+        self.assertEqual(len(records), 1)
+        self.assertTrue(records[0]["valid"])
 
     def test_proxy_cache_miss_candidate_scrape_is_recorded_and_rejects_bad_metrics(self):
         for index, (content, expected, rejection_count, detail) in enumerate((

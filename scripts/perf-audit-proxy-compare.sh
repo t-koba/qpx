@@ -296,6 +296,30 @@ read_error_rate_allowed() {
     [ $((read_errors * 1000000)) -le $((completed_requests * MAX_READ_ERROR_RATE_PPM)) ]
 }
 
+retryable_reference_sample_can_meet_minimum() {
+  local bench="$1"
+  local proxy="$2"
+  local body_bytes="$3"
+  local attempts="${REQUESTED_SAMPLE_ATTEMPTS:-${SAMPLE_ATTEMPTS:-1}}"
+  local minimum="${REQUESTED_MIN_VALID_SAMPLES:-${MIN_VALID_SAMPLES:-1}}"
+  local round="${CURRENT_SAMPLE_ROUND:-1}"
+  local valid_samples=0
+  local remaining_rounds
+  if [ -s "$OUT_JSON" ]; then
+    valid_samples="$(jq -s \
+      --arg bench "$bench" \
+      --arg proxy "$proxy" \
+      --argjson body_bytes "$body_bytes" \
+      '[.[] | select(.bench == $bench and .proxy == $proxy and .body_bytes == $body_bytes and .valid == true)] | length' \
+      "$OUT_JSON")"
+  fi
+  remaining_rounds=$((attempts - round))
+  if [ "$remaining_rounds" -lt 0 ]; then
+    remaining_rounds=0
+  fi
+  [ $((valid_samples + remaining_rounds)) -ge "$minimum" ]
+}
+
 record_invalid_sample() {
   local bench="$1"
   local proxy="$2"
@@ -1607,6 +1631,11 @@ LUA
           [ "$fatal_errors" = 0 ] && ! read_error_rate_allowed "$read_errors" "$complete" &&
           [ "$non_2xx" = 0 ] && [ "$bad_length" = 0 ] && [ "$cache_result_errors" = 0 ] &&
           [ "$status_before" = 200 ] && [ "$status_after" = 200 ]; then
+          if retryable_reference_sample_can_meet_minimum "$bench" "$proxy" "$body_bytes"; then
+            echo "${proxy} reference read-error overrun discarded; remaining rounds can still meet the valid-sample minimum" >&2
+            return 0
+          fi
+          echo "${proxy} reference read-error overrun leaves too few rounds to meet the valid-sample minimum; returning retryable status 75" >&2
           exit 75
         fi
         ;;
