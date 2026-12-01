@@ -140,6 +140,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# HTTP/3 client for integration tests of either listener.
+qpx-h3 = { path = "../qpx-h3" }
 h3-datagram.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true

@@ -1,6 +1,239 @@
 use super::*;
 use bytes::Buf;
 
+// When both features are enabled, qpxd selects the qpx-h3 listener.
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[tokio::test]
+async fn forward_h3_standard_connect_incremental_concurrency_limit() -> Result<()> {
+    assert_classic_connect_incremental_concurrency_limit().await
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+#[tokio::test]
+async fn forward_h3_qpx_connect_incremental_concurrency_limit() -> Result<()> {
+    assert_classic_connect_incremental_concurrency_limit().await
+}
+
+async fn assert_classic_connect_incremental_concurrency_limit() -> Result<()> {
+    let deadline = Duration::from_secs(5);
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward.yaml"),
+        dir.path().join("forward.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+  rate_limit:
+    enabled: true
+    apply_to: [connect]
+    key: global
+    sessions:
+      max_concurrency: 1
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+            )
+        },
+    )?;
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+    // h3 0.0.8's client adds :scheme and :path even for authority-only CONNECT,
+    // which the standard listener correctly rejects. Use the qpx-h3 client for
+    // both listener builds so both exercise classic CONNECT, not another handler.
+    let session = timeout(
+        deadline,
+        qpx_h3::ClientSession::new(endpoint, connection, qpx_h3::Settings::default(), deadline),
+    )
+    .await??;
+    let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = target.local_addr()?;
+    let open = async |incremental| -> Result<qpx_h3::ExtendedConnectStream> {
+        let mut request = http::Request::builder()
+            .method(http::Method::CONNECT)
+            .uri(addr.to_string());
+        if incremental {
+            request = request.header("incremental", "?1");
+        }
+        // No :protocol and an authority-only URI make this classic CONNECT.
+        Ok(session
+            .open_extended_connect_stream(request.body(())?, None, deadline)
+            .await?)
+    };
+
+    timeout(deadline, async {
+        let first = open(false).await?;
+        assert_eq!(first.response.status(), http::StatusCode::OK);
+        let (_held_tcp, _) = target.accept().await?;
+
+        // Keep both ends of the first tunnel open while checking both rejections.
+        for incremental in [true, false] {
+            let response = open(incremental).await?.response;
+            assert_eq!(response.status(), http::StatusCode::TOO_MANY_REQUESTS);
+            let headers = response.headers();
+            let connection_limit_reached = headers.get_all("proxy-status").iter().any(|value| {
+                value
+                    .to_str()
+                    .expect("ASCII Proxy-Status")
+                    .split([',', ';'])
+                    .any(|part| part.trim() == "error=connection_limit_reached")
+            });
+            assert_eq!(connection_limit_reached, incremental, "{headers:?}");
+            assert!(
+                !headers.contains_key(http::header::RETRY_AFTER),
+                "{headers:?}"
+            );
+        }
+        Ok(())
+    })
+    .await
+    .context("classic HTTP/3 CONNECT concurrency exchange timed out")?
+}
+
+// CONNECT-UDP exercises the dedicated UDP handlers (standard/udp.rs and
+// qpx/connect/udp.rs), not the classic CONNECT path above. Both backends must
+// signal an Incremental concurrency rejection on the wire.
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[tokio::test]
+async fn forward_h3_standard_connect_udp_incremental_concurrency_limit() -> Result<()> {
+    assert_connect_udp_incremental_concurrency_limit().await
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+#[tokio::test]
+async fn forward_h3_qpx_connect_udp_incremental_concurrency_limit() -> Result<()> {
+    assert_connect_udp_incremental_concurrency_limit().await
+}
+
+async fn assert_connect_udp_incremental_concurrency_limit() -> Result<()> {
+    let deadline = Duration::from_secs(5);
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-connect-udp.yaml"),
+        dir.path().join("forward-connect-udp.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+  rate_limit:
+    enabled: true
+    apply_to: [http3_datagram]
+    key: global
+    sessions:
+      max_concurrency: 1
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+    connect_udp:
+      enabled: true
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+            )
+        },
+    )?;
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+    let session_settings = qpx_h3::Settings {
+        enable_extended_connect: true,
+        enable_datagram: true,
+        read_timeout: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let session = timeout(
+        deadline,
+        qpx_h3::ClientSession::new(endpoint, connection, session_settings, deadline),
+    )
+    .await??;
+    // Hold a local UDP target so the direct CONNECT-UDP relay has a peer.
+    let target = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await?;
+    let target_port = target.local_addr()?.port();
+    let uri =
+        format!("https://localhost:{udp_port}/.well-known/masque/udp/127.0.0.1/{target_port}/");
+    let open = async |incremental: bool| -> Result<qpx_h3::ExtendedConnectStream> {
+        let mut builder = http::Request::builder()
+            .method(http::Method::CONNECT)
+            .uri(uri.clone())
+            .header("capsule-protocol", "?1");
+        if incremental {
+            builder = builder.header("incremental", "?1");
+        }
+        // :protocol connect-udp selects the CONNECT-UDP handlers.
+        Ok(session
+            .open_extended_connect_stream(
+                builder.body(())?,
+                Some(qpx_h3::Protocol::ConnectUdp),
+                deadline,
+            )
+            .await?)
+    };
+
+    timeout(deadline, async {
+        let first = open(false).await?;
+        assert_eq!(first.response.status(), http::StatusCode::OK);
+        // Keep the first stream and local UDP target alive while probing limits.
+        for incremental in [true, false] {
+            let response = open(incremental).await?.response;
+            assert_eq!(response.status(), http::StatusCode::TOO_MANY_REQUESTS);
+            let headers = response.headers();
+            let connection_limit_reached = headers.get_all("proxy-status").iter().any(|value| {
+                value
+                    .to_str()
+                    .expect("ASCII Proxy-Status")
+                    .split([',', ';'])
+                    .any(|part| part.trim() == "error=connection_limit_reached")
+            });
+            assert_eq!(connection_limit_reached, incremental, "{headers:?}");
+            assert!(
+                !headers.contains_key(http::header::RETRY_AFTER),
+                "{headers:?}"
+            );
+        }
+        Ok(())
+    })
+    .await
+    .context("CONNECT-UDP concurrency exchange timed out")?
+}
+
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_h3_connect_udp_smoke() -> Result<()> {
