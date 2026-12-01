@@ -20,15 +20,18 @@ job across `h3` and `qpx`, with five clients (2 x 5 checks total).
 `scripts/h3-interop/external-client.sh` requires each client to receive the
 expected marker from one `GET /`. The historical Chromium checks on SHA
 `47b1157` forced QUIC but did not assert the negotiated protocol: that fixture
-also served TCP on the same port, so those marker passes alone do not establish
-HTTP/3. The updated fixture separates TCP (`18444`) from HTTP/3 UDP (`18443`)
-and the smoke asserts that TCP to the test port is unavailable; a passing run
-of that updated check therefore establishes an H3 GET. No external check exercises
-extended CONNECT, uploads, or WebTransport. Certificate verification is
-client-specific: quiche disables it, while Chromium uses a test-certificate
-SPKI exception; these checks do not establish uniform TLS-authentication
-behavior. The exact checks below passed on published SHA
-`47b115708209e15713a1a6c1103cc02b40e36dae` on 2026-11-30; the command column
+also served TCP on the same port,
+so those marker passes alone do not establish HTTP/3. The updated fixture
+separates TCP (`18444`) from HTTP/3 UDP (`18443`) and the smoke asserts that
+TCP to the test port is unavailable; a passing run of that updated check
+therefore establishes an H3 GET. No external check exercises extended CONNECT,
+uploads, or WebTransport. Certificate verification is client-specific:
+quiche disables it, while Chromium uses a test-certificate SPKI exception;
+these checks do not establish uniform TLS-authentication behavior. The
+non-Chromium checks below passed on published SHA
+`47b115708209e15713a1a6c1103cc02b40e36dae` on 2026-11-30; the two updated
+Chromium checks passed on published SHA
+`491e368e53306e465aa9d0f073b485efd2e1bd6a` on 2026-12-01. The command column
 names each exact CI check.
 
 | backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
@@ -37,16 +40,16 @@ names each exact CI check.
 | h3 | HTTP/3 GET | curl | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, curl)` |
 | h3 | HTTP/3 GET | ngtcp2 | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, ngtcp2)` |
 | h3 | HTTP/3 GET | quiche | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, quiche)` |
-| h3 | GET marker (QUIC requested; transport unasserted) | Chromium | pass | no | historical marker-only result; H3 not established; no WebTransport | 47b1157 | 2026-11-30 | `ci / external H3 (h3, chromium)` |
+| h3 | HTTP/3 GET | Chromium | pass | no | one GET only; no extended CONNECT or WebTransport | 491e368 | 2026-12-01 | `ci / external H3 (h3, chromium)` |
 | qpx_h3 | HTTP/3 GET | aioquic | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, aioquic)` |
 | qpx_h3 | HTTP/3 GET | curl | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, curl)` |
 | qpx_h3 | HTTP/3 GET | ngtcp2 | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, ngtcp2)` |
 | qpx_h3 | HTTP/3 GET | quiche | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, quiche)` |
-| qpx_h3 | GET marker (QUIC requested; transport unasserted) | Chromium | pass | no | historical marker-only result; H3 not established; no WebTransport | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, chromium)` |
+| qpx_h3 | HTTP/3 GET | Chromium | pass | no | one GET only; no extended CONNECT or WebTransport | 491e368 | 2026-12-01 | `ci / external H3 (qpx, chromium)` |
 
-The updated Chromium jobs exercise only a single H3 GET; the historical rows
-above remain marker-only. They do not run a browser WebTransport scenario, so no
-browser WebTransport interoperability is claimed:
+The updated Chromium rows record only a single H3 GET; they do not exercise
+a browser WebTransport scenario, so no browser WebTransport interoperability
+is claimed:
 
 | backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
