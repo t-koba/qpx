@@ -6,14 +6,17 @@ use crate::forward::proxy_auth_required;
 use crate::forward::{
     ForwardPolicyDecision, evaluate_forward_policy, evaluate_forward_policy_staged,
 };
+use crate::http::body::observation::{
+    MissingRequestObservation, RequestObservationPlan, observe_missing_request_requirements,
+};
 use crate::http::body::size::observed_request_size;
 use crate::http::dispatch::{
     DecisionServiceHttpAccessInput, DecisionServiceHttpAccessOutcome, DispatchAuditInput,
     DispatchGuardInput, DispatchOutcome, DispatchRequestPrepareInput, PreparedDispatchRequest,
     ProxyKind, annotate_dispatch_response, annotated_local_response,
     apply_decision_service_http_access, build_dispatch_audit_context, evaluate_http_guard,
-    prepare_dispatch_request, rate_limit_response_for_parts_with_limits,
-    request_body_too_large_response,
+    incremental_refused_response, prepare_dispatch_request,
+    rate_limit_response_for_parts_with_limits, request_body_too_large_response,
 };
 use crate::http::pipeline::PolicyStage;
 use crate::http::policy::guard::request_body_observation_limit;
@@ -210,8 +213,15 @@ async fn execute_mitm_request(
     )
     .await?;
     if let PolicyStage::Observe(requirements) = decision {
-        let observation_plan =
-            crate::http::body::observation::RequestObservationPlan::from_requirements(requirements);
+        let observation_plan = RequestObservationPlan::from_requirements(requirements);
+        if observation_plan.refuses_incremental(&req) {
+            return incremental_refused_response(
+                &base.method,
+                request_version_for_observation,
+                proxy_name,
+                None,
+            );
+        }
         req = match observation_plan
             .observe_request(
                 req,
@@ -476,32 +486,43 @@ async fn execute_mitm_request(
         ));
     }
 
-    let (observed_req, needs_rpc) =
-        match crate::http::body::observation::observe_missing_request_requirements(
-            req,
-            response_request_observation,
-            request_body_observed,
-            request_rpc_observed,
-            max_observed_request_body_bytes,
-            std::time::Duration::from_millis(base_plan.streaming.body_read_timeout_ms),
-        )
-        .await
-        {
-            Ok(observed) => observed,
-            Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
-                let response = request_body_too_large_response(
-                    &base.method,
-                    request_version_for_observation,
-                    proxy_name,
-                    Some(&audit),
-                )?;
-                return Ok(response);
+    match observe_missing_request_requirements(
+        req,
+        response_request_observation,
+        request_body_observed,
+        request_rpc_observed,
+        max_observed_request_body_bytes,
+        std::time::Duration::from_millis(base_plan.streaming.body_read_timeout_ms),
+    )
+    .await
+    {
+        Ok(MissingRequestObservation::Observed {
+            req: observed_req,
+            needs_rpc,
+        }) => {
+            req = observed_req;
+            if needs_rpc {
+                request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
             }
-            Err(err) => return Err(err),
-        };
-    req = observed_req;
-    if needs_rpc {
-        request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
+        }
+        Ok(MissingRequestObservation::IncrementalRefused) => {
+            return incremental_refused_response(
+                &base.method,
+                request_version_for_observation,
+                proxy_name,
+                Some(&audit),
+            );
+        }
+        Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
+            let response = request_body_too_large_response(
+                &base.method,
+                request_version_for_observation,
+                proxy_name,
+                Some(&audit),
+            )?;
+            return Ok(response);
+        }
+        Err(err) => return Err(err),
     }
     req = match crate::http::body::size::limit_request_body(
         req,

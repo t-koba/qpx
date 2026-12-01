@@ -351,12 +351,17 @@ pub(crate) async fn observe_response_body_size_with_reason(
 }
 
 async fn observe_request_body(
-    req: Request<Body>,
+    mut req: Request<Body>,
     keep_bytes: bool,
     max_body_bytes: usize,
     read_timeout: Duration,
     reason: &'static str,
 ) -> Result<Request<Body>> {
+    if !keep_bytes && let Some(size) = observed_request_size(&req) {
+        ensure_observed_size_within_limit(size, max_body_bytes)?;
+        set_observed_request_size(&mut req, size);
+        return Ok(req);
+    }
     let (head, body) = req.into_head_and_body();
     if keep_bytes {
         let rpc_summary_observer = should_precompute_rpc_summary(reason)
@@ -382,12 +387,6 @@ async fn observe_request_body(
         }
         Ok(req)
     } else {
-        if let Some(size) = head.headers().declared_content_length().ok().flatten() {
-            ensure_observed_size_within_limit(size, max_body_bytes)?;
-            let mut req = head.map_body(|()| body);
-            set_observed_request_size(&mut req, size);
-            return Ok(req);
-        }
         let (observed, trailers) =
             collect_observed_body_for_size(body, max_body_bytes, read_timeout, "request", reason)
                 .await?;

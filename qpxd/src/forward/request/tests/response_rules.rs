@@ -162,7 +162,66 @@ async fn assert_forward_response_rule_matches_streaming(
         1,
     )
     .await;
-    let runtime = Runtime::new(Config {
+    let runtime = forward_response_rules_streaming_runtime(streaming, status);
+
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{upstream_addr}/demo.Echo/Say"))
+        .header("host", upstream_addr.to_string())
+        .header(http::header::CONTENT_TYPE, "application/grpc")
+        .header(http::header::CONTENT_LENGTH, request_body.len().to_string())
+        .version(http::Version::HTTP_11)
+        .body(Body::from(request_body))
+        .expect("request");
+
+    let response = handle_request_inner(
+        OwnerRequest::from_http(request),
+        runtime,
+        "forward",
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
+    )
+    .await
+    .expect("response");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::from_u16(status).expect("custom status")
+    );
+    let body = to_bytes(response.into_head_and_body().1)
+        .await
+        .expect("body");
+    assert_eq!(body.as_ref(), b"streaming matched");
+}
+
+fn grpc_test_frame(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(0);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_incremental_refuses_late_observation_for_response_rules() {
+    let runtime = forward_response_rules_streaming_runtime("client", 210);
+    let (sender, body) = Body::channel();
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri("http://127.0.0.1:9/demo.Echo/Say")
+        .header(http::header::HOST, "127.0.0.1:9")
+        .header(http::header::CONTENT_TYPE, "application/grpc")
+        .header(http::header::CONTENT_LENGTH, "14")
+        .header("incremental", "?1")
+        .body(body)
+        .unwrap();
+    let response = dispatch_observation_request(runtime, request).await;
+    assert_incremental_refusal(&response);
+    drop(sender);
+}
+
+fn forward_response_rules_streaming_runtime(streaming: &str, status: u16) -> Runtime {
+    Runtime::new(Config {
         state_dir: None,
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
@@ -253,42 +312,5 @@ async fn assert_forward_response_rule_matches_streaming(
         upstreams: Vec::new(),
         caches: Vec::new(),
     })
-    .expect("runtime");
-
-    let request = http::Request::builder()
-        .method(Method::POST)
-        .uri(format!("http://{upstream_addr}/demo.Echo/Say"))
-        .header("host", upstream_addr.to_string())
-        .header(http::header::CONTENT_TYPE, "application/grpc")
-        .header(http::header::CONTENT_LENGTH, request_body.len().to_string())
-        .version(http::Version::HTTP_11)
-        .body(Body::from(request_body))
-        .expect("request");
-
-    let response = handle_request_inner(
-        OwnerRequest::from_http(request),
-        runtime,
-        "forward",
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
-    )
-    .await
-    .expect("response");
-
-    assert_eq!(
-        response.status(),
-        StatusCode::from_u16(status).expect("custom status")
-    );
-    let body = to_bytes(response.into_head_and_body().1)
-        .await
-        .expect("body");
-    assert_eq!(body.as_ref(), b"streaming matched");
-}
-
-fn grpc_test_frame(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + payload.len());
-    out.push(0);
-    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    out.extend_from_slice(payload);
-    out
+    .expect("runtime")
 }

@@ -65,6 +65,14 @@ pub(crate) async fn prepare_dispatch_request(
             .is_some_and(|profile| profile.requires_request_body_buffering(&input.req)),
         "http_guard.body",
     );
+    if observation_plan.refuses_incremental(&input.req) {
+        return Ok(Err(response::incremental_refused_response(
+            input.request_method,
+            input.request_version,
+            input.proxy_name,
+            None,
+        )?));
+    }
     let too_large_response = || {
         response::request_body_too_large_response(
             input.request_method,

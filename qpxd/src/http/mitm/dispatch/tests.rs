@@ -3,14 +3,20 @@ use crate::runtime::Runtime;
 use crate::test_util::{decode_gzip, spawn_http1_send_request};
 use hyper::Request;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, IdentityConfig,
-    IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig, SystemLogConfig,
+    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, EdgeConfig,
+    IdentityConfig, IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig,
+    StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy,
 };
+use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::{Body, to_bytes};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 fn mitm_runtime(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Runtime {
-    Runtime::new(Config {
+    Runtime::new(mitm_config(http_modules)).expect("runtime")
+}
+
+fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config {
+    Config {
         state_dir: None,
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
@@ -68,8 +74,81 @@ fn mitm_runtime(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Runtim
         })],
         upstreams: Vec::new(),
         caches: Vec::new(),
-    })
-    .expect("runtime")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mitm_incremental_request_size_rule_refuses_before_reading() {
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+    use tokio::time::{Duration, timeout};
+
+    let mut config = mitm_config(Vec::new());
+    config.runtime.unknown_length_exact_size = UnknownLengthExactSizePolicy::Buffer;
+    let EdgeConfig::Forward(edge) = &mut config.edges[0] else {
+        panic!("expected ingress edge");
+    };
+    edge.default_action.kind = ActionKind::Block;
+    edge.streaming_requirement = Some(StreamingRequirement::Preferred);
+    edge.rules.push(
+        serde_yaml::from_str(
+            r#"name: size
+match:
+  request_size: ['4']
+action:
+  type: respond
+  local_response:
+    status: 204"#,
+        )
+        .expect("request_size rule"),
+    );
+    let runtime = Runtime::new(config).expect("runtime");
+    let (client_io, _server_io) = tokio::io::duplex(8192);
+    let (sender, _connection) = qpx_http::protocol::common::handshake_http1(client_io)
+        .await
+        .expect("handshake");
+    let (body_sender, body) = Body::channel();
+    let request = Request::builder()
+        .method(http::Method::POST)
+        .uri("/upload")
+        .header("host", "secure.example")
+        .header("incremental", "?1")
+        .body(body)
+        .expect("request");
+    let peer = "127.0.0.1:12345".parse().unwrap();
+    let response = timeout(
+        Duration::from_secs(1),
+        proxy_mitm_request(
+            request,
+            runtime,
+            Arc::new(Mutex::new(sender)),
+            crate::http::mitm::MitmRouteContext {
+                listener_name: "forward",
+                src_addr: peer,
+                direct_remote: peer,
+                dst_port: 443,
+                host: "secure.example",
+                sni: "secure.example",
+                upstream_cert: None,
+            },
+        ),
+    )
+    .await
+    .expect("dispatch must not wait for a withheld body")
+    .expect("response");
+    drop(body_sender);
+
+    assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED);
+    let proxy_status = OrdinaryHeaderName::try_from("proxy-status").unwrap();
+    assert!(
+        response
+            .headers()
+            .get(&proxy_status)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(";error=incremental_refused")
+    );
 }
 
 #[tokio::test]

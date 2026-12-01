@@ -1,10 +1,13 @@
+use crate::http::body::observation::{
+    MissingRequestObservation, RequestObservationPlan, observe_missing_request_requirements,
+};
 use crate::http::body::size::{limit_request_body, observed_request_size};
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchAuditInput, DispatchError, DispatchGuardInput,
     DispatchRequestPrepareInput, PreparedDispatchRequest, ProxyKind,
     annotated_max_forwards_response, build_dispatch_audit_context, evaluate_http_guard,
-    prepare_dispatch_request, rate_limit_response_for_parts_with_limits,
-    request_body_too_large_response,
+    incremental_refused_response, prepare_dispatch_request,
+    rate_limit_response_for_parts_with_limits, request_body_too_large_response,
 };
 use crate::http::pipeline::PolicyStage;
 use crate::http::policy::guard::request_body_observation_limit;
@@ -317,8 +320,20 @@ async fn prepare_forward_request(
     }
     let mut policy_outcome = evaluate_policy!(ctx, true).await?;
     if let PolicyStage::Observe(requirements) = policy_outcome {
-        let observation_plan =
-            crate::http::body::observation::RequestObservationPlan::from_requirements(requirements);
+        let observation_plan = RequestObservationPlan::from_requirements(requirements);
+        if observation_plan.refuses_incremental(&req) {
+            let response = incremental_refused_response(
+                &base.method,
+                request_version_for_observation,
+                proxy_name,
+                None,
+            )?;
+            let response = crate::http::capture::stream::limit_response_body_for_plan(
+                response,
+                &compiled_edge.default_plan,
+            );
+            return Ok(ForwardPrepareOutcome::Response(Box::new(response)));
+        }
         req = match observation_plan
             .observe_request(req, max_observed_request_body_bytes, body_read_timeout)
             .await
@@ -596,31 +611,37 @@ async fn complete_forward_request(
         return Ok(response);
     }
 
-    let (observed_req, needs_rpc) =
-        match crate::http::body::observation::observe_missing_request_requirements(
-            req,
-            response_request_observation,
-            request_body_observed,
-            request_rpc_observed,
-            max_observed_request_body_bytes,
-            body_read_timeout,
-        )
-        .await
-        {
-            Ok(observed) => observed,
-            Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
-                return forward_payload_too_large_response(
-                    &base,
-                    client_version,
-                    proxy_name,
-                    &audit,
-                );
+    match observe_missing_request_requirements(
+        req,
+        response_request_observation,
+        request_body_observed,
+        request_rpc_observed,
+        max_observed_request_body_bytes,
+        body_read_timeout,
+    )
+    .await
+    {
+        Ok(MissingRequestObservation::Observed {
+            req: observed_req,
+            needs_rpc,
+        }) => {
+            req = observed_req;
+            if needs_rpc {
+                request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
             }
-            Err(err) => return Err(err.into()),
-        };
-    req = observed_req;
-    if needs_rpc {
-        request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
+        }
+        Ok(MissingRequestObservation::IncrementalRefused) => {
+            return Ok(incremental_refused_response(
+                &base.method,
+                client_version,
+                proxy_name,
+                Some(&audit),
+            )?);
+        }
+        Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
+            return forward_payload_too_large_response(&base, client_version, proxy_name, &audit);
+        }
+        Err(err) => return Err(err.into()),
     }
     if let Some(response) = annotated_max_forwards_response(
         &mut req,

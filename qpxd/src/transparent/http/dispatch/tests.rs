@@ -1,10 +1,10 @@
 use super::*;
 use crate::test_util::{decode_gzip, spawn_static_http_server};
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config,
+    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, EdgeConfig,
     HttpGuardJsonConfig, HttpGuardLimitsConfig, HttpGuardProfileConfig, IdentityConfig,
     IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingConfig,
-    StreamingRequirement, SystemLogConfig,
+    StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::to_bytes;
@@ -16,7 +16,22 @@ fn transparent_test_runtime(
     http_guard_profile: Option<String>,
     http_modules: Vec<qpx_core::config::HttpModuleConfig>,
 ) -> Runtime {
-    Runtime::new(Config {
+    Runtime::new(transparent_test_config(
+        streaming,
+        guard_profiles,
+        http_guard_profile,
+        http_modules,
+    ))
+    .expect("runtime")
+}
+
+fn transparent_test_config(
+    streaming: Option<StreamingConfig>,
+    guard_profiles: Vec<HttpGuardProfileConfig>,
+    http_guard_profile: Option<String>,
+    http_modules: Vec<qpx_core::config::HttpModuleConfig>,
+) -> Config {
+    Config {
         state_dir: None,
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
@@ -77,8 +92,68 @@ fn transparent_test_runtime(
         })],
         upstreams: Vec::new(),
         caches: Vec::new(),
-    })
-    .expect("runtime")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn transparent_incremental_request_size_rule_refuses_before_reading() {
+    use tokio::time::{Duration, timeout};
+
+    let mut config = transparent_test_config(None, Vec::new(), None, Vec::new());
+    config.runtime.unknown_length_exact_size = UnknownLengthExactSizePolicy::Buffer;
+    let EdgeConfig::Forward(edge) = &mut config.edges[0] else {
+        panic!("expected ingress edge");
+    };
+    edge.default_action.kind = ActionKind::Block;
+    edge.rules.push(
+        serde_yaml::from_str(
+            r#"name: size
+match:
+  request_size: ['4']
+action:
+  type: respond
+  local_response:
+    status: 204"#,
+        )
+        .expect("request_size rule"),
+    );
+    let runtime = Runtime::new(config).expect("runtime");
+    let (body_sender, body) = Body::channel();
+    let request = hyper::Request::builder()
+        .method(http::Method::POST)
+        .uri("http://example.com/upload")
+        .header("host", "example.com")
+        .header("incremental", "?1")
+        .body(body)
+        .expect("request");
+    let peer = "127.0.0.1:12345".parse().unwrap();
+    let response = timeout(
+        Duration::from_secs(1),
+        dispatch_transparent_request(
+            Request::from_http(request),
+            runtime,
+            peer,
+            peer,
+            None,
+            "transparent",
+        ),
+    )
+    .await
+    .expect("dispatch must not wait for a withheld body")
+    .expect("response");
+    drop(body_sender);
+
+    assert_eq!(response.status(), http::StatusCode::NOT_IMPLEMENTED);
+    let proxy_status = OrdinaryHeaderName::try_from("proxy-status").unwrap();
+    assert!(
+        response
+            .headers()
+            .get(&proxy_status)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(";error=incremental_refused")
+    );
 }
 
 #[tokio::test]

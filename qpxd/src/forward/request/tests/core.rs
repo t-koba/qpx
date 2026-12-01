@@ -1,8 +1,7 @@
 use super::*;
 
-#[tokio::test]
-async fn request_size_rule_uses_actual_chunked_body_size() {
-    let config = Config {
+fn request_size_rule_config() -> Config {
+    Config {
         state_dir: None,
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
@@ -83,38 +82,95 @@ async fn request_size_rule_uses_actual_chunked_body_size() {
         })],
         upstreams: Vec::new(),
         caches: Vec::new(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_incremental_request_size_rule_refuses_only_when_buffering_is_needed() {
+    let runtime = Runtime::new(request_size_rule_config()).expect("runtime");
+    for (incremental, length, expected) in [
+        (Some("?1"), None, StatusCode::NOT_IMPLEMENTED),
+        (Some("?1"), Some("4"), StatusCode::NO_CONTENT),
+        (Some("?0"), None, StatusCode::NO_CONTENT),
+        (None, None, StatusCode::NO_CONTENT),
+    ] {
+        let (mut sender, body) = Body::channel();
+        let mut request = http::Request::builder()
+            .method(Method::POST)
+            .uri("http://example.com/upload")
+            .header("host", "example.com")
+            .version(http::Version::HTTP_11);
+        if let Some(value) = incremental {
+            request = request.header("incremental", value);
+        }
+        if let Some(value) = length {
+            request = request.header(http::header::CONTENT_LENGTH, value);
+        }
+        let withheld_sender = if incremental == Some("?1") {
+            Some(sender)
+        } else {
+            sender
+                .send_data(bytes::Bytes::from_static(b"ab"))
+                .await
+                .unwrap();
+            sender
+                .send_data(bytes::Bytes::from_static(b"cd"))
+                .await
+                .unwrap();
+            drop(sender);
+            None
+        };
+
+        let response =
+            dispatch_observation_request(runtime.clone(), request.body(body).unwrap()).await;
+        assert_eq!(
+            response.status(),
+            expected,
+            "incremental={incremental:?}, length={length:?}"
+        );
+        if expected == StatusCode::NOT_IMPLEMENTED {
+            assert_incremental_refusal(&response);
+        }
+        // For ?1 the sender has supplied neither data nor EOF before dispatch responds.
+        drop(withheld_sender);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_incremental_http_guard_refuses_before_body_observation() {
+    let mut config = request_size_rule_config();
+    config
+        .http
+        .guard_profiles
+        .push(qpx_core::config::HttpGuardProfileConfig {
+            name: "json".to_string(),
+            json: qpx_core::config::HttpGuardJsonConfig {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+            normalize: Default::default(),
+            protocol_safety: Default::default(),
+            limits: Default::default(),
+            multipart: Default::default(),
+        });
+    let qpx_core::config::EdgeConfig::Forward(edge) = &mut config.edges[0] else {
+        unreachable!();
     };
-    let runtime = Runtime::new(config).expect("runtime");
-    let (mut sender, body) = Body::channel();
-    tokio::spawn(async move {
-        sender
-            .send_data(bytes::Bytes::from_static(b"ab"))
-            .await
-            .expect("send first chunk");
-        sender
-            .send_data(bytes::Bytes::from_static(b"cd"))
-            .await
-            .expect("send second chunk");
-    });
+    edge.rules.clear();
+    edge.http_guard_profile = Some("json".to_string());
+    let (sender, body) = Body::channel();
     let request = http::Request::builder()
         .method(Method::POST)
         .uri("http://example.com/upload")
         .header("host", "example.com")
-        .version(http::Version::HTTP_11)
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .header(http::header::CONTENT_LENGTH, "4")
+        .header("incremental", "?1")
         .body(body)
-        .expect("request");
-
-    let response = handle_request_inner(
-        OwnerRequest::from_http(request),
-        runtime,
-        "forward",
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
-    )
-    .await
-    .expect("response");
-
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        .unwrap();
+    let response = dispatch_observation_request(Runtime::new(config).unwrap(), request).await;
+    assert_incremental_refusal(&response);
+    drop(sender);
 }
 
 #[tokio::test]

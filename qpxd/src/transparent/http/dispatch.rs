@@ -1,7 +1,8 @@
 use super::{ConnectTarget, resolve_http_target};
+use crate::http::body::observation::RequestObservationPlan;
 use crate::http::dispatch::{
     DispatchRequestPrepareInput, PreparedDispatchRequest, evaluate_http_guard,
-    prepare_dispatch_request, request_body_too_large_response,
+    incremental_refused_response, prepare_dispatch_request, request_body_too_large_response,
 };
 use crate::http::pipeline::PolicyStage;
 use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_request_fields};
@@ -221,8 +222,20 @@ async fn prepare_transparent_request(
     }
     let mut policy_stage = evaluate_transparent_policy_staged(transparent_policy_input!())?;
     if let PolicyStage::Observe(requirements) = policy_stage {
-        let observation_plan =
-            crate::http::body::observation::RequestObservationPlan::from_requirements(requirements);
+        let observation_plan = RequestObservationPlan::from_requirements(requirements);
+        if observation_plan.refuses_incremental(&req) {
+            let response = incremental_refused_response(
+                &base.method,
+                request_version_for_observation,
+                proxy_name,
+                None,
+            )?;
+            let response = crate::http::capture::stream::limit_response_body_for_plan(
+                response,
+                &compiled_edge.default_plan,
+            );
+            return Ok(TransparentPrepareOutcome::Response(Box::new(response)));
+        }
         req = match observation_plan
             .observe_request(req, max_observed_request_body_bytes, body_read_timeout)
             .await

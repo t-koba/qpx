@@ -1,6 +1,9 @@
 use super::super::{ConnectTarget, resolve_upstream};
 use super::local::{TransparentWebsocketInput, proxy_transparent_websocket};
 use super::types::TransparentPreparedRequest;
+use crate::http::body::observation::{
+    MissingRequestObservation, observe_missing_request_requirements,
+};
 use crate::http::body::size::limit_request_body;
 use crate::http::capture::stream::emit_optional_response_for_export;
 use crate::http::dispatch::{
@@ -8,8 +11,8 @@ use crate::http::dispatch::{
     DispatchResponsePolicyOutcome, ProxyKind, annotate_dispatch_response,
     annotated_max_forwards_response, apply_dispatch_response_policy,
     concurrency_limited_response_for_parts_with_limits as concurrency_limited_response,
-    prepare_http_module_local_response, record_upstream_request_duration,
-    request_body_too_large_response as body_too_large_response,
+    incremental_refused_response, prepare_http_module_local_response,
+    record_upstream_request_duration, request_body_too_large_response as body_too_large_response,
 };
 use crate::http::dispatcher::attach_interim_response_heads;
 use crate::http::policy::response_policy::ResponseBodyObservationLimits;
@@ -143,31 +146,42 @@ pub(super) async fn complete_transparent_request(
             (policy, audit, timeout_override)
         }
     };
-    let (observed_req, needs_rpc) =
-        match crate::http::body::observation::observe_missing_request_requirements(
-            req,
-            observation.response_request_observation,
-            observation.request_body_observed,
-            observation.request_rpc_observed,
-            limits.max_observed_request_body_bytes,
-            limits.body_read_timeout,
-        )
-        .await
-        {
-            Ok(observed) => observed,
-            Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
-                return body_too_large_response(
-                    &request_method,
-                    request_version,
-                    proxy_name,
-                    Some(&audit),
-                );
+    match observe_missing_request_requirements(
+        req,
+        observation.response_request_observation,
+        observation.request_body_observed,
+        observation.request_rpc_observed,
+        limits.max_observed_request_body_bytes,
+        limits.body_read_timeout,
+    )
+    .await
+    {
+        Ok(MissingRequestObservation::Observed {
+            req: observed_req,
+            needs_rpc,
+        }) => {
+            req = observed_req;
+            if needs_rpc {
+                request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
             }
-            Err(err) => return Err(err),
-        };
-    req = observed_req;
-    if needs_rpc {
-        request_rpc = Some(crate::http::rpc::inspect_request(&req).await);
+        }
+        Ok(MissingRequestObservation::IncrementalRefused) => {
+            return incremental_refused_response(
+                &request_method,
+                request_version,
+                proxy_name,
+                Some(&audit),
+            );
+        }
+        Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
+            return body_too_large_response(
+                &request_method,
+                request_version,
+                proxy_name,
+                Some(&audit),
+            );
+        }
+        Err(err) => return Err(err),
     }
     req = match limit_request_body(req, selected_plan.streaming.max_request_body_bytes) {
         Ok(req) => req,

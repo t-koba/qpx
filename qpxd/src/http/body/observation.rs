@@ -1,9 +1,11 @@
 use crate::http::body::size::{
     buffer_request_body_with_reason, buffer_response_body_with_reason,
     observe_request_body_size_with_reason, observe_response_body_size_with_reason,
+    observed_request_size,
 };
 use crate::http::policy::response_policy::ResponseRuleCandidates;
 use anyhow::Result;
+use http_body::Body as _;
 use qpx_core::http_message::Request;
 use qpx_core::http_message::Response;
 use qpx_core::prefilter::MatchPrefilterContext;
@@ -109,6 +111,29 @@ impl RequestObservationPlan {
         !self.needs_size && !self.needs_body && !self.needs_rpc
     }
 
+    fn for_missing_requirements(
+        requirements: CandidateRequestObservationRequirements,
+        request_body_observed: bool,
+        request_rpc_observed: bool,
+    ) -> Self {
+        if (request_body_observed || !requirements.needs_body)
+            && (request_rpc_observed || !requirements.needs_rpc)
+        {
+            Self::default()
+        } else {
+            Self::from_requirements(requirements)
+        }
+    }
+
+    fn requires_buffering(self, req: &Request<Body>) -> bool {
+        (self.needs_body || (self.needs_size && observed_request_size(req).is_none()))
+            && !req.body().is_end_stream()
+    }
+
+    pub(crate) fn refuses_incremental(self, req: &Request<Body>) -> bool {
+        self.requires_buffering(req) && crate::http::dispatch::requests_incremental(req)
+    }
+
     pub(crate) async fn observe_request(
         self,
         req: Request<Body>,
@@ -141,6 +166,13 @@ impl RequestObservationPlan {
     }
 }
 
+// Keep the request inline to avoid a heap allocation on the normal dispatch path.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum MissingRequestObservation {
+    Observed { req: Request<Body>, needs_rpc: bool },
+    IncrementalRefused,
+}
+
 pub(crate) async fn observe_missing_request_requirements(
     req: Request<Body>,
     requirements: CandidateRequestObservationRequirements,
@@ -148,18 +180,22 @@ pub(crate) async fn observe_missing_request_requirements(
     request_rpc_observed: bool,
     max_observed_request_body_bytes: usize,
     body_read_timeout: Duration,
-) -> Result<(Request<Body>, bool)> {
-    if requirements.is_empty()
-        || ((request_body_observed || !requirements.needs_body)
-            && (request_rpc_observed || !requirements.needs_rpc))
-    {
-        return Ok((req, false));
+) -> Result<MissingRequestObservation> {
+    let plan = RequestObservationPlan::for_missing_requirements(
+        requirements,
+        request_body_observed,
+        request_rpc_observed,
+    );
+    if plan.refuses_incremental(&req) {
+        return Ok(MissingRequestObservation::IncrementalRefused);
     }
-    let observation_plan = RequestObservationPlan::from_requirements(requirements);
-    let req = observation_plan
+    let req = plan
         .observe_request(req, max_observed_request_body_bytes, body_read_timeout)
         .await?;
-    Ok((req, observation_plan.needs_rpc))
+    Ok(MissingRequestObservation::Observed {
+        req,
+        needs_rpc: plan.needs_rpc,
+    })
 }
 
 impl ResponseObservationPlan {
@@ -209,6 +245,76 @@ impl ResponseObservationPlan {
 #[cfg(test)]
 mod tests {
     use crate::http::body::observation::*;
+    use http::HeaderValue;
+    use qpx_core::http_message::OrdinaryHeaderName;
+
+    #[test]
+    fn request_observation_refuses_incremental_only_when_buffering_is_needed() {
+        let size_only = RequestObservationPlan {
+            needs_size: true,
+            ..RequestObservationPlan::default()
+        };
+        let body_inspection = RequestObservationPlan {
+            needs_body: true,
+            ..RequestObservationPlan::default()
+        };
+        let (_sender, body) = Body::channel();
+        let mut request = Request::new(body);
+        let incremental = OrdinaryHeaderName::try_from("incremental").unwrap();
+        assert!(!size_only.refuses_incremental(&request));
+        for value in ["?0", "?2"] {
+            request
+                .headers_mut()
+                .insert(incremental.clone(), HeaderValue::from_static(value));
+            assert!(
+                !size_only.refuses_incremental(&request),
+                "Incremental: {value}"
+            );
+        }
+        let (_sender, body) = Body::channel();
+        let mut repeated = Request::new(body);
+        repeated
+            .headers_mut()
+            .append(incremental.clone(), HeaderValue::from_static("?1"));
+        repeated
+            .headers_mut()
+            .append(incremental.clone(), HeaderValue::from_static("?0"));
+        assert!(!size_only.refuses_incremental(&repeated));
+        request
+            .headers_mut()
+            .insert(incremental.clone(), HeaderValue::from_static("?1"));
+        assert!(size_only.refuses_incremental(&request));
+        assert!(body_inspection.refuses_incremental(&request));
+        request.headers_mut().set_content_length(4);
+        assert!(!size_only.refuses_incremental(&request));
+        assert!(body_inspection.refuses_incremental(&request));
+
+        let mut empty_request = Request::new(Body::empty());
+        empty_request
+            .headers_mut()
+            .insert(incremental, HeaderValue::from_static("?1"));
+        assert!(!size_only.refuses_incremental(&empty_request));
+        assert!(!body_inspection.refuses_incremental(&empty_request));
+    }
+
+    #[test]
+    fn late_request_observation_only_runs_when_context_is_missing() {
+        let requirements = CandidateRequestObservationRequirements {
+            needs_body: true,
+            needs_rpc: true,
+            ..CandidateRequestObservationRequirements::default()
+        };
+        let (_sender, body) = Body::channel();
+        let request = Request::new(body);
+        assert!(
+            RequestObservationPlan::for_missing_requirements(requirements, false, false)
+                .requires_buffering(&request)
+        );
+        assert!(
+            !RequestObservationPlan::for_missing_requirements(requirements, true, true)
+                .requires_buffering(&request)
+        );
+    }
 
     #[test]
     fn request_body_reason_prefers_guard_when_rpc_only_matcher_is_present() {

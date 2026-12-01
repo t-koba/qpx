@@ -3,12 +3,11 @@ use super::prepare_early::{EarlyReversePrepare, check_early_reverse_prepare};
 use super::prepare_finalize::finalize_reverse_route_selection;
 use super::prepare_initial::{InitialReverseScan, initial_scan_reverse_routes};
 use super::prepare_scan::{observe_body_and_rescan_reverse_routes, reverse_prefilter_context};
-use crate::http::body::size::observed_request_size;
-use crate::http::dispatch::request_body_too_large_response;
+use crate::http::body::observation::RequestObservationPlan;
+use crate::http::dispatch::{incremental_refused_response, request_body_too_large_response};
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::reverse::transport::{InterimList, ReverseConnInfo, empty_interim_response};
 use anyhow::Result;
-use http_body::Body as _;
 use hyper::Method;
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::http_message::Response;
@@ -39,26 +38,29 @@ pub(super) async fn buffer_reverse_guarded_request(
     let limit_response = || -> Result<Response<Body>> {
         request_body_too_large_response(request_method, request_version, proxy_name, None)
     };
-    let mut req = if !route_http_guard
-        .is_some_and(|profile| profile.requires_request_body_buffering(&req))
-        || crate::http::body::size::has_observed_request_bytes(&req)
-    {
-        req
-    } else {
-        match crate::http::body::size::buffer_request_body_with_reason(
-            req,
-            max_observed_request_body_bytes,
-            read_timeout,
-            "http_guard.body",
-        )
+    let mut observation_plan = RequestObservationPlan::default();
+    observation_plan.include_body_with_reason(
+        route_http_guard.is_some_and(|profile| profile.requires_request_body_buffering(&req))
+            && !crate::http::body::size::has_observed_request_bytes(&req),
+        "http_guard.body",
+    );
+    if observation_plan.refuses_incremental(&req) {
+        return Ok(Err(incremental_refused_response(
+            request_method,
+            request_version,
+            proxy_name,
+            None,
+        )?));
+    }
+    let mut req = match observation_plan
+        .observe_request(req, max_observed_request_body_bytes, read_timeout)
         .await
-        {
-            Ok(req) => req,
-            Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
-                return Ok(Err(limit_response()?));
-            }
-            Err(err) => return Err(err),
+    {
+        Ok(req) => req,
+        Err(err) if crate::http::body::size::is_observed_body_limit_exceeded(&err) => {
+            return Ok(Err(limit_response()?));
         }
+        Err(err) => return Err(err),
     };
     if let Some(limit) = route_http_guard.and_then(|profile| profile.request_body_streaming_limit())
     {
@@ -114,12 +116,9 @@ pub(super) async fn prepare_reverse_request(
         Ok(initial) => initial,
         Err(response) => return Ok(Err(response)),
     };
-    let requires_body_buffering = selection.observation_plan.needs_body
-        || (selection.observation_plan.needs_size
-            && observed_request_size(&req).is_none()
-            && !req.body().is_end_stream());
-    if requires_body_buffering && crate::http::dispatch::requests_incremental(&req) {
-        let response = crate::http::dispatch::incremental_refused_response(
+    // An earlier candidate can still require observation after a later route was selected.
+    if selection.observation_plan.refuses_incremental(&req) {
+        let response = incremental_refused_response(
             &base.method,
             req.version(),
             state.plan.identity.proxy_name.as_ref(),
