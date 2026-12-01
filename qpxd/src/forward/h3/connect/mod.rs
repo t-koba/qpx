@@ -286,8 +286,86 @@ pub(super) fn h3_connect_rate_limited_response(
     response
 }
 
+#[cfg(feature = "http3")]
+pub(super) fn h3_connect_concurrency_limited_response(
+    proxy_name: &str,
+    response_headers: Option<&qpx_core::rules::CompiledHeaderControl>,
+    request_limits: &crate::rate_limit::AppliedRateLimits,
+    concurrency: &crate::rate_limit::ConcurrencyAcquire,
+    original_incremental: bool,
+) -> qpx_core::http_message::Response<qpx_http::body::Body> {
+    let mut response = h3_connect_rate_limited_response(
+        proxy_name,
+        response_headers,
+        request_limits,
+        concurrency.retry_after,
+    );
+    crate::http::dispatch::limit_response::append_connection_limit_reached(
+        response.headers_mut(),
+        proxy_name,
+        original_incremental && concurrency.connection_limit_reached,
+    );
+    response
+}
+
 #[cfg(all(test, feature = "http3"))]
 mod h3_connect_rate_limited_response_tests {
+    #[test]
+    fn h3_connect_concurrency_signals_incremental_but_not_session_quota() {
+        use crate::rate_limit::{
+            CompiledRateLimitPlan, RateLimitContext, RateLimitSet, TransportScope,
+        };
+
+        let control = qpx_core::rules::CompiledHeaderControl::compile(
+            &serde_yaml::from_str("response_set: { proxy-status: previous }").unwrap(),
+        )
+        .unwrap();
+        for (session_limits, retry_expected, proxy_status) in [
+            (
+                "max_concurrency: 1",
+                false,
+                "previous, test-proxy;error=connection_limit_reached",
+            ),
+            (
+                "quota_sessions: { interval_secs: 60, amount: 1 }",
+                true,
+                "previous, test-proxy",
+            ),
+        ] {
+            let config = serde_yaml::from_str(&format!(
+                "enabled: true\napply_to: [connect]\nkey: global\nsessions: {{ {session_limits} }}"
+            ))
+            .unwrap();
+            let plan = CompiledRateLimitPlan::from_sets(
+                RateLimitSet::from_config(Some(&config)),
+                RateLimitSet::default(),
+            );
+            let mut limits = plan.collect(TransportScope::Connect);
+            let context = RateLimitContext::default();
+            let _held = limits
+                .acquire_concurrency_with_retry(&context)
+                .permits
+                .unwrap();
+            let rejection = limits.acquire_concurrency_with_retry(&context);
+            assert!(rejection.permits.is_none());
+            let response = super::h3_connect_concurrency_limited_response(
+                "test-proxy",
+                Some(&control),
+                &limits,
+                &rejection,
+                true,
+            )
+            .into_http_for_codec()
+            .unwrap();
+            assert_eq!(response.status(), http::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()["proxy-status"], proxy_status);
+            assert_eq!(
+                response.headers().contains_key(http::header::RETRY_AFTER),
+                retry_expected,
+            );
+        }
+    }
+
     #[tokio::test]
     async fn rate_limited_response_keeps_body_retry_and_fields_after_header_control() {
         use crate::rate_limit::{

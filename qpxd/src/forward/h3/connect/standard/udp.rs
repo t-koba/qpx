@@ -13,6 +13,7 @@ use super::super::{
     apply_connect_udp_bandwidth_controls, build_h3_connect_success_head, forward_udp_capsules,
 };
 use crate::http::dispatch::DispatchOutcome;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http3::capsule::{
     CapsuleBuffer, decode_connect_udp_payload, encode_datagram_capsule_context_header,
 };
@@ -37,6 +38,7 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
     datagrams: Option<H3StreamDatagrams>,
 ) -> Result<()> {
     let connect_udp_cfg = handler.connect_udp.clone();
+    let original_incremental = incremental_enabled(req_head.headers());
     let prepared = match prepare_h3_connect_request(
         &req_head,
         &mut req_stream,
@@ -149,11 +151,12 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            let response = super::super::h3_connect_rate_limited_response(
+            let response = super::super::h3_connect_concurrency_limited_response(
                 proxy_name.as_str(),
                 response_headers.as_deref(),
                 &request_limits,
-                concurrency.retry_after,
+                &concurrency,
+                original_incremental,
             );
             send_policy!(response, DispatchOutcome::ConcurrencyLimited).await?;
             return Ok(());

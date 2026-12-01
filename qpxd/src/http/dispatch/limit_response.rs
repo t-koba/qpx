@@ -3,7 +3,7 @@ use crate::http::protocol::common::too_many_requests_response;
 use crate::http::protocol::l7::finalize_response_for_request;
 use crate::rate_limit::AppliedRateLimits;
 use hyper::Method;
-use qpx_core::http_message::Response;
+use qpx_core::http_message::{Headers, Response};
 use qpx_http::body::Body;
 use std::time::Duration;
 
@@ -64,18 +64,30 @@ pub(crate) fn concurrency_limited_response_for_parts_with_limits(
         DispatchOutcome::ConcurrencyLimited,
     );
     limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
-    // RFC 10036 §4.2: signal only an Incremental request rejected by the
-    // actual concurrency ceiling, not by a request or session quota.
+    append_connection_limit_reached(
+        response.headers_mut(),
+        proxy_name,
+        incremental_connection_limit_rejected,
+    );
+    response
+}
+
+/// RFC 10036 §4.2: only signal Incremental requests denied by the
+/// concurrency ceiling, not a request or session quota.
+pub(crate) fn append_connection_limit_reached(
+    headers: &mut Headers,
+    proxy_name: &str,
+    incremental_connection_limit_rejected: bool,
+) {
     if incremental_connection_limit_rejected
         && let Err(error) = qpx_http::proxy_status::append_proxy_status_error(
-            response.headers_mut(),
+            headers,
             proxy_name,
             "connection_limit_reached",
         )
     {
         tracing::warn!(%error, "failed to emit Proxy-Status error");
     }
-    response
 }
 
 #[cfg(test)]
@@ -84,7 +96,6 @@ mod tests {
     use crate::http::dispatch::{DispatchError, ProxyKind, request_body_too_large_response};
     use crate::http::pipeline::PrepareOutcome;
     use crate::http::protocol::incremental::incremental_enabled;
-    use qpx_core::http_message::Headers;
 
     #[test]
     fn incremental_concurrency_rejection_signals_connection_limit() {

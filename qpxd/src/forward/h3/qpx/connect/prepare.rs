@@ -6,6 +6,7 @@ use super::super::connect_upstream::validate_qpx_connect_head;
 use super::super::response::{send_qpx_response_stream, send_qpx_static_response};
 use super::ForwardQpxHandler;
 use crate::destination::DestinationInputs;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
     IdentityRequestContext, authentication_response_for_error, resolve_identity_for_request,
     sanitize_headers_for_policy,
@@ -38,6 +39,7 @@ pub(super) struct PreparedQpxConnect {
     pub(super) timeout_override: Option<Duration>,
     pub(super) rate_limit_profile: Option<String>,
     pub(super) rate_limit_context: RateLimitContext,
+    pub(super) original_incremental: bool,
     pub(super) sanitized_headers: qpx_core::http_message::Headers,
 }
 
@@ -88,6 +90,7 @@ pub(super) struct EvaluatedConnectPolicy {
 pub(super) async fn prepare_qpx_connect_request(
     mut input: PrepareQpxConnectInput<'_>,
 ) -> Result<Option<Box<PreparedQpxConnect>>> {
+    let original_incremental = incremental_enabled(input.req_head.headers());
     let Some(validated) = validate_connect_request(&mut input).await? else {
         return Ok(None);
     };
@@ -127,7 +130,9 @@ pub(super) async fn prepare_qpx_connect_request(
     let Some(evaluated) = evaluate_connect_policy(&mut input, context).await? else {
         return Ok(None);
     };
-    let Some(prepared) = apply_connect_rate_limits(&mut input, evaluated).await? else {
+    let Some(prepared) =
+        apply_connect_rate_limits(&mut input, evaluated, original_incremental).await?
+    else {
         return Ok(None);
     };
     Ok(Some(Box::new(prepared)))

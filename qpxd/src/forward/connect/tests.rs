@@ -903,6 +903,7 @@ async fn h2_extended_connect_owned_finalization_keeps_stream_body_and_header_con
 // Exercise the real custom H2 codec and CONNECT handler, not Hyper's upgrade API.
 async fn classic_h2_client(
     tunnel_idle_timeout_ms: u64,
+    max_concurrency: Option<u64>,
 ) -> (
     h2::client::SendRequest<bytes::Bytes>,
     [task::JoinHandle<()>; 2],
@@ -914,6 +915,12 @@ async fn classic_h2_client(
     };
     edge.rules.clear();
     edge.default_action.kind = ActionKind::Direct;
+    edge.rate_limit = max_concurrency.map(|max| {
+        serde_yaml::from_str(&format!(
+            "enabled: true\napply_to: [connect]\nkey: global\nsessions: {{ max_concurrency: {max} }}"
+        ))
+        .unwrap()
+    });
     let runtime = Runtime::new(config).unwrap();
     let service = qpx_observability::handler_fn(move |req| {
         let runtime = runtime.clone();
@@ -979,7 +986,7 @@ async fn classic_h2_connect_relays_data_and_preserves_both_half_closes() {
                     socket.shutdown().await.unwrap();
                 }
             });
-            let (mut client, drivers) = classic_h2_client(5_000).await;
+            let (mut client, drivers) = classic_h2_client(5_000, None).await;
             let request = http::Request::builder()
                 .method("CONNECT")
                 .uri(target.to_string())
@@ -1038,6 +1045,47 @@ async fn classic_h2_connect_relays_data_and_preserves_both_half_closes() {
 }
 
 #[tokio::test]
+async fn classic_h2_connect_signals_incremental_concurrency_rejection() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = listener.local_addr().unwrap().to_string();
+        let connect = || http::Request::builder().method("CONNECT").uri(&authority);
+        let (mut client, drivers) = classic_h2_client(5_000, Some(1)).await;
+        let (response, mut upload) = client
+            .send_request(connect().body(()).unwrap(), false)
+            .unwrap();
+        let established = response.await.unwrap();
+        assert_eq!(established.status(), StatusCode::OK);
+        let (_upstream, _) = listener.accept().await.unwrap();
+
+        for (incremental, proxy_status) in [
+            (Some("?1"), "qpx;error=connection_limit_reached"),
+            (None, "qpx"),
+        ] {
+            let mut request = connect();
+            if let Some(value) = incremental {
+                request = request.header("incremental", value);
+            }
+            client = client.ready().await.unwrap();
+            let (response, _) = client
+                .send_request(request.body(()).unwrap(), true)
+                .unwrap();
+            let response = response.await.unwrap();
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()["proxy-status"], proxy_status);
+            assert!(!response.headers().contains_key(http::header::RETRY_AFTER));
+        }
+
+        upload.send_reset(h2::Reason::CANCEL);
+        for driver in drivers {
+            driver.abort();
+        }
+    })
+    .await
+    .expect("CONNECT should reject excess streams while the first tunnel is open");
+}
+
+#[tokio::test]
 async fn classic_h2_connect_reset_and_idle_timeout_release_upstream() {
     use bytes::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1056,7 +1104,8 @@ async fn classic_h2_connect_reset_and_idle_timeout_release_upstream() {
                 socket.read_to_end(&mut rest).await.unwrap();
                 assert!(rest.is_empty());
             });
-            let (mut client, drivers) = classic_h2_client(if reset { 5_000 } else { 100 }).await;
+            let (mut client, drivers) =
+                classic_h2_client(if reset { 5_000 } else { 100 }, None).await;
             let request = http::Request::builder()
                 .method("CONNECT")
                 .uri(target.to_string())

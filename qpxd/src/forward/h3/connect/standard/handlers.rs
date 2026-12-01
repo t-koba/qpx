@@ -6,6 +6,7 @@ use super::{
 };
 use crate::http::dispatch::DispatchOutcome;
 use crate::http::protocol::common::blocked_response as blocked;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::H3ServerRequestStream;
 use crate::upstream::connect::connect_tunnel_target;
@@ -20,6 +21,7 @@ pub(crate) async fn handle_h3_connect(
     handler: ForwardH3Handler,
     conn: H3ConnInfo,
 ) -> Result<()> {
+    let original_incremental = incremental_enabled(req_head.headers());
     let prepared = match prepare_h3_connect_request(
         &req_head,
         &mut req_stream,
@@ -163,11 +165,12 @@ pub(crate) async fn handle_h3_connect(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            let response = super::super::h3_connect_rate_limited_response(
+            let response = super::super::h3_connect_concurrency_limited_response(
                 proxy_name.as_str(),
                 response_headers.as_deref(),
                 &request_limits,
-                concurrency.retry_after,
+                &concurrency,
+                original_incremental,
             );
             send_policy!(response, DispatchOutcome::ConcurrencyLimited).await?;
             return Ok(());

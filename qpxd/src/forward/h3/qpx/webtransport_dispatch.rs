@@ -16,6 +16,7 @@ use crate::forward::request::proxy_auth_required;
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
 use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::{blocked_response as blocked, forbidden_response as forbidden};
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
     DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
     authentication_response_for_error, enforce_decision_service, prepare_decision_service_allow,
@@ -73,6 +74,7 @@ pub(super) async fn handle_qpx_webtransport_connect(
         .ingress_edge_execution_plan(handler.listener_name.as_ref(), None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
+    let original_incremental = incremental_enabled(req_head.headers());
     let mut sanitized_headers = headers;
     sanitize_headers_for_policy(
         &state,
@@ -406,11 +408,12 @@ pub(super) async fn handle_qpx_webtransport_connect(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => Some(permits),
         None => {
-            let response = crate::forward::h3::connect::h3_connect_rate_limited_response(
+            let response = crate::forward::h3::connect::h3_connect_concurrency_limited_response(
                 proxy_name.as_str(),
                 None,
                 &request_limits,
-                concurrency.retry_after,
+                &concurrency,
+                original_incremental,
             );
             return_with_policy!(
                 response,

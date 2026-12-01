@@ -3,6 +3,7 @@ use crate::destination::DestinationInputs;
 #[cfg(feature = "auth-basic")]
 use crate::forward::request::proxy_auth_required;
 use crate::forward::request::resolve_upstream;
+use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{
     DispatchConnectRuleContextInput, DispatchOutcome, build_dispatch_connect_rule_context,
 };
@@ -13,6 +14,7 @@ use crate::http::protocol::common::{
     blocked_response as blocked, connect_established_response as connect_established,
     too_many_requests_response as too_many_requests,
 };
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_response_for_request, finalize_response_with_headers_in_place,
 };
@@ -107,6 +109,7 @@ pub(super) async fn handle_connect(
     let (host, port) = parse_authority_host_port(&authority, 443)
         .ok_or_else(|| anyhow!("invalid connect authority"))?;
     let audit_host = host.clone();
+    let original_incremental = incremental_enabled(req.headers());
     let mut sanitized_headers = req.headers().clone();
     sanitize_headers_for_policy(
         &state,
@@ -326,13 +329,18 @@ pub(super) async fn handle_connect(
         };
     }
     macro_rules! too_many_connect_response {
-        ($retry_after:expr) => {{
-            let retry_after = $retry_after;
+        ($concurrency:ident) => {{
+            let retry_after = $concurrency.retry_after;
             let mut response = connect_response!(
                 too_many_requests(retry_after),
                 DispatchOutcome::ConcurrencyLimited
             );
             request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
+            append_connection_limit_reached(
+                response.headers_mut(),
+                proxy_name,
+                original_incremental && $concurrency.connection_limit_reached,
+            );
             response
         }};
     }
@@ -400,7 +408,7 @@ pub(super) async fn handle_connect(
                 let concurrency_permits = match concurrency.permits {
                     Some(permits) => Some(permits),
                     None => {
-                        return Ok(too_many_connect_response!(concurrency.retry_after));
+                        return Ok(too_many_connect_response!(concurrency));
                     }
                 };
                 let upstream_connected = match connect_tunnel_target(
@@ -468,7 +476,7 @@ pub(super) async fn handle_connect(
             let concurrency_permits = match concurrency.permits {
                 Some(permits) => Some(permits),
                 None => {
-                    return Ok(too_many_connect_response!(concurrency.retry_after));
+                    return Ok(too_many_connect_response!(concurrency));
                 }
             };
             let connected = match connect_tunnel_target(

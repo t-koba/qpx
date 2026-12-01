@@ -145,6 +145,7 @@ async fn run_qpx_traditional_connect_tunnel(
         timeout_override,
         rate_limit_profile,
         rate_limit_context,
+        original_incremental,
         ..
     } = prepared;
     let selected_plan = state
@@ -201,11 +202,12 @@ async fn run_qpx_traditional_connect_tunnel(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            let response = crate::forward::h3::connect::h3_connect_rate_limited_response(
+            let response = crate::forward::h3::connect::h3_connect_concurrency_limited_response(
                 proxy_name.as_str(),
                 response_headers.as_deref(),
                 &request_limits,
-                concurrency.retry_after,
+                &concurrency,
+                original_incremental,
             );
             send_policy!(
                 &mut req_stream,
@@ -341,6 +343,7 @@ async fn handle_qpx_extended_connect_stream(
         timeout_override,
         rate_limit_profile,
         rate_limit_context,
+        original_incremental,
         sanitized_headers,
     } = prepared;
     let selected_plan = state
@@ -397,11 +400,12 @@ async fn handle_qpx_extended_connect_stream(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            let response = crate::forward::h3::connect::h3_connect_rate_limited_response(
+            let response = crate::forward::h3::connect::h3_connect_concurrency_limited_response(
                 proxy_name.as_str(),
                 response_headers.as_deref(),
                 &request_limits,
-                concurrency.retry_after,
+                &concurrency,
+                original_incremental,
             );
             send_policy!(
                 &mut req_stream,

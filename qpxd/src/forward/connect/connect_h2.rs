@@ -12,6 +12,7 @@ use crate::forward::request::resolve_upstream_url;
 #[cfg(test)]
 use crate::http::codec::h2::h1_headers_to_http;
 use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
+use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
 use crate::http::local_response::finalized_local_response;
 #[cfg(feature = "auth-basic")]
@@ -20,6 +21,7 @@ use crate::http::protocol::common::{
     blocked_response as blocked, http_version_label,
     too_many_requests_response as too_many_requests,
 };
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_extended_connect_response_with_headers, finalize_response_for_request,
     finalize_response_with_headers_in_place,
@@ -87,6 +89,7 @@ pub(super) async fn handle_h2_extended_connect(
     let (host, port) =
         parse_authority_host_port(authority.as_str(), default_port_for_scheme(&scheme))
             .ok_or_else(|| anyhow!("invalid extended CONNECT authority"))?;
+    let original_incremental = incremental_enabled(req.headers());
     let mut sanitized_headers = req.headers().clone();
     sanitize_headers_for_policy(
         &state,
@@ -306,13 +309,18 @@ pub(super) async fn handle_h2_extended_connect(
         }};
     }
     macro_rules! too_many_connect_response {
-        ($retry_after:expr) => {{
-            let retry_after = $retry_after;
+        ($concurrency:ident) => {{
+            let retry_after = $concurrency.retry_after;
             let mut response = connect_response!(
                 too_many_requests(retry_after),
                 DispatchOutcome::ConcurrencyLimited
             );
             request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
+            append_connection_limit_reached(
+                response.headers_mut(),
+                proxy_name,
+                original_incremental && $concurrency.connection_limit_reached,
+            );
             response
         }};
     }
@@ -366,7 +374,7 @@ pub(super) async fn handle_h2_extended_connect(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            return Ok(too_many_connect_response!(concurrency.retry_after));
+            return Ok(too_many_connect_response!(concurrency));
         }
     };
     let upstream_timeout = timeout_override.unwrap_or_else(|| {

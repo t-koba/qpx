@@ -140,6 +140,7 @@ pub(super) async fn evaluate_connect_policy(
 pub(super) async fn apply_connect_rate_limits(
     input: &mut PrepareQpxConnectInput<'_>,
     evaluated: EvaluatedConnectPolicy,
+    original_incremental: bool,
 ) -> Result<Option<PreparedQpxConnect>> {
     let req_stream = &mut *input.req_stream;
     let handler = input.handler;
@@ -295,6 +296,7 @@ pub(super) async fn apply_connect_rate_limits(
         timeout_override,
         rate_limit_profile,
         rate_limit_context: request_limit_ctx,
+        original_incremental,
         sanitized_headers,
     }))
 }
