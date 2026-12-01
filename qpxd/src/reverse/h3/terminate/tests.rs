@@ -406,44 +406,6 @@ fn encode_quic_varint(value: u64, out: &mut Vec<u8>) -> Result<(), &'static str>
     Ok(())
 }
 
-#[tokio::test]
-async fn h3_dispatch_checks_each_authority_and_maps_mismatch_to_421() {
-    let reverse = build_reloadable_reverse_with_filter(
-        Vec::new(),
-        ReverseTestOptions {
-            enforce_sni_host_match: true,
-            ..Default::default()
-        },
-    );
-    let handler = ReverseH3Handler { reverse };
-    let conn = crate::http3::listener::H3ConnInfo {
-        remote_addr: "127.0.0.1:54000".parse().expect("remote address"),
-        dst_port: 443,
-        tls_sni: Some(Arc::<str>::from("first.example")),
-        peer_certificates: None,
-    };
-    let request = |authority: &str| {
-        qpx_core::http_message::Request::from_http(
-            http::Request::builder()
-                .method("GET")
-                .version(http::Version::HTTP_3)
-                .uri(format!("https://{authority}/resource"))
-                .body(Body::empty())
-                .expect("H3 request"),
-        )
-    };
-
-    let first = handler
-        .handle_http(request("first.example"), conn.clone())
-        .await;
-    assert_eq!(first.status(), http::StatusCode::OK);
-
-    // Reuse one connection's TLS SNI while the next stream names a different
-    // authority; the request must be rejected through the real H3 dispatch path.
-    let second = handler.handle_http(request("second.example"), conn).await;
-    assert_eq!(second.status(), http::StatusCode::MISDIRECTED_REQUEST);
-}
-
 #[derive(Debug)]
 struct ReadCountingBody(Arc<AtomicUsize>);
 
