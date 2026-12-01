@@ -397,12 +397,17 @@ async fn observe_request_body(
 }
 
 async fn observe_response_body(
-    response: Response<Body>,
+    mut response: Response<Body>,
     keep_bytes: bool,
     max_body_bytes: usize,
     read_timeout: Duration,
     reason: &'static str,
 ) -> Result<Response<Body>> {
+    if !keep_bytes && let Some(size) = observed_response_size(&response) {
+        ensure_observed_size_within_limit(size, max_body_bytes)?;
+        response.extensions_mut().insert(ObservedBodySize(size));
+        return Ok(response);
+    }
     let (parts, body) = response.into_head_and_body();
     if keep_bytes {
         let rpc_summary_observer = should_precompute_rpc_summary(reason)
@@ -432,12 +437,6 @@ async fn observe_response_body(
         }
         Ok(response)
     } else {
-        if let Some(size) = declared_size_hint(parts.headers()) {
-            ensure_observed_size_within_limit(size, max_body_bytes)?;
-            let mut response = parts.map_body(|()| body);
-            response.extensions_mut().insert(ObservedBodySize(size));
-            return Ok(response);
-        }
         let (observed, trailers) =
             collect_observed_body_for_size(body, max_body_bytes, read_timeout, "response", reason)
                 .await?;

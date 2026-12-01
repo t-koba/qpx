@@ -15,7 +15,7 @@ use qpx_http::body::Body;
 use std::time::Duration;
 
 /// RFC 10036 Sec 4.1: an intermediary that cannot forward incrementally
-/// refuses the request with 501 and an RFC 9209 error type instead of silently
+/// returns 501 and an RFC 9209 error type instead of silently
 /// buffering the whole body.
 pub(crate) fn incremental_refused_response(
     method: &Method,

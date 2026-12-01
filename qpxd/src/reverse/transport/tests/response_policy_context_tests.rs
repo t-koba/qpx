@@ -53,7 +53,7 @@ async fn response_rule_can_bypass_cache_without_replacing_response() {
             assert!(headers.is_none());
             assert!(cache_bypass);
         }
-        ListenerResponsePolicyDecision::LocalResponse { .. } => {
+        _ => {
             panic!("expected continued response")
         }
     }
@@ -125,7 +125,7 @@ async fn response_rule_matches_response_headers_not_request_headers() {
         ListenerResponsePolicyDecision::LocalResponse { response, .. } => {
             assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => {
+        _ => {
             panic!("expected response-header rule to match")
         }
     }
@@ -193,7 +193,7 @@ async fn response_rule_matches_actual_chunked_response_size() {
         ListenerResponsePolicyDecision::LocalResponse { response, .. } => {
             assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => panic!("expected local response"),
+        _ => panic!("expected local response"),
     }
 }
 
@@ -307,7 +307,7 @@ async fn response_rule_matches_destination_and_upstream_cert_context() {
         ListenerResponsePolicyDecision::LocalResponse { response, .. } => {
             assert_eq!(response.status(), StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => panic!("expected local response"),
+        _ => panic!("expected local response"),
     }
 }
 
@@ -374,6 +374,6 @@ async fn response_rule_matches_client_cert_context() {
         ListenerResponsePolicyDecision::LocalResponse { response, .. } => {
             assert_eq!(response.status(), StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => panic!("expected local response"),
+        _ => panic!("expected local response"),
     }
 }

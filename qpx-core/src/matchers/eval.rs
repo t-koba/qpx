@@ -131,7 +131,7 @@ impl CompiledMatch {
                     ctx.response_status.map(u64::from),
                 ))
             || !(observation.ignores_response_body()
-                || match_optional_numeric(&self.response_size, ctx.response_size))
+                || self.matches_response_size(ctx.response_size))
         {
             return false;
         }
@@ -247,6 +247,10 @@ impl CompiledMatch {
                 .as_ref()
                 .map(|rpc| rpc.requires_response_body_observation())
                 .unwrap_or(false)
+    }
+
+    pub fn matches_response_size(&self, size: Option<u64>) -> bool {
+        match_optional_numeric(&self.response_size, size)
     }
 
     pub fn requires_response_size_matcher(&self) -> bool {

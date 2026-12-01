@@ -74,7 +74,7 @@ async fn response_rule_can_force_local_response_and_merge_headers() {
                 "local"
             );
         }
-        ListenerResponsePolicyDecision::Continue { .. } => panic!("expected local response"),
+        _ => panic!("expected local response"),
     }
 }
 
@@ -148,7 +148,7 @@ async fn response_rule_matches_request_derived_rpc_fields() {
         ListenerResponsePolicyDecision::LocalResponse { response, .. } => {
             assert_eq!(response.status(), StatusCode::NO_CONTENT);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => panic!("expected local response"),
+        _ => panic!("expected local response"),
     }
 }
 

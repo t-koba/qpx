@@ -1,9 +1,10 @@
 use crate::http::body::size::{
     buffer_request_body_with_reason, buffer_response_body_with_reason,
     observe_request_body_size_with_reason, observe_response_body_size_with_reason,
-    observed_request_size,
+    observed_request_size, observed_response_size,
 };
 use crate::http::policy::response_policy::ResponseRuleCandidates;
+use crate::http::protocol::incremental::incremental_enabled;
 use anyhow::Result;
 use http_body::Body as _;
 use qpx_core::http_message::Request;
@@ -131,7 +132,7 @@ impl RequestObservationPlan {
     }
 
     pub(crate) fn refuses_incremental(self, req: &Request<Body>) -> bool {
-        self.requires_buffering(req) && crate::http::dispatch::requests_incremental(req)
+        self.requires_buffering(req) && incremental_enabled(req.headers())
     }
 
     pub(crate) async fn observe_request(
@@ -208,6 +209,13 @@ impl ResponseObservationPlan {
             self.response_body_reason = reason;
             self.needs_body = true;
         }
+    }
+
+    pub(crate) fn requires_body_read(self, response: &Response<Body>) -> bool {
+        (self.needs_body
+            || self.needs_rpc_observation
+            || (self.needs_size && observed_response_size(response).is_none()))
+            && !response.body().is_end_stream()
     }
 
     pub(crate) async fn observe_response(

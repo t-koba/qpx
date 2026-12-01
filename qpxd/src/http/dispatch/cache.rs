@@ -3,6 +3,7 @@ use super::{DispatchAuditContext, DispatchOutcome, annotate_dispatch_response};
 use crate::http::capture::cache_flow::{
     CacheWritebackContext, process_upstream_response_for_cache,
 };
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::http::response_carrier::ResponseCarrier;
 use anyhow::{Result, anyhow};
@@ -10,7 +11,7 @@ use http::header::{CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE};
 use http_body::Body as HttpBody;
 use hyper::Method;
 use qpx_core::http_message::{
-    OrdinaryHeaderMut, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
+    OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
@@ -29,29 +30,6 @@ pub(crate) enum QueryCacheKeyPrepareError {
     IncrementalRefused,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
-}
-
-/// RFC 10036 Sec 3: only a Boolean true Structured Field Item requests
-/// incremental forwarding. Absent, false, non-Boolean, malformed or repeated
-/// fields are ignored.
-pub(crate) fn requests_incremental(req: &OwnerRequest<Body>) -> bool {
-    let Ok(name) = OrdinaryHeaderName::try_from("incremental") else {
-        return false;
-    };
-    let mut values = req.headers().ordinary_values(&name);
-    let Some(value) = values.next() else {
-        return false;
-    };
-    if values.next().is_some() {
-        return false;
-    }
-    let Ok(item) = qpx_http::structured_fields::parse_item(value.as_bytes()) else {
-        return false;
-    };
-    matches!(
-        item.bare_item,
-        qpx_http::structured_fields::BareItem::Boolean(true)
-    )
 }
 
 pub(crate) enum DispatchCacheLookupOutcome {
@@ -162,7 +140,7 @@ pub(crate) async fn prepare_query_aware_cache_key_pair(
         return Ok((req, None, None));
     }
     if *req.method() == Method::QUERY {
-        if requests_incremental(&req) && !HttpBody::is_end_stream(req.body()) {
+        if incremental_enabled(req.headers()) && !HttpBody::is_end_stream(req.body()) {
             return Err(QueryCacheKeyPrepareError::IncrementalRefused);
         }
         let (req, digest) =

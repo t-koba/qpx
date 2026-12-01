@@ -1,4 +1,7 @@
-use super::{DispatchAuditContext, annotate_dispatch_response, record_response_policy_action};
+use super::{
+    DispatchAuditContext, annotate_dispatch_response, incremental_refused_response,
+    record_response_policy_action,
+};
 use crate::http::policy::response_policy::{
     HttpResponseRuleEngine, ListenerResponsePolicyDecision, ResponseBodyObservationLimits,
     ResponseRuleCandidates, apply_listener_response_policy,
@@ -78,6 +81,18 @@ impl ResponseTransform for ListenerResponsePolicyDecision {
                     mirror,
                     policy_tags,
                 })
+            }
+            ListenerResponsePolicyDecision::IncrementalRefused => {
+                let response = incremental_refused_response(
+                    ctx.request_method,
+                    ctx.request_version,
+                    ctx.proxy_name,
+                    Some(ctx.audit),
+                )?;
+                ctx.http_modules
+                    .on_logging(Some(response.status()), None)
+                    .await;
+                Ok(DispatchResponsePolicyOutcome::Response(response))
             }
             ListenerResponsePolicyDecision::LocalResponse {
                 response,

@@ -1,6 +1,7 @@
 use crate::http::body::observation::ResponseObservationPlan;
 use crate::http::body::size::observed_response_size;
 use crate::http::local_response::build_local_response;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::rpc::RpcMatchContext;
 use crate::policy_context::merge_header_controls;
 use anyhow::Result;
@@ -35,6 +36,7 @@ pub(crate) enum ListenerResponsePolicyDecision {
         headers: Option<Arc<CompiledHeaderControl>>,
         policy_tags: Vec<String>,
     },
+    IncrementalRefused,
 }
 
 #[derive(Debug, Clone)]
@@ -176,31 +178,6 @@ impl HttpResponseRuleEngine {
         out
     }
 
-    fn observation_plan_from_matching_candidates_from(
-        &self,
-        candidates: &[usize],
-        start: usize,
-        ctx: &RuleMatchContext<'_>,
-    ) -> ResponseObservationPlan {
-        let mut out = ResponseObservationPlan::default();
-        for idx in candidates.iter().copied().skip(start) {
-            let Some(rule) = self.rules.get(idx) else {
-                continue;
-            };
-            if !rule.matcher.matches_without_response_body_observation(ctx) {
-                continue;
-            }
-            out.needs_size |= rule.matcher.requires_response_size();
-            out.include_body_with_reason(
-                rule.matcher.requires_response_body_observation(),
-                "rpc.response_body",
-            );
-            out.needs_rpc_context |= rule.matcher.requires_response_rpc_context();
-            out.needs_rpc_observation |= rule.matcher.requires_response_rpc_observation();
-        }
-        out
-    }
-
     pub(crate) fn any_rule_requires_response_request_body_observation(&self) -> bool {
         self.any_rule_requires(|rule| rule.matcher.requires_response_request_body_observation())
     }
@@ -253,16 +230,72 @@ pub(crate) async fn apply_listener_response_policy(
     request_rpc: Option<&RpcMatchContext>,
     body_observation: ResponseBodyObservationLimits,
 ) -> Result<ListenerResponsePolicyDecision> {
+    let mut observation_plan = ResponseObservationPlan::default();
+    if let Some(engine) = engine {
+        let mut early_ctx = ctx;
+        early_ctx.response_status = Some(response.status().as_u16());
+        early_ctx.response_size = candidates
+            .requires_response_size
+            .then(|| observed_response_size(&response))
+            .flatten();
+        early_ctx.headers = None;
+        early_ctx.owned_headers = Some(response.headers().view());
+        if let Some(request_rpc) = request_rpc {
+            early_ctx.rpc_protocol = request_rpc.protocol.as_deref();
+            early_ctx.rpc_service = request_rpc.service.as_deref();
+            early_ctx.rpc_method = request_rpc.method.as_deref();
+            early_ctx.rpc_streaming = request_rpc.streaming.as_deref();
+        }
+        for idx in candidates.indices.iter().copied() {
+            let Some(rule) = engine.rule_at(idx) else {
+                continue;
+            };
+            let matcher = &rule.matcher;
+            let needs_size = matcher.requires_response_size();
+            let needs_body = matcher.requires_response_body_observation();
+            let needs_rpc_observation = matcher.requires_response_rpc_observation();
+            if needs_size || needs_body || needs_rpc_observation {
+                if !matcher.matches_without_response_body_observation(&early_ctx) {
+                    continue;
+                }
+                observation_plan.needs_size |= needs_size;
+                if early_ctx.response_size.is_some()
+                    && !matcher.matches_response_size(early_ctx.response_size)
+                {
+                    continue;
+                }
+            } else if !matcher.matches(&early_ctx) {
+                continue;
+            }
+            observation_plan.include_body_with_reason(needs_body, "rpc.response_body");
+            observation_plan.needs_rpc_context |= matcher.requires_response_rpc_context();
+            observation_plan.needs_rpc_observation |= needs_rpc_observation;
+            if !observation_plan.needs_body
+                && !observation_plan.needs_rpc_observation
+                && (!observation_plan.needs_size || early_ctx.response_size.is_some())
+            {
+                // A definitive match comes before all later rules. Even a known
+                // size must still go through the size observer's limit check.
+                if !body_observation.force_body && !observation_plan.needs_size {
+                    return apply_compiled_response_rule(rule, response, headers);
+                }
+                break;
+            }
+        }
+    }
+    if observation_plan.requires_body_read(&response) && incremental_enabled(response.headers()) {
+        return Ok(ListenerResponsePolicyDecision::IncrementalRefused);
+    }
+    // Capture alone is not a reason to send the RFC 10036 policy refusal.
+    observation_plan.include_body(body_observation.force_body);
+    response = observation_plan
+        .observe_response(
+            response,
+            body_observation.max_body_bytes,
+            body_observation.read_timeout,
+        )
+        .await?;
     let Some(engine) = engine else {
-        let mut observation_plan = ResponseObservationPlan::default();
-        observation_plan.include_body(body_observation.force_body);
-        response = observation_plan
-            .observe_response(
-                response,
-                body_observation.max_body_bytes,
-                body_observation.read_timeout,
-            )
-            .await?;
         return Ok(ListenerResponsePolicyDecision::Continue {
             response,
             headers,
@@ -272,68 +305,6 @@ pub(crate) async fn apply_listener_response_policy(
             policy_tags: Vec::new(),
         });
     };
-    let mut observation_plan = if body_observation.force_body {
-        let mut plan = ResponseObservationPlan::default();
-        plan.include_body(true);
-        response = plan
-            .observe_response(
-                response,
-                body_observation.max_body_bytes,
-                body_observation.read_timeout,
-            )
-            .await?;
-        plan
-    } else {
-        ResponseObservationPlan::default()
-    };
-    if !body_observation.force_body {
-        let mut early_ctx = ctx;
-        early_ctx.response_status = Some(response.status().as_u16());
-        early_ctx.headers = None;
-        early_ctx.owned_headers = Some(response.headers().view());
-        if let Some(request_rpc) = request_rpc {
-            early_ctx.rpc_protocol = request_rpc.protocol.as_deref();
-            early_ctx.rpc_service = request_rpc.service.as_deref();
-            early_ctx.rpc_method = request_rpc.method.as_deref();
-            early_ctx.rpc_streaming = request_rpc.streaming.as_deref();
-        }
-        let mut needs_observation = None;
-        for (pos, idx) in candidates.indices.iter().copied().enumerate() {
-            let Some(rule) = engine.rule_at(idx) else {
-                continue;
-            };
-            let rule_needs_observation = rule.matcher.requires_response_size()
-                || rule.matcher.requires_response_body_observation()
-                || rule.matcher.requires_response_rpc_observation();
-            if rule_needs_observation {
-                if !rule
-                    .matcher
-                    .matches_without_response_body_observation(&early_ctx)
-                {
-                    continue;
-                }
-                needs_observation = Some(pos);
-                break;
-            }
-            if rule.matcher.matches(&early_ctx) {
-                return apply_compiled_response_rule(rule, response, headers);
-            }
-        }
-        if let Some(pos) = needs_observation {
-            observation_plan = engine.observation_plan_from_matching_candidates_from(
-                &candidates.indices,
-                pos,
-                &early_ctx,
-            );
-            response = observation_plan
-                .observe_response(
-                    response,
-                    body_observation.max_body_bytes,
-                    body_observation.read_timeout,
-                )
-                .await?;
-        }
-    }
     let response_rpc = if observation_plan.needs_rpc_observation {
         let default_request_rpc;
         let request_rpc = match request_rpc {

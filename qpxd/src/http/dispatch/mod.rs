@@ -24,7 +24,7 @@ pub(crate) use cache::{
     DispatchCachedResponseInput, QueryCacheKeyPrepareError, dispatch_cache_collapse_continue,
     dispatch_cache_collapse_response, finalize_dispatch_cached_response,
     finalize_dispatch_stale_if_error_response, prepare_query_aware_cache_key_pair,
-    requests_incremental, write_dispatch_cache_result,
+    write_dispatch_cache_result,
 };
 pub(crate) use cache_decision::{
     DispatchCacheDecisionInput, DispatchCollapsedCacheDecisionInput, cache_decision_is_hit,

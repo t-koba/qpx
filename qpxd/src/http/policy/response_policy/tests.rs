@@ -83,7 +83,7 @@ async fn response_policy_surfaces_tags_and_retry_controls() {
             let headers = headers.expect("headers");
             assert!(headers.has_response_mutations());
         }
-        ListenerResponsePolicyDecision::LocalResponse { .. } => {
+        _ => {
             panic!("expected continued response")
         }
     }
@@ -133,6 +133,7 @@ async fn response_policy_does_not_buffer_for_later_body_rule_after_header_match(
     let (_sender, body) = Body::channel_with_capacity(1);
     let response = Response::builder()
         .status(200)
+        .header("incremental", "?1")
         .body(body)
         .expect("response");
     let candidates = engine.candidate_profile(MatchPrefilterContext {
@@ -170,7 +171,7 @@ async fn response_policy_does_not_buffer_for_later_body_rule_after_header_match(
         ListenerResponsePolicyDecision::Continue { policy_tags, .. } => {
             assert_eq!(policy_tags, vec!["status-first".to_string()]);
         }
-        ListenerResponsePolicyDecision::LocalResponse { .. } => {
+        _ => {
             panic!("expected continued response")
         }
     }
@@ -180,6 +181,7 @@ async fn response_policy_does_not_buffer_for_later_body_rule_after_header_match(
 async fn forced_body_observation_buffers_response_without_rules() {
     let response = Response::builder()
         .status(200)
+        .header("incremental", "?1")
         .body(Body::from("captured"))
         .expect("response");
     let decision = apply_listener_response_policy(
@@ -204,7 +206,7 @@ async fn forced_body_observation_buffers_response_without_rules() {
                 .expect("response body should be buffered for capture");
             assert_eq!(observed.as_ref(), b"captured");
         }
-        ListenerResponsePolicyDecision::LocalResponse { .. } => {
+        _ => {
             panic!("expected continued response")
         }
     }
@@ -294,7 +296,7 @@ async fn grpc_status_rule_matches_trailers() {
         ListenerResponsePolicyDecision::LocalResponse { policy_tags, .. } => {
             assert_eq!(policy_tags, vec!["grpc".to_string()]);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => {
+        _ => {
             panic!("expected grpc local response")
         }
     }
@@ -375,7 +377,7 @@ async fn rpc_protocol_service_method_rule_uses_request_rpc_without_response_insp
         ListenerResponsePolicyDecision::LocalResponse { policy_tags, .. } => {
             assert_eq!(policy_tags, vec!["grpc-method".to_string()]);
         }
-        ListenerResponsePolicyDecision::Continue { .. } => {
+        _ => {
             panic!("expected grpc method local response")
         }
     }
