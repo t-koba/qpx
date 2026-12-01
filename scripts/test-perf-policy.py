@@ -831,6 +831,31 @@ class SamplerScriptTests(unittest.TestCase):
         self.directory = ARTIFACTS / self._testMethodName
         self.directory.mkdir(parents=True)
 
+    def test_bounded_log_artifact_counts_unterminated_final_record(self):
+        function = shell_function("perf-audit-proxy-compare.sh", "copy_bounded_log_artifact")
+        cases = (
+            ("five-terminated", b"one\ntwo\nthree\nfour\nfive\n", b"one\ntwo\nfour\nfive\n"),
+            ("five-unterminated", b"one\ntwo\nthree\nfour\nfive", b"one\ntwo\nfour\nfive"),
+            ("four-unterminated", b"one\ntwo\nthree\nfour", b"one\ntwo\nthree\nfour"),
+        )
+        for name, source_bytes, expected_bytes in cases:
+            with self.subTest(name=name):
+                source = self.directory / f"{name}.log"
+                destination = self.directory / f"{name}.sample.log"
+                source.write_bytes(source_bytes)
+                script = (
+                    "set -euo pipefail\nARTIFACT_LOG_HEAD_LINES=2\nARTIFACT_LOG_TAIL_LINES=2\n"
+                    + function
+                    + '\ncopy_bounded_log_artifact "$1" "$2"\n'
+                )
+                process = subprocess.run(
+                    ["bash", "-c", script, "log-sample-test", str(source), str(destination)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(destination.read_bytes(), expected_bytes)
+
     def test_cache_admission_metric_parser_and_zero_status_fail_closed(self):
         functions = "\n".join(
             shell_function("perf-audit-proxy-compare.sh", name)

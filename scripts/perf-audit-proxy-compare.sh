@@ -165,7 +165,7 @@ copy_bounded_log_artifact() {
   fi
   max_lines=$((ARTIFACT_LOG_HEAD_LINES + ARTIFACT_LOG_TAIL_LINES))
   # Inspect one line beyond the output budget to detect head/tail overlap.
-  prefix_lines="$(head -n "$((max_lines + 1))" "$source" | wc -l)"
+  prefix_lines="$(head -n "$((max_lines + 1))" "$source" | awk 'END { print NR + 0 }')"
   if (( prefix_lines <= max_lines )); then
     cat "$source" >"$destination"
     return
