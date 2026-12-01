@@ -110,7 +110,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-Path(os.environ["TRACE"]).write_text(json.dumps(sys.argv[1:]))
+trace = Path(os.environ["TRACE"])
+calls = json.loads(trace.read_text()) if trace.exists() else []
+calls.append(sys.argv[1:])
+trace.write_text(json.dumps(calls))
 status = subprocess.run(sys.argv[2:]).returncode
 sys.exit(int(os.environ.get("TIMEOUT_STATUS", status)))
 ''')
@@ -129,13 +132,16 @@ sys.exit(int(os.environ.get("TIMEOUT_STATUS", status)))
         for key in ("PAYLOAD", "CLIENT_STATUS", "TIMEOUT_STATUS", "OMIT_LOG"):
             env.pop(key, None)
         env.update(overrides)
+        self.trace.unlink(missing_ok=True)
         result = subprocess.run(
             ["bash", str(HERE / "external-client.sh"), "chromium"],
             env=env, capture_output=True, text=True, timeout=10,
         )
         self.assertTrue(self.trace.exists(), (result.returncode, result.stdout, result.stderr))
-        args = json.loads(self.trace.read_text())
-        self.assertEqual(args[0], "45")
+        calls = json.loads(self.trace.read_text())
+        client_calls = [args for args in calls if args and args[0] == "45"]
+        self.assertEqual(len(client_calls), 1)
+        args = client_calls[0]
         self.assertEqual(args[1], str(self.bin / "chromium"))
         self.assertIn("--dump-dom", args)
         self.assertIn("--enable-quic", args)
@@ -145,6 +151,17 @@ sys.exit(int(os.environ.get("TIMEOUT_STATUS", status)))
         self.assertEqual(len(logs), 1)
         self.assertEqual(Path(logs[0].split("=", 1)[1]).name, "chromium-netlog.json")
         self.assertFalse(any("capture-mode" in arg for arg in args))
+        probe_calls = [args for args in calls if args[:2] == ["2", "bash"]]
+        probe_expected = (
+            overrides.get("CLIENT_STATUS", "0") == "0"
+            and "TIMEOUT_STATUS" not in overrides
+        )
+        self.assertEqual(len(probe_calls), int(probe_expected))
+        if probe_expected:
+            self.assertEqual(
+                probe_calls[0],
+                ["2", "bash", "-c", "exec 3<>/dev/tcp/localhost/18443"],
+            )
         self.assertEqual(list(self.tmp.iterdir()), [])  # raw log cleaned on every path
         self.assertNotIn(SECRET, result.stdout + result.stderr)
         for marker in (DOM_MARKER, SERVER_MARKER):
