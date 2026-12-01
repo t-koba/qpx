@@ -19,6 +19,7 @@ use crate::http::policy::response_policy::ResponseBodyObservationLimits;
 use crate::http::policy::rule_context::{
     ResponseRuleContextInput, build_response_rule_match_context,
 };
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place, prepare_request_with_headers_in_place,
 };
@@ -207,6 +208,7 @@ pub(super) async fn complete_transparent_request(
     {
         return Ok(response);
     }
+    let original_incremental = incremental_enabled(req.headers());
     strip_untrusted_identity_headers(
         &state,
         &effective_policy,
@@ -252,6 +254,7 @@ pub(super) async fn complete_transparent_request(
             let response = concurrency_limited_response(
                 req.method(),
                 req.version(),
+                original_incremental && concurrency.connection_limit_reached,
                 proxy_name,
                 &request_limits,
                 concurrency.retry_after,

@@ -112,7 +112,10 @@ pub(crate) struct ConcurrencyPermits {
 #[derive(Debug)]
 pub(crate) struct ConcurrencyAcquire {
     pub(crate) permits: Option<ConcurrencyPermits>,
+    /// Set for session-quota rejection; concurrency saturation has no estimate.
     pub(crate) retry_after: Option<Duration>,
+    /// True only when a configured concurrency limiter denied admission.
+    pub(crate) connection_limit_reached: bool,
 }
 
 #[derive(Debug)]
@@ -397,6 +400,7 @@ impl AppliedRateLimits {
                 return ConcurrencyAcquire {
                     permits: None,
                     retry_after: None,
+                    connection_limit_reached: true,
                 };
             };
             permits.push(permit);
@@ -409,6 +413,7 @@ impl AppliedRateLimits {
                 return ConcurrencyAcquire {
                     permits: None,
                     retry_after: Some(delay),
+                    connection_limit_reached: false,
                 };
             }
         }
@@ -416,6 +421,7 @@ impl AppliedRateLimits {
         ConcurrencyAcquire {
             permits: Some(ConcurrencyPermits { _permits: permits }),
             retry_after: None,
+            connection_limit_reached: false,
         }
     }
 

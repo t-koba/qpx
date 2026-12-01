@@ -3,6 +3,7 @@ use super::{InterimList, ReverseConnInfo, ReverseTerminalResponse, empty_interim
 use crate::http::dispatch::annotated_max_forwards_response;
 use crate::http::policy::guard::request_body_observation_limit;
 use crate::http::protocol::base_fields::BaseRequestFields;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::websocket::is_websocket_upgrade;
 use crate::reverse::ReloadableReverse;
 use crate::reverse::router::HttpRoute;
@@ -518,6 +519,7 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
         mut request_limits,
     } = access;
 
+    let original_incremental = incremental_enabled(req.headers());
     crate::http::protocol::l7::consume_request_hop_headers(&mut req);
     crate::http::protocol::forwarded::apply_forwarded_policy(
         req.headers_mut(),
@@ -603,6 +605,7 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
     }
     let result = complete_reverse_after_modules::<R>(ReversePostModuleInput {
         req,
+        original_incremental,
         http_modules,
         request_cache_policy,
         base: &base,
@@ -654,6 +657,7 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
 ) -> Result<(InterimList, R)> {
     let ReversePostModuleInput {
         req,
+        original_incremental,
         mut http_modules,
         request_cache_policy,
         base,
@@ -702,6 +706,7 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
     if is_websocket_upgrade(req.method(), req.headers())? {
         return handle_reverse_websocket_upgrade::<R>(ReverseWebsocketDispatch {
             req,
+            original_incremental,
             state,
             route,
             conn,
@@ -794,6 +799,7 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
             route_headers,
             cache_policy,
             request_headers_snapshot: request_headers_snapshot.as_ref(),
+            original_incremental,
             cache_lookup_key: cache_lookup_key.as_ref(),
             cache_target_key: cache_target_key.as_ref(),
             revalidation_state,
@@ -830,6 +836,7 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
         route_headers,
         cache_policy,
         request_headers_snapshot: request_headers_snapshot.as_ref(),
+        original_incremental,
         cache_lookup_key: cache_lookup_key.as_ref(),
         cache_target_key: cache_target_key.as_ref(),
         revalidation_state,

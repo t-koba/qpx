@@ -12,6 +12,7 @@ use crate::http::dispatch::{
     prepare_http_module_local_response,
 };
 use crate::http::protocol::forwarded::apply_forwarded_policy;
+use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     consume_request_hop_headers, prepare_request_with_headers_in_place,
 };
@@ -42,6 +43,7 @@ pub(super) async fn prepare_forward_dispatch(
         request_method,
         audit,
     } = input;
+    let original_incremental = incremental_enabled(req.headers());
     strip_untrusted_identity_headers(
         &state,
         effective_policy,
@@ -128,6 +130,7 @@ pub(super) async fn prepare_forward_dispatch(
         let response = concurrency_limited_response_for_parts_with_limits(
             req.method(),
             req.version(),
+            original_incremental && concurrency.connection_limit_reached,
             proxy_name,
             &request_limits,
             concurrency.retry_after,

@@ -36,6 +36,7 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
         authorization_decision,
         route_headers,
         cache_policy,
+        original_incremental,
         request_headers_snapshot,
         cache_lookup_key,
         cache_target_key,
@@ -64,6 +65,7 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
             let response = concurrency_limited_response_for_parts_with_limits(
                 request_method,
                 request_version,
+                original_incremental && concurrency.connection_limit_reached,
                 proxy_name,
                 request_limits,
                 concurrency.retry_after,
@@ -246,6 +248,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
 ) -> Result<(InterimList, R)> {
     let ReverseWebsocketDispatch {
         req,
+        original_incremental,
         state,
         route,
         conn,
@@ -294,6 +297,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
             let response = concurrency_limited_response_for_parts_with_limits(
                 request_method,
                 req.version(),
+                original_incremental && concurrency.connection_limit_reached,
                 proxy_name,
                 request_limits,
                 concurrency.retry_after,

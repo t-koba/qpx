@@ -89,6 +89,7 @@ pub(super) struct ReversePreparedRoute {
 
 pub(super) struct ReverseWebsocketDispatch<'a> {
     pub(super) req: OwnerRequest<Body>,
+    pub(super) original_incremental: bool,
     pub(super) state: &'a Arc<runtime::RuntimeState>,
     pub(super) route: &'a HttpRoute,
     pub(super) conn: &'a ReverseConnInfo,
@@ -240,6 +241,7 @@ pub(super) struct ReverseHttpDispatchInput<'a> {
     pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) route_headers: Option<Arc<CompiledHeaderControl>>,
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
+    pub(super) original_incremental: bool,
     pub(super) request_headers_snapshot: Option<&'a OwnerRequest<()>>,
     pub(super) cache_lookup_key: Option<&'a CacheRequestKey>,
     pub(super) cache_target_key: Option<&'a CacheRequestKey>,
@@ -277,6 +279,7 @@ pub(super) struct ReverseIpcDispatchInput<'a> {
         Option<&'a qpx_core::ipc::meta::AuthorizationDecisionContext>,
     pub(super) route_headers: Option<Arc<CompiledHeaderControl>>,
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
+    pub(super) original_incremental: bool,
     pub(super) request_headers_snapshot: Option<&'a OwnerRequest<()>>,
     pub(super) cache_lookup_key: Option<&'a CacheRequestKey>,
     pub(super) cache_target_key: Option<&'a CacheRequestKey>,
@@ -297,6 +300,7 @@ pub(super) struct ReverseIpcDispatchInput<'a> {
 
 pub(super) struct ReversePostModuleInput<'a> {
     pub(super) req: OwnerRequest<Body>,
+    pub(super) original_incremental: bool,
     pub(super) http_modules: crate::http::modules::HttpModuleExecution,
     pub(super) request_cache_policy: Option<qpx_core::config::CachePolicyConfig>,
     pub(super) base: &'a BaseRequestFields,

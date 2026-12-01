@@ -388,6 +388,36 @@ fn rate_limit_fields_are_not_emitted_without_opt_in() {
 }
 
 #[test]
+fn concurrency_admission_reports_limit_separately_from_quota() {
+    let config = RateLimitConfig {
+        enabled: true,
+        experimental_rate_limit_fields: true,
+        apply_to: vec![RateLimitApplyTo::Request],
+        key: "global".to_string(),
+        requests: None,
+        traffic: None,
+        sessions: Some(qpx_core::config::RateLimitSessionsConfig {
+            max_concurrency: Some(1),
+            quota_sessions: None,
+        }),
+    };
+    let plan = CompiledRateLimitPlan::from_sets(
+        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::default(),
+    );
+    let mut limits = plan.collect(TransportScope::Request);
+    let context = RateLimitContext::default();
+    let acquired = limits.acquire_concurrency_with_retry(&context);
+    assert!(acquired.permits.is_some());
+    assert!(!acquired.connection_limit_reached);
+
+    let rejected = limits.acquire_concurrency_with_retry(&context);
+    assert!(rejected.permits.is_none());
+    assert!(rejected.connection_limit_reached);
+    assert!(rejected.retry_after.is_none());
+}
+
+#[test]
 fn experimental_rate_limit_fields_describe_rejected_session_quota() {
     let config = RateLimitConfig {
         enabled: true,
@@ -418,6 +448,7 @@ fn experimental_rate_limit_fields_describe_rejected_session_quota() {
     );
     let rejected = limits.acquire_concurrency_with_retry(&context);
     assert!(rejected.permits.is_none());
+    assert!(!rejected.connection_limit_reached);
     let retry_after = rejected.retry_after.expect("session quota retry delay");
 
     let mut headers = http::HeaderMap::new();

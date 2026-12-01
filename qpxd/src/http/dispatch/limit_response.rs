@@ -49,6 +49,7 @@ fn too_many_requests_dispatch_response(
 pub(crate) fn concurrency_limited_response_for_parts_with_limits(
     method: &Method,
     version: http::Version,
+    incremental_connection_limit_rejected: bool,
     proxy_name: &str,
     limits: &AppliedRateLimits,
     retry_after: Option<Duration>,
@@ -63,6 +64,17 @@ pub(crate) fn concurrency_limited_response_for_parts_with_limits(
         DispatchOutcome::ConcurrencyLimited,
     );
     limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
+    // RFC 10036 §4.2: signal only an Incremental request rejected by the
+    // actual concurrency ceiling, not by a request or session quota.
+    if incremental_connection_limit_rejected
+        && let Err(error) = qpx_http::proxy_status::append_proxy_status_error(
+            response.headers_mut(),
+            proxy_name,
+            "connection_limit_reached",
+        )
+    {
+        tracing::warn!(%error, "failed to emit Proxy-Status error");
+    }
     response
 }
 
@@ -71,6 +83,74 @@ mod tests {
     use super::*;
     use crate::http::dispatch::{DispatchError, ProxyKind, request_body_too_large_response};
     use crate::http::pipeline::PrepareOutcome;
+    use crate::http::protocol::incremental::incremental_enabled;
+    use qpx_core::http_message::Headers;
+
+    #[test]
+    fn incremental_concurrency_rejection_signals_connection_limit() {
+        let audit = DispatchAuditContext::new(
+            None,
+            ProxyKind::Forward,
+            None,
+            "127.0.0.1:1234".parse().unwrap(),
+            Method::GET,
+            None,
+            Default::default(),
+        );
+        let proxy_status = "proxy-status".try_into().unwrap();
+        let retry_after_name = "retry-after".try_into().unwrap();
+        for (values, connection_limit_reached, retry_after, expected, expected_retry_after) in [
+            (
+                &["?1"][..],
+                true,
+                None,
+                "qpx-test;error=connection_limit_reached",
+                None,
+            ),
+            (&[][..], true, None, "qpx-test", None),
+            (&["?0"][..], true, None, "qpx-test", None),
+            (&["1"][..], true, None, "qpx-test", None),
+            (&["?2"][..], true, None, "qpx-test", None),
+            (&["?1, ?1"][..], true, None, "qpx-test", None),
+            (&["?1", "?1"][..], true, None, "qpx-test", None),
+            (
+                &["?1"][..],
+                false,
+                Some(Duration::from_secs(3)),
+                "qpx-test",
+                Some("3"),
+            ),
+        ] {
+            let mut headers = Headers::new();
+            for value in values {
+                headers.append("incremental".try_into().unwrap(), value.parse().unwrap());
+            }
+            let incremental_connection_limit_rejected =
+                connection_limit_reached && incremental_enabled(&headers);
+            let response = concurrency_limited_response_for_parts_with_limits(
+                &Method::GET,
+                http::Version::HTTP_11,
+                incremental_connection_limit_rejected,
+                "qpx-test",
+                &AppliedRateLimits::default(),
+                retry_after,
+                audit.clone(),
+            );
+            assert_eq!(response.status(), http::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(&retry_after_name)
+                    .map(|value| value.to_str().unwrap()),
+                expected_retry_after
+            );
+            assert_eq!(
+                response.headers().get(&proxy_status).unwrap(),
+                expected,
+                "Incremental fields: {values:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn prepared_errors_and_rate_limits_keep_status_retry_and_head_semantics() {
@@ -113,6 +193,7 @@ mod tests {
                     concurrency_limited_response_for_parts_with_limits(
                         &method,
                         http::Version::HTTP_2,
+                        false,
                         "qpx-test",
                         &limits,
                         Some(Duration::from_secs(3)),
@@ -138,6 +219,13 @@ mod tests {
                 assert_eq!(
                     response.headers().get(&"via".try_into().unwrap()).unwrap(),
                     "2 qpx-test"
+                );
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(&"proxy-status".try_into().unwrap())
+                        .unwrap(),
+                    "qpx-test"
                 );
                 let retry = response.headers().get(&"retry-after".try_into().unwrap());
                 assert_eq!(

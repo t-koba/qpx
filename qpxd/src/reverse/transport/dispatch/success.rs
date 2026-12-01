@@ -355,6 +355,7 @@ edges:
                         crate::reverse::transport::dispatch::complete_reverse_after_modules::<R>(
                             crate::reverse::transport::dispatch::ReversePostModuleInput {
                                 req: request.map_body(|()| Body::empty()),
+                                original_incremental: false,
                                 http_modules: HttpModuleExecution::Empty,
                                 request_cache_policy: Some(policy.clone()),
                                 base: &base,

@@ -85,6 +85,8 @@ pub(super) async fn dispatch_mitm_upstream(
             let response = concurrency_limited_response(
                 input.req.method(),
                 input.req.version(),
+                crate::http::protocol::incremental::incremental_enabled(input.req.headers())
+                    && concurrency.connection_limit_reached,
                 proxy_name,
                 &input.request_limits,
                 concurrency.retry_after,
