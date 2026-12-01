@@ -159,13 +159,14 @@ default_scale_workers() {
 copy_bounded_log_artifact() {
   local source="$1"
   local destination="$2"
-  local line_count
+  local max_lines prefix_lines
   if [ ! -f "$source" ]; then
     return
   fi
-  line_count="$(wc -l < "$source")"
-  # Copy small logs once instead of repeating their overlapping head and tail.
-  if (( line_count <= ARTIFACT_LOG_HEAD_LINES + ARTIFACT_LOG_TAIL_LINES )); then
+  max_lines=$((ARTIFACT_LOG_HEAD_LINES + ARTIFACT_LOG_TAIL_LINES))
+  # Inspect one line beyond the output budget to detect head/tail overlap.
+  prefix_lines="$(head -n "$((max_lines + 1))" "$source" | wc -l)"
+  if (( prefix_lines <= max_lines )); then
     cat "$source" >"$destination"
     return
   fi
