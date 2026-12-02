@@ -530,10 +530,13 @@ and the rank rule against regression. Its rank assertions use fixed nearest-rank
 indices and literal percentile values rather than deriving expectations from the
 estimator they check; the measured verdict still comes from the lane's three
 samples. CPU efficiency covers proxy and backend.
-Stability is mandatory for qpx, direct backend, the winning external proxy, and
-every external proxy within 25% of the leader. A distant unstable implementation
-remains visible in the artifact but cannot invalidate an otherwise stable
-competitive comparison.
+In each lane, the speed leader is the external proxy with the lowest `total_ms`.
+The speed-equivalent frontier includes every external proxy whose `total_ms` is
+at most the leader's `total_ms` times `stability.competitive_frontier_total_ratio`
+(1.25). Total-time stability is mandatory for qpx, the direct backend, and
+all frontier members, even those not selected as a resource reference. An
+unstable proxy outside the frontier remains visible in the artifact but cannot
+invalidate an otherwise stable competitive comparison.
 
 The p99 gap, maximum chunk gap, scheduler queue-delay and CPU-rate spreads are
 judged against the observed range the lane publishes for them beside their
@@ -569,7 +572,13 @@ verdict there, and the tracked stability cap stays the policy for that lane.
 
 For a slow reader, total time, first byte, p99 gap, and maximum gap are bounded
 relative to the direct backend. This independently detects lost backpressure or
-event-loop starvation even when bulk throughput remains high.
+event-loop starvation even when bulk throughput remains high. For each slow
+resource ratio, qpx is compared with the lowest value on the slow frontier for
+that metric: total peak RSS, total peak file descriptors, and scheduler queue
+delay per transfer (diagnostic only). The references are selected independently,
+so a narrow change in the speed winner does not change the resource comparison
+when frontier membership stays the same. The summary names the speed winner,
+all frontier members, and the reference for each resource ratio.
 
 Every competitive objective is judged against a measurement band. The tail
 objectives (p99 chunk gap and maximum chunk gap) use the spread of their own

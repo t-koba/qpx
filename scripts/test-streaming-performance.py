@@ -264,12 +264,12 @@ SLOW_LANE = {
         cpu_ms=20,
         backend_cpu_ms=30,
         total_cpu_ms=60,
-        rss_baseline_kb=18228,
-        rss_peak_kb=18228,
+        rss_baseline_kb=9000,
+        rss_peak_kb=9000,
         backend_rss_baseline_kb=19472,
         backend_rss_peak_kb=19472,
-        fd_baseline=17,
-        fd_peak=20,
+        fd_baseline=12,
+        fd_peak=15,
         fd_growth=3,
         backend_fd_baseline=12,
         backend_fd_peak=12,
@@ -608,6 +608,57 @@ class StreamingGateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("marginal", result.stdout)
+
+    def test_near_tied_slow_winners_share_the_same_resource_references(self):
+        for winner, nginx_ms, lighttpd_ms in (("nginx", 1800, 1801), ("lighttpd", 1801, 1800)):
+            with self.subTest(winner=winner):
+                result = self.run_gate(slow=lane(
+                    SLOW_LANE,
+                    qpxd={"rss_baseline_kb": 18228, "rss_peak_kb": 18228,
+                          "fd_baseline": 17, "fd_peak": 20},
+                    nginx={"total_ms": nginx_ms, "scheduler_queue_delay_us_per_transfer": 1000.0},
+                    lighttpd={"total_ms": lighttpd_ms},
+                    apache={"total_ms": 2400},
+                ))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"speed-leader={winner}, frontier=[nginx,lighttpd]", result.stdout)
+                self.assertIn(
+                    "resource-references=[total_rss_peak_kb=lighttpd, total_fd_peak=lighttpd, "
+                    "scheduler_queue_delay_us_per_transfer=nginx]",
+                    result.stdout,
+                )
+                self.assertIn("max_scheduler_queue_delay_ratio=2.673", result.stdout)
+                self.assertIn("slow streaming max_total_rss_peak_ratio", result.stderr)
+                self.assertIn("slow streaming max_total_fd_peak_ratio", result.stderr)
+
+    def test_slow_frontier_excludes_lower_resource_proxy_outside_configured_limit(self):
+        result = self.run_gate_with_policy(
+            {"competitive_frontier_total_ratio": 1.125},
+            slow=lane(
+                SLOW_LANE,
+                nginx={"total_ms": 1800},
+                lighttpd={"total_ms": 2026, "sample_spread": {"total_ms_ratio": 1.6}},
+                apache={"total_ms": 2400},
+            ),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("speed-leader=nginx, frontier=[nginx]", result.stdout)
+        self.assertIn(
+            "resource-references=[total_rss_peak_kb=nginx, total_fd_peak=nginx, "
+            "scheduler_queue_delay_us_per_transfer=nginx]",
+            result.stdout,
+        )
+
+    def test_slow_frontier_checks_stability_at_inclusive_boundary_even_without_a_reference(self):
+        result = self.run_gate(slow=lane(
+            SLOW_LANE,
+            nginx={"total_ms": 1800},
+            apache={"total_ms": 2250, "sample_spread": {"total_ms_ratio": 1.6}},
+        ))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("frontier=[nginx,apache,lighttpd]", result.stdout)
+        self.assertIn("streaming ('slow', 'apache') total-time sample spread", result.stderr)
+        self.assertIn("the measurement is unjudgeable", result.stderr)
 
     def test_external_queue_ratio_is_visible_while_the_paired_verdict_passes(self):
         """A 10x qpx-vs-external queue ratio passes while the paired median holds.

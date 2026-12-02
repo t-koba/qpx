@@ -304,10 +304,9 @@ leader = fast[leader_name]
 qpx_fast = fast["qpxd"]
 direct_fast = fast["direct-backend"]
 slow = {proxy: records[("slow", proxy)] for proxy in required_proxies}
-slow_resource_leader_name = min(
+slow_leader_name = min(
     external_proxies, key=lambda name: positive_number(slow[name], "total_ms")
 )
-slow_resource_leader = slow[slow_resource_leader_name]
 qpx_slow = slow["qpxd"]
 direct_slow = slow["direct-backend"]
 slow_objectives = objectives.get("slow", {})
@@ -428,18 +427,28 @@ fast_objective_noise = {
     ),
 }
 frontier_ratio = ratio_limit(stability_objectives, "competitive_frontier_total_ratio")
+
+
+def competitive_frontier(lane, winner):
+    time_limit = positive_number(lane[winner], "total_ms") * frontier_ratio
+    return [
+        proxy for proxy in external_proxies
+        if positive_number(lane[proxy], "total_ms") <= time_limit
+    ]
+
+
+slow_frontier = competitive_frontier(slow, slow_leader_name)
+if not slow_frontier:
+    fail("streaming competitive_frontier_total_ratio excludes the fastest slow external proxy")
 stability_records = {
     ("fast", "qpxd"),
     ("slow", "qpxd"),
     ("fast", "direct-backend"),
     ("slow", "direct-backend"),
     ("fast", leader_name),
-    ("slow", slow_resource_leader_name),
 }
-leader_total = positive_number(leader, "total_ms")
-for proxy in external_proxies:
-    if positive_number(fast[proxy], "total_ms") <= leader_total * frontier_ratio:
-        stability_records.add(("fast", proxy))
+stability_records.update(("fast", proxy) for proxy in competitive_frontier(fast, leader_name))
+stability_records.update(("slow", proxy) for proxy in slow_frontier)
 for key in sorted(stability_records):
     record = records[key]
     if key[1] == "qpxd":
@@ -499,24 +508,26 @@ for name, current, objective, direction in fast_checks:
                 f"{noise:.6f}; not a regression signal"
             )
 
+slow_resource_metrics = {
+    "max_total_rss_peak_ratio": "total_rss_peak_kb",
+    "max_total_fd_peak_ratio": "total_fd_peak",
+    "max_scheduler_queue_delay_ratio": "scheduler_queue_delay_us_per_transfer",
+}
+slow_resource_references = {
+    metric: min(slow_frontier, key=lambda proxy: nonnegative_number(slow[proxy], metric))
+    for metric in slow_resource_metrics.values()
+}
 slow_ratios = {
     "max_total_time_ratio": positive_number(qpx_slow, "total_ms") / positive_number(direct_slow, "total_ms"),
     "max_first_byte_ratio": positive_number(qpx_slow, "first_byte_ms") / positive_number(direct_slow, "first_byte_ms"),
     "max_p99_gap_ratio": positive_number(qpx_slow, "p99_chunk_gap_ms") / positive_number(direct_slow, "p99_chunk_gap_ms"),
     "max_gap_ratio": positive_number(qpx_slow, "max_chunk_gap_ms") / positive_number(direct_slow, "max_chunk_gap_ms"),
-    "max_total_rss_peak_ratio": lower_is_better_ratio(
-        nonnegative_number(qpx_slow, "total_rss_peak_kb"),
-        nonnegative_number(slow_resource_leader, "total_rss_peak_kb"),
-    ),
-    "max_total_fd_peak_ratio": lower_is_better_ratio(
-        nonnegative_number(qpx_slow, "total_fd_peak"),
-        nonnegative_number(slow_resource_leader, "total_fd_peak"),
-    ),
-    "max_scheduler_queue_delay_ratio": lower_is_better_ratio(
-        nonnegative_number(qpx_slow, "scheduler_queue_delay_us_per_transfer"),
-        nonnegative_number(slow_resource_leader, "scheduler_queue_delay_us_per_transfer"),
-    ),
 }
+for ratio, metric in slow_resource_metrics.items():
+    slow_ratios[ratio] = lower_is_better_ratio(
+        nonnegative_number(qpx_slow, metric),
+        nonnegative_number(slow[slow_resource_references[metric]], metric),
+    )
 slow_lane_noise = 1.0
 for field in ("total_ms_ratio", "requests_per_total_cpu_second_ratio"):
     slow_lane_noise = max(slow_lane_noise, nested_number(qpx_slow, "sample_spread", field))
@@ -828,9 +839,14 @@ print(
         for name, (direction, cap) in paired_caps.items()
     )
 )
+reference_names = ", ".join(
+    f"{metric}={proxy}" for metric, proxy in slow_resource_references.items()
+)
 print(
     "streaming backpressure: "
-    f"resource-leader={slow_resource_leader_name}, "
+    f"speed-leader={slow_leader_name}, "
+    f"frontier=[{','.join(slow_frontier)}], "
+    f"resource-references=[{reference_names}], "
     + ", ".join(f"{name}={value:.3f}" for name, value in slow_ratios.items())
 )
 
