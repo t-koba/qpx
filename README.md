@@ -246,6 +246,8 @@ smoke tests, multi-platform builds, and end-to-end reload/upgrade paths.
   `qpxr`, and `qpxc`
 - [`docs/http-modules.md`](docs/http-modules.md): built-in and custom HTTP
   modules
+- [`docs/local-response-and-routing.md`](docs/local-response-and-routing.md):
+  local responses, routing, and RFC 10088 PvD publication
 - [`docs/cors.md`](docs/cors.md): reverse-route CORS and preflight handling
 - [`docs/browser-origin-security.md`](docs/browser-origin-security.md): Fetch Metadata, browser response policy, Reporting API, secure cookies, RFC 9440, DPoP, and experimental RateLimit fields
 - [`docs/enterprise-edge-scope.md`](docs/enterprise-edge-scope.md): enterprise

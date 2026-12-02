@@ -69,7 +69,82 @@ Even for local responses, `qpxd` keeps RFC-conformant message semantics:
 - `config/usecases/06-local-response/reverse-maintenance.yaml`
 - `config/usecases/06-local-response/transparent-captive-portal.yaml`
 
-## 7. Quick verification commands
+## 7. RFC 10088 proxy discovery
+
+[RFC 10088](https://www.rfc-editor.org/rfc/rfc10088) lets a client that
+already knows a proxy hostname fetch its PvD Additional Information from
+`https://<proxy-host>/.well-known/pvd` over HTTPS on port 443. qpx can publish a
+static document with an ordinary TLS-terminated reverse route and
+`target.type: local_response`; this does not configure the advertised forward
+proxy or enforce its destination rules.
+
+Add a route like this to a TLS-enabled reverse edge for `proxy.example.org`:
+
+```yaml
+edges:
+  - kind: reverse
+    name: proxy-pvd
+    listen: 0.0.0.0:443
+    tls:
+      certificates:
+        - sni: proxy.example.org
+          cert: "${QPX_TLS_CERT:-/etc/qpx/certs/proxy.example.org.crt}"
+          key: "${QPX_TLS_KEY:-/etc/qpx/certs/proxy.example.org.key}"
+    routes:
+      - name: pvd
+        streaming_requirement: preferred
+        match:
+          host: [proxy.example.org]
+          path: ["/.well-known/pvd"]
+          method: [GET]
+        target:
+          type: local_response
+          response:
+            status: 200
+            content_type: application/pvd+json
+            body: |
+              {
+                "identifier": "proxy.example.org.",
+                "expires": "${QPX_PVD_EXPIRES}",
+                "prefixes": [],
+                "proxies": [
+                  {
+                    "protocol": "http-connect",
+                    "proxy": "proxy.example.org:8080",
+                    "identifier": "internal"
+                  }
+                ],
+                "proxy-match": [
+                  {
+                    "domains": ["*.internal.example.org"],
+                    "proxies": ["internal"]
+                  }
+                ]
+              }
+```
+
+Set `QPX_PVD_EXPIRES` to a future RFC 3339 UTC date-time before loading the
+configuration, and refresh/reload the document before it expires. qpx expands
+environment variables in the configuration text but does not validate the PvD
+JSON or update its expiry. The TLS certificate must validate
+`proxy.example.org`, and the PvD `identifier` must match the proxy hostname.
+`prefixes` is empty here because this hostname-based proxy PvD has no
+Router-Advertisement prefixes.
+
+The example advertises a cleartext HTTP CONNECT listener on port 8080; the TLS
+used to fetch the PvD does not secure that separate proxy connection. Configure
+that listener separately and advertise only endpoints it actually supports.
+`proxy-match` is client-side selection metadata; it neither enforces nor
+replaces qpx's access controls, and clients may apply it only to narrow their
+own policy. Keep qpx enforcement and qid policy decisions separate, and publish
+only destinations the proxy actually supports. Publishing an HTTPS/SVCB `pvd`
+parameter is optional DNS work outside qpx, and clients may
+still fetch the document without it. Client provisioning and local policy still
+govern trust; a network-advertised PvD is not authorization to start using a
+proxy. This example covers server-side publication only; it makes no claim
+about client implementations or interoperability.
+
+## 8. Quick verification commands
 
 Forward local response:
 ```bash
