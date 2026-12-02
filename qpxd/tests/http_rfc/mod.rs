@@ -56,6 +56,7 @@ struct OriginRequestRecord {
     target: String,
     if_none_match: Option<String>,
     if_modified_since: Option<String>,
+    status: StatusCode,
 }
 
 type OriginRequestLog = Arc<Mutex<Vec<OriginRequestRecord>>>;
@@ -556,12 +557,7 @@ async fn handle_origin(
         .get("if-modified-since")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    requests.lock().await.push(OriginRequestRecord {
-        target,
-        if_none_match,
-        if_modified_since,
-    });
-    match req.uri().path() {
+    let response = match req.uri().path() {
         "/cacheable" => Response::builder()
             .status(StatusCode::OK)
             .header("cache-control", "public, max-age=60")
@@ -634,6 +630,91 @@ async fn handle_origin(
                     .unwrap(),
             }
         }
+        "/nvs-foreground-304" => {
+            let alternate = req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .any(|part| part == "ref=b");
+            let condition = req
+                .headers()
+                .get("if-none-match")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if alternate && condition == "\"client-foreground-304\"" {
+                Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header("cache-control", "public, max-age=60")
+                    .header("etag", "\"client-foreground-304\"")
+                    .header("no-vary-search", "params=()")
+                    .body(full_body(""))
+                    .unwrap()
+            } else if !alternate && condition == "\"foreground-304-a\"" {
+                Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header("cache-control", "public, max-age=0")
+                    .header("etag", "\"foreground-304-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body(""))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=0")
+                    .header("etag", "\"foreground-304-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body("FOREGROUND-304-A"))
+                    .unwrap()
+            }
+        }
+        "/nvs-background-304" => {
+            let alternate = req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .any(|part| part == "ref=b");
+            let condition = req
+                .headers()
+                .get("if-none-match")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if alternate {
+                // Deliberately inject an unsolicited 304 for the unconditional
+                // alternate-URI background fetch. This fault path verifies
+                // that qpx never applies the response to another URI's entry.
+                Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header("cache-control", "public, max-age=60")
+                    .header("etag", "\"background-304-b\"")
+                    .header("no-vary-search", "params=()")
+                    .body(full_body(""))
+                    .unwrap()
+            } else if condition == "\"background-304-a\"" {
+                Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(
+                        "cache-control",
+                        "public, max-age=0, stale-while-revalidate=60",
+                    )
+                    .header("etag", "\"background-304-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body(""))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        "cache-control",
+                        "public, max-age=0, stale-while-revalidate=60",
+                    )
+                    .header("etag", "\"background-304-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body("BACKGROUND-304-A"))
+                    .unwrap()
+            }
+        }
         "/nvs-stale-if-error" => {
             if req
                 .uri()
@@ -696,7 +777,14 @@ async fn handle_origin(
             .status(StatusCode::NOT_FOUND)
             .body(full_body("not found"))
             .unwrap(),
-    }
+    };
+    requests.lock().await.push(OriginRequestRecord {
+        target,
+        if_none_match,
+        if_modified_since,
+        status: response.status(),
+    });
+    response
 }
 
 type TestCacheStore = Arc<Mutex<HashMap<String, Vec<u8>>>>;

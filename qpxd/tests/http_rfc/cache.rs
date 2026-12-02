@@ -331,5 +331,170 @@ caches:
         ));
     }
 
+    // A foreground 304 for an alternate URI is valid only when it answers the
+    // client's own condition. It must pass through, not refresh the cached
+    // response for ref=a. A later exact-URI 304 must still use ref=a's ETag.
+    let foreground_304_a = format!("http://{origin_addr}/nvs-foreground-304?id=1&ref=a");
+    let foreground_304_b = format!("http://{origin_addr}/nvs-foreground-304?id=1&ref=b");
+    let foreground_304_prime =
+        format!("GET {foreground_304_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, foreground_304_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"FOREGROUND-304-A" {
+        return Err(anyhow!(
+            "failed to prime foreground 304 candidate: {status:?} {body:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 9).await?;
+
+    let foreground_304_request = format!(
+        "GET {foreground_304_b} HTTP/1.1\r\nHost: {origin_addr}\r\nCache-Control: no-cache\r\nIf-None-Match: \"client-foreground-304\"\r\n\r\n"
+    );
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, foreground_304_request.as_bytes()).await?;
+    if status != hyper::StatusCode::NOT_MODIFIED || !body.is_empty() {
+        return Err(anyhow!(
+            "alternate foreground client condition must receive the origin 304: {status:?} {body:?}"
+        ));
+    }
+    let foreground_304_record = origin_requests
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|record| record.target == "/nvs-foreground-304?id=1&ref=b")
+        .cloned();
+    let Some(foreground_304_record) = foreground_304_record else {
+        return Err(anyhow!("origin did not receive foreground alternate URI"));
+    };
+    if foreground_304_record.status != hyper::StatusCode::NOT_MODIFIED
+        || foreground_304_record.if_none_match.as_deref() != Some("\"client-foreground-304\"")
+        || foreground_304_record.if_modified_since.is_some()
+    {
+        return Err(anyhow!(
+            "alternate foreground 304 did not use only the client's validator: {foreground_304_record:?}"
+        ));
+    }
+
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, foreground_304_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"FOREGROUND-304-A" {
+        return Err(anyhow!(
+            "alternate foreground 304 changed the ref=a cache entry: {status:?} {body:?}"
+        ));
+    }
+    let foreground_exact_304 = origin_requests
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|record| {
+            record.target == "/nvs-foreground-304?id=1&ref=a" && record.if_none_match.is_some()
+        })
+        .cloned();
+    let Some(foreground_exact_304) = foreground_exact_304 else {
+        return Err(anyhow!(
+            "alternate 304 renewed the candidate instead of exact-URI validation"
+        ));
+    };
+    if foreground_exact_304.status != hyper::StatusCode::NOT_MODIFIED
+        || foreground_exact_304.if_none_match.as_deref() != Some("\"foreground-304-a\"")
+    {
+        return Err(anyhow!(
+            "exact-URI foreground revalidation used the wrong validator: {foreground_exact_304:?}"
+        ));
+    }
+
+    // The background revalidation of ref=b is unconditional by design because
+    // qpx cannot source ref=a's validator for it. Inject an unsolicited 304 to
+    // cover the defensive dispatch guard, then prove ref=a remains stale and
+    // its own validator is used on the next background refresh.
+    let background_304_a = format!("http://{origin_addr}/nvs-background-304?id=1&ref=a");
+    let background_304_b = format!("http://{origin_addr}/nvs-background-304?id=1&ref=b");
+    let background_304_prime =
+        format!("GET {background_304_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, background_304_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"BACKGROUND-304-A" {
+        return Err(anyhow!(
+            "failed to prime background 304 candidate: {status:?} {body:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 10).await?;
+
+    let background_304_request =
+        format!("GET {background_304_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, background_304_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"BACKGROUND-304-A" {
+        return Err(anyhow!(
+            "background alternate lookup did not serve the stale equivalent response: {status:?} {body:?}"
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut background_304_record = None;
+    while Instant::now() < deadline {
+        background_304_record = origin_requests
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find(|record| record.target == "/nvs-background-304?id=1&ref=b")
+            .cloned();
+        if background_304_record.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let Some(background_304_record) = background_304_record else {
+        return Err(anyhow!(
+            "background revalidation did not request alternate URI"
+        ));
+    };
+    if background_304_record.status != hyper::StatusCode::NOT_MODIFIED
+        || background_304_record.if_none_match.is_some()
+        || background_304_record.if_modified_since.is_some()
+    {
+        return Err(anyhow!(
+            "alternate background 304 was not an unsolicited response to an unconditional request: {background_304_record:?}"
+        ));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut background_exact_304 = None;
+    while Instant::now() < deadline {
+        let (status, _, body) =
+            send_http1_and_read_response(proxy_addr, background_304_prime.as_bytes()).await?;
+        if status != hyper::StatusCode::OK || body != b"BACKGROUND-304-A" {
+            return Err(anyhow!(
+                "background alternate 304 changed the ref=a cache entry: {status:?} {body:?}"
+            ));
+        }
+        background_exact_304 = origin_requests
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find(|record| {
+                record.target == "/nvs-background-304?id=1&ref=a"
+                    && record.if_none_match.as_deref() == Some("\"background-304-a\"")
+            })
+            .cloned();
+        if background_exact_304.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let Some(background_exact_304) = background_exact_304 else {
+        return Err(anyhow!(
+            "alternate background 304 renewed the candidate or exact-URI refresh did not start"
+        ));
+    };
+    if background_exact_304.status != hyper::StatusCode::NOT_MODIFIED {
+        return Err(anyhow!(
+            "exact-URI background revalidation did not receive a 304: {background_exact_304:?}"
+        ));
+    }
+
     Ok(())
 }
