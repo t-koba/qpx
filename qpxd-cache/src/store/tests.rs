@@ -418,6 +418,7 @@ async fn canonical_writeback_remains_available_after_index_eviction() {
                     "cache-control".into(),
                     "public, max-age=60".into(),
                 )]),
+                date_is_origin: false,
                 stored_at_ms: now_millis(),
                 initial_age_secs: 0,
                 response_delay_secs: 0,

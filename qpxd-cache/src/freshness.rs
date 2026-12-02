@@ -261,15 +261,13 @@ fn if_range_matches(condition: &IfRangeCondition, envelope: &CachedResponseEnvel
             .is_some_and(|etag| strong_etag_eq(expected, etag)),
         // RFC 9110 §§13.1.5, 8.8.2.2: an If-Range date matches only on
         // exact equality (unlike If-Unmodified-Since's <= test), and only
-        // when the stored date is a strong validator. Last-Modified is
-        // implicitly weak, so the cache additionally requires a Date header
-        // from the same stored response strictly after Last-Modified:
-        // second resolution makes this at least one second of separation,
-        // and both stamps come from one origin message, so no cross-clock
-        // comparison or invented threshold is involved. Without that
-        // evidence the date branch is false and Range is ignored, so a
-        // same-second rewrite can never yield a stitched 206.
+        // when Last-Modified is strong. Require a valid origin Date strictly
+        // after Last-Modified; a cache-generated receipt Date measures age
+        // but is not evidence of validator strength.
         IfRangeCondition::Date(expected) => {
+            if !envelope.date_is_origin {
+                return false;
+            }
             let last_modified = envelope.last_modified().and_then(parse_http_date_secs);
             let date = envelope.date().and_then(parse_http_date_secs);
             match (last_modified, date) {

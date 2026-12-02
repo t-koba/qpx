@@ -21,6 +21,7 @@ fn stale_can_be_served_with_max_stale() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let disposition = classify_for_request(&req, &envelope, 40_000);
@@ -48,6 +49,7 @@ fn immutable_fresh_response_respects_request_no_cache() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
 
@@ -83,6 +85,7 @@ fn stale_while_revalidate_allows_serving_stale_without_max_stale() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let disposition = classify_for_request(&req, &envelope, 40_000);
@@ -110,6 +113,7 @@ fn must_revalidate_blocks_stale_while_revalidate() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let disposition = classify_for_request(&req, &envelope, 40_000);
@@ -140,6 +144,7 @@ fn only_if_cached_swr_does_not_trigger_background_revalidation() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let disposition = classify_for_request(&req, &envelope, 40_000);
@@ -184,6 +189,7 @@ async fn stale_if_error_fallback_omits_obsolete_warning_headers() {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         },
         revalidations: test_revalidations(),
@@ -231,6 +237,7 @@ async fn request_no_cache_blocks_stale_if_error_fallback() {
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 response_directives: Default::default(),
+                date_is_origin: false,
                 response_header_values: Default::default(),
             },
             revalidations: test_revalidations(),
@@ -300,6 +307,7 @@ async fn must_revalidate_blocks_stale_if_error_fallback() {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         },
         revalidations: test_revalidations(),
@@ -323,6 +331,7 @@ fn s_maxage_envelope(cache_control: &str, freshness_lifetime_secs: u64) -> Cache
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     }
 }
@@ -402,6 +411,7 @@ async fn s_maxage_blocks_stale_if_error_fallback() {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         },
         revalidations: test_revalidations(),
@@ -963,6 +973,7 @@ fn envelope_with_hydrated_headers(headers: http::HeaderMap) -> CachedResponseEnv
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     }
 }

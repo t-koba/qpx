@@ -279,6 +279,7 @@ async fn seed_legacy_canonical(
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     backend
@@ -918,6 +919,7 @@ async fn delayed_legacy_revalidation_cannot_restore_retired_canonical_after_inde
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 response_directives: Default::default(),
+                date_is_origin: false,
                 response_header_values: Default::default(),
             };
             inner
@@ -1676,6 +1678,7 @@ async fn migration_invalidation_race(modes: &[(bool, bool)]) {
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 response_directives: Default::default(),
+                date_is_origin: false,
                 response_header_values: Default::default(),
             };
             inner

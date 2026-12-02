@@ -233,6 +233,7 @@ fn decode_cached_response_metadata_rejects_non_http_status_class() {
         vary_headers: Vec::new(),
         vary_values: Vec::new(),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let encoded = encode_cached_response_metadata(&envelope).expect("encode");
@@ -261,6 +262,7 @@ fn vary_matching_works() {
         )
         .expect("encodable vary selector"),
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     assert!(matches_vary(req_headers.view(), None, &envelope,));

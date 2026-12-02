@@ -36,6 +36,35 @@ fn historical_metadata_migrates_without_changing_stored_fields() {
 }
 
 #[test]
+fn origin_date_provenance_round_trips_and_defaults_false_in_legacy_metadata() {
+    const DATE: &str = "Tue, 02 Jan 2024 00:00:01 GMT";
+    let json = OLD_JSON.replace("[[\"X-Repeat", &format!(r#"[["Date","{DATE}"],["X-Repeat"#));
+    for magic in [CACHE_METADATA_MAGIC_V1, CACHE_METADATA_MAGIC] {
+        let raw = [magic, json.as_bytes()].concat();
+        let mut envelope = decode_cached_response_metadata(Bytes::from(raw)).expect("old metadata");
+        assert_eq!(envelope.date(), Some(DATE));
+        assert!(!envelope.date_is_origin);
+
+        envelope.date_is_origin = true;
+        let encoded = encode_cached_response_metadata(&envelope).expect("encode provenance");
+        let restored =
+            decode_cached_response_metadata(Bytes::from(encoded)).expect("decode provenance");
+        assert_eq!(restored.date(), Some(DATE));
+        assert!(restored.date_is_origin);
+    }
+}
+
+#[test]
+fn opaque_304_date_cannot_preserve_origin_provenance() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    headers.insert(
+        ord(DATE.as_str()),
+        http::HeaderValue::from_bytes(b"\xff").expect("opaque Date"),
+    );
+    assert_eq!(updated_date_is_origin(&headers), Some(false));
+}
+
+#[test]
 fn opaque_no_vary_search_bytes_round_trip_under_the_new_metadata_version() {
     let mut envelope = old_envelope();
     let mut headers = qpx_core::http_message::Headers::new();
@@ -284,9 +313,9 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
     );
     nm.append("x-repeat", http::HeaderValue::from_static("new-first"));
     nm.append("x-repeat", http::HeaderValue::from_static("new-second"));
-    let merged = envelope
+    let (merged, _) = envelope
         .headers
-        .merge_after_304(&crate::tests::owned_headers(&nm));
+        .merge_after_304(&crate::tests::owned_headers(&nm), envelope.date_is_origin);
     assert_eq!(
         &merged.pairs_for_test()[..3],
         &[

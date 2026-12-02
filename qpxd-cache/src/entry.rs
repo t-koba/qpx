@@ -264,6 +264,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         }
     }

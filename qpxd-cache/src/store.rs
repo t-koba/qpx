@@ -17,7 +17,7 @@ use super::vary::{
     index_storage_key, parse_vary, variant_storage_key, vary_values_from_request_headers,
 };
 use anyhow::Result;
-use http::header::{CONTENT_LOCATION, EXPIRES, SET_COOKIE};
+use http::header::{CONTENT_LOCATION, DATE, EXPIRES, SET_COOKIE};
 use hyper::{Method, StatusCode};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_content_length::VarySelector;
@@ -131,21 +131,23 @@ pub(super) async fn maybe_store_at(
         .insert(qpx_http::protocol::semantics::ReceiptDateHeader(
             receipt_date.clone(),
         ));
-    qpx_http::protocol::semantics::ensure_date_header(
-        response.headers_mut(),
-        || Ok(receipt_date.clone()),
-        true,
-    )?;
-
-    // RFC 9110 §7.6.1: hop-by-hop fields, including fields nominated by
-    // Connection, do not participate in cache decisions or stored metadata.
-    // Date must be restored afterward if Connection nominated it; the same
-    // receipt value is carried on the live response for downstream finalization.
+    // Track provenance before normalizing the live response, and only after
+    // removing hop-by-hop fields from the cache copy. A Connection-nominated
+    // Date cannot establish validator strength, even if its value is valid.
     let mut cache_headers = response.headers().clone();
     sanitize_hop_by_hop_headers(&mut cache_headers, false);
+    let mut date_is_origin = true;
     qpx_http::protocol::semantics::ensure_date_header(
         &mut cache_headers,
-        || Ok(receipt_date.clone()),
+        || {
+            date_is_origin = false;
+            Ok(receipt_date.clone())
+        },
+        true,
+    )?;
+    qpx_http::protocol::semantics::ensure_date_header(
+        response.headers_mut(),
+        || Ok(receipt_date),
         true,
     )?;
 
@@ -249,6 +251,10 @@ pub(super) async fn maybe_store_at(
         variant_key,
         status: response.status().as_u16(),
         headers,
+        date_is_origin: date_is_origin
+            && !resp_directives
+                .excluded_fields()
+                .any(|name| name == DATE.as_str()),
         stored_at_ms: now,
         initial_age_secs,
         response_delay_secs: context.timing.response_delay_secs,
@@ -325,6 +331,7 @@ struct CacheWriteback {
     variant_key: String,
     status: u16,
     headers: CachedHeaders,
+    date_is_origin: bool,
     stored_at_ms: u64,
     initial_age_secs: u64,
     response_delay_secs: u64,
@@ -351,6 +358,7 @@ impl CacheWriteback {
         let CacheWriteback {
             status,
             headers,
+            date_is_origin,
             stored_at_ms,
             initial_age_secs,
             response_delay_secs,
@@ -373,6 +381,7 @@ impl CacheWriteback {
                 let envelope = CachedResponseEnvelope {
                     status,
                     headers,
+                    date_is_origin,
                     body: CachedBody::default(),
                     body_len,
                     stored_at_ms,
@@ -648,10 +657,10 @@ pub async fn revalidate_not_modified<B>(
     };
 
     let now = now_millis();
-    let merged_headers = state
+    let (merged_headers, mut date_is_origin) = state
         .envelope
         .headers
-        .merge_after_304(not_modified.headers());
+        .merge_after_304(not_modified.headers(), state.envelope.date_is_origin);
     let directives = merged_headers.directives();
     let freshness = merged_headers
         .freshness_lifetime_secs(policy, now, &directives)
@@ -700,6 +709,9 @@ pub async fn revalidate_not_modified<B>(
     // evict the stale variant instead of leaving its metadata inconsistent.
     let storable = policy_storable && selectors_unchanged;
     let sanitized = if policy_storable {
+        date_is_origin &= !directives
+            .excluded_fields()
+            .any(|name| name == DATE.as_str());
         merged_headers.sanitized(&directives)
     } else {
         merged_headers
@@ -718,6 +730,7 @@ pub async fn revalidate_not_modified<B>(
     let updated = CachedResponseEnvelope {
         status: state.envelope.status,
         headers: sanitized,
+        date_is_origin,
         body: state.envelope.body,
         body_len: state.envelope.body_len,
         stored_at_ms: now,

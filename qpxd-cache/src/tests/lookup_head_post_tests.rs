@@ -75,6 +75,7 @@ async fn lookup_fetches_body_only_for_matching_vary_variant() {
             vary_headers: vec!["accept-language".to_string()],
             vary_values: vec![("accept-language".to_string(), format!("\u{1}{lang}").into())],
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         backend

@@ -145,6 +145,7 @@ mod tests {
             vary_headers: vec!["x-tenant".to_string()],
             vary_values,
             response_directives: std::sync::OnceLock::new(),
+            date_is_origin: false,
             response_header_values: std::sync::OnceLock::new(),
         }
     }

@@ -1,7 +1,7 @@
 //! Stored response heads. Historical wire pairs keep their persistence schema;
 //! hydration and live responses use opaque headers with owner-backed framing.
 use super::*;
-use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE};
+use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE, DATE};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
 
@@ -71,17 +71,28 @@ impl CachedHeaders {
         crate::freshness::initial_age_secs(self.map(), now, response_delay_secs)
     }
 
-    pub(crate) fn merge_after_304(&self, headers: &qpx_core::http_message::Headers) -> Self {
+    pub(crate) fn merge_after_304(
+        &self,
+        headers: &qpx_core::http_message::Headers,
+        date_is_origin: bool,
+    ) -> (Self, bool) {
         let connection_nominated = connection_nominated_headers(headers);
-        Self {
+        let excluded = |name: &str| is_304_excluded_header(name, &connection_nominated);
+        let date_is_origin = if excluded(DATE.as_str()) {
+            date_is_origin
+        } else {
+            updated_date_is_origin(headers).unwrap_or(date_is_origin)
+        };
+        let merged = Self {
             fields: self.fields.merge_after_304_preserving(
                 headers,
                 qpx_http::protocol::semantics::is_hop_by_hop_header_name,
-                |name| is_304_excluded_header(name, &connection_nominated),
+                excluded,
                 |name| name == crate::no_vary_search::NAME,
             ),
             map: OnceLock::new(),
-        }
+        };
+        (merged, date_is_origin)
     }
 
     /// Hot admission without a JSON round trip: direct textual capture with
@@ -91,9 +102,7 @@ impl CachedHeaders {
         headers: &qpx_core::http_message::Headers,
         directives: &ResponseDirectives,
     ) -> Self {
-        let mut excluded = HashSet::new();
-        excluded.extend(directives.no_cache_fields.iter().cloned());
-        excluded.extend(directives.private_fields.iter().cloned());
+        let excluded = directives.excluded_fields().map(str::to_owned).collect();
         Self {
             fields: headers
                 .cache_fields_preserving(&excluded, |name| name == crate::no_vary_search::NAME),
@@ -168,6 +177,21 @@ impl CachedHeaders {
     }
 }
 
+/// The 304 merge captures only textual Date values. If none are captured,
+/// Date is untouched. Otherwise check all incoming occurrences, including
+/// opaque ones, before trusting the replacement.
+fn updated_date_is_origin(headers: &qpx_core::http_message::Headers) -> Option<bool> {
+    let mut dates = headers.get_all(&ord(DATE.as_str()));
+    let first = dates.next()?;
+    Some(
+        dates.next().is_none()
+            && first
+                .to_str()
+                .ok()
+                .is_some_and(|date| httpdate::parse_http_date(date).is_ok()),
+    )
+}
+
 /// Header fields that a 304 response must not merge into the stored entry.
 ///
 /// RFC 9111 §3.2 requires updating stored fields except narrowly justified
@@ -221,6 +245,8 @@ struct CachedResponseMetadata {
     freshness_lifetime_secs: u64,
     vary_headers: Vec<String>,
     vary_values: Vec<(String, VarySelector)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    date_is_origin: bool,
 }
 
 const CACHE_METADATA_MAGIC_V1: &[u8] = b"QPX-CACHE-META\0\x01";
@@ -239,6 +265,7 @@ pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Res
         freshness_lifetime_secs: envelope.freshness_lifetime_secs,
         vary_headers: envelope.vary_headers.clone(),
         vary_values: envelope.vary_values.clone(),
+        date_is_origin: envelope.date_is_origin,
     };
     let metadata = serde_json::to_vec(&metadata)?;
     let mut out = Vec::with_capacity(CACHE_METADATA_MAGIC.len() + metadata.len());
@@ -268,6 +295,7 @@ pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvel
             fields: CacheFields::from_cache_json(metadata.headers.get())?,
             map: OnceLock::new(),
         },
+        date_is_origin: metadata.date_is_origin,
         body: CachedBody::default(),
         body_len: metadata.body_len,
         stored_at_ms: metadata.stored_at_ms,

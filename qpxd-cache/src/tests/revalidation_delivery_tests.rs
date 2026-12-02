@@ -177,6 +177,7 @@ async fn state(backend: &Arc<StreamingBackend>, index: usize) -> (RevalidationSt
         vary_headers: vec![],
         vary_values: vec![],
         response_directives: Default::default(),
+        date_is_origin: false,
         response_header_values: Default::default(),
     };
     let original = encode_cached_response_metadata(&envelope).expect("metadata");

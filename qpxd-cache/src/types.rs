@@ -500,6 +500,8 @@ pub struct CachedResponseEnvelope {
     // Only the private metadata codec can project stored pairs. Cached consumers
     // use typed declarations, non-length lookup or final-response egress.
     pub(crate) headers: CachedHeaders,
+    /// The cached Date is a single valid origin field, not a receipt fallback.
+    pub(crate) date_is_origin: bool,
     pub body: CachedBody,
     pub body_len: u64,
     pub stored_at_ms: u64,
@@ -662,6 +664,13 @@ pub struct ResponseDirectives {
 }
 
 impl ResponseDirectives {
+    pub(crate) fn excluded_fields(&self) -> impl Iterator<Item = &str> {
+        self.no_cache_fields
+            .iter()
+            .chain(&self.private_fields)
+            .map(String::as_str)
+    }
+
     /// Whether a stale response must not be reused without origin revalidation.
     ///
     /// RFC 9111 §5.2.2.10: s-maxage incorporates proxy-revalidate semantics, so
@@ -844,6 +853,7 @@ mod cache_status_tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: OnceLock::new(),
+            date_is_origin: false,
             response_header_values: OnceLock::new(),
         };
 

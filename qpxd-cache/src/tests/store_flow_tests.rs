@@ -647,6 +647,7 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         },
         revalidations: test_revalidations(),

@@ -2479,6 +2479,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         backend
@@ -3003,6 +3004,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         backend
@@ -3142,6 +3144,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         let encode_envelope = |value: &CachedResponseEnvelope| {
@@ -3212,6 +3215,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         let options = || BodyStreamWriteOptions {
@@ -3328,6 +3332,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         backend
@@ -3460,6 +3465,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         };
         backend
@@ -3690,6 +3696,7 @@ mod tests {
             vary_headers: Vec::new(),
             vary_values: Vec::new(),
             response_directives: Default::default(),
+            date_is_origin: false,
             response_header_values: Default::default(),
         })
         .expect("encode metadata")
@@ -3809,6 +3816,7 @@ mod tests {
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 response_directives: Default::default(),
+                date_is_origin: false,
                 response_header_values: Default::default(),
             }),
         });
@@ -3891,6 +3899,7 @@ mod tests {
                 vary_headers: Vec::new(),
                 vary_values: Vec::new(),
                 response_directives: Default::default(),
+                date_is_origin: false,
                 response_header_values: Default::default(),
             }),
         });
