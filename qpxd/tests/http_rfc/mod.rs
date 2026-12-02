@@ -637,36 +637,38 @@ async fn handle_origin(
                 .unwrap_or("")
                 .split('&')
                 .any(|part| part == "ref=b");
+            let (etag, cache_control, no_vary_search, body) = if alternate {
+                (
+                    "\"foreground-304-b\"",
+                    "public, max-age=60",
+                    "params=()",
+                    "FOREGROUND-304-B",
+                )
+            } else {
+                (
+                    "\"foreground-304-a\"",
+                    "public, max-age=0",
+                    r#"params=("ref")"#,
+                    "FOREGROUND-304-A",
+                )
+            };
             let condition = req
                 .headers()
                 .get("if-none-match")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            if alternate && condition == "\"client-foreground-304\"" {
-                Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header("cache-control", "public, max-age=60")
-                    .header("etag", "\"client-foreground-304\"")
-                    .header("no-vary-search", "params=()")
-                    .body(full_body(""))
-                    .unwrap()
-            } else if !alternate && condition == "\"foreground-304-a\"" {
-                Response::builder()
-                    .status(StatusCode::NOT_MODIFIED)
-                    .header("cache-control", "public, max-age=0")
-                    .header("etag", "\"foreground-304-a\"")
-                    .header("no-vary-search", r#"params=("ref")"#)
-                    .body(full_body(""))
-                    .unwrap()
+            let (status, body) = if condition == etag {
+                (StatusCode::NOT_MODIFIED, "")
             } else {
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header("cache-control", "public, max-age=0")
-                    .header("etag", "\"foreground-304-a\"")
-                    .header("no-vary-search", r#"params=("ref")"#)
-                    .body(full_body("FOREGROUND-304-A"))
-                    .unwrap()
-            }
+                (StatusCode::OK, body)
+            };
+            Response::builder()
+                .status(status)
+                .header("cache-control", cache_control)
+                .header("etag", etag)
+                .header("no-vary-search", no_vary_search)
+                .body(full_body(body))
+                .unwrap()
         }
         "/nvs-background-304" => {
             let alternate = req

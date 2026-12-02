@@ -347,16 +347,42 @@ caches:
     }
     wait_for_cache_index_publications(cache_store.clone(), 9).await?;
 
-    let foreground_304_request = format!(
-        "GET {foreground_304_b} HTTP/1.1\r\nHost: {origin_addr}\r\nCache-Control: no-cache\r\nIf-None-Match: \"client-foreground-304\"\r\n\r\n"
+    // Model a client that actually holds ref=b's validator: obtain the selected
+    // representation directly from the origin, without touching qpx's ref=a cache entry.
+    let foreground_client_prime = format!(
+        "GET /nvs-foreground-304?id=1&ref=b HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
     );
-    let (status, _, body) =
+    let (client_prime_status, client_prime_headers, client_prime_body) =
+        send_http1_and_read_response(origin_addr, foreground_client_prime.as_bytes()).await?;
+    if client_prime_status != hyper::StatusCode::OK || client_prime_body != b"FOREGROUND-304-B" {
+        return Err(anyhow!(
+            "failed to obtain ref=b's selected representation from origin: {client_prime_status:?} {client_prime_body:?}"
+        ));
+    }
+    let foreground_client_etag = client_prime_headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, value)| value.clone())
+        .ok_or_else(|| anyhow!("ref=b origin response did not provide an ETag"))?;
+    if foreground_client_etag != "\"foreground-304-b\"" {
+        return Err(anyhow!(
+            "unexpected ref=b origin validator: {foreground_client_etag:?}"
+        ));
+    }
+    assert_header_present_contains(&client_prime_headers, "no-vary-search", "params=()");
+
+    let foreground_304_request = format!(
+        "GET {foreground_304_b} HTTP/1.1\r\nHost: {origin_addr}\r\nCache-Control: no-cache\r\nIf-None-Match: {foreground_client_etag}\r\n\r\n"
+    );
+    let (status, headers, body) =
         send_http1_and_read_response(proxy_addr, foreground_304_request.as_bytes()).await?;
     if status != hyper::StatusCode::NOT_MODIFIED || !body.is_empty() {
         return Err(anyhow!(
             "alternate foreground client condition must receive the origin 304: {status:?} {body:?}"
         ));
     }
+    assert_header_present_contains(&headers, "etag", &foreground_client_etag);
+    assert_header_present_contains(&headers, "no-vary-search", "params=()");
     let foreground_304_record = origin_requests
         .lock()
         .await
@@ -368,7 +394,7 @@ caches:
         return Err(anyhow!("origin did not receive foreground alternate URI"));
     };
     if foreground_304_record.status != hyper::StatusCode::NOT_MODIFIED
-        || foreground_304_record.if_none_match.as_deref() != Some("\"client-foreground-304\"")
+        || foreground_304_record.if_none_match.as_deref() != Some(foreground_client_etag.as_str())
         || foreground_304_record.if_modified_since.is_some()
     {
         return Err(anyhow!(
