@@ -685,7 +685,6 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     let (endpoint, locks, _applied, _deleted, mut renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
     let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("first backend");
-    let second = RedisCacheBackend::new(cfg(&endpoint)).expect("second backend");
     let held = first
         .lock_commit("ns", "primary-a")
         .await
@@ -709,14 +708,18 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
             .expect("heartbeat renewal event");
         assert_eq!(renewed_token, token);
     }
+    // A server-side GET after the original expiry window proves the lease is
+    // live; cross-client contention is covered by the separate exclusivity test.
     held.validate().await.expect("heartbeat renewed the lease");
-    assert_eq!(locks.lock().await.len(), 1);
-    let denied = second
-        .lock_commit("ns", "primary-b")
-        .await
-        .err()
-        .expect("renewed lease still excludes the second writer");
-    assert!(denied.to_string().contains("already has an active writer"));
+    assert_eq!(
+        locks
+            .lock()
+            .await
+            .get("qpx:writer-lock:ns")
+            .map(String::as_str),
+        Some(token.as_str()),
+        "renewal preserves the exact writer token past its initial TTL"
+    );
 
     held.release().await.expect("release renewed lease");
     server.abort();
