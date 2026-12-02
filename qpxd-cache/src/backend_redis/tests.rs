@@ -217,17 +217,36 @@ enum CreateFault {
     HangReply,
 }
 
+type WriterLeaseLocks = Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>;
+type WriterLeaseExpiries =
+    Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>>;
+
+fn expire_writer_lease_if_needed(
+    key: &str,
+    locks: &mut std::collections::HashMap<String, String>,
+    expiries: &mut std::collections::HashMap<String, tokio::time::Instant>,
+) {
+    if expiries
+        .get(key)
+        .is_some_and(|expires_at| *expires_at <= tokio::time::Instant::now())
+    {
+        locks.remove(key);
+        expiries.remove(key);
+    }
+}
+
 /// Minimal RESP server whose SET NX and compare-and-delete are the only
 /// atomic operations used by the writer lease. Each connection is independent,
 /// like a separate qpx process.
 async fn spawn_writer_lease_server() -> (
     String,
-    Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+    WriterLeaseLocks,
+    WriterLeaseExpiries,
     tokio::task::JoinHandle<()>,
 ) {
-    let (endpoint, locks, _applied, _deleted, _renewed, server) =
+    let (endpoint, locks, expiries, _applied, _deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
-    (endpoint, locks, server)
+    (endpoint, locks, expiries, server)
 }
 
 /// Same server, with a deterministic ambiguous-create fault and channels that
@@ -237,7 +256,8 @@ async fn spawn_writer_lease_server_with(
     fault: CreateFault,
 ) -> (
     String,
-    Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+    WriterLeaseLocks,
+    WriterLeaseExpiries,
     tokio::sync::mpsc::UnboundedReceiver<String>,
     tokio::sync::mpsc::UnboundedReceiver<String>,
     tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -268,10 +288,8 @@ async fn spawn_writer_lease_server_with(
         .await
         .expect("listen");
     let addr = listener.local_addr().expect("address");
-    let locks: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>> =
-        Arc::new(Default::default());
-    let expiries: Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>> =
-        Arc::new(Default::default());
+    let locks: WriterLeaseLocks = Arc::new(Default::default());
+    let expiries: WriterLeaseExpiries = Arc::new(Default::default());
     let server_locks = locks.clone();
     let server_expiries = expiries.clone();
     let (applied_tx, applied_rx) = mpsc::unbounded_channel();
@@ -296,19 +314,11 @@ async fn spawn_writer_lease_server_with(
                         {
                             let ttl_ms: u64 = parts[5].parse().expect("PX ttl");
                             let mut locks = locks.lock().await;
-                            {
-                                let mut expiries = expiries.lock().await;
-                                if expiries
-                                    .get(&parts[1])
-                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
-                                {
-                                    locks.remove(&parts[1]);
-                                    expiries.remove(&parts[1]);
-                                }
-                            }
+                            let mut expiries = expiries.lock().await;
+                            expire_writer_lease_if_needed(&parts[1], &mut locks, &mut expiries);
                             match locks.entry(parts[1].clone()) {
                                 std::collections::hash_map::Entry::Vacant(entry) => {
-                                    expiries.lock().await.insert(
+                                    expiries.insert(
                                         parts[1].clone(),
                                         tokio::time::Instant::now()
                                             + std::time::Duration::from_millis(ttl_ms),
@@ -337,16 +347,8 @@ async fn spawn_writer_lease_server_with(
                         }
                         Some("GET") => {
                             let mut locks = locks.lock().await;
-                            {
-                                let mut expiries = expiries.lock().await;
-                                if expiries
-                                    .get(&parts[1])
-                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
-                                {
-                                    locks.remove(&parts[1]);
-                                    expiries.remove(&parts[1]);
-                                }
-                            }
+                            let mut expiries = expiries.lock().await;
+                            expire_writer_lease_if_needed(&parts[1], &mut locks, &mut expiries);
                             match locks.get(&parts[1]) {
                                 Some(token) => format!("${}\r\n{}\r\n", token.len(), token),
                                 None => "$-1\r\n".to_string(),
@@ -358,16 +360,8 @@ async fn spawn_writer_lease_server_with(
                                 && parts.get(1).is_some_and(|s| s.contains("qpx:fenced-put")) =>
                         {
                             let mut locks = locks.lock().await;
-                            {
-                                let mut expiries = expiries.lock().await;
-                                if expiries
-                                    .get(&parts[3])
-                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
-                                {
-                                    locks.remove(&parts[3]);
-                                    expiries.remove(&parts[3]);
-                                }
-                            }
+                            let mut expiries = expiries.lock().await;
+                            expire_writer_lease_if_needed(&parts[3], &mut locks, &mut expiries);
                             let held = locks.get(&parts[3]).map(String::as_str) == Some(&parts[5]);
                             if held {
                                 locks.insert(parts[4].clone(), parts[6].clone());
@@ -381,6 +375,8 @@ async fn spawn_writer_lease_server_with(
                                     .is_some_and(|s| s.contains("qpx:fenced-delete")) =>
                         {
                             let mut locks = locks.lock().await;
+                            let mut expiries = expiries.lock().await;
+                            expire_writer_lease_if_needed(&parts[3], &mut locks, &mut expiries);
                             let held = locks.get(&parts[3]).map(String::as_str) == Some(&parts[5]);
                             if held {
                                 locks.remove(&parts[4]);
@@ -390,13 +386,7 @@ async fn spawn_writer_lease_server_with(
                         Some("EVAL") if parts.get(1).is_some_and(|s| s.contains("pexpire")) => {
                             let mut locks = locks.lock().await;
                             let mut expiries = expiries.lock().await;
-                            if expiries
-                                .get(&parts[3])
-                                .is_some_and(|at| *at <= tokio::time::Instant::now())
-                            {
-                                locks.remove(&parts[3]);
-                                expiries.remove(&parts[3]);
-                            }
+                            expire_writer_lease_if_needed(&parts[3], &mut locks, &mut expiries);
                             let held = locks.get(&parts[3]).map(String::as_str) == Some(&parts[4]);
                             let ttl_ms: u64 = parts[5].parse().expect("PX ttl");
                             if held {
@@ -412,20 +402,12 @@ async fn spawn_writer_lease_server_with(
                         Some("EVAL") => {
                             // The lease script is compare-and-delete on KEYS[1]/ARGV[1].
                             let mut locks = locks.lock().await;
-                            {
-                                let mut expiries = expiries.lock().await;
-                                if expiries
-                                    .get(&parts[3])
-                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
-                                {
-                                    locks.remove(&parts[3]);
-                                    expiries.remove(&parts[3]);
-                                }
-                            }
+                            let mut expiries = expiries.lock().await;
+                            expire_writer_lease_if_needed(&parts[3], &mut locks, &mut expiries);
                             let held = locks.get(&parts[3]).map(String::as_str) == Some(&parts[4]);
                             if held {
                                 locks.remove(&parts[3]);
-                                expiries.lock().await.remove(&parts[3]);
+                                expiries.remove(&parts[3]);
                                 let _ = deleted.send(parts[4].clone());
                             }
                             format!(":{}\r\n", u8::from(held))
@@ -442,6 +424,7 @@ async fn spawn_writer_lease_server_with(
     (
         format!("redis://{addr}/0"),
         locks,
+        expiries,
         applied_rx,
         deleted_rx,
         renewed_rx,
@@ -451,7 +434,7 @@ async fn spawn_writer_lease_server_with(
 
 #[tokio::test]
 async fn independent_redis_clients_get_one_namespace_writer() {
-    let (endpoint, _locks, server) = spawn_writer_lease_server().await;
+    let (endpoint, _locks, _expiries, server) = spawn_writer_lease_server().await;
     let first = RedisCacheBackend::new(cfg(&endpoint)).expect("first backend");
     let mut second_config = cfg(&endpoint);
     second_config.name = "cache-b".to_string();
@@ -489,7 +472,7 @@ async fn independent_redis_clients_get_one_namespace_writer() {
 
 #[tokio::test]
 async fn redis_lost_create_reply_is_released_and_fences_the_stale_holder() {
-    let (endpoint, locks, mut applied, mut deleted, _renewed, server) =
+    let (endpoint, locks, _expiries, mut applied, mut deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::DropReply).await;
     let first = RedisCacheBackend::new(cfg(&endpoint)).expect("first backend");
     let mut second_config = cfg(&endpoint);
@@ -550,7 +533,7 @@ async fn redis_lost_create_reply_is_released_and_fences_the_stale_holder() {
 
 #[tokio::test]
 async fn cancelled_redis_acquisition_releases_the_applied_lease() {
-    let (endpoint, locks, mut applied, mut deleted, _renewed, server) =
+    let (endpoint, locks, _expiries, mut applied, mut deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::HangReply).await;
     let backend = RedisCacheBackend::new(cfg(&endpoint)).expect("backend");
     let key = "qpx:writer-lock:ns".to_string();
@@ -593,7 +576,7 @@ async fn cancelled_redis_acquisition_releases_the_applied_lease() {
 
 #[tokio::test]
 async fn redis_fenced_publication_cannot_overwrite_the_successors_index() {
-    let (endpoint, locks, server) = spawn_writer_lease_server().await;
+    let (endpoint, locks, _expiries, server) = spawn_writer_lease_server().await;
     let backend = RedisCacheBackend::new(cfg(&endpoint)).expect("backend");
     let lease = backend
         .lock_commit("ns", "primary")
@@ -661,8 +644,46 @@ async fn redis_fenced_publication_cannot_overwrite_the_successors_index() {
 }
 
 #[tokio::test]
+async fn redis_fenced_delete_preserves_index_when_lease_is_expired() {
+    let (endpoint, locks, expiries, server) = spawn_writer_lease_server().await;
+    let backend = RedisCacheBackend::new(cfg(&endpoint)).expect("backend");
+    let fence_key = "qpx:writer-lock:ns";
+    let index_key = "qpx:cache-a:ns:index";
+    let token = "expired-holder";
+
+    {
+        let mut locks = locks.lock().await;
+        locks.insert(fence_key.to_string(), token.to_string());
+        locks.insert(index_key.to_string(), "published-index".to_string());
+    }
+    expiries.lock().await.insert(
+        fence_key.to_string(),
+        tokio::time::Instant::now() - Duration::from_secs(1),
+    );
+
+    // No GET observes the expiry before the Lua-equivalent fenced delete.
+    let err = backend
+        .delete_fenced("ns", "index", Some(token), Some(fence_key))
+        .await
+        .expect_err("an expired lease must not delete the published index");
+    assert!(
+        err.to_string()
+            .contains("lost before the authoritative mutation"),
+        "{err}"
+    );
+    assert_eq!(
+        locks.lock().await.get(index_key).map(String::as_str),
+        Some("published-index"),
+        "an expired fencing token cannot retire the index"
+    );
+    assert!(!locks.lock().await.contains_key(fence_key));
+    assert!(!expiries.lock().await.contains_key(fence_key));
+    server.abort();
+}
+
+#[tokio::test]
 async fn expired_redis_lease_is_reclaimable_and_fences_the_old_holder() {
-    let (endpoint, locks, server) = spawn_writer_lease_server().await;
+    let (endpoint, locks, _expiries, server) = spawn_writer_lease_server().await;
     let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 40)).expect("first backend");
     let second = RedisCacheBackend::new(cfg(&endpoint)).expect("second backend");
     let old = RedisCommitLease::acquire(first.client.clone(), "ns")
@@ -691,7 +712,7 @@ async fn expired_redis_lease_is_reclaimable_and_fences_the_old_holder() {
 
 #[tokio::test]
 async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
-    let (endpoint, locks, _applied, _deleted, mut renewed, server) =
+    let (endpoint, locks, _expiries, _applied, _deleted, mut renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
     let ttl_ms = 900;
     let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, ttl_ms)).expect("first backend");
@@ -741,7 +762,7 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
 
 #[tokio::test]
 async fn redis_heartbeat_cannot_revive_an_expired_writer_lease() {
-    let (endpoint, locks, _applied, _deleted, _renewed, server) =
+    let (endpoint, locks, _expiries, _applied, _deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
     let ttl = Duration::from_millis(300);
     let backend =
@@ -772,7 +793,7 @@ async fn redis_heartbeat_cannot_revive_an_expired_writer_lease() {
 
 #[tokio::test]
 async fn redis_validate_rejects_a_lease_whose_heartbeat_was_revoked() {
-    let (endpoint, _locks, _server) = spawn_writer_lease_server().await;
+    let (endpoint, _locks, _expiries, _server) = spawn_writer_lease_server().await;
     let backend = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 30)).expect("backend");
     let held = RedisCommitLease::acquire(backend.client.clone(), "ns")
         .await
@@ -790,7 +811,7 @@ async fn redis_validate_rejects_a_lease_whose_heartbeat_was_revoked() {
 
 #[tokio::test]
 async fn redis_lost_lease_revokes_on_renewal_result_zero() {
-    let (endpoint, locks, server) = spawn_writer_lease_server().await;
+    let (endpoint, locks, _expiries, server) = spawn_writer_lease_server().await;
     let backend = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 40)).expect("backend");
     let held = RedisCommitLease::acquire(backend.client.clone(), "ns")
         .await
