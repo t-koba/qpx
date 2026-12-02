@@ -21,7 +21,9 @@ pub(crate) const NAME: &str = "no-vary-search";
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn field_value(headers: &Headers) -> Option<Vec<u8>> {
-    let name = OrdinaryHeaderName::try_from(NAME).expect("ordinary header name");
+    let Ok(name) = OrdinaryHeaderName::try_from(NAME) else {
+        return None;
+    };
     let mut combined = Vec::new();
     let mut seen = false;
     let mut nonempty = false;
