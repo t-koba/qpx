@@ -300,7 +300,8 @@ jobs:
           git clone --recurse-submodules https://github.com/cloudflare/quiche.git "$RUNNER_TEMP/quiche"
           git -C "$RUNNER_TEMP/quiche" checkout --detach b9d7b96e727045448b8110234d74cdff84115203
           git -C "$RUNNER_TEMP/quiche" submodule update --init --recursive
-          cargo build --manifest-path "$RUNNER_TEMP/quiche/Cargo.toml" --release --package quiche_apps --bin quiche-client
+          cd "$RUNNER_TEMP/quiche"
+          cargo build --release --package quiche_apps --bin quiche-client
       - name: build pinned ngtcp2 stack
         if: matrix.client == 'ngtcp2' || matrix.client == 'curl'
         run: |
