@@ -41,4 +41,4 @@ uuid.workspace = true
 sha2 = { version = "0.10", features = ["asm"] }
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

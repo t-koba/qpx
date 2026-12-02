@@ -268,7 +268,7 @@ async fn spawn_writer_lease_server_with(
     let addr = listener.local_addr().expect("address");
     let locks: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>> =
         Arc::new(Default::default());
-    let expiries: Arc<tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    let expiries: Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::time::Instant>>> =
         Arc::new(Default::default());
     let server_locks = locks.clone();
     let server_expiries = expiries.clone();
@@ -296,7 +296,7 @@ async fn spawn_writer_lease_server_with(
                                 let mut expiries = expiries.lock().await;
                                 if expiries
                                     .get(&parts[1])
-                                    .is_some_and(|at| *at <= std::time::Instant::now())
+                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
                                 {
                                     locks.remove(&parts[1]);
                                     expiries.remove(&parts[1]);
@@ -306,7 +306,7 @@ async fn spawn_writer_lease_server_with(
                                 std::collections::hash_map::Entry::Vacant(entry) => {
                                     expiries.lock().await.insert(
                                         parts[1].clone(),
-                                        std::time::Instant::now()
+                                        tokio::time::Instant::now()
                                             + std::time::Duration::from_millis(ttl_ms),
                                     );
                                     entry.insert(parts[2].clone());
@@ -337,7 +337,7 @@ async fn spawn_writer_lease_server_with(
                                 let mut expiries = expiries.lock().await;
                                 if expiries
                                     .get(&parts[1])
-                                    .is_some_and(|at| *at <= std::time::Instant::now())
+                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
                                 {
                                     locks.remove(&parts[1]);
                                     expiries.remove(&parts[1]);
@@ -358,7 +358,7 @@ async fn spawn_writer_lease_server_with(
                                 let mut expiries = expiries.lock().await;
                                 if expiries
                                     .get(&parts[3])
-                                    .is_some_and(|at| *at <= std::time::Instant::now())
+                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
                                 {
                                     locks.remove(&parts[3]);
                                     expiries.remove(&parts[3]);
@@ -390,7 +390,7 @@ async fn spawn_writer_lease_server_with(
                             if held {
                                 expiries.lock().await.insert(
                                     parts[3].clone(),
-                                    std::time::Instant::now()
+                                    tokio::time::Instant::now()
                                         + std::time::Duration::from_millis(ttl_ms),
                                 );
                             }
@@ -403,7 +403,7 @@ async fn spawn_writer_lease_server_with(
                                 let mut expiries = expiries.lock().await;
                                 if expiries
                                     .get(&parts[3])
-                                    .is_some_and(|at| *at <= std::time::Instant::now())
+                                    .is_some_and(|at| *at <= tokio::time::Instant::now())
                                 {
                                     locks.remove(&parts[3]);
                                     expiries.remove(&parts[3]);
@@ -675,7 +675,7 @@ async fn expired_redis_lease_is_reclaimable_and_fences_the_old_holder() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     let (endpoint, locks, server) = spawn_writer_lease_server().await;
     let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("first backend");
