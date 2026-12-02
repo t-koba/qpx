@@ -171,6 +171,21 @@ aborts the chunked request without its terminating chunk.
 | 9205 | native | origin API configuration lint | configuration validation tests |
 | 9457 | native | machine-readable qpx origin errors use Problem Details | `problem::tests`, local response tests |
 
+### No-Vary-Search (Internet-Draft)
+
+The cache implements [draft-ietf-httpbis-no-vary-search-11][nvs-draft], in the
+RFC Editor queue as of 2026-12-01; it is not a published RFC. Exact URI lookup
+comes first. An origin can opt in to query equivalence for the same scheme,
+authority, and path with `No-Vary-Search`. Cached field values are replayed
+verbatim. Absent, invalid, and default-equivalent policies retain exact
+query matching; a newer non-empty invalid field can still suppress older
+policies.
+The bounded secondary index never bypasses `Vary`, freshness, or request
+cache controls. If index publication is uncertain, the cache uses exact URI
+matching only.
+
+[nvs-draft]: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-no-vary-search-11
+
 ### Provider-neutral resource-server and PEP dependencies
 
 | RFC | Classification | qpx responsibility | External responsibility | Evidence |

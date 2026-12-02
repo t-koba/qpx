@@ -10,13 +10,13 @@ use http::header::{CACHE_CONTROL, ETAG};
 const OLD_JSON: &str = r#"{"status":200,"headers":[["X-Repeat","first"],["Content-Length","00042, 42"],["x-repeat","second"],["ETag","\"v1\""],["Cache-Control","public, max-age=60"],["bad name","ignored"],["x-invalid","line\nbreak"],["content-range","bytes 1-2/99"]],"body_len":9,"stored_at_ms":1000,"initial_age_secs":2,"response_delay_secs":1,"freshness_lifetime_secs":60,"vary_headers":[],"vary_values":[]}"#;
 
 fn old_envelope() -> CachedResponseEnvelope {
-    let mut raw = CACHE_METADATA_MAGIC.to_vec();
+    let mut raw = CACHE_METADATA_MAGIC_V1.to_vec();
     raw.extend_from_slice(OLD_JSON.as_bytes());
     decode_cached_response_metadata(Bytes::from(raw)).expect("historical metadata")
 }
 
 #[test]
-fn historical_metadata_round_trips_exactly_even_after_hydration() {
+fn historical_metadata_migrates_without_changing_stored_fields() {
     let envelope = old_envelope();
     assert_eq!(envelope.headers.declared_content_length(), Some(42));
     assert_eq!(envelope.etag(), Some("\"v1\""));
@@ -36,9 +36,28 @@ fn historical_metadata_round_trips_exactly_even_after_hydration() {
 }
 
 #[test]
+fn opaque_no_vary_search_bytes_round_trip_under_the_new_metadata_version() {
+    let mut envelope = old_envelope();
+    let mut headers = qpx_core::http_message::Headers::new();
+    let opaque = http::HeaderValue::from_bytes(b"\xff").unwrap();
+    headers.insert(ord("no-vary-search"), opaque.clone());
+    envelope.headers = CachedHeaders::from_live(&headers, &ResponseDirectives::default());
+    let encoded = encode_cached_response_metadata(&envelope).unwrap();
+    assert!(encoded.starts_with(CACHE_METADATA_MAGIC));
+    let restored = decode_cached_response_metadata(Bytes::from(encoded)).unwrap();
+    assert_eq!(restored.headers.no_vary_search(), Some(vec![0xff]));
+    assert_eq!(
+        restored
+            .headers
+            .get(http::HeaderName::from_static("no-vary-search")),
+        Some(&opaque)
+    );
+}
+
+#[test]
 fn older_metadata_without_response_delay_keeps_its_default() {
     let json = OLD_JSON.replace("\"response_delay_secs\":1,", "");
-    let mut raw = CACHE_METADATA_MAGIC.to_vec();
+    let mut raw = CACHE_METADATA_MAGIC_V1.to_vec();
     raw.extend_from_slice(json.as_bytes());
     let envelope = decode_cached_response_metadata(Bytes::from(raw)).expect("older metadata");
     assert_eq!(envelope.response_delay_secs, 0);

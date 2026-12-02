@@ -616,8 +616,7 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:reval:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),

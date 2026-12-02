@@ -685,15 +685,23 @@ impl Headers {
     /// let _: Vec<u8> = Headers::new().cache_fields(&Default::default());
     /// ```
     pub fn cache_fields(&self, excluded: &std::collections::HashSet<String>) -> CacheFields {
+        self.cache_fields_preserving(excluded, |_| false)
+    }
+
+    /// Capture selected fields even when their values are not ASCII text.
+    pub fn cache_fields_preserving(
+        &self,
+        excluded: &std::collections::HashSet<String>,
+        preserve_opaque: impl Fn(&str) -> bool,
+    ) -> CacheFields {
         let mut inner = Vec::with_capacity(self.inner.len());
         for (name, value) in self.inner.iter() {
             if excluded.contains(name.as_str()) {
                 continue;
             }
-            let Ok(text) = value.to_str() else {
-                continue;
-            };
-            inner.push((name.as_str().to_owned(), text.to_owned()));
+            if let Some(value) = CacheFieldValue::capture(value, preserve_opaque(name.as_str())) {
+                inner.push((name.as_str().to_owned(), value));
+            }
         }
         CacheFields { inner }
     }
@@ -811,7 +819,32 @@ impl Headers {
 /// ```
 #[derive(Clone, Default)]
 pub struct CacheFields {
-    inner: Vec<(String, String)>,
+    inner: Vec<(String, CacheFieldValue)>,
+}
+
+// Textual entries keep their historical JSON representation.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum CacheFieldValue {
+    Text(String),
+    Opaque(Vec<u8>),
+}
+
+impl CacheFieldValue {
+    fn capture(value: &HeaderValue, preserve_opaque: bool) -> Option<Self> {
+        match value.to_str() {
+            Ok(text) => Some(Self::Text(text.to_owned())),
+            Err(_) if preserve_opaque => Some(Self::Opaque(value.as_bytes().to_vec())),
+            Err(_) => None,
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Opaque(bytes) => bytes,
+        }
+    }
 }
 
 impl fmt::Debug for CacheFields {
@@ -821,13 +854,13 @@ impl fmt::Debug for CacheFields {
 }
 
 impl CacheFields {
-    /// Encode only the historical JSON array of textual pairs at the cache
-    /// persistence boundary. No caller-provided serializer observes the fields.
+    /// Encode field pairs at the cache persistence boundary. Text retains the
+    /// historical JSON string form; selected opaque values are byte arrays.
     pub fn to_cache_json(&self) -> serde_json::Result<String> {
         serde_json::to_string(&self.inner)
     }
 
-    /// Import the historical JSON field array at the cache persistence boundary.
+    /// Import a JSON field array at the cache persistence boundary.
     /// Stored spelling, order and even invalid fields survive until hydration.
     pub fn from_cache_json(json: &str) -> serde_json::Result<Self> {
         serde_json::from_str(json).map(|inner| Self { inner })
@@ -844,16 +877,31 @@ impl CacheFields {
         exclude_stored: impl Fn(&str) -> bool,
         exclude_update: impl Fn(&str) -> bool,
     ) -> Self {
-        let mut nm = std::collections::HashMap::<String, Vec<String>>::new();
+        self.merge_after_304_preserving(
+            not_modified_headers,
+            exclude_stored,
+            exclude_update,
+            |_| false,
+        )
+    }
+
+    /// As `merge_after_304`, but also retain opaque values for selected fields.
+    pub fn merge_after_304_preserving(
+        &self,
+        not_modified_headers: &Headers,
+        exclude_stored: impl Fn(&str) -> bool,
+        exclude_update: impl Fn(&str) -> bool,
+        preserve_opaque: impl Fn(&str) -> bool,
+    ) -> Self {
+        let mut nm = std::collections::HashMap::<String, Vec<CacheFieldValue>>::new();
         for (name, value) in not_modified_headers.inner.iter() {
             let lower = name.as_str().to_ascii_lowercase();
             if lower == "content-length" || exclude_update(lower.as_str()) {
                 continue;
             }
-            let Ok(value) = value.to_str() else {
-                continue;
-            };
-            nm.entry(lower).or_default().push(value.to_string());
+            if let Some(value) = CacheFieldValue::capture(value, preserve_opaque(&lower)) {
+                nm.entry(lower).or_default().push(value);
+            }
         }
 
         let mut out = Vec::new();
@@ -892,17 +940,17 @@ impl CacheFields {
         Self { inner: out }
     }
 
-    /// Rebuild an owner-backed head from historical pairs, preserving
+    /// Rebuild an owner-backed head from stored pairs, preserving
     /// per-name duplicate order and literal Content-Length spellings.
     /// Invalid names or values are skipped, matching historical hydration.
-    /// Non-text values never appear here; they were omitted at capture.
+    /// Opaque values appear only for fields selected at capture.
     pub fn hydrate(&self) -> Headers {
         let mut inner = HeaderMap::new();
         for (name, value) in &self.inner {
             let Ok(name) = http::header::HeaderName::from_bytes(name.as_bytes()) else {
                 continue;
             };
-            let Ok(value) = http::HeaderValue::from_str(value.as_str()) else {
+            let Ok(value) = http::HeaderValue::from_bytes(value.as_bytes()) else {
                 continue;
             };
             inner.append(name, value);
@@ -914,7 +962,10 @@ impl CacheFields {
     /// `declared_content_length_in_named_values` on the historical pairs.
     pub fn declared_content_length(&self) -> Option<u64> {
         crate::http_content_length::declared_content_length_in_named_values(
-            self.inner.iter().map(|(name, value)| (name, value)),
+            self.inner.iter().filter_map(|(name, value)| match value {
+                CacheFieldValue::Text(text) => Some((name, text)),
+                CacheFieldValue::Opaque(_) => None,
+            }),
         )
         .ok()
         .flatten()

@@ -168,17 +168,25 @@ impl CommitLocks {
     }
 
     pub(super) async fn lock(&self, namespace: &str, primary: &str) -> Result<File> {
+        self.lock_key(namespace, primary, "lock").await
+    }
+
+    pub(super) async fn lock_index(&self, namespace: &str, index: &str) -> Result<File> {
+        self.lock_key(namespace, index, "index.lock").await
+    }
+
+    async fn lock_key(&self, namespace: &str, key: &str, suffix: &str) -> Result<File> {
         // SHA-256 and this byte encoding are stable across processes/platforms;
         // never use the process-randomised Hash implementation for lock stripes.
         let mut hash = Sha256::new();
         hash.update((namespace.len() as u64).to_be_bytes());
         hash.update(namespace.as_bytes());
-        hash.update(primary.as_bytes());
+        hash.update(key.as_bytes());
         let digest = hash.finalize();
         let mut prefix = [0; 8];
         prefix.copy_from_slice(&digest[..8]);
         let stripe = u64::from_be_bytes(prefix) % self.stripes as u64;
-        self.lock_stripe(&format!("{stripe}.lock")).await
+        self.lock_stripe(&format!("{stripe}.{suffix}")).await
     }
 
     pub(super) async fn lock_object(&self, id: DiskCacheFileId) -> Result<File> {
@@ -476,6 +484,28 @@ mod tests {
             "writer_mode": "shared", "commit_lock_stripes": 1, "timeout_ms": 32
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_vary_search_index_lock_is_shared_and_cannot_alias_primary_stripe() {
+        let root = crate::tests::canonical_temp_dir()
+            .join(format!("qpx-shared-index-lock-{}", uuid::Uuid::new_v4()));
+        let first = DiskCacheBackend::new(config(&root)).unwrap();
+        let second = DiskCacheBackend::new(config(&root)).unwrap();
+        // A single stripe forces the index and primary hashes to collide in
+        // their respective domains. Both must still be held at once.
+        let primary = first.lock_commit("ns", "primary-a").await.unwrap();
+        let index = first.lock_index("ns", "same-path").await.unwrap();
+        let mut waiter = Box::pin(second.lock_index("ns", "same-path"));
+        poll_fn(|cx| {
+            assert!(waiter.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(index);
+        drop(waiter.await.unwrap());
+        drop(primary);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

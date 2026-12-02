@@ -4,6 +4,7 @@ use super::entry::{
     response_from_envelope_for_request_with_body,
 };
 use super::freshness::{active_range, freshness_lifetime_secs, initial_age_secs};
+use super::no_vary_search::{self, PendingMember, Update as SearchUpdate};
 use super::types::{
     BodyStreamWriteOptions, CACHE_HEADER, CacheBackend, CacheRequestKey, CacheWritebackAdmission,
     CacheWritebackPermit, CachedBody, CachedHeaders, CachedResponseEnvelope, INDEX_TTL_SECS,
@@ -200,13 +201,22 @@ pub async fn maybe_store(
     let namespace = cache_namespace(policy, "default");
     let namespace = namespace.as_str();
     let ttl = object_retention_ttl_secs(freshness_lifetime_secs, &resp_directives);
+    let headers = CachedHeaders::from_live(&cache_headers, &resp_directives);
+    let search = cache_headers
+        .contains_key(&ord(no_vary_search::NAME))
+        .then(|| {
+            PendingMember::new(&storage_key, &variant_key, &headers, now, ttl)
+                .map(|member| (no_vary_search::index_key(&storage_key), member))
+        })
+        .flatten();
     let writeback = CacheWriteback {
         backend: backend.clone(),
         namespace: namespace.to_string(),
         storage_primary,
+        search,
         variant_key,
         status: response.status().as_u16(),
-        headers: CachedHeaders::from_live(&cache_headers, &resp_directives),
+        headers,
         stored_at_ms: now,
         initial_age_secs,
         response_delay_secs: context.timing.response_delay_secs,
@@ -279,6 +289,7 @@ struct CacheWriteback {
     backend: Arc<dyn CacheBackend>,
     namespace: String,
     storage_primary: Arc<str>,
+    search: Option<(String, PendingMember)>,
     variant_key: String,
     status: u16,
     headers: CachedHeaders,
@@ -300,7 +311,7 @@ struct CacheWriteback {
 }
 
 impl CacheWriteback {
-    async fn store(self, body: Body) -> Result<()> {
+    async fn store(mut self, body: Body) -> Result<()> {
         let group_labels = self.group_labels.clone();
         let cache_groups_enabled = self.cache_groups_enabled;
         let origin_scheme = self.origin_scheme.clone();
@@ -393,6 +404,18 @@ impl CacheWriteback {
                         &self.storage_primary,
                     )
                     .await?;
+                    let member = self.search.take().map(|(path, member)| {
+                        index.search_path = Some(path);
+                        member
+                    });
+                    let search = SearchUpdate::begin(
+                        self.backend.as_ref(),
+                        &self.namespace,
+                        &commit,
+                        index.search_path.as_deref(),
+                        member.as_ref(),
+                    )
+                    .await?;
                     let legacy_key = variant_storage_key(&self.storage_primary, &[]);
                     let superseded = if cache_groups_enabled {
                         index
@@ -458,6 +481,13 @@ impl CacheWriteback {
                             )
                             .await,
                     )?;
+                    if let Some(search) = search
+                        && let Err(error) = search
+                            .finish(&self.storage_primary, &index.variants, None, member)
+                            .await
+                    {
+                        warn!(?error, "No-Vary-Search index publication failed");
+                    }
                     Ok::<_, anyhow::Error>((obsolete, old_group_memberships))
                 }
                 .await;
@@ -666,8 +696,8 @@ pub async fn revalidate_not_modified<B>(
     };
 
     let group_refresh = policy.enable_cache_groups.then(|| CacheGroupRefresh {
-        scheme: state.group_origin_scheme.clone(),
-        authority: state.group_origin_authority.clone(),
+        scheme: state.stored_key.scheme.clone(),
+        authority: state.stored_key.authority.clone(),
         old_labels: state.envelope.headers.cache_groups().unwrap_or_default(),
         new_labels: updated.headers.cache_groups().unwrap_or_default(),
     });
@@ -676,11 +706,28 @@ pub async fn revalidate_not_modified<B>(
     let stream_range = range.and_then(|range| resolve_range(range, updated.body_len));
     // Encode/build before opening a producer, so preparation failures cannot
     // strand a body or mutate metadata while a backend permit is held.
+    let search_tracked = state.envelope.headers.no_vary_search().is_some();
     let refresh = if storable {
-        Some((
-            encode_cached_response_metadata(&updated)?,
-            object_retention_ttl_secs(updated.freshness_lifetime_secs, &directives),
-        ))
+        let ttl = object_retention_ttl_secs(updated.freshness_lifetime_secs, &directives);
+        let member = PendingMember::new(
+            &state.stored_key,
+            &state.variant_key,
+            &updated.headers,
+            now,
+            ttl,
+        );
+        let search = (search_tracked || member.is_some()).then(|| SearchRefresh {
+            key: no_vary_search::index_key(&state.stored_key),
+            member,
+            original_stored_at: state.envelope.stored_at_ms,
+        });
+        Some(Refresh {
+            payload: encode_cached_response_metadata(&updated)?,
+            ttl,
+            legacy,
+            group_refresh,
+            search,
+        })
     } else {
         None
     };
@@ -711,8 +758,13 @@ pub async fn revalidate_not_modified<B>(
         {
             Ok(Some(stream)) => stream,
             result => {
-                invalidate_revalidated(backend.as_ref(), &state.namespace, &state.variant_key)
-                    .await;
+                invalidate_refresh(
+                    backend.as_ref(),
+                    &state.namespace,
+                    &state.variant_key,
+                    search_tracked,
+                )
+                .await;
                 return Err(result.err().unwrap_or_else(|| {
                     anyhow::anyhow!("missing or invalid cached body during revalidation")
                 }));
@@ -721,7 +773,13 @@ pub async fn revalidate_not_modified<B>(
         if stream.len != expected_len {
             drop(stream.body);
             let _ = stream.producer_done.await;
-            invalidate_revalidated(backend.as_ref(), &state.namespace, &state.variant_key).await;
+            invalidate_refresh(
+                backend.as_ref(),
+                &state.namespace,
+                &state.variant_key,
+                search_tracked,
+            )
+            .await;
             return Err(anyhow::anyhow!(
                 "invalid cached body length during revalidation"
             ));
@@ -734,20 +792,25 @@ pub async fn revalidate_not_modified<B>(
             stream.producer_done,
             move |delivery| async move {
                 match (delivery, refresh) {
-                    (body::Delivery::Complete, Some((payload, ttl))) => {
+                    (body::Delivery::Complete, Some(refresh)) => {
                         update_revalidated_metadata(
                             backend.as_ref(),
                             &namespace,
                             &variant_key,
-                            &payload,
-                            ttl,
-                            legacy,
-                            group_refresh,
+                            refresh,
                         )
                         .await;
                     }
                     (body::Delivery::Abandoned, Some(_)) => {}
-                    _ => invalidate_revalidated(backend.as_ref(), &namespace, &variant_key).await,
+                    _ => {
+                        invalidate_refresh(
+                            backend.as_ref(),
+                            &namespace,
+                            &variant_key,
+                            search_tracked,
+                        )
+                        .await
+                    }
                 }
             },
         );
@@ -755,19 +818,22 @@ pub async fn revalidate_not_modified<B>(
     };
 
     // HEAD and unsatisfiable ranges have no stored-body producer to wait for.
-    if let Some((payload, ttl)) = refresh {
+    if let Some(refresh) = refresh {
         update_revalidated_metadata(
             backend.as_ref(),
             &state.namespace,
             &state.variant_key,
-            &payload,
-            ttl,
-            legacy,
-            group_refresh,
+            refresh,
         )
         .await;
     } else {
-        invalidate_revalidated(backend.as_ref(), &state.namespace, &state.variant_key).await;
+        invalidate_refresh(
+            backend.as_ref(),
+            &state.namespace,
+            &state.variant_key,
+            search_tracked,
+        )
+        .await;
     }
     Ok(response)
 }
@@ -787,15 +853,33 @@ struct CacheGroupRefresh {
     new_labels: HashSet<String>,
 }
 
+struct Refresh {
+    payload: Vec<u8>,
+    ttl: u64,
+    legacy: Option<LegacyRefresh>,
+    group_refresh: Option<CacheGroupRefresh>,
+    search: Option<SearchRefresh>,
+}
+
+struct SearchRefresh {
+    key: String,
+    member: Option<PendingMember>,
+    original_stored_at: u64,
+}
+
 async fn update_revalidated_metadata(
     backend: &dyn CacheBackend,
     namespace: &str,
     variant_key: &str,
-    payload: &[u8],
-    ttl: u64,
-    legacy: Option<LegacyRefresh>,
-    group_refresh: Option<CacheGroupRefresh>,
+    refresh: Refresh,
 ) {
+    let Refresh {
+        payload,
+        ttl,
+        legacy,
+        group_refresh,
+        search,
+    } = refresh;
     let new_labels = group_refresh
         .as_ref()
         .map(|refresh| refresh.new_labels.clone())
@@ -834,10 +918,10 @@ async fn update_revalidated_metadata(
             backend,
             namespace,
             variant_key,
-            payload,
+            &payload,
             ttl,
             legacy,
-            group_registration,
+            (group_registration, search),
         )
         .await
         {
@@ -846,42 +930,51 @@ async fn update_revalidated_metadata(
         return;
     }
 
-    // Revalidation and invalidation share the same group-before-primary lock
-    // order when Cache Groups are enabled. Do not add membership or refresh
-    // metadata after the primary index has retired this exact generation.
-    let commit = if group_refresh.is_some() {
-        let Some(primary) = primary_from_variant_key(variant_key) else {
-            return;
-        };
-        let commit = match commit::lock(backend, namespace, primary).await {
-            Ok(commit) => commit,
-            Err(err) => {
-                warn!(error = ?err, "cache commit lock failed during revalidation");
-                return;
-            }
-        };
-        if let Err(err) = commit.validate().await {
-            warn!(error = ?err, "cache commit lease failed during revalidation");
+    // Only the current generation may change path policy. Group locks (when
+    // present) precede the primary lock, and the path lock is always last.
+    let coordinated = async {
+        if group_refresh.is_none() && search.is_none() {
+            return Ok(None);
+        }
+        let primary = primary_from_variant_key(variant_key)
+            .ok_or_else(|| anyhow::anyhow!("invalid cache variant key"))?;
+        let commit = commit::lock(backend, namespace, primary).await?;
+        commit.validate().await?;
+        let index = load_variant_index(backend, namespace, primary).await?;
+        Ok::<_, anyhow::Error>(Some((primary, commit, index)))
+    }
+    .await;
+    let mut coordinated = match coordinated {
+        Ok(coordinated) => coordinated,
+        Err(error) => {
+            warn!(?error, "cache revalidation coordination failed");
             return;
         }
-        let index = match load_variant_index(backend, namespace, primary).await {
-            Ok(index) => index,
-            Err(err) => {
-                warn!(error = ?err, "cache variant index read failed during revalidation");
-                return;
-            }
-        };
-        if !index
+    };
+    if let Some((_, _, index)) = coordinated.as_ref()
+        && !index
             .variants
             .iter()
             .any(|candidate| candidate == variant_key)
+    {
+        return;
+    }
+
+    if let Some(search) = search.as_ref() {
+        let keys = [variant_key.to_owned()];
+        match backend
+            .get_decoded_response_metadata_many(namespace, &keys)
+            .await
         {
-            return;
+            Ok(current) if matches!(current.as_slice(), [Some(envelope)] if envelope.stored_at_ms == search.original_stored_at) =>
+                {}
+            Ok(_) => return,
+            Err(error) => {
+                warn!(?error, "No-Vary-Search revalidation metadata read failed");
+                return;
+            }
         }
-        Some(commit)
-    } else {
-        None
-    };
+    }
 
     if let Some(locks) = group_locks.as_ref()
         && let Err(err) = locks
@@ -898,11 +991,73 @@ async fn update_revalidated_metadata(
         warn!(error = ?err, "cache group index update failed during revalidation");
         return;
     }
-    if backend
-        .put(namespace, variant_key, payload, ttl)
-        .await
-        .is_err()
-    {
+    let publication = async {
+        let Some((primary, commit, index)) = coordinated.as_mut() else {
+            return backend.put(namespace, variant_key, &payload, ttl).await;
+        };
+        let (token, fence_key) = commit.fence();
+        let Some(search) = search else {
+            // Preserve the existing Cache Groups-only refresh path.
+            return backend.put(namespace, variant_key, &payload, ttl).await;
+        };
+        let add_path = index.search_path.is_none() && search.member.is_some();
+        if add_path {
+            index.search_path = Some(search.key);
+        }
+        let update = SearchUpdate::begin(
+            backend,
+            namespace,
+            commit,
+            index.search_path.as_deref(),
+            search.member.as_ref(),
+        )
+        .await?;
+        if add_path {
+            let now = now_millis();
+            let metadata = backend
+                .get_decoded_response_metadata_many(namespace, &index.variants)
+                .await?;
+            anyhow::ensure!(
+                metadata.len() == index.variants.len(),
+                "incomplete primary index during cache revalidation"
+            );
+            let index_ttl =
+                metadata
+                    .iter()
+                    .flatten()
+                    .fold(ttl.max(INDEX_TTL_SECS), |ttl, envelope| {
+                        ttl.max(
+                            object_expiry_ms(envelope)
+                                .saturating_sub(now)
+                                .div_ceil(1000),
+                        )
+                    });
+            backend
+                .put_fenced(
+                    namespace,
+                    &index_storage_key(primary),
+                    &serde_json::to_vec(index)?,
+                    index_ttl,
+                    token,
+                    fence_key,
+                )
+                .await?;
+        }
+        backend
+            .put_fenced(namespace, variant_key, &payload, ttl, token, fence_key)
+            .await?;
+        if let Some(update) = update
+            && let Err(error) = update
+                .finish(primary, &index.variants, Some(variant_key), search.member)
+                .await
+        {
+            warn!(?error, "No-Vary-Search index refresh failed");
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = publication {
+        warn!(?error, "cache revalidation publication failed");
         return;
     }
     if let (Some(refresh), Some(locks)) = (group_refresh, group_locks.as_ref()) {
@@ -918,7 +1073,7 @@ async fn update_revalidated_metadata(
             warn!(error = ?err, "stale cache group index removal failed during revalidation");
         }
     }
-    if let Some(commit) = commit {
+    if let Some((_, commit, _)) = coordinated {
         if let Err(err) = commit.validate().await {
             warn!(error = ?err, "cache commit lease failed after revalidation");
             return;
@@ -945,7 +1100,7 @@ async fn migrate_revalidated_legacy(
     payload: &[u8],
     ttl: u64,
     legacy: LegacyRefresh,
-    group_registration: Option<GroupRegistration<'_>>,
+    (group_registration, search): (Option<GroupRegistration<'_>>, Option<SearchRefresh>),
 ) -> Result<()> {
     let Some(primary) = primary_from_variant_key(variant_key) else {
         return Ok(());
@@ -1028,6 +1183,21 @@ async fn migrate_revalidated_legacy(
                     legacy_refresh_index(backend, namespace, variant_key, primary, &legacy.original)
                         .await?
                 {
+                    let member = search.and_then(|search| {
+                        search.member.map(|mut member| {
+                            member.set_variant(&generation);
+                            index.search_path = Some(search.key);
+                            member
+                        })
+                    });
+                    let update = SearchUpdate::begin(
+                        backend,
+                        namespace,
+                        &commit,
+                        index.search_path.as_deref(),
+                        member.as_ref(),
+                    )
+                    .await?;
                     backend
                         .retire_fenced(namespace, variant_key, token, fence_key)
                         .await?;
@@ -1047,6 +1217,15 @@ async fn migrate_revalidated_legacy(
                             )
                             .await,
                     )?;
+                    if let Some(update) = update
+                        && let Err(error) =
+                            update.finish(primary, &index.variants, None, member).await
+                    {
+                        warn!(
+                            ?error,
+                            "No-Vary-Search legacy migration index publication failed"
+                        );
+                    }
                     Ok::<_, anyhow::Error>((true, obsolete))
                 } else {
                     Ok((false, Vec::new()))
@@ -1107,6 +1286,22 @@ async fn legacy_refresh_index(
         .then_some(index))
 }
 
+async fn invalidate_refresh(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    variant_key: &str,
+    search_tracked: bool,
+) {
+    if search_tracked {
+        match crate::invalidate::invalidate_variant(backend, namespace, variant_key).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => warn!(?error, "No-Vary-Search refresh retirement failed"),
+        }
+    }
+    invalidate_revalidated(backend, namespace, variant_key).await;
+}
+
 async fn invalidate_revalidated(backend: &dyn CacheBackend, namespace: &str, variant_key: &str) {
     // Never invalidate the primary/index here: it may already point at a new
     // representation, including another Vary selector. Only this generation is
@@ -1115,6 +1310,16 @@ async fn invalidate_revalidated(backend: &dyn CacheBackend, namespace: &str, var
     let _ = backend
         .delete(namespace, &cache_body_storage_key(variant_key))
         .await;
+}
+
+pub(crate) fn object_expiry_ms(envelope: &CachedResponseEnvelope) -> u64 {
+    envelope.stored_at_ms.saturating_add(
+        object_retention_ttl_secs(
+            envelope.freshness_lifetime_secs,
+            envelope.response_directives(),
+        )
+        .saturating_mul(1000),
+    )
 }
 
 pub(crate) fn object_retention_ttl_secs(

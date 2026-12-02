@@ -545,6 +545,10 @@ async fn release_http_lease(backend: &HttpCacheBackend, uri: &Uri, token: &str) 
 
 #[async_trait]
 impl CommitLease for HttpCommitLease {
+    fn covers_namespace(&self) -> bool {
+        true
+    }
+
     fn fence_token(&self) -> Option<&str> {
         Some(&self.token)
     }

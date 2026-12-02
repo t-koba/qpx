@@ -77,10 +77,50 @@ pub(crate) async fn lock(
     primary: &str,
 ) -> anyhow::Result<CommitGuard> {
     let backend_lease = backend.lock_commit(namespace, primary).await?;
+    Ok(lock_local(backend, namespace, primary, backend_lease).await)
+}
+
+pub(crate) async fn lock_index(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    index: &str,
+    primary: &CommitGuard,
+) -> anyhow::Result<Option<CommitGuard>> {
+    if primary
+        .backend_lease
+        .as_ref()
+        .is_some_and(|lease| lease.covers_namespace())
+    {
+        return Ok(None);
+    }
+    let backend_lease = backend.lock_index(namespace, index).await?;
+    anyhow::ensure!(
+        !primary.has_backend_lease() || backend_lease.is_some(),
+        "shared cache requires an index lease"
+    );
+    anyhow::ensure!(
+        primary.fence().0.is_none()
+            || backend_lease
+                .as_ref()
+                .and_then(|lease| lease.fence_token())
+                .is_some(),
+        "shared cache requires a fencing token for index mutations",
+    );
+    Ok(Some(
+        lock_local(backend, namespace, index, backend_lease).await,
+    ))
+}
+
+async fn lock_local(
+    backend: &dyn CacheBackend,
+    namespace: &str,
+    resource: &str,
+    backend_lease: Option<Arc<dyn CommitLease>>,
+) -> CommitGuard {
     let key = (
         backend as *const dyn CacheBackend as *const () as usize,
         namespace.to_owned(),
-        primary.to_owned(),
+        resource.to_owned(),
     );
     let lease = {
         let mut entries = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -88,11 +128,11 @@ pub(crate) async fn lock(
         Lease { key, lock }
     };
     let guard = lease.lock.clone().lock_owned().await;
-    Ok(CommitGuard {
+    CommitGuard {
         _guard: guard,
         backend_lease,
         _lease: lease,
-    })
+    }
 }
 
 #[cfg(test)]

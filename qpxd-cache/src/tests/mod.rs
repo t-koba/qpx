@@ -313,6 +313,12 @@ fn make_get_request(path: &str) -> OwnerRequest<()> {
     )
 }
 
+fn key_for_test_revalidation() -> CacheRequestKey {
+    CacheRequestKey::for_lookup(&make_get_request("/"), "http")
+        .unwrap()
+        .unwrap()
+}
+
 fn make_head_request(path: &str) -> OwnerRequest<()> {
     OwnerRequest::from_http(
         http::Request::builder()
@@ -385,6 +391,7 @@ mod index_metadata_tests;
 mod lookup_head_post_tests;
 mod lookup_policy_tests;
 mod lookup_range_tests;
+mod no_vary_search_tests;
 mod revalidation_delivery_tests;
 mod revalidation_generation_tests;
 mod store_flow_tests;

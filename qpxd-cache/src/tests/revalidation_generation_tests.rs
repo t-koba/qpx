@@ -117,6 +117,10 @@ impl CacheBackend for ObservedBackend {
         self.inner.lock_commit(ns, primary).await
     }
 
+    async fn lock_index(&self, ns: &str, index: &str) -> Result<Option<Arc<dyn CommitLease>>> {
+        self.inner.lock_index(ns, index).await
+    }
+
     async fn get(&self, ns: &str, key: &str) -> Result<Option<Bytes>> {
         self.inner.get(ns, key).await
     }
@@ -1217,6 +1221,10 @@ impl CacheBackend for StalledLegacyBackend {
         self.inner.lock_commit(ns, primary).await
     }
 
+    async fn lock_index(&self, ns: &str, index: &str) -> Result<Option<Arc<dyn CommitLease>>> {
+        self.inner.lock_index(ns, index).await
+    }
+
     async fn get(&self, ns: &str, key: &str) -> Result<Option<Bytes>> {
         self.inner.get(ns, key).await
     }
@@ -1519,6 +1527,7 @@ async fn invalidation_reports_failed_canonical_retirement_before_304_commit() {
             // proves invalidation did not delete or rewrite it before returning.
             let prior_index_key = index_storage_key(primary.as_str());
             let prior_index = serde_json::to_vec(&VariantIndex {
+                search_path: None,
                 variants: vec![legacy_key.clone()],
             })
             .unwrap();

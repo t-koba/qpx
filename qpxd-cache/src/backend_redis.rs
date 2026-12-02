@@ -326,6 +326,10 @@ async fn renew_redis_lease(
 
 #[async_trait]
 impl CommitLease for RedisCommitLease {
+    fn covers_namespace(&self) -> bool {
+        true
+    }
+
     fn fence_token(&self) -> Option<&str> {
         Some(&self.token)
     }

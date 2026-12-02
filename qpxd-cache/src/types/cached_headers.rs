@@ -42,6 +42,10 @@ impl CachedHeaders {
         self.map().get(&ord(name.as_str()))
     }
 
+    pub(crate) fn no_vary_search(&self) -> Option<Vec<u8>> {
+        crate::no_vary_search::field_value(self.map())
+    }
+
     pub(crate) fn directives(&self) -> ResponseDirectives {
         crate::directives::parse_response_directives(self.map())
     }
@@ -70,10 +74,11 @@ impl CachedHeaders {
     pub(crate) fn merge_after_304(&self, headers: &qpx_core::http_message::Headers) -> Self {
         let connection_nominated = connection_nominated_headers(headers);
         Self {
-            fields: self.fields.merge_after_304(
+            fields: self.fields.merge_after_304_preserving(
                 headers,
                 qpx_http::protocol::semantics::is_hop_by_hop_header_name,
                 |name| is_304_excluded_header(name, &connection_nominated),
+                |name| name == crate::no_vary_search::NAME,
             ),
             map: OnceLock::new(),
         }
@@ -90,7 +95,8 @@ impl CachedHeaders {
         excluded.extend(directives.no_cache_fields.iter().cloned());
         excluded.extend(directives.private_fields.iter().cloned());
         Self {
-            fields: headers.cache_fields(&excluded),
+            fields: headers
+                .cache_fields_preserving(&excluded, |name| name == crate::no_vary_search::NAME),
             map: OnceLock::new(),
         }
     }
@@ -217,7 +223,8 @@ struct CachedResponseMetadata {
     vary_values: Vec<(String, VarySelector)>,
 }
 
-const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x01";
+const CACHE_METADATA_MAGIC_V1: &[u8] = b"QPX-CACHE-META\0\x01";
+const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x02";
 
 pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Result<Vec<u8>> {
     let metadata = CachedResponseMetadata {
@@ -241,11 +248,15 @@ pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Res
 }
 
 pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvelope> {
-    if !raw.starts_with(CACHE_METADATA_MAGIC) {
+    let bytes = raw.as_ref();
+    let offset = if bytes.starts_with(CACHE_METADATA_MAGIC) {
+        CACHE_METADATA_MAGIC.len()
+    } else if bytes.starts_with(CACHE_METADATA_MAGIC_V1) {
+        CACHE_METADATA_MAGIC_V1.len()
+    } else {
         return Err(anyhow!("invalid cache metadata format"));
-    }
-    let metadata: CachedResponseMetadata =
-        serde_json::from_slice(&raw[CACHE_METADATA_MAGIC.len()..])?;
+    };
+    let metadata: CachedResponseMetadata = serde_json::from_slice(&bytes[offset..])?;
     qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(metadata.status)
             .map_err(|err| anyhow!("invalid cached response status: {err}"))?,

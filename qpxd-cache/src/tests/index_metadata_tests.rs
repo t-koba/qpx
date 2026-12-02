@@ -13,6 +13,7 @@ async fn purge_cache_key_removes_variant_objects_and_index() {
     let primary = key.primary_hash();
     let variant = variant_storage_key(primary.as_str(), &[]);
     let index = VariantIndex {
+        search_path: None,
         variants: vec![variant.clone()],
     };
     backend
@@ -279,6 +280,7 @@ async fn purge_request_key_removes_cached_get_target() {
     let get_primary = get_key.primary_hash();
     let variant = variant_storage_key(get_primary.as_str(), &[]);
     let index = VariantIndex {
+        search_path: None,
         variants: vec![variant.clone()],
     };
     backend

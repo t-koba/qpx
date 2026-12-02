@@ -51,6 +51,11 @@ pub trait CommitLease: Send + Sync {
         Ok(())
     }
 
+    /// Whether this lease also fences all index keys in the namespace.
+    fn covers_namespace(&self) -> bool {
+        false
+    }
+
     /// Opaque holder token that a remote backend must check atomically with
     /// each authoritative mutation. `None` means process-local coordination.
     fn fence_token(&self) -> Option<&str> {
@@ -185,6 +190,17 @@ pub trait CacheBackend: Send + Sync {
         _primary: &str,
     ) -> Result<Option<Arc<dyn CommitLease>>> {
         Ok(None)
+    }
+
+    /// Path-index lease, acquired after a per-primary lease. Backends with
+    /// striped locks must use a separate lock domain to avoid stripe aliasing.
+    /// Namespace-wide leases already cover the index and skip this call.
+    async fn lock_index(
+        &self,
+        namespace: &str,
+        index: &str,
+    ) -> Result<Option<Arc<dyn CommitLease>>> {
+        self.lock_commit(namespace, index).await
     }
 
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<Bytes>>;
@@ -441,8 +457,7 @@ pub struct RevalidationState {
     pub backend: Arc<dyn CacheBackend>,
     pub namespace: String,
     pub variant_key: String,
-    pub(crate) group_origin_scheme: Arc<str>,
-    pub(crate) group_origin_authority: Arc<str>,
+    pub(crate) stored_key: CacheRequestKey,
     pub request_method: Method,
     pub request_directives: RequestDirectives,
     pub(super) envelope: CachedResponseEnvelope,
@@ -587,6 +602,8 @@ pub(crate) fn is_cache_body_storage_key(key: &str) -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VariantIndex {
     pub variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) search_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

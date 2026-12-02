@@ -1209,6 +1209,21 @@ impl CacheBackend for DiskCacheBackend {
         Ok(None)
     }
 
+    async fn lock_index(
+        &self,
+        namespace: &str,
+        index: &str,
+    ) -> Result<Option<std::sync::Arc<dyn CommitLease>>> {
+        #[cfg(unix)]
+        if let Some(locks) = &self.commit_locks {
+            return Ok(Some(std::sync::Arc::new(DiskCommitLease {
+                _file: locks.lock_index(namespace, index).await?,
+            })));
+        }
+        let _ = (namespace, index);
+        Ok(None)
+    }
+
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<Bytes>> {
         self.ensure_background_sweep();
         let path = match self.hot_get(namespace, key).await {
@@ -2485,6 +2500,7 @@ mod tests {
                 "ns",
                 "index",
                 &serde_json::to_vec(&VariantIndex {
+                    search_path: None,
                     variants: vec![key.to_string()],
                 })
                 .unwrap(),
@@ -2926,6 +2942,7 @@ mod tests {
         let dir = temp_dir("decoded-records");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
         let first_index = VariantIndex {
+            search_path: None,
             variants: vec!["v1".to_string()],
         };
         backend
@@ -2951,6 +2968,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&first, &repeated));
 
         let second_index = VariantIndex {
+            search_path: None,
             variants: vec!["v2".to_string()],
         };
         backend
@@ -3021,10 +3039,12 @@ mod tests {
         let dir = temp_dir("decoded-invalidation-order");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
         let old = serde_json::to_vec(&VariantIndex {
+            search_path: None,
             variants: vec!["v1".to_string()],
         })
         .expect("encode old index");
         let replacement = serde_json::to_vec(&VariantIndex {
+            search_path: None,
             variants: vec!["v2".to_string()],
         })
         .expect("encode replacement index");
@@ -3087,6 +3107,7 @@ mod tests {
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
 
         let index = VariantIndex {
+            search_path: None,
             variants: vec!["v1".to_string()],
         };
         backend
@@ -3141,6 +3162,7 @@ mod tests {
         drop(first);
 
         let replacement = VariantIndex {
+            search_path: None,
             variants: vec!["v2".to_string()],
         };
         backend
@@ -3332,6 +3354,7 @@ mod tests {
                 "ns",
                 "index",
                 &serde_json::to_vec(&VariantIndex {
+                    search_path: None,
                     variants: vec![variant_key.to_string()],
                 })
                 .expect("encode index"),
@@ -3463,6 +3486,7 @@ mod tests {
                 "ns",
                 index_key,
                 &serde_json::to_vec(&VariantIndex {
+                    search_path: None,
                     variants: vec![variant_key.to_string()],
                 })
                 .expect("encode index"),
@@ -3646,6 +3670,7 @@ mod tests {
     fn variant_raw() -> Bytes {
         Bytes::from(
             serde_json::to_vec(&VariantIndex {
+                search_path: None,
                 variants: vec!["v1".to_string()],
             })
             .expect("encode index"),
@@ -3764,6 +3789,7 @@ mod tests {
             key: Arc::from("other-index"),
             raw: variant_raw(),
             value: Arc::new(VariantIndex {
+                search_path: None,
                 variants: Vec::new(),
             }),
         });
@@ -3845,6 +3871,7 @@ mod tests {
             key: Arc::from("index"),
             raw: variant_raw(),
             value: Arc::new(VariantIndex {
+                search_path: None,
                 variants: Vec::new(),
             }),
         });

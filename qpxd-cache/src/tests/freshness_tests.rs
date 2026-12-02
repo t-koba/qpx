@@ -163,8 +163,7 @@ async fn stale_if_error_fallback_omits_obsolete_warning_headers() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:x:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -207,8 +206,7 @@ async fn request_no_cache_blocks_stale_if_error_fallback() {
             backend,
             namespace: "ns".to_string(),
 
-            group_origin_scheme: Arc::from("http"),
-            group_origin_authority: Arc::from("example.com"),
+            stored_key: key_for_test_revalidation(),
             variant_key: "obj:x:y".to_string(),
             request_method: Method::GET,
             request_directives: RequestDirectives {
@@ -279,8 +277,7 @@ async fn must_revalidate_blocks_stale_if_error_fallback() {
         backend: Arc::new(MockBackend::new()),
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:x:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -381,8 +378,7 @@ async fn s_maxage_blocks_stale_if_error_fallback() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:smaxage:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -488,8 +484,7 @@ async fn ordinary_stale_if_error_serves_at_age_11() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:ordinary:stale-if-error".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -520,8 +515,7 @@ async fn no_cache_blocks_stale_if_error_fallback() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:nocache:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -543,8 +537,7 @@ async fn no_cache_blocks_head_stale_if_error_fallback() {
         backend: Arc::new(MockBackend::new()),
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:nocache:h".to_string(),
         request_method: Method::HEAD,
         request_directives: RequestDirectives::default(),
@@ -759,8 +752,7 @@ async fn stale_if_error_serves_at_exact_expiry() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:stale_err:edge".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -791,8 +783,7 @@ async fn stale_if_error_respects_request_max_age() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:stale_err:max_age".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives {
@@ -827,8 +818,7 @@ async fn stale_if_error_allows_explicit_unbounded_max_stale() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:stale_err:max_stale".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives {
@@ -865,8 +855,7 @@ async fn stale_if_error_serves_zero_lifetime_entry() {
         backend,
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:stale_err:zero".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),
@@ -888,8 +877,7 @@ async fn must_revalidate_blocks_stale_if_error_at_exact_expiry() {
         backend: Arc::new(MockBackend::new()),
         namespace: "ns".to_string(),
 
-        group_origin_scheme: Arc::from("http"),
-        group_origin_authority: Arc::from("example.com"),
+        stored_key: key_for_test_revalidation(),
         variant_key: "obj:stale_err:mr".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),

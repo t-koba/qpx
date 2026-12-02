@@ -411,6 +411,7 @@ async fn canonical_writeback_remains_available_after_index_eviction() {
                 backend: backend.clone(),
                 namespace: namespace.into(),
                 storage_primary: key.primary_hash_arc(),
+                search: None,
                 variant_key: canonical.clone(),
                 status: 200,
                 headers: CachedHeaders::from_pairs(vec![(

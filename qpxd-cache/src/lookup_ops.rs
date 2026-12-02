@@ -6,6 +6,7 @@ use super::entry::{
 use super::freshness::{
     active_range, conditional_not_modified, current_age_secs, precondition_failed,
 };
+use super::no_vary_search;
 use super::types::{
     CACHE_HEADER, CacheBackend, CacheEntryDisposition, CacheRequestKey, CachedResponseCandidate,
     CachedResponseEnvelope, LookupOutcome, RequestDirectives, RevalidationState, VariantIndex,
@@ -102,157 +103,152 @@ pub async fn lookup(
             ));
         }
     }
-    let variant_index =
+    let index =
         load_candidate_variant_keys(backend.as_ref(), namespace, key, request_method).await?;
-    if variant_index.variants.is_empty() {
-        return Ok(miss_or_only_if_cached(&req));
-    }
-    let metadata = backend
-        .get_decoded_response_metadata_many(namespace, &variant_index.variants)
-        .await?;
-    if metadata.len() != variant_index.variants.len() {
-        return Err(anyhow::anyhow!(
+    let lookup = Lookup {
+        backend,
+        namespace,
+        request_method,
+        request_headers,
+        req: &req,
+        policy,
+        content_digest: key.content_digest.as_deref(),
+        revalidations,
+    };
+    if !index.variants.is_empty() {
+        let metadata = backend
+            .get_decoded_response_metadata_many(namespace, &index.variants)
+            .await?;
+        anyhow::ensure!(
+            metadata.len() == index.variants.len(),
             "cache backend returned {} metadata values for {} keys",
             metadata.len(),
-            variant_index.variants.len()
-        ));
+            index.variants.len()
+        );
+        let get = (*request_method == Method::HEAD).then(|| key.with_method_group("GET"));
+        let get_hash = get.as_ref().map(CacheRequestKey::primary_hash_arc);
+        let exact = index
+            .variants
+            .iter()
+            .zip(&metadata)
+            .filter_map(|(variant, envelope)| {
+                let stored_key =
+                    if crate::entry::primary_from_variant_key(variant) == get_hash.as_deref() {
+                        get.as_ref().unwrap_or(key)
+                    } else {
+                        key
+                    };
+                Some((stored_key, variant, envelope.as_deref()?))
+            });
+        if let Some(outcome) = lookup.evaluate(exact).await? {
+            return Ok(outcome);
+        }
     }
 
-    let now = now_millis();
-    let mut revalidation: Option<RevalidationState> = None;
-    for (variant_key, envelope) in variant_index.variants.iter().zip(metadata) {
-        let Some(envelope) = envelope else {
-            continue;
-        };
-        if !request_matches_vary(
+    // Inconsistent or inaccessible secondary state must not affect exact URI
+    // cache semantics, or turn a miss into an unvalidated cross-query hit.
+    match no_vary_search::candidates(backend.as_ref(), namespace, key).await {
+        Ok(candidates) => {
+            let candidates = candidates
+                .iter()
+                .map(|(key, variant, envelope)| (key, variant, envelope.as_ref()));
+            if let Some(outcome) = lookup.evaluate(candidates).await? {
+                return Ok(outcome);
+            }
+        }
+        Err(error) => tracing::warn!(?error, "No-Vary-Search index lookup failed"),
+    }
+    Ok(miss_or_only_if_cached(&req))
+}
+
+struct Lookup<'a> {
+    backend: &'a Arc<dyn CacheBackend>,
+    namespace: &'a str,
+    request_method: &'a Method,
+    request_headers: &'a OwnedHeaders,
+    req: &'a RequestDirectives,
+    policy: &'a CachePolicyConfig,
+    content_digest: Option<&'a str>,
+    revalidations: &'a Arc<crate::InFlightRevalidations>,
+}
+
+impl Lookup<'_> {
+    async fn evaluate<'a>(
+        &self,
+        candidates: impl Iterator<Item = (&'a CacheRequestKey, &'a String, &'a CachedResponseEnvelope)>,
+    ) -> Result<Option<LookupOutcome>> {
+        let Self {
+            backend,
+            namespace,
+            request_method,
             request_headers,
-            key.content_digest.as_deref(),
-            &envelope,
+            req,
             policy,
-        ) {
-            continue;
-        }
-        let disposition = classify_for_request(&req, &envelope, now);
-        match disposition {
-            CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale => {
-                if precondition_failed(&req, &envelope) {
-                    return Ok(LookupOutcome::Hit(precondition_failed_response("HIT")?));
+            content_digest,
+            revalidations,
+        } = *self;
+        let now = now_millis();
+        let mut revalidation = None;
+        for (stored_key, variant_key, envelope) in candidates {
+            if !request_matches_vary(request_headers, content_digest, envelope, policy) {
+                continue;
+            }
+            let disposition = classify_for_request(req, envelope, now);
+            let state = || RevalidationState {
+                backend: backend.clone(),
+                namespace: namespace.to_string(),
+                variant_key: variant_key.clone(),
+                stored_key: stored_key.clone(),
+                request_method: request_method.clone(),
+                request_directives: req.clone(),
+                stale_if_error_secs: envelope.response_directives().stale_if_error,
+                envelope: envelope.clone(),
+                revalidations: revalidations.clone(),
+            };
+            if matches!(disposition, CacheEntryDisposition::RequiresRevalidation) {
+                if !req.only_if_cached {
+                    revalidation = Some(state());
                 }
-                if conditional_not_modified(&req, &envelope) {
-                    return Ok(LookupOutcome::Hit(not_modified_from_envelope(
-                        request_method,
-                        &envelope,
-                        now,
-                        "HIT",
-                    )?));
-                }
-                if *request_method == Method::HEAD {
-                    return Ok(LookupOutcome::Hit(response_from_envelope_for_request(
-                        request_method,
-                        &req,
-                        &envelope,
-                        now,
-                        "HIT",
-                    )?));
-                }
+                continue;
+            }
+            if precondition_failed(req, envelope) {
+                return Ok(Some(LookupOutcome::Hit(precondition_failed_response(
+                    "HIT",
+                )?)));
+            }
+            let response = if conditional_not_modified(req, envelope) {
+                not_modified_from_envelope(request_method, envelope, now, "HIT")?
+            } else if *request_method == Method::HEAD {
+                response_from_envelope_for_request(request_method, req, envelope, now, "HIT")?
+            } else {
                 let Some(response) = load_cached_response(
                     backend.as_ref(),
                     namespace,
                     variant_key,
-                    &envelope,
+                    envelope,
                     request_method,
-                    &req,
+                    req,
                     now,
                 )
                 .await?
                 else {
                     continue;
                 };
-                return Ok(LookupOutcome::Hit(response));
-            }
-            CacheEntryDisposition::ServeStaleWhileRevalidate => {
-                let stale_if_error_secs = envelope.response_directives().stale_if_error;
-                let state = RevalidationState {
-                    backend: backend.clone(),
-                    namespace: namespace.to_string(),
-                    variant_key: variant_key.clone(),
-                    group_origin_scheme: key.scheme.clone(),
-                    group_origin_authority: key.authority.clone(),
-                    request_method: request_method.clone(),
-                    request_directives: req.clone(),
-                    stale_if_error_secs,
-                    envelope: (*envelope).clone(),
-                    revalidations: revalidations.clone(),
-                };
-                if precondition_failed(&req, &state.envelope) {
-                    return Ok(LookupOutcome::Hit(precondition_failed_response("HIT")?));
-                }
-                if conditional_not_modified(&req, &state.envelope) {
-                    return Ok(LookupOutcome::StaleWhileRevalidate(
-                        Box::new(not_modified_from_envelope(
-                            request_method,
-                            &state.envelope,
-                            now,
-                            "HIT",
-                        )?),
-                        state,
-                    ));
-                }
-                if *request_method == Method::HEAD {
-                    return Ok(LookupOutcome::StaleWhileRevalidate(
-                        Box::new(response_from_envelope_for_request(
-                            request_method,
-                            &req,
-                            &state.envelope,
-                            now,
-                            "HIT",
-                        )?),
-                        state,
-                    ));
-                }
-                let Some(response) = load_cached_response(
-                    backend.as_ref(),
-                    namespace,
-                    variant_key,
-                    &state.envelope,
-                    request_method,
-                    &req,
-                    now,
-                )
-                .await?
-                else {
-                    continue;
-                };
-                return Ok(LookupOutcome::StaleWhileRevalidate(
-                    Box::new(response),
-                    state,
-                ));
-            }
-            CacheEntryDisposition::RequiresRevalidation => {
-                let stale_if_error_secs = envelope.response_directives().stale_if_error;
-                revalidation = Some(RevalidationState {
-                    backend: backend.clone(),
-                    namespace: namespace.to_string(),
-                    variant_key: variant_key.clone(),
-                    group_origin_scheme: key.scheme.clone(),
-                    group_origin_authority: key.authority.clone(),
-                    request_method: request_method.clone(),
-                    request_directives: req.clone(),
-                    envelope: (*envelope).clone(),
-                    stale_if_error_secs,
-                    revalidations: revalidations.clone(),
-                });
-            }
+                response
+            };
+            return Ok(Some(
+                if matches!(
+                    disposition,
+                    CacheEntryDisposition::ServeStaleWhileRevalidate
+                ) {
+                    LookupOutcome::StaleWhileRevalidate(Box::new(response), state())
+                } else {
+                    LookupOutcome::Hit(response)
+                },
+            ));
         }
+        Ok(revalidation.map(LookupOutcome::Revalidate))
     }
-
-    if req.only_if_cached {
-        return Ok(LookupOutcome::OnlyIfCachedMiss);
-    }
-    if let Some(state) = revalidation {
-        return Ok(LookupOutcome::Revalidate(state));
-    }
-    Ok(LookupOutcome::Miss)
 }
 
 fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectives) -> bool {
@@ -354,7 +350,10 @@ async fn load_candidate_variant_keys(
         if let Some(get_primary) = get_primary.as_ref() {
             probed.push(super::vary::variant_storage_key(get_primary, &[]));
         }
-        variants = Arc::new(VariantIndex { variants: probed });
+        variants = Arc::new(VariantIndex {
+            variants: probed,
+            ..VariantIndex::default()
+        });
     }
     Ok(variants)
 }

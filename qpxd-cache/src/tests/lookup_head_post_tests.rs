@@ -41,6 +41,7 @@ async fn lookup_fetches_body_only_for_matching_vary_variant() {
     );
     let backend = Arc::new(MockBackend::new());
     let index = VariantIndex {
+        search_path: None,
         variants: vec![en_variant.clone(), ja_variant.clone()],
     };
     backend

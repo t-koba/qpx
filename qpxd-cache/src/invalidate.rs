@@ -1,5 +1,6 @@
 use super::entry::primary_from_variant_key;
 use super::key::normalize_url_authority;
+use super::no_vary_search::Update as SearchUpdate;
 use super::types::{CacheBackend, CacheRequestKey, INDEX_TTL_SECS, cache_body_storage_key};
 use super::util::{cache_namespace, load_variant_index};
 use super::vary::index_storage_key;
@@ -170,6 +171,14 @@ pub(crate) async fn invalidate_variant(
         {
             return Ok(false);
         }
+        let search = SearchUpdate::begin(
+            backend,
+            namespace,
+            &commit,
+            index.search_path.as_deref(),
+            None,
+        )
+        .await?;
         backend
             .retire_fenced(namespace, variant_key, token, fence_key)
             .await?;
@@ -199,13 +208,7 @@ pub(crate) async fn invalidate_variant(
             let mut live_variants = Vec::with_capacity(index.variants.len());
             for (candidate, envelope) in index.variants.into_iter().zip(metadata) {
                 let Some(envelope) = envelope else { continue };
-                let retention = super::store::object_retention_ttl_secs(
-                    envelope.freshness_lifetime_secs,
-                    envelope.response_directives(),
-                );
-                let expires_at = envelope
-                    .stored_at_ms
-                    .saturating_add(retention.saturating_mul(1_000));
+                let expires_at = super::store::object_expiry_ms(&envelope);
                 if expires_at <= now {
                     continue;
                 }
@@ -234,6 +237,9 @@ pub(crate) async fn invalidate_variant(
                     )
                     .await?;
             }
+        }
+        if let Some(search) = search {
+            search.finish(primary, &index.variants, None, None).await?;
         }
         commit.validate().await?;
         (true, super::types::cache_body_storage_key(variant_key))
@@ -307,9 +313,8 @@ pub async fn invalidate_primary(
         };
         let commit = crate::store::commit::lock(backend, namespace, primary).await?;
         commit.validate().await?;
-        let variants = load_variant_index(backend, namespace, primary)
-            .await?
-            .variants;
+        let index = load_variant_index(backend, namespace, primary).await?;
+        let variants = index.variants;
         let mut metadata_keys = variants.clone();
         metadata_keys.push(default_variant.clone());
         metadata_keys.sort_unstable();
@@ -348,6 +353,14 @@ pub async fn invalidate_primary(
             None
         };
 
+        let search = SearchUpdate::begin(
+            backend,
+            namespace,
+            &commit,
+            index.search_path.as_deref(),
+            None,
+        )
+        .await?;
         let (token, fence_key) = commit.fence();
         // Do not claim invalidation if the canonical fallback could not be
         // retired; an in-flight 304 must not race a falsely successful purge.
@@ -362,8 +375,11 @@ pub async fn invalidate_primary(
                 fence_key,
             )
             .await;
-        if commit.has_backend_lease() {
+        if commit.has_backend_lease() || search.is_some() {
             deleted?;
+        }
+        if let Some(search) = search {
+            search.finish(primary, &[], None, None).await?;
         }
         if let (Some(memberships), Some(locks)) = (memberships, group_locks.as_ref()) {
             for (variant_key, labels) in memberships {

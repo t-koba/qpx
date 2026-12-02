@@ -195,8 +195,7 @@ async fn state(backend: &Arc<StreamingBackend>, index: usize) -> (RevalidationSt
             backend: backend.clone(),
             namespace: "ns".into(),
 
-            group_origin_scheme: Arc::from("http"),
-            group_origin_authority: Arc::from("example.com"),
+            stored_key: key_for_test_revalidation(),
             variant_key,
             request_method: Method::GET,
             request_directives: RequestDirectives::default(),
