@@ -8,6 +8,7 @@ use tokio::time::{Duration, timeout};
 use super::protocol::{read_bulk_string, read_integer};
 use super::{
     RedisCacheBackend, RedisCommitLease, RedisConnection, RedisTransport, release_redis_lease,
+    renew_redis_lease,
 };
 
 fn cfg(endpoint: &str) -> CacheBackendConfig {
@@ -387,11 +388,19 @@ async fn spawn_writer_lease_server_with(
                             format!(":{}\r\n", u8::from(held))
                         }
                         Some("EVAL") if parts.get(1).is_some_and(|s| s.contains("pexpire")) => {
-                            let locks = locks.lock().await;
-                            let ttl_ms: u64 = parts[5].parse().expect("PX ttl");
+                            let mut locks = locks.lock().await;
+                            let mut expiries = expiries.lock().await;
+                            if expiries
+                                .get(&parts[3])
+                                .is_some_and(|at| *at <= tokio::time::Instant::now())
+                            {
+                                locks.remove(&parts[3]);
+                                expiries.remove(&parts[3]);
+                            }
                             let held = locks.get(&parts[3]).map(String::as_str) == Some(&parts[4]);
+                            let ttl_ms: u64 = parts[5].parse().expect("PX ttl");
                             if held {
-                                expiries.lock().await.insert(
+                                expiries.insert(
                                     parts[3].clone(),
                                     tokio::time::Instant::now()
                                         + std::time::Duration::from_millis(ttl_ms),
@@ -722,6 +731,33 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     );
 
     held.release().await.expect("release renewed lease");
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn redis_heartbeat_cannot_revive_an_expired_writer_lease() {
+    let (endpoint, locks, _applied, _deleted, _renewed, server) =
+        spawn_writer_lease_server_with(CreateFault::None).await;
+    let backend = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("backend");
+    let held = RedisCommitLease::acquire(backend.client.clone(), "ns")
+        .await
+        .expect("lease");
+    // Stop the background task so the test can issue one controlled late renewal.
+    held.stop.notify_one();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(61)).await;
+
+    let err = renew_redis_lease(&backend.client, &held.key, &held.token, held.ttl)
+        .await
+        .expect_err("an expired lease must not be renewed");
+    assert!(err.to_string().contains("was not renewed"), "{err}");
+    assert!(
+        locks.lock().await.get("qpx:writer-lock:ns").is_none(),
+        "late renewal must not revive the expired token"
+    );
+    assert!(held.validate().await.is_err());
+
+    drop(held);
     server.abort();
 }
 
