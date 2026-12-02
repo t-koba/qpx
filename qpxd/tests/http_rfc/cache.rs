@@ -298,7 +298,7 @@ caches:
     let stale_prime = format!("GET {stale_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
     let (status, _, body) =
         send_http1_and_read_response(proxy_addr, stale_prime.as_bytes()).await?;
-    if status != hyper::StatusCode::OK || body != b"STALE-SIE-A" {
+    if status != hyper::StatusCode::OK || body != b"STALE-FALLBACK-A" {
         return Err(anyhow!(
             "failed to prime stale-if-error No-Vary-Search entry: {status:?} {body:?}"
         ));
@@ -308,7 +308,7 @@ caches:
     let stale_request = format!("GET {stale_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
     let (status, _, body) =
         send_http1_and_read_response(proxy_addr, stale_request.as_bytes()).await?;
-    if status != hyper::StatusCode::OK || body != b"STALE-SIE-A" {
+    if status != hyper::StatusCode::OK || body != b"STALE-FALLBACK-A" {
         return Err(anyhow!(
             "eligible alternate-URI stale-if-error fallback was not served: {status:?} {body:?}"
         ));

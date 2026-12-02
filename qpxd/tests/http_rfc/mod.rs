@@ -652,7 +652,7 @@ async fn handle_origin(
                     .header("cache-control", "public, max-age=0, stale-if-error=60")
                     .header("etag", "\"nvs-stale\"")
                     .header("no-vary-search", r#"params=("ref")"#)
-                    .body(full_body("STALE-SIE-A"))
+                    .body(full_body("STALE-FALLBACK-A"))
                     .unwrap()
             }
         }
