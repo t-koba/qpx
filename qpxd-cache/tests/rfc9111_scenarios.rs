@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::header::{AGE, CACHE_CONTROL, ETAG, HOST, HeaderValue, VARY};
+use http::header::{AGE, CACHE_CONTROL, DATE, ETAG, HOST, HeaderValue, VARY};
 use hyper::{Method, Response, StatusCode};
 use qpx_core::config::{CacheBackendConfig, CachePolicyConfig};
 use qpx_core::http_message::{OrdinaryHeaderName, Request as OwnerRequest};
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[derive(Default)]
 struct MemoryBackend {
@@ -396,6 +396,94 @@ async fn vary_selects_the_matching_request_variant() -> Result<()> {
             collect_body(ja_hit.body_mut()).await?,
             Bytes::from_static(b"konnichiwa")
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn vary_prefers_newest_matching_date_in_both_publication_orders() -> Result<()> {
+    const NEWEST_ETAG: &str = "\"newer\"";
+    let now = SystemTime::now();
+    let older = httpdate::fmt_http_date(now - Duration::from_secs(10));
+    let newer = httpdate::fmt_http_date(now);
+    let variants = [
+        (
+            "accept-language",
+            "en",
+            "older body",
+            "\"older\"",
+            older.as_str(),
+        ),
+        (
+            "accept-encoding",
+            "identity",
+            "newer body",
+            NEWEST_ETAG,
+            newer.as_str(),
+        ),
+    ];
+    for case in backend_cases("vary-date") {
+        let policy = &case.policy;
+        let backends = &case.backends;
+        for order in [[0, 1], [1, 0]] {
+            let path = format!("/vary-date-{}", order[0]);
+            let mut both = request(&path);
+            for i in order {
+                let (selector, value, body, etag, date) = variants[i];
+                let mut req = request(&path);
+                req.headers_mut()
+                    .insert(ord(selector), HeaderValue::from_static(value));
+                let key = CacheRequestKey::for_lookup(&req, "http")?.expect("cache key");
+                store_and_drain(
+                    &req,
+                    &key,
+                    response(
+                        body,
+                        &[
+                            (CACHE_CONTROL.as_str(), "public, max-age=60"),
+                            (VARY.as_str(), selector),
+                            (DATE.as_str(), date),
+                            (ETAG.as_str(), etag),
+                        ],
+                    ),
+                    policy,
+                    backends,
+                )
+                .await?;
+                // Only this selector matches, so a hit confirms its publication.
+                assert!(matches!(
+                    wait_for_cached_outcome(&req, &key, policy, backends).await?,
+                    LookupOutcome::Hit(_)
+                ));
+                both.headers_mut()
+                    .insert(ord(selector), HeaderValue::from_static(value));
+            }
+
+            let key = CacheRequestKey::for_lookup(&both, "http")?.expect("cache key");
+            let LookupOutcome::Hit(mut hit) =
+                lookup(&both, &key, policy, backends, &revalidations()).await?
+            else {
+                panic!(
+                    "both variants should match for {} in order {order:?}",
+                    case.name
+                );
+            };
+            assert_eq!(hit.status(), StatusCode::OK);
+            assert_eq!(collect_body(hit.body_mut()).await?.as_ref(), b"newer body");
+            let newest_etag = HeaderValue::from_static(NEWEST_ETAG);
+            assert_eq!(hit.headers().get(&ord(ETAG.as_str())), Some(&newest_etag));
+
+            both.headers_mut().insert(ord("if-none-match"), newest_etag);
+            let LookupOutcome::Hit(not_modified) =
+                lookup(&both, &key, policy, backends, &revalidations()).await?
+            else {
+                panic!(
+                    "conditional request should hit for {} in order {order:?}",
+                    case.name
+                );
+            };
+            assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        }
     }
     Ok(())
 }

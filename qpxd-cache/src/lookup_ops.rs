@@ -4,7 +4,8 @@ use super::entry::{
     response_from_envelope_for_request, response_from_envelope_for_request_with_body,
 };
 use super::freshness::{
-    active_range, conditional_not_modified, current_age_secs, precondition_failed,
+    active_range, conditional_not_modified, current_age_secs, parse_http_date_secs,
+    precondition_failed,
 };
 use super::no_vary_search;
 use super::types::{
@@ -22,6 +23,7 @@ use qpx_core::http_message::{
     Headers as OwnedHeaders, OrdinaryHeaderName, Request as OwnerRequest,
 };
 use qpx_http::body::Body;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -141,7 +143,24 @@ pub async fn lookup(
                     };
                 Some((stored_key, variant, envelope.as_deref()?))
             });
-        if let Some(outcome) = lookup.evaluate(exact).await? {
+        let outcome = if index.variants.len() > 1 {
+            let mut exact: Vec<_> = exact.collect();
+            // RFC 9111 §§4 and 4.1 prefer the newest matching response. Use
+            // receipt time for missing or invalid Dates (RFC 9110 §6.6.1),
+            // and keep index order when effective Dates tie.
+            exact.sort_by_cached_key(|(_, _, envelope)| {
+                Reverse(
+                    envelope
+                        .date()
+                        .and_then(parse_http_date_secs)
+                        .unwrap_or(envelope.stored_at_ms / 1000),
+                )
+            });
+            lookup.evaluate(exact.into_iter()).await?
+        } else {
+            lookup.evaluate(exact).await?
+        };
+        if let Some(outcome) = outcome {
             return Ok(outcome);
         }
     }
