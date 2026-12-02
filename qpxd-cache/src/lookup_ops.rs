@@ -216,14 +216,15 @@ impl Lookup<'_> {
                 continue;
             }
             let disposition = classify_for_request(req, envelope, now);
+            let same_uri = stored_key.scheme == requested_key.scheme
+                && stored_key.authority == requested_key.authority
+                && stored_key.path_and_query == requested_key.path_and_query;
             let state = || RevalidationState {
                 backend: backend.clone(),
                 namespace: namespace.to_string(),
                 variant_key: variant_key.clone(),
                 stored_key: stored_key.clone(),
-                same_uri: stored_key.scheme == requested_key.scheme
-                    && stored_key.authority == requested_key.authority
-                    && stored_key.path_and_query == requested_key.path_and_query,
+                same_uri,
                 request_method: request_method.clone(),
                 request_directives: req.clone(),
                 stale_if_error_secs: envelope.response_directives().stale_if_error,
@@ -231,7 +232,9 @@ impl Lookup<'_> {
                 revalidations: revalidations.clone(),
             };
             if matches!(disposition, CacheEntryDisposition::RequiresRevalidation) {
-                if !req.only_if_cached {
+                // Exact candidates are newest first. Keep the first fallback
+                // while still looking for a candidate that can be served.
+                if !req.only_if_cached && (!same_uri || revalidation.is_none()) {
                     revalidation = Some(state());
                 }
                 continue;

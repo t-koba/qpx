@@ -489,6 +489,96 @@ async fn vary_prefers_newest_matching_date_in_both_publication_orders() -> Resul
 }
 
 #[tokio::test]
+async fn vary_revalidation_uses_newest_matching_date_in_both_publication_orders() -> Result<()> {
+    const NEWEST_ETAG: &str = "\"newer\"";
+    let now = SystemTime::now();
+    let variants = [
+        ("accept-language", "en", "older body", "\"older\"", 10),
+        ("accept-encoding", "identity", "newer body", NEWEST_ETAG, 0),
+    ];
+    for case in backend_cases("vary-date-revalidation") {
+        let policy = &case.policy;
+        let backends = &case.backends;
+        for order in [[0, 1], [1, 0]] {
+            let path = format!("/vary-date-revalidation/{}", order[0]);
+            let mut both = request(&path);
+            for i in order {
+                let (selector, value, body, etag, age) = variants[i];
+                let date = httpdate::fmt_http_date(now - Duration::from_secs(age));
+                let mut req = request(&path);
+                req.headers_mut()
+                    .insert(ord(selector), HeaderValue::from_static(value));
+                let key = CacheRequestKey::for_lookup(&req, "http")?.expect("cache key");
+                store_and_drain(
+                    &req,
+                    &key,
+                    response(
+                        body,
+                        &[
+                            (CACHE_CONTROL.as_str(), "public, max-age=60, no-cache"),
+                            (VARY.as_str(), selector),
+                            (DATE.as_str(), &date),
+                            (ETAG.as_str(), etag),
+                        ],
+                    ),
+                    policy,
+                    backends,
+                )
+                .await?;
+                // Only this selector matches; wait for publication before proceeding.
+                assert!(matches!(
+                    wait_for_cached_outcome(&req, &key, policy, backends).await?,
+                    LookupOutcome::Revalidate(_)
+                ));
+                both.headers_mut()
+                    .insert(ord(selector), HeaderValue::from_static(value));
+            }
+
+            let key = CacheRequestKey::for_lookup(&both, "http")?.expect("cache key");
+            let LookupOutcome::Revalidate(state) =
+                lookup(&both, &key, policy, backends, &revalidations()).await?
+            else {
+                panic!("expected revalidation for {} in order {order:?}", case.name);
+            };
+            let mut headers = both.headers().clone();
+            assert!(attach_revalidation_headers(&mut headers, &state));
+            let newest_etag = HeaderValue::from_static(NEWEST_ETAG);
+            assert_eq!(
+                headers.get(&ord("if-none-match")),
+                Some(&newest_etag),
+                "{} in order {order:?}",
+                case.name
+            );
+
+            let not_modified = Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(ETAG, &newest_etag)
+                .body(Body::empty())?;
+            let mut refreshed = revalidate_not_modified(
+                &both,
+                policy,
+                qpx_core::http_message::Response::from_http(not_modified),
+                state,
+                0,
+                Duration::from_secs(1),
+                backends,
+            )
+            .await?;
+            assert_eq!(refreshed.status(), StatusCode::OK);
+            assert_eq!(
+                refreshed.headers().get(&ord(ETAG.as_str())),
+                Some(&newest_etag)
+            );
+            assert_eq!(
+                collect_body(refreshed.body_mut()).await?.as_ref(),
+                b"newer body"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_while_revalidate_serves_stale_and_returns_revalidation_state() -> Result<()> {
     for case in backend_cases("swr") {
         let policy = &case.policy;
