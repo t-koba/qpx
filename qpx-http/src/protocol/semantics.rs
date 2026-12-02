@@ -66,6 +66,13 @@ pub fn ensure_date_header(
     Ok(())
 }
 
+/// Receipt-time Date fallback carried across response hop-by-hop sanitation.
+///
+/// A cache attaches this to a live response so the finalizer can restore the
+/// same Date after removing a connection-nominated Date field.
+#[derive(Clone, Debug)]
+pub struct ReceiptDateHeader(pub HeaderValue);
+
 /// Format a timestamp as a valid HTTP Date field value.
 pub fn http_date_header_value_at(
     time: SystemTime,

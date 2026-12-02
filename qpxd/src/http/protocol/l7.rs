@@ -104,7 +104,7 @@ fn finalize_response_headers_common<R: FinalizeResponse<Body = Body>>(
             &proxy_auth_info,
         );
     }
-    ensure_date_header(response.headers_mut());
+    ensure_date_header(response);
     if let Err(error) =
         qpx_http::proxy_status::append_proxy_status(response.headers_mut(), proxy_name)
     {
@@ -139,10 +139,14 @@ fn restore_header_values(
     }
 }
 
-fn ensure_date_header(headers: &mut impl OrdinaryHeaderMut) {
+fn ensure_date_header<R: FinalizeResponse>(response: &mut R) {
+    let receipt_date = response
+        .extensions_mut()
+        .remove::<qpx_http::protocol::semantics::ReceiptDateHeader>()
+        .map(|date| date.0);
     qpx_http::protocol::semantics::ensure_date_header(
-        headers,
-        || Ok(cached_date_header_value()),
+        response.headers_mut(),
+        || Ok(receipt_date.unwrap_or_else(cached_date_header_value)),
         false,
     )
     .expect("cached Date field value is valid");

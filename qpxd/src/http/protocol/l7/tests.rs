@@ -17,6 +17,43 @@ fn finalize_response_preserves_pre_sanitized_body() {
 }
 
 #[test]
+fn finalizer_restores_receipt_date_after_connection_nominates_date() {
+    let receipt_date = http::HeaderValue::from_static("Tue, 14 Nov 2023 22:13:20 GMT");
+    let mut response = OwnerResponse::from_http(
+        Response::builder()
+            .header(http::header::DATE, "Sun, 06 Nov 1994 08:49:37 GMT")
+            .header(http::header::CONNECTION, "Date")
+            .body(Body::empty())
+            .expect("response"),
+    );
+    response
+        .extensions_mut()
+        .insert(qpx_http::protocol::semantics::ReceiptDateHeader(
+            receipt_date.clone(),
+        ));
+
+    finalize_response_in_place(
+        &Method::GET,
+        http::Version::HTTP_11,
+        "qpx",
+        &mut response,
+        false,
+    );
+
+    let date = OrdinaryHeaderName::try_from(http::header::DATE).expect("Date field");
+    let connection =
+        OrdinaryHeaderName::try_from(http::header::CONNECTION).expect("Connection field");
+    assert_eq!(response.headers().get(&date), Some(&receipt_date));
+    assert!(response.headers().get(&connection).is_none());
+    assert!(
+        response
+            .extensions()
+            .get::<qpx_http::protocol::semantics::ReceiptDateHeader>()
+            .is_none()
+    );
+}
+
+#[test]
 fn prepare_request_synchronizes_host_only_for_absolute_targets() {
     let mut absolute = Request::from_http(
         http::Request::builder()

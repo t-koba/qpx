@@ -123,18 +123,31 @@ pub(super) async fn maybe_store_at(
 
     // RFC 9110 §6.6.1: a cache recipient records receipt time and supplies
     // Date before storing or forwarding a response that lacks a valid field.
-    // Keep the live and cached heads identical so finalization does not replace it.
+    // Carry this receipt value so finalization can restore it after sanitation.
     let receipt_time = SystemTime::UNIX_EPOCH + Duration::from_millis(now);
+    let receipt_date = qpx_http::protocol::semantics::http_date_header_value_at(receipt_time)?;
+    response
+        .extensions_mut()
+        .insert(qpx_http::protocol::semantics::ReceiptDateHeader(
+            receipt_date.clone(),
+        ));
     qpx_http::protocol::semantics::ensure_date_header(
         response.headers_mut(),
-        || qpx_http::protocol::semantics::http_date_header_value_at(receipt_time),
+        || Ok(receipt_date.clone()),
         true,
     )?;
 
     // RFC 9110 §7.6.1: hop-by-hop fields, including fields nominated by
     // Connection, do not participate in cache decisions or stored metadata.
+    // Date must be restored afterward if Connection nominated it; the same
+    // receipt value is carried on the live response for downstream finalization.
     let mut cache_headers = response.headers().clone();
     sanitize_hop_by_hop_headers(&mut cache_headers, false);
+    qpx_http::protocol::semantics::ensure_date_header(
+        &mut cache_headers,
+        || Ok(receipt_date.clone()),
+        true,
+    )?;
 
     let resp_directives = parse_response_directives(&cache_headers);
     let freshness = freshness_lifetime_secs(&cache_headers, policy, now, &resp_directives);

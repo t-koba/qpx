@@ -1887,6 +1887,7 @@ async fn cache_storage_generated_date_is_present_on_immediate_hit() {
     let response = Response::builder()
         .status(StatusCode::OK)
         .header(CACHE_CONTROL, "max-age=60")
+        .header(http::header::CONNECTION, "Date")
         .header(CONTENT_LENGTH, "4")
         .body(Body::from("body"))
         .expect("response");
@@ -1911,6 +1912,14 @@ async fn cache_storage_generated_date_is_present_on_immediate_hit() {
             .get(DATE)
             .and_then(|value| value.to_str().ok()),
         Some(expected_date.as_str())
+    );
+    assert_eq!(
+        stored
+            .extensions()
+            .get::<qpx_http::protocol::semantics::ReceiptDateHeader>()
+            .map(|date| date.0.to_str().expect("Date value")),
+        Some(expected_date.as_str()),
+        "the same receipt Date is carried to downstream finalization"
     );
 
     let hit = match lookup(&request, &key, &policy(), &backends, &test_revalidations())
