@@ -176,12 +176,14 @@ It should not own login UX or account lifecycle.
 
 These should stay documented as test, local-development, or small-deployment features.
 
-### Add next
+### Implemented and continue to strengthen
 
-- trusted external identity assertions
-- external authorization callout
-- richer audit context propagation
-- policy matching on externally supplied identity and device attributes
+- trusted external identity ingestion through configured trusted headers, mTLS subject mapping, and verified signed assertions
+- provider-neutral external authorization through the supported `authzen` and `schema_mapped_http` drivers, with explicitly declared effects
+- audit enrichment with configured trusted identity, policy tags, decision-service policy IDs, and matched rule/route metadata
+- rule matching on trusted derived identity fields: user, groups, device ID, posture, tenant, authentication strength, and identity provider
+
+These are identity inputs and enforcement capabilities, not identity or policy authority: qpx does not issue tokens, manage sessions, or become the source of truth for users or policy.
 
 ### Avoid
 
@@ -193,7 +195,7 @@ These should stay documented as test, local-development, or small-deployment fea
 - in-product user/group directory
 - admin RBAC subsystem
 
-## 7. Proposed policy model
+## 7. Policy model
 
 The policy model should separate:
 
