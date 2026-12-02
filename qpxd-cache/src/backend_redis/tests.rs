@@ -224,19 +224,20 @@ async fn spawn_writer_lease_server() -> (
     Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let (endpoint, locks, _applied, _deleted, server) =
+    let (endpoint, locks, _applied, _deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
     (endpoint, locks, server)
 }
 
 /// Same server, with a deterministic ambiguous-create fault and channels that
-/// announce the applied token and each token-checked deletion.
+/// announce applied tokens, heartbeat renewals and token-checked deletions.
 #[allow(clippy::type_complexity)]
 async fn spawn_writer_lease_server_with(
     fault: CreateFault,
 ) -> (
     String,
     Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
     tokio::sync::mpsc::UnboundedReceiver<String>,
     tokio::sync::mpsc::UnboundedReceiver<String>,
     tokio::task::JoinHandle<()>,
@@ -274,6 +275,7 @@ async fn spawn_writer_lease_server_with(
     let server_expiries = expiries.clone();
     let (applied_tx, applied_rx) = mpsc::unbounded_channel();
     let (deleted_tx, deleted_rx) = mpsc::unbounded_channel();
+    let (renewed_tx, renewed_rx) = mpsc::unbounded_channel();
     let fault = Arc::new(std::sync::Mutex::new(fault));
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -281,6 +283,7 @@ async fn spawn_writer_lease_server_with(
             let expiries = server_expiries.clone();
             let applied = applied_tx.clone();
             let deleted = deleted_tx.clone();
+            let renewed = renewed_tx.clone();
             let fault = fault.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stream);
@@ -393,6 +396,7 @@ async fn spawn_writer_lease_server_with(
                                     tokio::time::Instant::now()
                                         + std::time::Duration::from_millis(ttl_ms),
                                 );
+                                let _ = renewed.send(parts[4].clone());
                             }
                             format!(":{}\r\n", u8::from(held))
                         }
@@ -431,6 +435,7 @@ async fn spawn_writer_lease_server_with(
         locks,
         applied_rx,
         deleted_rx,
+        renewed_rx,
         server,
     )
 }
@@ -475,7 +480,7 @@ async fn independent_redis_clients_get_one_namespace_writer() {
 
 #[tokio::test]
 async fn redis_lost_create_reply_is_released_and_fences_the_stale_holder() {
-    let (endpoint, locks, mut applied, mut deleted, server) =
+    let (endpoint, locks, mut applied, mut deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::DropReply).await;
     let first = RedisCacheBackend::new(cfg(&endpoint)).expect("first backend");
     let mut second_config = cfg(&endpoint);
@@ -536,7 +541,7 @@ async fn redis_lost_create_reply_is_released_and_fences_the_stale_holder() {
 
 #[tokio::test]
 async fn cancelled_redis_acquisition_releases_the_applied_lease() {
-    let (endpoint, locks, mut applied, mut deleted, server) =
+    let (endpoint, locks, mut applied, mut deleted, _renewed, server) =
         spawn_writer_lease_server_with(CreateFault::HangReply).await;
     let backend = RedisCacheBackend::new(cfg(&endpoint)).expect("backend");
     let key = "qpx:writer-lock:ns".to_string();
@@ -677,7 +682,8 @@ async fn expired_redis_lease_is_reclaimable_and_fences_the_old_holder() {
 
 #[tokio::test(start_paused = true)]
 async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
-    let (endpoint, locks, server) = spawn_writer_lease_server().await;
+    let (endpoint, locks, _applied, _deleted, mut renewed, server) =
+        spawn_writer_lease_server_with(CreateFault::None).await;
     let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("first backend");
     let second = RedisCacheBackend::new(cfg(&endpoint)).expect("second backend");
     let held = first
@@ -685,7 +691,24 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
         .await
         .expect("first lease")
         .expect("backend lease");
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    let token = locks
+        .lock()
+        .await
+        .get("qpx:writer-lock:ns")
+        .cloned()
+        .expect("initial lease token");
+    // Advance the shared test clock one renewal interval at a time and wait
+    // for Redis to apply each PEXPIRE before moving beyond the original TTL.
+    let renewal_interval =
+        crate::util::writer_lease_renewal_interval(60).expect("valid heartbeat test TTL");
+    for _ in 0..8 {
+        tokio::time::advance(renewal_interval).await;
+        let renewed_token = timeout(Duration::from_secs(1), renewed.recv())
+            .await
+            .expect("heartbeat renewal timed out")
+            .expect("heartbeat renewal event");
+        assert_eq!(renewed_token, token);
+    }
     held.validate().await.expect("heartbeat renewed the lease");
     assert_eq!(locks.lock().await.len(), 1);
     let denied = second
