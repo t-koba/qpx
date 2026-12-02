@@ -51,6 +51,15 @@ use yaml_support::yaml_quote_path;
 
 type TestBody = BoxBody<Bytes, std::convert::Infallible>;
 
+#[derive(Clone, Debug)]
+struct OriginRequestRecord {
+    target: String,
+    if_none_match: Option<String>,
+    if_modified_since: Option<String>,
+}
+
+type OriginRequestLog = Arc<Mutex<Vec<OriginRequestRecord>>>;
+
 #[derive(Deserialize)]
 struct BatchGetRequest {
     keys: Vec<String>,
@@ -508,13 +517,17 @@ fn websocket_accept_for_request(request: &[u8]) -> Result<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()))
 }
 
-async fn start_origin_server(hits: Arc<AtomicUsize>) -> Result<(SocketAddr, oneshot::Sender<()>)> {
+async fn start_origin_server(
+    hits: Arc<AtomicUsize>,
+    requests: OriginRequestLog,
+) -> Result<(SocketAddr, oneshot::Sender<()>)> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
         let hits = hits.clone();
-        async move { Ok::<_, std::convert::Infallible>(handle_origin(req, hits).await) }
+        let requests = requests.clone();
+        async move { Ok::<_, std::convert::Infallible>(handle_origin(req, hits, requests).await) }
     });
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     spawn_http1_service_with_shutdown(listener, service, shutdown_rx);
@@ -524,8 +537,30 @@ async fn start_origin_server(hits: Arc<AtomicUsize>) -> Result<(SocketAddr, ones
 async fn handle_origin(
     req: Request<hyper::body::Incoming>,
     hits: Arc<AtomicUsize>,
+    requests: OriginRequestLog,
 ) -> Response<TestBody> {
     hits.fetch_add(1, Ordering::SeqCst);
+    let target = req
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or(req.uri().path())
+        .to_owned();
+    let if_none_match = req
+        .headers()
+        .get("if-none-match")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let if_modified_since = req
+        .headers()
+        .get("if-modified-since")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    requests.lock().await.push(OriginRequestRecord {
+        target,
+        if_none_match,
+        if_modified_since,
+    });
     match req.uri().path() {
         "/cacheable" => Response::builder()
             .status(StatusCode::OK)
@@ -559,6 +594,44 @@ async fn handle_origin(
                     .header("etag", "\"v1\"")
                     .body(full_body("STALE-A"))
                     .unwrap()
+            }
+        }
+        "/nvs-foreground" | "/nvs-background" => {
+            let query = req.uri().query().unwrap_or("");
+            let background = req.uri().path() == "/nvs-background";
+            let alternate = query.split('&').any(|part| part == "ref=b");
+            match (background, alternate) {
+                (false, false) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=60")
+                    .header("etag", "\"foreground-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body("FOREGROUND-A"))
+                    .unwrap(),
+                (false, true) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=60")
+                    .header("etag", "\"foreground-b\"")
+                    .header("no-vary-search", "params=()")
+                    .body(full_body("FOREGROUND-B"))
+                    .unwrap(),
+                (true, false) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        "cache-control",
+                        "public, max-age=0, stale-while-revalidate=60",
+                    )
+                    .header("etag", "\"background-a\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body("BACKGROUND-A"))
+                    .unwrap(),
+                (true, true) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=60")
+                    .header("etag", "\"background-b\"")
+                    .header("no-vary-search", "params=()")
+                    .body(full_body("BACKGROUND-B"))
+                    .unwrap(),
             }
         }
         "/swr-etag" => {

@@ -108,6 +108,7 @@ pub async fn lookup(
     let lookup = Lookup {
         backend,
         namespace,
+        requested_key: key,
         request_method,
         request_headers,
         req: &req,
@@ -164,6 +165,7 @@ pub async fn lookup(
 struct Lookup<'a> {
     backend: &'a Arc<dyn CacheBackend>,
     namespace: &'a str,
+    requested_key: &'a CacheRequestKey,
     request_method: &'a Method,
     request_headers: &'a OwnedHeaders,
     req: &'a RequestDirectives,
@@ -180,6 +182,7 @@ impl Lookup<'_> {
         let Self {
             backend,
             namespace,
+            requested_key,
             request_method,
             request_headers,
             req,
@@ -199,6 +202,9 @@ impl Lookup<'_> {
                 namespace: namespace.to_string(),
                 variant_key: variant_key.clone(),
                 stored_key: stored_key.clone(),
+                same_uri: stored_key.scheme == requested_key.scheme
+                    && stored_key.authority == requested_key.authority
+                    && stored_key.path_and_query == requested_key.path_and_query,
                 request_method: request_method.clone(),
                 request_directives: req.clone(),
                 stale_if_error_secs: envelope.response_directives().stale_if_error,
@@ -407,6 +413,10 @@ async fn load_cached_response(
 
 /// Attach cached validators unless the client supplied its own condition.
 ///
+/// Validators are scoped to the stored response's target URI (RFC 9111
+/// Section 4.3.1). No-Vary-Search extends response reuse matching, but does not
+/// extend validator sourcing to a different target URI.
+///
 /// Returns whether the cache owns revalidation for this request. A client
 /// condition is end-to-end and must not be replaced or consumed by the cache;
 /// a stored entry without validators still leaves the cache owning a plain
@@ -415,7 +425,8 @@ pub fn attach_revalidation_headers(
     request_headers: &mut OwnedHeaders,
     state: &RevalidationState,
 ) -> bool {
-    if request_headers.contains_key(&ord("if-none-match"))
+    if !state.same_uri
+        || request_headers.contains_key(&ord("if-none-match"))
         || request_headers.contains_key(&ord("if-modified-since"))
     {
         return false;

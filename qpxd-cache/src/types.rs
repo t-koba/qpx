@@ -458,6 +458,10 @@ pub struct RevalidationState {
     pub namespace: String,
     pub variant_key: String,
     pub(crate) stored_key: CacheRequestKey,
+    /// The stored response and request have the same target URI. RFC 9111
+    /// scopes validators to the URI that produced the stored response;
+    /// No-Vary-Search extends response reuse matching, not validator sourcing.
+    pub(crate) same_uri: bool,
     pub request_method: Method,
     pub request_directives: RequestDirectives,
     pub(super) envelope: CachedResponseEnvelope,
@@ -482,6 +486,7 @@ impl std::fmt::Debug for RevalidationState {
             .field("namespace", &self.namespace)
             .field("variant_key", &self.variant_key)
             .field("request_method", &self.request_method)
+            .field("same_uri", &self.same_uri)
             .field("request_directives", &self.request_directives)
             .field("envelope", &self.envelope)
             .field("stale_if_error_secs", &self.stale_if_error_secs)

@@ -196,6 +196,7 @@ async fn state(backend: &Arc<StreamingBackend>, index: usize) -> (RevalidationSt
             namespace: "ns".into(),
 
             stored_key: key_for_test_revalidation(),
+            same_uri: true,
             variant_key,
             request_method: Method::GET,
             request_directives: RequestDirectives::default(),

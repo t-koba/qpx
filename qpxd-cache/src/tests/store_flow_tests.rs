@@ -617,6 +617,7 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         namespace: "ns".to_string(),
 
         stored_key: key_for_test_revalidation(),
+        same_uri: true,
         variant_key: "obj:reval:y".to_string(),
         request_method: Method::GET,
         request_directives: RequestDirectives::default(),

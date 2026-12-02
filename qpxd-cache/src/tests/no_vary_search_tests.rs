@@ -314,7 +314,7 @@ async fn newer_conflicting_date_blocks_even_when_latest_policy_value_matches() {
 }
 
 #[tokio::test]
-async fn equivalent_stale_304_updates_the_original_uri_policy_and_can_clear_it() {
+async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
     let backends = backend_map();
     let policy = policy();
     let original = make_get_request("/stale?id=1&ref=a");
@@ -336,12 +336,13 @@ async fn equivalent_stale_304_updates_the_original_uri_policy_and_can_clear_it()
     .await;
     let LookupOutcome::StaleWhileRevalidate(_, state) = find(&alternate, &policy, &backends).await
     else {
-        panic!("expected SWR")
+        panic!("expected stale-while-revalidate candidate")
     };
-    assert_eq!(
-        state.stored_key.path_and_query,
-        key(&original).path_and_query
-    );
+    assert!(!state.same_uri);
+    let mut forwarded_headers = alternate.headers().clone();
+    assert!(!attach_revalidation_headers(&mut forwarded_headers, &state));
+    assert!(!forwarded_headers.contains_key(&ord("if-none-match")));
+
     let mut response = qpx_core::http_message::Response::new(Body::empty());
     *response.status_mut() = StatusCode::NOT_MODIFIED;
     response
@@ -350,7 +351,7 @@ async fn equivalent_stale_304_updates_the_original_uri_policy_and_can_clear_it()
     response
         .headers_mut()
         .insert(ord(NAME), r#"except=("ref")"#.parse().unwrap());
-    revalidate_not_modified(
+    let ignored = revalidate_not_modified(
         &alternate,
         &policy,
         response,
@@ -361,24 +362,60 @@ async fn equivalent_stale_304_updates_the_original_uri_policy_and_can_clear_it()
     )
     .await
     .unwrap();
+    assert_eq!(ignored.status(), StatusCode::NOT_MODIFIED);
+
+    // The alternate URI's 304 cannot change the original candidate's policy.
     assert!(matches!(
-        find(&alternate, &policy, &backends).await,
+        find(&make_head_request("/stale?id=2&ref=a"), &policy, &backends).await,
         LookupOutcome::Miss
     ));
-    let new_match = make_head_request("/stale?id=2&ref=a");
-    hit(find(&new_match, &policy, &backends).await, "").await;
-    let mut refresh = new_match.clone();
+    assert!(matches!(
+        find(&alternate, &policy, &backends).await,
+        LookupOutcome::StaleWhileRevalidate(..)
+    ));
+}
+
+#[tokio::test]
+async fn exact_uri_304_can_disable_no_vary_search_equivalence() {
+    let backends = backend_map();
+    let policy = policy();
+    let original = make_get_request("/stale?id=1&ref=a");
+    let alternate = make_get_request("/stale?id=1&ref=b");
+    store(
+        &original,
+        &policy,
+        response(
+            "body",
+            "max-age=60",
+            &[
+                (NAME, r#"params=("ref")"#),
+                ("age", "60"),
+                ("etag", r#""body""#),
+            ],
+        ),
+        &backends,
+    )
+    .await;
+    let mut refresh = make_head_request("/stale?id=1&ref=a");
     refresh
         .headers_mut()
         .insert(ord("cache-control"), "no-cache".parse().unwrap());
     let LookupOutcome::Revalidate(state) = find(&refresh, &policy, &backends).await else {
-        panic!("expected required revalidation")
+        panic!("expected exact-URI revalidation")
     };
+    assert!(state.same_uri);
+    let mut forwarded_headers = refresh.headers().clone();
+    assert!(attach_revalidation_headers(&mut forwarded_headers, &state));
+    assert!(forwarded_headers.contains_key(&ord("if-none-match")));
+
     let mut response = qpx_core::http_message::Response::new(Body::empty());
     *response.status_mut() = StatusCode::NOT_MODIFIED;
     response
         .headers_mut()
-        .insert(ord(NAME), http::HeaderValue::from_static(""));
+        .insert(ord("age"), "0".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(ord(NAME), r#"params=()"#.parse().unwrap());
     revalidate_not_modified(
         &refresh,
         &policy,
@@ -390,16 +427,10 @@ async fn equivalent_stale_304_updates_the_original_uri_policy_and_can_clear_it()
     )
     .await
     .unwrap();
-    assert!(matches!(
-        find(&new_match, &policy, &backends).await,
-        LookupOutcome::Miss
-    ));
+    let alternate_after = find(&alternate, &policy, &backends).await;
     assert!(
-        backends["b"]
-            .get("ns", &index_key(&key(&original)))
-            .await
-            .unwrap()
-            .is_none()
+        matches!(alternate_after, LookupOutcome::Miss),
+        "alternate remained reusable after exact URI cleared policy: {alternate_after:?}"
     );
     hit(find(&original, &policy, &backends).await, "body").await;
 }

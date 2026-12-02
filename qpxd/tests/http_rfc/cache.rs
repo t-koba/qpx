@@ -9,7 +9,9 @@ pub(crate) async fn cache_contract() -> Result<()> {
 
     // Origin server: returns cacheable responses for /cacheable, and Set-Cookie for /cookie.
     let origin_hits = Arc::new(AtomicUsize::new(0));
-    let (origin_addr, _origin_shutdown) = start_origin_server(origin_hits.clone()).await?;
+    let origin_requests: OriginRequestLog = Arc::new(Mutex::new(Vec::new()));
+    let (origin_addr, _origin_shutdown) =
+        start_origin_server(origin_hits.clone(), origin_requests.clone()).await?;
 
     // HTTP cache backend: simple in-memory object store.
     let (cache_addr, _cache_shutdown, cache_store) = start_http_cache_backend().await?;
@@ -173,6 +175,122 @@ caches:
             ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // No-Vary-Search permits a fresh response to satisfy an equivalent
+    // query, but RFC 9111 scopes validation metadata to the same target URI.
+    // A stale candidate for ref=a therefore cannot contribute validators when
+    // the cache forwards the alternate ref=b target.
+    let foreground_a = format!("http://{origin_addr}/nvs-foreground?id=1&ref=a");
+    let foreground_b = format!("http://{origin_addr}/nvs-foreground?id=1&ref=b");
+    let foreground_prime = format!("GET {foreground_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, foreground_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"FOREGROUND-A" {
+        return Err(anyhow!(
+            "failed to prime No-Vary-Search entry: {status:?} {body:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 4).await?;
+
+    let hits_after_prime = origin_hits.load(Ordering::SeqCst);
+    let foreground_equivalent = format!("http://{origin_addr}/nvs-foreground?id=1&ref=c");
+    let equivalent_request =
+        format!("GET {foreground_equivalent} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, headers, body) =
+        send_http1_and_read_response(proxy_addr, equivalent_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"FOREGROUND-A" {
+        return Err(anyhow!(
+            "fresh equivalent query did not reuse its stored response: {status:?} {body:?}"
+        ));
+    }
+    assert_header_present_contains(&headers, "cache-status", "hit");
+    if origin_hits.load(Ordering::SeqCst) != hits_after_prime {
+        return Err(anyhow!(
+            "fresh equivalent query unexpectedly reached origin"
+        ));
+    }
+
+    let foreground_request = format!(
+        "GET {foreground_b} HTTP/1.1\r\nHost: {origin_addr}\r\nCache-Control: no-cache\r\n\r\n"
+    );
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, foreground_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"FOREGROUND-B" {
+        return Err(anyhow!(
+            "alternate foreground request was wrong: {status:?} {body:?}"
+        ));
+    }
+    let foreground_record = origin_requests
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|record| record.target == "/nvs-foreground?id=1&ref=b")
+        .cloned();
+    let Some(foreground_record) = foreground_record else {
+        return Err(anyhow!("origin did not receive alternate foreground URI"));
+    };
+    if foreground_record.if_none_match.is_some() || foreground_record.if_modified_since.is_some() {
+        return Err(anyhow!(
+            "alternate foreground URI inherited validators from another target: {foreground_record:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 5).await?;
+
+    let background_a = format!("http://{origin_addr}/nvs-background?id=1&ref=a");
+    let background_b = format!("http://{origin_addr}/nvs-background?id=1&ref=b");
+    let background_prime = format!("GET {background_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, background_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"BACKGROUND-A" {
+        return Err(anyhow!(
+            "failed to prime background No-Vary-Search entry: {status:?} {body:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 6).await?;
+
+    let background_request = format!("GET {background_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, background_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"BACKGROUND-A" {
+        return Err(anyhow!(
+            "stale-while-revalidate should serve the permitted old equivalent response: {status:?} {body:?}"
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut background_record = None;
+    while Instant::now() < deadline {
+        background_record = origin_requests
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find(|record| record.target == "/nvs-background?id=1&ref=b")
+            .cloned();
+        if background_record.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let Some(background_record) = background_record else {
+        return Err(anyhow!(
+            "background refresh did not request the alternate URI"
+        ));
+    };
+    if background_record.if_none_match.is_some() || background_record.if_modified_since.is_some() {
+        return Err(anyhow!(
+            "alternate background URI inherited validators from another target: {background_record:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 7).await?;
+
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, background_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"BACKGROUND-B" {
+        return Err(anyhow!(
+            "background refresh did not cache the alternate response: {status:?} {body:?}"
+        ));
     }
 
     Ok(())

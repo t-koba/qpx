@@ -181,8 +181,13 @@ verbatim. Absent, invalid, and default-equivalent policies retain exact
 query matching; a newer non-empty invalid field can still suppress older
 policies.
 The bounded secondary index never bypasses `Vary`, freshness, or request
-cache controls. If index publication is uncertain, the cache uses exact URI
-matching only.
+cache controls. It widens response reuse matching only: under RFC 9111
+Section 4.3.1, validators are sourced from the same target URI, so a stale
+equivalent-query candidate is fetched without its validators and a 304 for that
+alternate URI cannot refresh the stored candidate. Stale-while-revalidate can
+still serve the origin-permitted stale response, while its background fetch is
+unconditional for the requested URI. If index publication is uncertain, the
+cache uses exact URI matching only.
 
 [nvs-draft]: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-no-vary-search-11
 

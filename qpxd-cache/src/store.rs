@@ -603,7 +603,10 @@ pub async fn revalidate_not_modified<B>(
     body_read_timeout: Duration,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
-    if !policy.enabled {
+    if !policy.enabled || !state.same_uri {
+        // A 304 for an alternate URI cannot freshen this stored response.
+        // Foreground lookups do not attach its validators, and this guard also
+        // protects background revalidation from updating the wrong URI.
         return Ok(not_modified);
     }
     let request_method = request.method();
