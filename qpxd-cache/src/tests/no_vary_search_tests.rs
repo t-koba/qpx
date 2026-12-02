@@ -340,8 +340,9 @@ async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
     };
     assert!(!state.same_uri);
     let mut forwarded_headers = alternate.headers().clone();
-    assert!(!attach_revalidation_headers(&mut forwarded_headers, &state));
+    assert!(attach_revalidation_headers(&mut forwarded_headers, &state));
     assert!(!forwarded_headers.contains_key(&ord("if-none-match")));
+    assert!(!forwarded_headers.contains_key(&ord("if-modified-since")));
 
     let mut response = qpx_core::http_message::Response::new(Body::empty());
     *response.status_mut() = StatusCode::NOT_MODIFIED;
@@ -373,6 +374,44 @@ async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
         find(&alternate, &policy, &backends).await,
         LookupOutcome::StaleWhileRevalidate(..)
     ));
+}
+
+#[tokio::test]
+async fn alternate_uri_revalidation_retains_stale_if_error_fallback() {
+    let backends = backend_map();
+    let policy = policy();
+    let original = make_get_request("/stale-if-error?id=1&ref=a");
+    let alternate = make_get_request("/stale-if-error?id=1&ref=b");
+    store(
+        &original,
+        &policy,
+        response(
+            "stale body",
+            "max-age=0, stale-if-error=60",
+            &[(NAME, r#"params=("ref")"#), ("etag", r#""stale""#)],
+        ),
+        &backends,
+    )
+    .await;
+
+    let LookupOutcome::Revalidate(state) = find(&alternate, &policy, &backends).await else {
+        panic!("expected equivalent stale candidate to revalidate")
+    };
+    assert!(!state.same_uri);
+    let mut forwarded_headers = alternate.headers().clone();
+    assert!(attach_revalidation_headers(&mut forwarded_headers, &state));
+    assert!(!forwarded_headers.contains_key(&ord("if-none-match")));
+    assert!(!forwarded_headers.contains_key(&ord("if-modified-since")));
+
+    let fallback = maybe_build_stale_if_error_response(&state)
+        .await
+        .expect("eligible stale-if-error fallback");
+    assert_eq!(
+        qpx_http::body::to_bytes(fallback.into_head_and_body().1)
+            .await
+            .unwrap(),
+        &b"stale body"[..]
+    );
 }
 
 #[tokio::test]

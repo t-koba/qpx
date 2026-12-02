@@ -634,6 +634,28 @@ async fn handle_origin(
                     .unwrap(),
             }
         }
+        "/nvs-stale-if-error" => {
+            if req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .any(|part| part == "ref=b")
+            {
+                Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .body(full_body("ORIGIN-ERROR"))
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=0, stale-if-error=60")
+                    .header("etag", "\"nvs-stale\"")
+                    .header("no-vary-search", r#"params=("ref")"#)
+                    .body(full_body("STALE-SIE-A"))
+                    .unwrap()
+            }
+        }
         "/swr-etag" => {
             let condition = req
                 .headers()

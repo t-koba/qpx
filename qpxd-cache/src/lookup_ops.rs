@@ -418,32 +418,34 @@ async fn load_cached_response(
 /// extend validator sourcing to a different target URI.
 ///
 /// Returns whether the cache owns revalidation for this request. A client
-/// condition is end-to-end and must not be replaced or consumed by the cache;
-/// a stored entry without validators still leaves the cache owning a plain
-/// revalidation request.
+/// condition is end-to-end and must not be replaced or consumed by the cache.
+/// For an alternate URI, keep the state for stale-if-error handling but do not
+/// source validators from the stored response. Exact-URI entries without
+/// validators still leave the cache owning a plain revalidation request.
 pub fn attach_revalidation_headers(
     request_headers: &mut OwnedHeaders,
     state: &RevalidationState,
 ) -> bool {
-    if !state.same_uri
-        || request_headers.contains_key(&ord("if-none-match"))
+    if request_headers.contains_key(&ord("if-none-match"))
         || request_headers.contains_key(&ord("if-modified-since"))
     {
         return false;
     }
 
-    let etag = state.envelope.etag();
-    let last_modified = state.envelope.last_modified();
+    if state.same_uri {
+        let etag = state.envelope.etag();
+        let last_modified = state.envelope.last_modified();
 
-    if let Some(v) = etag
-        && let Ok(hv) = http::HeaderValue::from_str(v)
-    {
-        request_headers.insert(ord("if-none-match"), hv);
-    }
-    if let Some(v) = last_modified
-        && let Ok(hv) = http::HeaderValue::from_str(v)
-    {
-        request_headers.insert(ord("if-modified-since"), hv);
+        if let Some(v) = etag
+            && let Ok(hv) = http::HeaderValue::from_str(v)
+        {
+            request_headers.insert(ord("if-none-match"), hv);
+        }
+        if let Some(v) = last_modified
+            && let Ok(hv) = http::HeaderValue::from_str(v)
+        {
+            request_headers.insert(ord("if-modified-since"), hv);
+        }
     }
     true
 }

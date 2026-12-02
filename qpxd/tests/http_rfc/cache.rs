@@ -293,5 +293,43 @@ caches:
         ));
     }
 
+    let stale_a = format!("http://{origin_addr}/nvs-stale-if-error?id=1&ref=a");
+    let stale_b = format!("http://{origin_addr}/nvs-stale-if-error?id=1&ref=b");
+    let stale_prime = format!("GET {stale_a} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, stale_prime.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"STALE-SIE-A" {
+        return Err(anyhow!(
+            "failed to prime stale-if-error No-Vary-Search entry: {status:?} {body:?}"
+        ));
+    }
+    wait_for_cache_index_publications(cache_store.clone(), 8).await?;
+
+    let stale_request = format!("GET {stale_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    let (status, _, body) =
+        send_http1_and_read_response(proxy_addr, stale_request.as_bytes()).await?;
+    if status != hyper::StatusCode::OK || body != b"STALE-SIE-A" {
+        return Err(anyhow!(
+            "eligible alternate-URI stale-if-error fallback was not served: {status:?} {body:?}"
+        ));
+    }
+    let stale_record = origin_requests
+        .lock()
+        .await
+        .iter()
+        .rev()
+        .find(|record| record.target == "/nvs-stale-if-error?id=1&ref=b")
+        .cloned();
+    let Some(stale_record) = stale_record else {
+        return Err(anyhow!(
+            "origin did not receive alternate stale-if-error URI"
+        ));
+    };
+    if stale_record.if_none_match.is_some() || stale_record.if_modified_since.is_some() {
+        return Err(anyhow!(
+            "alternate stale-if-error URI inherited validators from another target: {stale_record:?}"
+        ));
+    }
+
     Ok(())
 }
