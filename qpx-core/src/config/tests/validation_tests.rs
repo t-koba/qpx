@@ -472,10 +472,10 @@ fn load_config_validates_connect_ip_device_and_network_policy() {
 }
 
 #[test]
-fn load_config_resolves_connect_udp_idle_timeout_default_and_override() {
+fn load_config_validates_connect_udp_settings() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("connect-udp-idle-timeout.yaml");
+    let cfg = dir.join("connect-udp.yaml");
     let config = |extra: &str| {
         format!(
             r#"edges:
@@ -491,19 +491,38 @@ fn load_config_resolves_connect_udp_idle_timeout_default_and_override() {
       enabled: true{extra}"#
         )
     };
-    let idle_timeout_secs = |config: &Config| {
+    fn connect_udp(config: &Config) -> &ConnectUdpConfig {
         config.edges[0]
             .as_ingress()
             .and_then(|edge| edge.http3.as_ref())
             .and_then(|http3| http3.connect_udp.as_ref())
             .expect("connect_udp")
-            .idle_timeout_secs
-    };
+    }
     write_config(&cfg, &config("")).expect("write");
     let loaded = load_config(&cfg).expect("valid CONNECT-UDP configuration");
-    assert_eq!(idle_timeout_secs(&loaded), 120);
-    write_config(&cfg, &config("\n      idle_timeout_secs: 30")).expect("write");
+    assert_eq!(connect_udp(&loaded).idle_timeout_secs, 120);
+    assert!(connect_udp(&loaded).allowed_destination_cidrs.is_empty());
+    write_config(
+        &cfg,
+        &config("\n      idle_timeout_secs: 30\n      allowed_destination_cidrs: [192.0.2.0/24, '2001:db8::/32']"),
+    )
+    .expect("write");
     let loaded = load_config(&cfg).expect("valid CONNECT-UDP configuration");
-    assert_eq!(idle_timeout_secs(&loaded), 30);
+    assert_eq!(connect_udp(&loaded).idle_timeout_secs, 30);
+    assert_eq!(
+        connect_udp(&loaded).allowed_destination_cidrs,
+        ["192.0.2.0/24", "2001:db8::/32"]
+    );
+    write_config(
+        &cfg,
+        &config("\n      allowed_destination_cidrs: [192.0.2.0/33]"),
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("invalid CONNECT-UDP destination CIDR");
+    assert!(
+        format!("{err:#}")
+            .contains("http3.connect_udp.allowed_destination_cidrs entry 192.0.2.0/33 is invalid"),
+        "unexpected error: {err:#}"
+    );
     fs::remove_dir_all(&dir).ok();
 }

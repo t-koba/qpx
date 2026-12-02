@@ -278,6 +278,16 @@ pub(super) fn validate_ingress_edge_configs(
                     .map_err(|e| anyhow!("edge {} http3.listen is invalid: {}", edge.name, e))?;
             }
             if let Some(connect_udp) = http3.connect_udp.as_ref() {
+                for cidr in &connect_udp.allowed_destination_cidrs {
+                    cidr.parse::<cidr::IpCidr>().map_err(|error| {
+                        anyhow!(
+                            "edge {} http3.connect_udp.allowed_destination_cidrs entry {} is invalid: {}",
+                            edge.name,
+                            cidr,
+                            error
+                        )
+                    })?;
+                }
                 if connect_udp.idle_timeout_secs == 0 {
                     return Err(anyhow!(
                         "edge {} http3.connect_udp.idle_timeout_secs must be >= 1",

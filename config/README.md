@@ -58,6 +58,16 @@ HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not se
 - `forward-local-dev-direct.yaml` and `forward-http3-connect-udp-local-dev-direct.yaml` are exceptions: they intentionally use `default_action: direct` for local development and are bound to loopback.
 - `99-test-fixtures/` samples are for automated tests only and may use `default_action: direct` on loopback listeners.
 
+For either HTTP/3 backend, `http3.connect_udp.allowed_destination_cidrs` on a
+forward edge optionally restricts direct RFC 9298 single-target CONNECT-UDP
+egress. The list accepts IPv4 and IPv6 CIDRs and defaults to `[]` (no CIDR
+restriction). With a nonempty list, qpx connects to the first resolved address
+whose IP matches a CIDR, without resolving the target again. If no resolved
+address matches, qpx returns `403 Forbidden` before opening the tunnel. This
+does not replace the edge's routing and access policy. It does not apply to
+chained CONNECT-UDP (the upstream proxy resolves the destination), CONNECT-IP,
+or TCP CONNECT.
+
 ## Use-case index
 
 ### 01-getting-started (`config/usecases/01-getting-started`)

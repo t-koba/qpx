@@ -12,7 +12,9 @@ use super::super::finalize_h3_connect_owner_response;
 use super::super::{
     apply_connect_udp_bandwidth_controls, build_h3_connect_success_head, forward_udp_capsules,
 };
+use crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket;
 use crate::http::dispatch::DispatchOutcome;
+use crate::http::protocol::common::blocked_response;
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::http3::capsule::{
     CapsuleBuffer, decode_connect_udp_payload, encode_datagram_capsule_context_header,
@@ -25,8 +27,7 @@ use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
 use qpx_core::config::ConnectUdpConfig;
-use std::net::SocketAddr;
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::UdpSocket;
 use tokio::time::{Duration, timeout};
 use tracing::warn;
 
@@ -253,52 +254,30 @@ pub(in crate::forward::h3) async fn handle_h3_connect_udp(
         return relay_result;
     }
 
-    let target = match timeout(upstream_timeout, lookup_host((host.as_str(), port))).await {
-        Ok(Ok(mut addrs)) => match addrs.next() {
-            Some(addr) => addr,
-            None => {
-                send_proxy_error!().await?;
-                return Ok(());
-            }
-        },
-        Ok(Err(err)) => {
-            warn!(error = ?err, "forward HTTP/3 CONNECT-UDP DNS resolution failed");
-            send_proxy_error!().await?;
+    let udp = match open_direct_connect_udp_socket(
+        host.as_str(),
+        port,
+        upstream_timeout,
+        &connect_udp_cfg.allowed_destination_cidrs,
+    )
+    .await
+    {
+        Ok(Some(udp)) => udp,
+        Ok(None) => {
+            let response = finalize_h3_connect_owner_response(
+                proxy_name.as_str(),
+                blocked_response(state.messages.blocked.as_str()),
+                response_headers.as_deref(),
+            );
+            send_policy!(response, DispatchOutcome::Block).await?;
             return Ok(());
         }
-        Err(_) => {
-            warn!("forward HTTP/3 CONNECT-UDP DNS resolution timed out");
-            send_proxy_error!().await?;
-            return Ok(());
-        }
-    };
-
-    let bind_addr: SocketAddr = if target.is_ipv4() {
-        SocketAddr::from(([0, 0, 0, 0], 0))
-    } else {
-        SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], 0))
-    };
-    let udp = match UdpSocket::bind(bind_addr).await {
-        Ok(udp) => udp,
         Err(err) => {
-            warn!(error = ?err, "forward HTTP/3 CONNECT-UDP bind failed");
+            warn!(error = ?err, "forward HTTP/3 direct CONNECT-UDP setup failed");
             send_proxy_error!().await?;
             return Ok(());
         }
     };
-    match timeout(upstream_timeout, udp.connect(target)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => {
-            warn!(error = ?err, "forward HTTP/3 CONNECT-UDP connect failed");
-            send_proxy_error!().await?;
-            return Ok(());
-        }
-        Err(_) => {
-            warn!("forward HTTP/3 CONNECT-UDP connect timed out");
-            send_proxy_error!().await?;
-            return Ok(());
-        }
-    }
 
     let response = build_h3_connect_success_head(
         proxy_name.as_str(),

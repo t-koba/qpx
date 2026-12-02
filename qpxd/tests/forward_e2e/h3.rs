@@ -241,7 +241,8 @@ pub(super) async fn forward_h3_connect_udp_smoke() -> Result<()> {
     let state_dir = dir.join("state");
     fs::create_dir_all(&state_dir)?;
     let cfg = dir.join("forward-connect-udp.yaml");
-    let target_port = pick_free_tcp_port()?;
+    let target = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await?;
+    let target_port = target.local_addr()?.port();
     let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
         &cfg,
         dir.join("forward-connect-udp.log"),
@@ -263,6 +264,7 @@ pub(super) async fn forward_h3_connect_udp_smoke() -> Result<()> {
     listen: 127.0.0.1:{udp_port}
     connect_udp:
       enabled: true
+      allowed_destination_cidrs: [127.0.0.1/32]
 state_dir: {state_dir_yaml}
 runtime:
   acceptor_tasks_per_listener: 1
@@ -293,31 +295,47 @@ runtime:
         let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
     });
 
-    let uri = http::Uri::builder()
-        .scheme("https")
-        .authority(format!("localhost:{udp_port}"))
-        .path_and_query(format!("/.well-known/masque/udp/127.0.0.1/{target_port}/"))
-        .build()?;
-    let mut request = http::Request::builder()
-        .method(http::Method::CONNECT)
-        .uri(uri)
-        .header("capsule-protocol", "?1")
-        .body(())?;
-    request
-        .extensions_mut()
-        .insert(::h3::ext::Protocol::CONNECT_UDP);
+    // Exercise the shared handler policy through both listener backends for a
+    // denied literal, an allowed literal, and an allowed DNS hostname.
+    for (target_host, expected) in [
+        ("127.0.0.2", http::StatusCode::FORBIDDEN),
+        ("127.0.0.1", http::StatusCode::OK),
+        ("localhost", http::StatusCode::OK),
+    ] {
+        let mut request = http::Request::builder()
+            .method(http::Method::CONNECT)
+            .uri(format!(
+                "https://localhost:{udp_port}/.well-known/masque/udp/{target_host}/{target_port}/"
+            ))
+            .header("capsule-protocol", "?1")
+            .body(())?;
+        request
+            .extensions_mut()
+            .insert(::h3::ext::Protocol::CONNECT_UDP);
 
-    let mut stream = sender.send_request(request).await?;
-    stream.finish().await?;
-    let response = timeout(Duration::from_secs(5), stream.recv_response()).await??;
-    assert_eq!(response.status(), http::StatusCode::OK);
-    assert_eq!(
-        response
-            .headers()
-            .get("capsule-protocol")
-            .and_then(|value| value.to_str().ok()),
-        Some("?1")
-    );
+        let mut stream = sender.send_request(request).await?;
+        stream.finish().await?;
+        let response = timeout(Duration::from_secs(5), stream.recv_response()).await??;
+        assert_eq!(response.status(), expected, "target: {target_host}");
+        let capsule_protocol = response.headers().get("capsule-protocol");
+        if expected == http::StatusCode::OK {
+            assert_eq!(
+                capsule_protocol,
+                Some(&http::HeaderValue::from_static("?1"))
+            );
+        } else {
+            assert!(capsule_protocol.is_none());
+            let body = timeout(Duration::from_secs(5), async {
+                let mut body = Vec::new();
+                while let Some(mut chunk) = stream.recv_data().await? {
+                    body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+                }
+                Ok::<_, anyhow::Error>(body)
+            })
+            .await??;
+            assert_eq!(body, b"blocked");
+        }
+    }
 
     driver.abort();
     let _ = driver.await;

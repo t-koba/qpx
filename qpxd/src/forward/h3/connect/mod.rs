@@ -1,4 +1,6 @@
 pub(super) mod parse;
+#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+pub(super) mod udp_direct;
 
 use crate::http::dispatch::{DispatchConnectRuleContextInput, build_dispatch_connect_rule_context};
 use qpx_core::rules::RuleMatchContext;

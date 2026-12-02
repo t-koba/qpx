@@ -4,20 +4,20 @@ use super::super::relay::{relay_qpx_connect_udp_stream, relay_qpx_connect_udp_st
 use super::super::response::send_qpx_policy_response;
 use super::prepare::PreparedQpxConnect;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
+use crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket;
 use crate::forward::h3::connect::{
     H3ConnectAuditContext, build_h3_connect_success_head, emit_h3_connect_audit,
 };
 use crate::forward::request::resolve_upstream_url;
 use crate::http::dispatch::DispatchOutcome;
+use crate::http::protocol::common::blocked_response;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use anyhow::{Result, anyhow};
 use qpx_core::config::ConnectUdpConfig;
 use qpx_core::http_message::Response;
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
-use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::net::{UdpSocket, lookup_host};
 use tokio::time::{Duration, timeout};
 use tracing::warn;
 
@@ -177,9 +177,26 @@ pub(super) async fn run_connect_udp_relay(
         .await;
     }
 
-    let udp = match open_direct_connect_udp_socket(host.as_str(), port, upstream_timeout).await {
-        Ok(udp) => udp,
-        Err(_) => {
+    let udp = match open_direct_connect_udp_socket(
+        host.as_str(),
+        port,
+        upstream_timeout,
+        &connect_udp_cfg.allowed_destination_cidrs,
+    )
+    .await
+    {
+        Ok(Some(udp)) => udp,
+        Ok(None) => {
+            let response = finalize_h3_connect_owner_response(
+                proxy_name.as_str(),
+                blocked_response(state.messages.blocked.as_str()),
+                response_headers.as_deref(),
+            );
+            send_policy!(&mut req_stream, response, DispatchOutcome::Block).await?;
+            return Ok(());
+        }
+        Err(err) => {
+            warn!(error = ?err, "forward HTTP/3 direct CONNECT-UDP setup failed");
             send_bad_gateway!(state.messages.proxy_error.clone());
         }
     };
@@ -251,42 +268,6 @@ async fn relay_opened_chained_connect_udp(
     super::super::abort_owned_h3_driver_tasks(upstream_chain.datagram_task, upstream_chain.driver)
         .await;
     Ok(())
-}
-
-async fn open_direct_connect_udp_socket(
-    host: &str,
-    port: u16,
-    upstream_timeout: Duration,
-) -> Result<UdpSocket> {
-    let target = match timeout(upstream_timeout, lookup_host((host, port))).await {
-        Ok(Ok(mut addrs)) => addrs
-            .next()
-            .ok_or_else(|| anyhow!("CONNECT-UDP target resolution returned no addresses"))?,
-        Ok(Err(err)) => {
-            warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT-UDP DNS resolution failed");
-            return Err(err.into());
-        }
-        Err(_) => return Err(anyhow!("forward HTTP/3 qpx-h3 CONNECT-UDP DNS timed out")),
-    };
-    let bind_addr: SocketAddr = if target.is_ipv4() {
-        SocketAddr::from(([0, 0, 0, 0], 0))
-    } else {
-        SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0], 0))
-    };
-    let udp = UdpSocket::bind(bind_addr).await.map_err(|err| {
-        warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT-UDP bind failed");
-        err
-    })?;
-    match timeout(upstream_timeout, udp.connect(target)).await {
-        Ok(Ok(())) => Ok(udp),
-        Ok(Err(err)) => {
-            warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT-UDP connect failed");
-            Err(err.into())
-        }
-        Err(_) => Err(anyhow!(
-            "forward HTTP/3 qpx-h3 CONNECT-UDP connect timed out"
-        )),
-    }
 }
 
 async fn send_connect_udp_success_head(

@@ -69,7 +69,9 @@ check_crate() {
 # before body observation. The cache uses `cache_fields_preserving` and
 # `merge_after_304_preserving` to retain selected opaque origin fields verbatim.
 # CachePolicyConfig exposes `enable_cache_groups` (default false) for opt-in RFC 9875 support.
-check_crate qpx-core 943390891aedce5fe46cdf6672e1166e1091196b8ef308632c80c00514203747
+# ConnectUdpConfig exposes `allowed_destination_cidrs` for opt-in direct HTTP/3
+# CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
+check_crate qpx-core 564c2b6b1ca61a00be151d6787eaa40c6da812ba48808c0032de22d58fecf3e2
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a

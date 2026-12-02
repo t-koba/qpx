@@ -498,6 +498,8 @@ edges:
     listen: 127.0.0.1:8443
     connect_udp:
       enabled: true
+      # Opt-in CIDR allowlist for resolved direct targets only; [] is unrestricted.
+      allowed_destination_cidrs: []
       idle_timeout_secs: 120
       max_capsule_buffer_bytes: 262144
   ftp:

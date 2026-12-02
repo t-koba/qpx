@@ -126,6 +126,10 @@ pub struct ConnectUdpConfig {
     pub max_capsule_buffer_bytes: usize,
     #[serde(default)]
     pub uri_template: Option<String>,
+    /// Optional resolved-IP allowlist for direct HTTP/3 CONNECT-UDP egress.
+    /// An empty list leaves direct destinations unrestricted by CIDR.
+    #[serde(default)]
+    pub allowed_destination_cidrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

@@ -62,6 +62,7 @@ pub(super) fn resolve_connect_udp(config: Option<ConnectUdpConfig>) -> ConnectUd
         idle_timeout_secs: 30,
         max_capsule_buffer_bytes: 256 * 1024,
         uri_template: None,
+        allowed_destination_cidrs: Vec::new(),
     })
 }
 

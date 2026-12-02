@@ -368,6 +368,7 @@ fn udp_config() -> ConnectUdpConfig {
         idle_timeout_secs: 1,
         max_capsule_buffer_bytes: 1024,
         uri_template: None,
+        allowed_destination_cidrs: Vec::new(),
     }
 }
 
