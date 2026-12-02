@@ -700,12 +700,13 @@ carries the statistics of the paired rounds.
 
 ## Allocation gate
 
-The production binary uses mimalloc by default. The allocation profiler builds
-the same code with the `system-allocator` feature so Valgrind DHAT can observe
-every allocation accurately. `scripts/check-allocation-budget.sh` enforces the
-per-request byte and allocation-count budgets in `perf/allocation-budget.json`.
-The profiling allocator switch changes only allocation instrumentation; it does
-not disable HTTP functionality.
+The system allocator is the production default. The optional `mimalloc-allocator`
+build feature is available when a workload demonstrates a benefit. The
+allocation profiler builds the same code with the `system-allocator` feature so
+Valgrind DHAT can observe every allocation accurately.
+`scripts/check-allocation-budget.sh` enforces the per-request byte and
+allocation-count budgets in `perf/allocation-budget.json`; profiling does not
+disable HTTP functionality.
 
 Tracked lanes:
 
