@@ -1247,3 +1247,38 @@ fn h3_connect_header_validation_keeps_content_length_error_precedence() {
         Err(RequestValidationError::InvalidContentLength)
     );
 }
+
+#[test]
+fn date_header_normalization_preserves_valid_values_and_replaces_unusable_ones() {
+    use std::time::{Duration, SystemTime};
+
+    let receipt_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let replacement = http_date_header_value_at(receipt_time).expect("formatted Date");
+
+    let mut headers = HeaderMap::new();
+    ensure_date_header(&mut headers, || Ok(replacement.clone()), true).expect("add Date");
+    assert_eq!(headers.get(DATE), Some(&replacement));
+
+    let valid = HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT");
+    headers.insert(DATE, valid.clone());
+    ensure_date_header(&mut headers, || Ok(replacement.clone()), true)
+        .expect("preserve valid Date");
+    assert_eq!(headers.get(DATE), Some(&valid));
+
+    headers.insert(DATE, HeaderValue::from_static("invalid"));
+    ensure_date_header(&mut headers, || Ok(replacement.clone()), true)
+        .expect("replace invalid Date");
+    assert_eq!(headers.get(DATE), Some(&replacement));
+
+    headers.append(DATE, valid.clone());
+    ensure_date_header(&mut headers, || Ok(replacement.clone()), true)
+        .expect("replace repeated Date");
+    assert_eq!(headers.get_all(DATE).iter().count(), 1);
+    assert_eq!(headers.get(DATE), Some(&replacement));
+
+    let invalid = HeaderValue::from_static("invalid");
+    headers.insert(DATE, invalid.clone());
+    ensure_date_header(&mut headers, || Ok(replacement), false)
+        .expect("forwarding preserves existing Date");
+    assert_eq!(headers.get(DATE), Some(&invalid));
+}

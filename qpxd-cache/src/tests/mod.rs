@@ -347,12 +347,34 @@ async fn store_and_drain(
     timing: CacheStoreTiming,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
+    store_and_drain_at(
+        request,
+        key,
+        policy,
+        response,
+        timing,
+        backends,
+        super::util::now_millis(),
+    )
+    .await
+}
+
+async fn store_and_drain_at(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    response: Response<Body>,
+    timing: CacheStoreTiming,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    received_at_ms: u64,
+) -> Result<Response<Body>> {
     let writeback_admission = test_writeback_admission();
-    let response = super::maybe_store(
+    let response = super::store::maybe_store_at(
         request,
         key,
         policy,
         qpx_core::http_message::Response::from_http(response),
+        received_at_ms,
         CacheStoreContext {
             timing,
             writeback_admission: &writeback_admission,

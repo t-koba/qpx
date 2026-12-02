@@ -1,6 +1,8 @@
 use super::finalization::{FinalizationHeaders, FinalizeResponse};
 use crate::structured_fields::{BareItem, parse_item};
-use http::header::{CONNECTION, CONTENT_LENGTH, EXPECT, HOST, TRAILER, TRANSFER_ENCODING, VIA};
+use http::header::{
+    CONNECTION, CONTENT_LENGTH, DATE, EXPECT, HOST, TRAILER, TRANSFER_ENCODING, VIA,
+};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 use qpx_core::http_message::{
     Headers, InvalidOrdinaryHeaderName, OrdinaryHeaderMut, OrdinaryHeaderName,
@@ -8,6 +10,7 @@ use qpx_core::http_message::{
 };
 use std::cell::RefCell;
 use std::fmt;
+use std::time::SystemTime;
 
 static WELL_KNOWN_HOP_HEADERS: [HeaderName; 8] = [
     HeaderName::from_static("proxy-connection"),
@@ -26,6 +29,48 @@ pub fn validate_http_status_class(status: StatusCode, context: &str) -> anyhow::
         return Err(anyhow::anyhow!("{context} status is out of range: {code}"));
     }
     Ok(status)
+}
+
+/// Add a Date field, optionally replacing malformed or repeated occurrences.
+///
+/// Forwarding uses `replace_invalid = false` to preserve origin fields while
+/// adding only a missing Date. Cache storage uses `true` so cached metadata and
+/// downstream output share a valid receipt-time Date when the origin field is
+/// absent or unusable. The replacement is lazy and only computed when needed.
+pub fn ensure_date_header(
+    headers: &mut impl OrdinaryHeaderMut,
+    replacement: impl FnOnce() -> Result<HeaderValue, http::header::InvalidHeaderValue>,
+    replace_invalid: bool,
+) -> Result<(), http::header::InvalidHeaderValue> {
+    static DATE_FIELD: std::sync::LazyLock<OrdinaryHeaderName> = std::sync::LazyLock::new(|| {
+        OrdinaryHeaderName::try_from(DATE).expect("Date is an ordinary field")
+    });
+
+    let needs_replacement = {
+        let mut values = headers.ordinary_values(&DATE_FIELD);
+        match values.next() {
+            None => true,
+            Some(_) if !replace_invalid => false,
+            Some(first) => {
+                values.next().is_some()
+                    || first
+                        .to_str()
+                        .ok()
+                        .is_none_or(|value| httpdate::parse_http_date(value).is_err())
+            }
+        }
+    };
+    if needs_replacement {
+        headers.ordinary_insert(DATE_FIELD.clone(), replacement()?);
+    }
+    Ok(())
+}
+
+/// Format a timestamp as a valid HTTP Date field value.
+pub fn http_date_header_value_at(
+    time: SystemTime,
+) -> Result<HeaderValue, http::header::InvalidHeaderValue> {
+    HeaderValue::from_str(&httpdate::fmt_http_date(time))
 }
 
 /// Whether Capsule-Protocol negotiates capsules (RFC 9297 section 3.4).

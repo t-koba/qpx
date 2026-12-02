@@ -34,7 +34,7 @@ fn ord(name: &str) -> OrdinaryHeaderName {
 }
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::task::JoinSet;
 use tracing::warn;
 
@@ -90,12 +90,23 @@ pub async fn maybe_store(
     request: &OwnerRequest<()>,
     key: &CacheRequestKey,
     policy: &CachePolicyConfig,
-    mut response: Response<Body>,
+    response: Response<Body>,
     context: CacheStoreContext<'_>,
 ) -> Result<Response<Body>> {
     if !policy.enabled {
         return Ok(response);
     }
+    maybe_store_at(request, key, policy, response, now_millis(), context).await
+}
+
+pub(super) async fn maybe_store_at(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    mut response: Response<Body>,
+    now: u64,
+    context: CacheStoreContext<'_>,
+) -> Result<Response<Body>> {
     let request_method = request.method();
     let request_headers = request.headers();
     let req = parse_request_directives(request_headers);
@@ -110,13 +121,21 @@ pub async fn maybe_store(
         return Ok(response);
     };
 
+    // RFC 9110 §6.6.1: a cache recipient records receipt time and supplies
+    // Date before storing or forwarding a response that lacks a valid field.
+    // Keep the live and cached heads identical so finalization does not replace it.
+    let receipt_time = SystemTime::UNIX_EPOCH + Duration::from_millis(now);
+    qpx_http::protocol::semantics::ensure_date_header(
+        response.headers_mut(),
+        || qpx_http::protocol::semantics::http_date_header_value_at(receipt_time),
+        true,
+    )?;
+
     // RFC 9110 §7.6.1: hop-by-hop fields, including fields nominated by
     // Connection, do not participate in cache decisions or stored metadata.
-    // The live response stays untouched for framing and downstream egress.
     let mut cache_headers = response.headers().clone();
     sanitize_hop_by_hop_headers(&mut cache_headers, false);
 
-    let now = now_millis();
     let resp_directives = parse_response_directives(&cache_headers);
     let freshness = freshness_lifetime_secs(&cache_headers, policy, now, &resp_directives);
     let is_storable = is_response_storable(

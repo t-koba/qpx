@@ -140,11 +140,12 @@ fn restore_header_values(
 }
 
 fn ensure_date_header(headers: &mut impl OrdinaryHeaderMut) {
-    let date = OrdinaryHeaderName::try_from(http::header::DATE).expect("ordinary");
-    if headers.ordinary_values(&date).next().is_some() {
-        return;
-    }
-    headers.ordinary_insert(date, cached_date_header_value());
+    qpx_http::protocol::semantics::ensure_date_header(
+        headers,
+        || Ok(cached_date_header_value()),
+        false,
+    )
+    .expect("cached Date field value is valid");
 }
 
 pub(crate) fn cached_date_header_value() -> http::HeaderValue {
@@ -156,8 +157,7 @@ pub(crate) fn cached_date_header_value() -> http::HeaderValue {
             return value.clone();
         }
         let rounded = SystemTime::UNIX_EPOCH + Duration::from_secs(epoch_second);
-        let formatted = httpdate::fmt_http_date(rounded);
-        let value = match http::HeaderValue::from_str(&formatted) {
+        let value = match qpx_http::protocol::semantics::http_date_header_value_at(rounded) {
             Ok(value) => value,
             Err(error) => {
                 warn!(error = %error, "HTTP-date formatter produced an invalid field value");

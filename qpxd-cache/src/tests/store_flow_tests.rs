@@ -1772,3 +1772,159 @@ async fn replacement_drops_old_group_membership_and_indexes_the_new_group() {
     .expect("new group invalidation");
     assert!(!lookup_is_hit(&request, &key, &cache_policy, &backends).await);
 }
+
+#[tokio::test]
+async fn cache_storage_normalizes_date_before_metadata_age_and_freshness() {
+    let received_at_ms = crate::util::now_millis();
+    let received_at_secs = received_at_ms / 1000;
+    let receipt_date = httpdate::fmt_http_date(
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(received_at_secs),
+    );
+    let expires = httpdate::fmt_http_date(
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(received_at_secs + 60),
+    );
+    let old_valid_date = httpdate::fmt_http_date(
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(received_at_secs - 120),
+    );
+    let cases = [
+        ("missing", None, receipt_date.as_str(), 0, 60),
+        ("invalid", Some("not a date"), receipt_date.as_str(), 0, 60),
+        (
+            "valid",
+            Some(old_valid_date.as_str()),
+            old_valid_date.as_str(),
+            120,
+            180,
+        ),
+    ];
+
+    for (name, input_date, expected_date, expected_initial_age, expected_freshness) in cases {
+        let request = make_get_request(&format!("/date-normalization-{name}"));
+        let key = CacheRequestKey::for_lookup(&request, "http")
+            .expect("key")
+            .expect("some key");
+        let backends = backend_map();
+        let mut builder = Response::builder()
+            .status(StatusCode::OK)
+            .header(CACHE_CONTROL, "no-cache")
+            .header(http::header::EXPIRES, expires.as_str())
+            .header(CONTENT_LENGTH, "4")
+            .header("x-visible", "origin");
+        if let Some(date) = input_date {
+            builder = builder.header(DATE, date);
+        }
+        let response = builder.body(Body::from("body")).expect("response");
+        let stored = store_and_drain_at(
+            &request,
+            &key,
+            &policy(),
+            response,
+            CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(1),
+                request_collapse_guard: None,
+            },
+            &backends,
+            received_at_ms,
+        )
+        .await
+        .expect("store");
+        assert_eq!(
+            stored
+                .headers()
+                .get(DATE)
+                .and_then(|value| value.to_str().ok()),
+            Some(expected_date),
+            "live response Date for {name}"
+        );
+        assert_eq!(
+            stored
+                .headers()
+                .get("x-visible")
+                .and_then(|value| value.to_str().ok()),
+            Some("origin"),
+            "unrelated response fields survive normalization"
+        );
+
+        let state = match lookup(&request, &key, &policy(), &backends, &test_revalidations())
+            .await
+            .expect("lookup")
+        {
+            LookupOutcome::Revalidate(state) => state,
+            other => panic!("expected revalidation state for {name}, got {other:?}"),
+        };
+        assert_eq!(
+            state.envelope.date(),
+            Some(expected_date),
+            "stored Date for {name}"
+        );
+        assert_eq!(
+            state.envelope.stored_at_ms, received_at_ms,
+            "stored receipt time for {name}"
+        );
+        assert_eq!(
+            state.envelope.initial_age_secs, expected_initial_age,
+            "initial age for {name}"
+        );
+        assert_eq!(
+            state.envelope.freshness_lifetime_secs, expected_freshness,
+            "Expires lifetime calculated from Date for {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cache_storage_generated_date_is_present_on_immediate_hit() {
+    let received_at_ms = crate::util::now_millis();
+    let expected_date = httpdate::fmt_http_date(
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(received_at_ms),
+    );
+    let request = make_get_request("/date-immediate-hit");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let backends = backend_map();
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CACHE_CONTROL, "max-age=60")
+        .header(CONTENT_LENGTH, "4")
+        .body(Body::from("body"))
+        .expect("response");
+    let stored = store_and_drain_at(
+        &request,
+        &key,
+        &policy(),
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+        received_at_ms,
+    )
+    .await
+    .expect("store");
+    assert_eq!(
+        stored
+            .headers()
+            .get(DATE)
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_date.as_str())
+    );
+
+    let hit = match lookup(&request, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("lookup")
+    {
+        LookupOutcome::Hit(response) => response,
+        other => panic!("expected immediate cache hit, got {other:?}"),
+    };
+    assert_eq!(
+        crate::tests::wire_headers(hit.headers())
+            .get(DATE)
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_date.as_str()),
+        "cache hit retains the receipt Date"
+    );
+}
