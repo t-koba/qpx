@@ -689,11 +689,12 @@ async fn expired_redis_lease_is_reclaimable_and_fences_the_old_holder() {
     server.abort();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     let (endpoint, locks, _applied, _deleted, mut renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
-    let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("first backend");
+    let ttl_ms = 900;
+    let first = RedisCacheBackend::new(cfg_with_ttl(&endpoint, ttl_ms)).expect("first backend");
     let held = first
         .lock_commit("ns", "primary-a")
         .await
@@ -705,18 +706,22 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
         .get("qpx:writer-lock:ns")
         .cloned()
         .expect("initial lease token");
-    // Advance the shared test clock one renewal interval at a time and wait
-    // for Redis to apply each PEXPIRE before moving beyond the original TTL.
+    // Wait for Redis to apply each PEXPIRE before observing renewals beyond
+    // the original TTL; the live socket uses real time on every platform.
     let renewal_interval =
-        crate::util::writer_lease_renewal_interval(60).expect("valid heartbeat test TTL");
-    for _ in 0..8 {
-        tokio::time::advance(renewal_interval).await;
-        let renewed_token = timeout(Duration::from_secs(1), renewed.recv())
+        crate::util::writer_lease_renewal_interval(ttl_ms).expect("valid heartbeat test TTL");
+    let start = tokio::time::Instant::now();
+    for _ in 0..4 {
+        let renewed_token = timeout(Duration::from_secs(2), renewed.recv())
             .await
             .expect("heartbeat renewal timed out")
             .expect("heartbeat renewal event");
         assert_eq!(renewed_token, token);
     }
+    assert!(
+        tokio::time::Instant::now().duration_since(start) > Duration::from_millis(ttl_ms),
+        "observed renewals must span the original lease TTL; interval={renewal_interval:?}"
+    );
     // A server-side GET after the original expiry window proves the lease is
     // live; cross-client contention is covered by the separate exclusivity test.
     held.validate().await.expect("heartbeat renewed the lease");
@@ -734,18 +739,27 @@ async fn redis_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     server.abort();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn redis_heartbeat_cannot_revive_an_expired_writer_lease() {
-    let (endpoint, locks, _applied, _deleted, _renewed, server) =
+    let (endpoint, locks, _applied, _deleted, mut renewed, server) =
         spawn_writer_lease_server_with(CreateFault::None).await;
-    let backend = RedisCacheBackend::new(cfg_with_ttl(&endpoint, 60)).expect("backend");
+    let ttl = Duration::from_millis(300);
+    let backend =
+        RedisCacheBackend::new(cfg_with_ttl(&endpoint, ttl.as_millis() as u64)).expect("backend");
     let held = RedisCommitLease::acquire(backend.client.clone(), "ns")
         .await
         .expect("lease");
     // Stop the background task so the test can issue one controlled late renewal.
     held.stop.notify_one();
     tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_millis(61)).await;
+    // Let any already-started renewal finish and then wait several full TTLs;
+    // this uses real time with the socket fixture instead of Tokio's paused
+    // clock, which can auto-advance connection deadlines on some runners.
+    tokio::time::sleep(ttl * 3).await;
+    assert!(
+        renewed.try_recv().is_err(),
+        "the stopped heartbeat must not renew"
+    );
 
     let err = renew_redis_lease(&backend.client, &held.key, &held.token, held.ttl)
         .await
