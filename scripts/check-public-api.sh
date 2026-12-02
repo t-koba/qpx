@@ -66,9 +66,10 @@ check_crate() {
 # qpx-core intentionally exposes `canonical_fields_for_serialization`, the narrow
 # owner-based header serialization API used by IPC request metadata, and
 # `CompiledMatch::matches_response_size` for known-size response-rule filtering
-# before body observation.
+# before body observation. The cache uses `cache_fields_preserving` and
+# `merge_after_304_preserving` to retain selected opaque origin fields verbatim.
 # CachePolicyConfig exposes `enable_cache_groups` (default false) for opt-in RFC 9875 support.
-check_crate qpx-core 573e42dae89fbc37074f4585d550b54324ebb43b34ed87fa60d23b71a9a0051c
+check_crate qpx-core 943390891aedce5fe46cdf6672e1166e1091196b8ef308632c80c00514203747
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
