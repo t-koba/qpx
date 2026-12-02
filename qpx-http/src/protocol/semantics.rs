@@ -36,18 +36,16 @@ pub fn validate_http_status_class(status: StatusCode, context: &str) -> anyhow::
 /// Forwarding uses `replace_invalid = false` to preserve origin fields while
 /// adding only a missing Date. Cache storage uses `true` so cached metadata and
 /// downstream output share a valid receipt-time Date when the origin field is
-/// absent or unusable. The replacement is lazy and only computed when needed.
+/// absent or unusable. The replacement is lazy and only computed when needed;
+/// invalid field names and replacement values are returned as errors.
 pub fn ensure_date_header(
     headers: &mut impl OrdinaryHeaderMut,
     replacement: impl FnOnce() -> Result<HeaderValue, http::header::InvalidHeaderValue>,
     replace_invalid: bool,
-) -> Result<(), http::header::InvalidHeaderValue> {
-    static DATE_FIELD: std::sync::LazyLock<OrdinaryHeaderName> = std::sync::LazyLock::new(|| {
-        OrdinaryHeaderName::try_from(DATE).expect("Date is an ordinary field")
-    });
-
+) -> anyhow::Result<()> {
+    let date_field = OrdinaryHeaderName::try_from(DATE)?;
     let needs_replacement = {
-        let mut values = headers.ordinary_values(&DATE_FIELD);
+        let mut values = headers.ordinary_values(&date_field);
         match values.next() {
             None => true,
             Some(_) if !replace_invalid => false,
@@ -61,7 +59,7 @@ pub fn ensure_date_header(
         }
     };
     if needs_replacement {
-        headers.ordinary_insert(DATE_FIELD.clone(), replacement()?);
+        headers.ordinary_insert(date_field, replacement()?);
     }
     Ok(())
 }
