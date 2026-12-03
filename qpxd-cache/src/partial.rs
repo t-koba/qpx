@@ -13,8 +13,8 @@ use qpx_core::http_content_length::VarySelector;
 use qpx_core::http_message::Headers as OwnedHeaders;
 use qpx_core::http_message::OrdinaryHeaderName;
 
-fn ord(name: &str) -> OrdinaryHeaderName {
-    OrdinaryHeaderName::try_from(name).expect("ordinary header name")
+fn ord(name: &str) -> Option<OrdinaryHeaderName> {
+    OrdinaryHeaderName::try_from(name).ok()
 }
 
 /// Private synthetic selector names. They never appear in origin `Vary` and
@@ -137,7 +137,10 @@ pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 // Multipart range bodies use per-part Content-Range fields and are never one
 // complete single-range payload, even if an invalid top-level field is present.
 fn content_type_allows_single_range(headers: &OwnedHeaders) -> bool {
-    let mut values = headers.get_all(&ord("content-type"));
+    let Some(name) = ord("content-type") else {
+        return false;
+    };
+    let mut values = headers.get_all(&name);
     let Some(value) = values.next() else {
         return true;
     };
@@ -170,7 +173,8 @@ fn content_type_allows_single_range(headers: &OwnedHeaders) -> bool {
 }
 
 fn single_content_range(headers: &OwnedHeaders) -> Option<String> {
-    let mut values = headers.get_all(&ord("content-range"));
+    let name = ord("content-range")?;
+    let mut values = headers.get_all(&name);
     let first = values.next()?.to_str().ok()?.to_string();
     if values.next().is_some() {
         return None;
