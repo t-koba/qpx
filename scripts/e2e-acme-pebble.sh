@@ -178,8 +178,8 @@ SH
 #!/usr/bin/env bash
 set -euo pipefail
 curl -fsS -X POST -H 'Content-Type: application/json' \\
-  --data "{\\"host\\":\\"_acme-challenge.\${QPX_ACME_DOMAIN}.\\",\\"value\\":\\"\\"}" \\
-  "http://127.0.0.1:${management_port}/set-txt" >/dev/null
+  --data "{\\"host\\":\\"_acme-challenge.\${QPX_ACME_DOMAIN}.\\"}" \\
+  "http://127.0.0.1:${management_port}/clear-txt" >/dev/null
 SH
   chmod +x "$set_hook" "$clear_hook"
   printf '%s %s\n' "$set_hook" "$clear_hook"
