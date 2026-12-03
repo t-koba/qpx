@@ -255,6 +255,10 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo test --workspace --all-features --locked -- --test-threads=1
+      - name: H3-only cache writeback regression
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test -p qpxd --lib --locked --no-default-features --features http3-backend-h3 http::capture::cache_flow::tests::cache_writeback_excludes_post_head_alt_svc_delay -- --exact
       - name: clippy all targets and features
         env:
           RUSTFLAGS: "-D warnings"
