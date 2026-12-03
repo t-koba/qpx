@@ -362,7 +362,7 @@ fn parse_cache_control_directive(token: &[u8]) -> Option<(String, Option<&[u8]>)
 /// malformed value stays absent so each caller keeps its existing
 /// invalid/absence policy (RFC 9111 §1.2.2).
 fn parse_u64_directive(value: &str) -> Option<u64> {
-    let value = value.trim();
+    let value = trim_http_ows(value);
     let digits = if let Some(value) = value.strip_prefix('"') {
         let value = value.strip_suffix('"')?;
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -380,6 +380,11 @@ fn parse_u64_directive(value: &str) -> Option<u64> {
         DeltaSeconds::Overflow => Some(u64::MAX),
         DeltaSeconds::Malformed => None,
     }
+}
+
+/// Trim HTTP OWS (SP/HTAB) without accepting Unicode whitespace.
+fn trim_http_ows(value: &str) -> &str {
+    value.trim_matches(|ch| matches!(ch, ' ' | '\t'))
 }
 
 /// Decode ordinary Cache-Control quoted-string syntax before validating its fields.
@@ -416,7 +421,7 @@ fn decode_cache_control_quoted_string(value: &[u8]) -> Option<Vec<u8>> {
 
 /// Validate an already-decoded comma-separated field-name list without interpreting quotes.
 fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
-    let fields = value.trim();
+    let fields = trim_http_ows(value);
     if fields.is_empty() {
         return Some(Vec::new());
     }
@@ -424,7 +429,7 @@ fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
     fields
         .split(',')
         .map(|field| {
-            let field = field.trim();
+            let field = trim_http_ows(field);
             if field.is_empty() {
                 return None;
             }

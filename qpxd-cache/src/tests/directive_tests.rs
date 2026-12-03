@@ -103,6 +103,14 @@ fn delta_seconds_requires_ascii_digits_and_preserves_overflow() {
         DeltaSeconds::Value(5)
     );
     assert_eq!(
+        crate::freshness::parse_delta_seconds(" \t5\t "),
+        DeltaSeconds::Value(5)
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("\u{a0}5"),
+        DeltaSeconds::Malformed
+    );
+    assert_eq!(
         crate::freshness::parse_delta_seconds("+5"),
         DeltaSeconds::Malformed
     );
@@ -652,6 +660,47 @@ fn targeted_cache_qualifiers_validate_decoded_structured_field_data() {
         http::HeaderValue::from_static("no-cache=\"\\\"authorization\\\"\""),
     );
     let parsed = parse_response_directives(&headers);
+    assert!(parsed.no_cache);
+    assert!(parsed.no_cache_fields.is_empty());
+}
+
+#[test]
+fn non_ascii_whitespace_is_not_cache_control_ows() {
+    let mut request_headers = qpx_core::http_message::Headers::new();
+    let cache_control =
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary");
+    request_headers.insert(
+        cache_control,
+        http::HeaderValue::from_bytes(b"max-age=\xc2\xa060")
+            .expect("valid UTF-8 NBSP bytes are allowed as obs-text"),
+    );
+    assert_eq!(parse_request_directives(&request_headers).max_age, None);
+
+    let mut response_headers = http::HeaderMap::new();
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_bytes(b"max-age=60\xc2\xa0")
+            .expect("valid UTF-8 NBSP bytes are allowed as obs-text"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert_eq!(parsed.max_age, None);
+    assert!(parsed.invalid_freshness);
+
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_bytes(b"private=\"\xc2\xa0authorization\"")
+            .expect("valid UTF-8 NBSP bytes are allowed as obs-text"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert!(parsed.private);
+    assert!(parsed.private_fields.is_empty());
+
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_bytes(b"no-cache=\"authorization,\xc2\xa0set-cookie\"")
+            .expect("valid UTF-8 NBSP bytes are allowed as obs-text"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
     assert!(parsed.no_cache);
     assert!(parsed.no_cache_fields.is_empty());
 }

@@ -28,10 +28,10 @@ pub enum DeltaSeconds {
 
 /// Shared owner for delta-seconds parsing, used by both `Age` and the
 /// `Cache-Control` numeric directives. RFC 9111 §1.2.2 defines the grammar as
-/// `1*DIGIT`; keep malformed tokens distinct from overflowing digit-only
-/// values so callers can retain their respective conservative policies.
+/// `1*DIGIT`; trim only HTTP OWS around the field value and keep malformed
+/// tokens distinct from overflowing digit-only values for conservative callers.
 pub fn parse_delta_seconds(value: &str) -> DeltaSeconds {
-    let value = value.trim();
+    let value = value.trim_matches(|ch| matches!(ch, ' ' | '\t'));
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return DeltaSeconds::Malformed;
     }
