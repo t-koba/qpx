@@ -2,14 +2,22 @@
 set -euo pipefail
 
 cross_build_with_ghcr_retry() {
-  local attempt log status
+  local attempt log status attempts
   if [[ ! "${CROSS_IMAGE_PULL_ATTEMPTS:-}" =~ ^[1-9][0-9]*$ ||
         ! "${CROSS_IMAGE_PULL_RETRY_DELAY_SECONDS:-}" =~ ^[0-9]+$ ]]; then
     echo "Invalid cross image retry configuration" >&2
     return 2
   fi
 
-  for ((attempt = 1; attempt <= CROSS_IMAGE_PULL_ATTEMPTS; attempt++)); do
+  # Bash arithmetic uses signed integers; reject decimal values it cannot
+  # represent before a positive retry count can wrap and skip the loop.
+  if ! printf -v attempts '%d' "$CROSS_IMAGE_PULL_ATTEMPTS" 2>/dev/null ||
+      [[ "$attempts" != "$CROSS_IMAGE_PULL_ATTEMPTS" ]]; then
+    echo "Invalid cross image retry configuration" >&2
+    return 2
+  fi
+
+  for ((attempt = 1; attempt <= attempts; attempt++)); do
     log=$(mktemp)
     if cross build "$@" 2>&1 | tee "$log"; then
       rm -f "$log"

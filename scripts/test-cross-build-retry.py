@@ -107,9 +107,16 @@ class CrossBuildRetryTests(unittest.TestCase):
                 self.assertEqual(calls, 1)
 
     def test_invalid_retry_count_fails_before_invoking_cross(self):
-        result, calls = self.run_helper("retry-once", attempts="0")
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(calls, 0)
+        for attempts in ("0", "9223372036854775808", "9" * 64):
+            with self.subTest(attempts=attempts):
+                result, calls = self.run_helper("retry-once", attempts=attempts)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(calls, 0)
+
+    def test_largest_signed_retry_count_is_accepted(self):
+        result, calls = self.run_helper("success", attempts="9223372036854775807")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, 1)
 
 
 if __name__ == "__main__":
