@@ -78,8 +78,10 @@ pub struct CacheWritebackAdmission {
 impl CacheWritebackAdmission {
     /// Creates the per-runtime controller with the runtime config's default capacity.
     pub fn with_default_capacity() -> Self {
-        Self::with_capacity(RuntimeConfig::default().cache_writeback_concurrency)
-            .expect("default cache writeback capacity is valid")
+        let capacity = RuntimeConfig::default().cache_writeback_concurrency;
+        Self {
+            permits: Arc::new(Semaphore::new(capacity)),
+        }
     }
 
     /// Creates a controller with a positive capacity. The upper bound is Tokio's
