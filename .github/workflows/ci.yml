@@ -30,10 +30,12 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - name: Chromium NetLog diagnostic fixtures
+      - name: script fixture checks
         run: |
           bash -n ./scripts/h3-interop/external-client.sh
           python3 ./scripts/h3-interop/test-chromium-netlog.py
+          bash -n ./scripts/e2e-acme-pebble.sh
+          python3 ./scripts/test-acme-pebble-fixture.py
 
   msrv:
     name: msrv

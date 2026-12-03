@@ -104,29 +104,61 @@ finally:
 PY
 }
 
-download_pebble_binary() {
-  local name="$1"
-  local asset_prefix="$2"
-  local output="$BIN_DIR/$name"
-  local os arch platform url
-  if command -v "$name" >/dev/null 2>&1; then
-    command -v "$name"
+resolve_pebble_binary() {
+  local name="$1" override_var="$2"
+  local version=v2.10.3
+  local output override os arch platform expected actual archive url
+  if [ "${!override_var+x}" = x ]; then
+    override="${!override_var}"
+    if ! output="$(type -P -- "$override")" || [ ! -f "$output" ] || [ ! -x "$output" ]; then
+      printf '[ACME-E2E] invalid %s override (not an executable path or command): %s\n' "$override_var" "$override" >&2
+      return 1
+    fi
+    case "$output" in
+      */*) ;;
+      *) output="./$output" ;;
+    esac
+    printf '[ACME-E2E] %s: using %s override (%s)\n' "$name" "$override_var" "$output" >&2
+    printf '%s\n' "$output"
     return
   fi
-  os="$(uname -s)"
-  arch="$(uname -m)"
+
+  os="$(uname -s)" || return 1
+  arch="$(uname -m)" || return 1
   case "$os/$arch" in
     Linux/x86_64) platform="linux-amd64" ;;
     Darwin/arm64) platform="darwin-arm64" ;;
     Darwin/x86_64) platform="darwin-amd64" ;;
     *)
-      echo "$name not found and automatic download is unsupported on $os/$arch" >&2
-      exit 1
+      printf '[ACME-E2E] automatic %s download is unsupported on %s/%s; set %s\n' "$name" "$os" "$arch" "$override_var" >&2
+      return 1
       ;;
   esac
-  url="https://github.com/letsencrypt/pebble/releases/latest/download/${asset_prefix}-${platform}.tar.gz"
-  curl -fsSL "$url" | tar xz -C "$BIN_DIR" --strip-components=3
-  chmod +x "$output"
+
+  # SHA-256 digests of the complete archives from the upstream v2.10.3 release API.
+  case "$name/$platform" in
+    pebble/linux-amd64) expected=7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2 ;;
+    pebble/darwin-arm64) expected=4d829e2bcb4541e6d4ecd0a9cf3d1350e83699d8929a51bba5cb500aef599096 ;;
+    pebble/darwin-amd64) expected=bc1bbf5f923e355ee7f4f3ca88b9eb606e95ec7c326787ce09e83330bb8480b2 ;;
+    pebble-challtestsrv/linux-amd64) expected=00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6 ;;
+    pebble-challtestsrv/darwin-arm64) expected=e1153fa0f723d5c55779225c5762c93c9290fcaafdab816cd4f9afdc2ce67796 ;;
+    pebble-challtestsrv/darwin-amd64) expected=d241a3a59b54cf554b175c1f2f01248ddf66dbf52744bd8fcc142906de0e1b90 ;;
+    *) return 1 ;;
+  esac
+  archive="$TMP_DIR/${name}-${platform}.tar.gz"
+  url="https://github.com/letsencrypt/pebble/releases/download/$version/${archive##*/}"
+  curl -fsSL -o "$archive" "$url" || return 1
+  actual="$(openssl dgst -sha256 <"$archive")" || return 1
+  actual="${actual##* }"
+  if [ "$actual" != "$expected" ]; then
+    printf '[ACME-E2E] SHA-256 mismatch for %s %s: expected %s, got %s\n' "${archive##*/}" "$version" "$expected" "$actual" >&2
+    return 1
+  fi
+
+  output="$BIN_DIR/$name"
+  tar xz -f "$archive" -C "$BIN_DIR" --strip-components=3 || return 1
+  chmod +x "$output" || return 1
+  printf '[ACME-E2E] %s: using pinned %s (%s)\n' "$name" "$version" "$platform" >&2
   printf '%s\n' "$output"
 }
 
@@ -318,8 +350,8 @@ if [ ! -x "$QPXD_BIN" ]; then
   exit 1
 fi
 
-PEBBLE_BIN="$(download_pebble_binary pebble pebble)"
-CHALLTESTSRV_BIN="$(download_pebble_binary pebble-challtestsrv pebble-challtestsrv)"
+PEBBLE_BIN="$(resolve_pebble_binary pebble PEBBLE_BIN)"
+CHALLTESTSRV_BIN="$(resolve_pebble_binary pebble-challtestsrv CHALLTESTSRV_BIN)"
 
 read -r PEBBLE_PORT PEBBLE_MGMT_PORT CHALL_DNS_PORT CHALL_MGMT_PORT HTTP_PORT TLS_PORT CHALL_HTTP_PORT CHALL_TLS_PORT < <(pick_ports)
 

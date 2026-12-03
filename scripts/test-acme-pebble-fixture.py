@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Exercise ACME fixture selection and archive verification without network access."""
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("e2e-acme-pebble.sh").resolve()
+RELEASE = "https://github.com/letsencrypt/pebble/releases/download/v2.10.3"
+
+MOCKS = r'''
+uname() {
+  case "$1" in
+    -s) echo "$TEST_OS" ;;
+    -m) echo "$TEST_ARCH" ;;
+    *) return 99 ;;
+  esac
+}
+curl() {
+  [ "$#" -eq 4 ] && [ "$2" = -o ] || return 99
+  printf '%s\n' "$4" >>"$TEST_CALLS"
+  cp "$TEST_ARCHIVE" "$3"
+}
+tar() {
+  echo 'unexpected extraction' >>"$TEST_CALLS"
+  return 99
+}
+'''
+
+
+class PebbleFixtureTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        mocks = self.root / "mocks.sh"
+        mocks.write_text(MOCKS)
+        # PATH fixtures must not be selected unless explicitly requested.
+        for name in ("pebble", "pebble-challtestsrv"):
+            path = self.root / name
+            path.write_text("#!/bin/sh\nexit 99\n")
+            path.chmod(0o755)
+        self.calls = self.root / "calls"
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            payload = b"synthetic fixture"
+            member = tarfile.TarInfo("fixture/os/arch/pebble")
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+        archive = self.root / "fixture.tar.gz"
+        data = gzip.compress(raw.getvalue(), mtime=0)
+        archive.write_bytes(data)
+        self.digest = hashlib.sha256(data).hexdigest()
+        self.env = os.environ.copy()
+        for name in ("PEBBLE_BIN", "CHALLTESTSRV_BIN"):
+            self.env.pop(name, None)
+        self.env.update(
+            BASH_ENV=str(mocks),
+            PATH=f"{self.root}:{os.environ['PATH']}",
+            QPXD_BIN=str(self.root / "pebble"),
+            QPX_ACME_PEBBLE_TMPDIR=str(self.root),
+            TEST_ARCHIVE=str(archive),
+            TEST_CALLS=str(self.calls),
+        )
+
+    def run_fixture(self, os_name="Linux", arch="x86_64", **overrides):
+        self.calls.write_text("")
+        return subprocess.run(
+            ["bash", str(SCRIPT)], cwd=self.root, text=True, capture_output=True,
+            env=self.env | dict(TEST_OS=os_name, TEST_ARCH=arch, **overrides), timeout=10,
+        )
+
+    def test_pinned_archives_are_checked_before_extraction(self):
+        for os_name, arch, platform in (
+            ("Linux", "x86_64", "linux-amd64"),
+            ("Darwin", "arm64", "darwin-arm64"),
+            ("Darwin", "x86_64", "darwin-amd64"),
+        ):
+            for name, overrides in (
+                ("pebble", {}),
+                ("pebble-challtestsrv", {"PEBBLE_BIN": "pebble"}),
+            ):
+                with self.subTest(platform=platform, asset=name):
+                    result = self.run_fixture(os_name, arch, **overrides)
+                    asset = f"{name}-{platform}.tar.gz"
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(self.calls.read_text().splitlines(), [f"{RELEASE}/{asset}"])
+                    self.assertIn(f"SHA-256 mismatch for {asset} v2.10.3:", result.stderr)
+                    self.assertIn(f"got {self.digest}", result.stderr)
+                    if overrides:
+                        self.assertIn("using PEBBLE_BIN override", result.stderr)
+
+    def test_explicit_overrides_do_not_fall_back_to_downloads(self):
+        result = self.run_fixture(PEBBLE_BIN="./pebble", CHALLTESTSRV_BIN="./missing")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("using PEBBLE_BIN override (./pebble)", result.stderr)
+        self.assertIn("invalid CHALLTESTSRV_BIN override", result.stderr)
+        self.assertEqual(self.calls.read_text(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
