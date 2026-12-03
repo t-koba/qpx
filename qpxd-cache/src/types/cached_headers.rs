@@ -172,6 +172,7 @@ impl CachedHeaders {
 
     /// Discard stored framing text before writing the computed (or HEAD/range
     /// override) length through the live owner. No raw map leaves persistence.
+    /// A stored 206 keeps its `Content-Range` interval; other statuses strip it.
     pub(crate) fn build_response(
         &self,
         status: StatusCode,
@@ -184,7 +185,9 @@ impl CachedHeaders {
         qpx_core::http_message::OrdinaryHeaderMut::ordinary_reserve(&mut headers, 5);
         headers.remove(&ord(AGE.as_str()));
         headers.remove_content_length();
-        headers.remove(&ord(CONTENT_RANGE.as_str()));
+        if status != hyper::StatusCode::PARTIAL_CONTENT {
+            headers.remove(&ord(CONTENT_RANGE.as_str()));
+        }
         headers.insert(ord(AGE.as_str()), age);
         headers.insert(ord(CACHE_HEADER), cache_status);
         headers.set_content_length(length);

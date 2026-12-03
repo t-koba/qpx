@@ -423,6 +423,25 @@ fn parse_request_directives_supports_single_byte_range() {
 }
 
 #[test]
+fn parse_request_directives_validates_if_range_entity_tags() {
+    let name = qpx_core::http_message::OrdinaryHeaderName::try_from("if-range").expect("ordinary");
+    let mut headers = qpx_core::http_message::Headers::new();
+    for (value, valid) in [
+        ("\"v1\"", true),
+        ("W/\"v1\"", true),
+        ("\"\"", true),
+        ("W/not-an-tag", false),
+        ("\"bad tag\"", false),
+        ("\"unterminated", false),
+    ] {
+        headers.insert(name.clone(), http::HeaderValue::from_static(value));
+        let parsed = parse_request_directives(&headers);
+        assert_eq!(parsed.if_range.is_some(), valid, "{value:?}");
+        assert_eq!(parsed.has_unsupported_conditionals, !valid, "{value:?}");
+    }
+}
+
+#[test]
 fn parse_request_directives_range_unit_is_case_insensitive() {
     let mut headers = qpx_core::http_message::Headers::new();
     let range = qpx_core::http_message::OrdinaryHeaderName::try_from("range").expect("ordinary");

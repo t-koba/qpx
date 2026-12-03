@@ -24,6 +24,15 @@ canonical entries remain readable through ordinary lookup; the disk hot candidat
 requires a single indexed representation rather than probing a superseded canonical
 entry.
 
+Exact-match partial (206) caching is opt-in via
+`CachePolicyConfig.enable_partial_responses` (default `false`). A stored 206
+is a private range-specific variant keyed by canonical `@range`/`@if-range`
+selectors; only an identical `GET` range reuses it within the cache's target-URI
+matching rules (exact target by default, or existing origin-declared
+No-Vary-Search query equivalence). Ranges are not combined, composed, or reused
+across different ranges; weak `If-Range` entity-tags cannot satisfy strong
+comparison and are not cached as partials.
+
 Superseded generations remain available to already-open remote body producers
 until their writer-assigned retention TTL expires (disk also retains its normal
 capacity eviction). This trades temporary retained objects and an index operation

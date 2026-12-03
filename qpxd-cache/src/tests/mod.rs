@@ -303,6 +303,7 @@ fn policy() -> CachePolicyConfig {
         allow_authorization_without_vary_store: false,
         target_cdn_cache_control: false,
         enable_cache_groups: false,
+        enable_partial_responses: false,
     }
 }
 
@@ -432,6 +433,7 @@ mod lookup_head_post_tests;
 mod lookup_policy_tests;
 mod lookup_range_tests;
 mod no_vary_search_tests;
+mod partial_tests;
 mod revalidation_delivery_tests;
 mod revalidation_generation_tests;
 mod store_flow_tests;

@@ -949,6 +949,7 @@ fn cache_test_policy() -> qpx_core::config::CachePolicyConfig {
         allow_authorization_without_vary_store: false,
         target_cdn_cache_control: false,
         enable_cache_groups: false,
+        enable_partial_responses: false,
     }
 }
 

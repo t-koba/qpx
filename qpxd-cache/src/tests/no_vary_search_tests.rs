@@ -570,6 +570,7 @@ async fn group_invalidation_cleans_path_membership() {
     let backends = backend_map();
     let policy = CachePolicyConfig {
         enable_cache_groups: true,
+        enable_partial_responses: false,
         ..policy()
     };
     let original = make_get_request("/group?id=1&ref=a");

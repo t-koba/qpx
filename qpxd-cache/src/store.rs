@@ -177,7 +177,7 @@ pub async fn maybe_store_at(
             .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
         return Ok(response);
     }
-    let expected_body_length =
+    let mut expected_body_length =
         match expected_body_length(request_method, response.status(), response.headers()) {
             Ok(length) => length,
             Err(_) => {
@@ -223,7 +223,7 @@ pub async fn maybe_store_at(
         response_time_ms,
         context.timing.response_delay_secs,
     );
-    let Some(vary_values) = cache_vary_values(
+    let Some(mut vary_values) = cache_vary_values(
         request_headers.view(),
         &vary,
         storage_key.content_digest.as_deref(),
@@ -235,6 +235,35 @@ pub async fn maybe_store_at(
             .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
         return Ok(response);
     };
+    // Exact-match partial: validate the complete 206 before publication and
+    // diversify the variant with private Range/If-Range selectors. Any
+    // mismatch bypasses storage without touching the client stream.
+    if response.status() == StatusCode::PARTIAL_CONTENT {
+        let Some(validated) = super::partial::validate_partial_store(&req, &cache_headers) else {
+            response
+                .headers_mut()
+                .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
+            return Ok(response);
+        };
+        if validated.interval_len > max_cacheable_body_bytes as u64 {
+            response
+                .headers_mut()
+                .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
+            return Ok(response);
+        }
+        // Content-Length is optional for a framed 206. Even when absent, the
+        // cache mirror must prove the body contains exactly the range bytes
+        // before the backend can publish metadata or an index entry.
+        expected_body_length = Some(validated.interval_len);
+        vary_values.push((
+            super::partial::PARTIAL_RANGE_SELECTOR.to_string(),
+            validated.range_selector,
+        ));
+        vary_values.push((
+            super::partial::PARTIAL_IF_RANGE_SELECTOR.to_string(),
+            validated.if_range_selector,
+        ));
+    }
     let variant_key = super::vary::representation_storage_key(&variant_storage_key(
         storage_primary.as_ref(),
         &vary_values,
@@ -724,26 +753,97 @@ pub async fn revalidate_not_modified_at<B>(
         VarySpec::Fields(fields) => Some(fields),
         VarySpec::Any => None,
     };
-    let refreshed_values = parsed_vary_headers.as_deref().and_then(|vary_headers| {
-        refreshed_vary_values(
-            request_headers.view(),
-            vary_headers,
-            &state.envelope.vary_values,
-        )
-    });
-    let selectors_unchanged = match (&parsed_vary_headers, &refreshed_values) {
-        (Some(vary_headers), Some(vary_values)) => {
-            vary_headers == &state.envelope.vary_headers
-                && vary_values == &state.envelope.vary_values
-                && primary_from_variant_key(state.variant_key.as_str()).is_some_and(|primary| {
-                    variant_storage_key(primary, vary_values).as_str()
-                        == super::vary::variant_identity(&state.variant_key)
-                })
-        }
-        _ => false,
+    let is_partial_refresh = super::partial::is_partial_envelope(&state.envelope);
+    let (selectors_unchanged, vary_headers, vary_values) = if !is_partial_refresh {
+        let refreshed_values = parsed_vary_headers.as_deref().and_then(|vary_headers| {
+            refreshed_vary_values(
+                request_headers.view(),
+                vary_headers,
+                &state.envelope.vary_values,
+            )
+        });
+        let unchanged = match (&parsed_vary_headers, &refreshed_values) {
+            (Some(vary_headers), Some(vary_values)) => {
+                vary_headers == &state.envelope.vary_headers
+                    && vary_values == &state.envelope.vary_values
+                    && primary_from_variant_key(state.variant_key.as_str()).is_some_and(|primary| {
+                        variant_storage_key(primary, vary_values).as_str()
+                            == super::vary::variant_identity(&state.variant_key)
+                    })
+            }
+            _ => false,
+        };
+        let headers = parsed_vary_headers.unwrap_or_else(|| state.envelope.vary_headers.clone());
+        let values = refreshed_values.unwrap_or_else(|| state.envelope.vary_values.clone());
+        (unchanged, headers, values)
+    } else {
+        // Stored partial: origin selectors refresh as usual, private
+        // Range/If-Range selectors must still match the revalidating request
+        // and are preserved verbatim rather than recomputed from `Vary`.
+        let current_req = parse_request_directives(request_headers);
+        let origin_stored: Vec<(String, VarySelector)> = state
+            .envelope
+            .vary_values
+            .iter()
+            .filter(|(name, _)| {
+                name != super::partial::PARTIAL_RANGE_SELECTOR
+                    && name != super::partial::PARTIAL_IF_RANGE_SELECTOR
+            })
+            .cloned()
+            .collect();
+        let refreshed_origin = parsed_vary_headers.as_deref().and_then(|vary_headers| {
+            refreshed_vary_values(
+                request_headers.view(),
+                vary_headers,
+                &state.envelope.vary_values,
+            )
+        });
+        let synthetic_ok = super::partial::request_matches_partial(&current_req, &state.envelope);
+        let unchanged = match (&parsed_vary_headers, &refreshed_origin) {
+            (Some(vary_headers), Some(refreshed)) => {
+                vary_headers == &state.envelope.vary_headers
+                    && refreshed == &origin_stored
+                    && synthetic_ok
+                    && {
+                        let mut full = refreshed.clone();
+                        for name in [
+                            super::partial::PARTIAL_RANGE_SELECTOR,
+                            super::partial::PARTIAL_IF_RANGE_SELECTOR,
+                        ] {
+                            if let Some((_, value)) =
+                                state.envelope.vary_values.iter().find(|(n, _)| n == name)
+                            {
+                                full.push((name.to_string(), value.clone()));
+                            }
+                        }
+                        primary_from_variant_key(state.variant_key.as_str()).is_some_and(
+                            |primary| {
+                                variant_storage_key(primary, &full).as_str()
+                                    == super::vary::variant_identity(&state.variant_key)
+                            },
+                        )
+                    }
+            }
+            _ => false,
+        };
+        // Preserve the stored private selectors; origin values refresh only
+        // when they were recomputable, otherwise keep the stored origin.
+        let headers = parsed_vary_headers.unwrap_or_else(|| state.envelope.vary_headers.clone());
+        let values = refreshed_origin.map(|mut refreshed| {
+            for name in [
+                super::partial::PARTIAL_RANGE_SELECTOR,
+                super::partial::PARTIAL_IF_RANGE_SELECTOR,
+            ] {
+                if let Some((_, value)) = state.envelope.vary_values.iter().find(|(n, _)| n == name)
+                {
+                    refreshed.push((name.to_string(), value.clone()));
+                }
+            }
+            refreshed
+        });
+        let values = values.unwrap_or_else(|| state.envelope.vary_values.clone());
+        (unchanged, headers, values)
     };
-    let vary_headers = parsed_vary_headers.unwrap_or_else(|| state.envelope.vary_headers.clone());
-    let vary_values = refreshed_values.unwrap_or_else(|| state.envelope.vary_values.clone());
     let status = qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(state.envelope.status)
             .map_err(|err| anyhow::anyhow!("invalid cached response status: {err}"))?,
@@ -1537,7 +1637,10 @@ pub(super) fn is_response_storable(
         return false;
     }
     if response.status == StatusCode::PARTIAL_CONTENT {
-        return false;
+        // Opt-in exact-match partial caching: only complete GET 206s are
+        // candidates; deeper Content-Range/Range/size checks happen at store
+        // time so mismatches bypass without touching the client stream.
+        return policy.enable_partial_responses && *request_method == Method::GET;
     }
     match *request_method {
         Method::GET | Method::HEAD | Method::QUERY => true,

@@ -14,6 +14,7 @@ mod key;
 mod lookup_ops;
 mod metrics;
 mod no_vary_search;
+mod partial;
 mod store;
 mod types;
 mod util;

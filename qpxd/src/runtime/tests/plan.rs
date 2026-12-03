@@ -131,6 +131,7 @@ fn runtime_plan_marks_cache_lookup_and_store() {
         allow_authorization_without_vary_store: false,
         target_cdn_cache_control: false,
         enable_cache_groups: false,
+        enable_partial_responses: false,
     });
     let mut config = base_config();
     push_reverse(&mut config, reverse_edge(route));

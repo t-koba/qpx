@@ -1010,6 +1010,7 @@ fn obs_text_expires_is_already_expired() {
         allow_authorization_without_vary_store: false,
         target_cdn_cache_control: false,
         enable_cache_groups: false,
+        enable_partial_responses: false,
     };
     let directives = ResponseDirectives::default();
     let mut headers = OwnedHeaders::new();

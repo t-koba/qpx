@@ -466,12 +466,18 @@ fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
 }
 
 fn parse_single_range_header(headers: &OwnedHeaders) -> Option<ByteRangeSpec> {
-    let raw = headers.get(&ord("range"))?.to_str().ok()?;
+    let mut values = headers.get_all(&ord("range"));
+    let raw = values.next()?.to_str().ok()?;
+    // Multiple field lines combine as a range list; this cache only supports
+    // one byte range and must not silently use the first member.
+    if values.next().is_some() {
+        return None;
+    }
     parse_range_header(raw)
 }
 
 fn parse_range_header(raw: &str) -> Option<ByteRangeSpec> {
-    let value = raw.trim();
+    let value = trim_http_ows(raw);
     let ranges = value
         .get(..6)
         .filter(|prefix| prefix.eq_ignore_ascii_case("bytes="))
@@ -480,29 +486,48 @@ fn parse_range_header(raw: &str) -> Option<ByteRangeSpec> {
         return None;
     }
     let (start, end) = ranges.split_once('-')?;
-    let start = start.trim();
-    let end = end.trim();
+    let start = trim_http_ows(start);
+    let end = trim_http_ows(end);
     if start.is_empty() {
-        let len = end.parse::<u64>().ok()?;
+        let len = parse_decimal_u64(end)?;
         return (len > 0).then_some(ByteRangeSpec::Suffix { len });
     }
-    let start = start.parse::<u64>().ok()?;
+    let start = parse_decimal_u64(start)?;
     if end.is_empty() {
         return Some(ByteRangeSpec::From { start, end: None });
     }
-    let end = end.parse::<u64>().ok()?;
+    let end = parse_decimal_u64(end)?;
     (end >= start).then_some(ByteRangeSpec::From {
         start,
         end: Some(end),
     })
 }
 
-fn parse_if_range_header(headers: &OwnedHeaders) -> Option<IfRangeCondition> {
-    let raw = headers.get(&ord("if-range"))?.to_str().ok()?.trim();
-    if raw.is_empty() {
+fn parse_decimal_u64(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    if raw.starts_with('"') || raw.starts_with("W/") {
+    value.parse().ok()
+}
+
+fn valid_if_range_entity_tag(value: &str) -> bool {
+    let opaque = value.strip_prefix("W/").unwrap_or(value);
+    let bytes = opaque.as_bytes();
+    bytes.len() >= 2
+        && bytes.first() == Some(&b'"')
+        && bytes.last() == Some(&b'"')
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|byte| matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff))
+}
+
+fn parse_if_range_header(headers: &OwnedHeaders) -> Option<IfRangeCondition> {
+    let mut values = headers.get_all(&ord("if-range"));
+    let raw = trim_http_ows(values.next()?.to_str().ok()?);
+    if raw.is_empty() || values.next().is_some() {
+        return None;
+    }
+    if valid_if_range_entity_tag(raw) {
         return Some(IfRangeCondition::Etag(raw.to_string()));
     }
     parse_http_date_secs(raw).map(IfRangeCondition::Date)

@@ -70,6 +70,13 @@ pub fn matches_vary(
             return content_digest
                 .is_some_and(|digest| VarySelector::from(digest.to_owned()) == *value);
         }
+        // Private partial selectors never match as ordinary headers; the
+        // partial exact-match gate checks them from parsed Range/If-Range.
+        if name == super::partial::PARTIAL_RANGE_SELECTOR
+            || name == super::partial::PARTIAL_IF_RANGE_SELECTOR
+        {
+            return true;
+        }
         match request_header_values(request_headers, name.as_str()) {
             Some(current) => current == *value,
             None => false,

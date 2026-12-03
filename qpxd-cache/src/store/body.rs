@@ -79,7 +79,7 @@ impl HttpBody for LengthCheckedBody {
             if bytes.len() as u64 > this.expected - this.observed {
                 this.finished = true;
                 return Poll::Ready(Some(Err(BodyError::new(
-                    "cache response body exceeds declared Content-Length",
+                    "cache response body exceeds expected length",
                 ))));
             }
             this.observed += bytes.len() as u64;
@@ -91,7 +91,7 @@ impl HttpBody for LengthCheckedBody {
             this.finished = true;
             if this.observed != this.expected {
                 return Poll::Ready(Some(Err(BodyError::new(
-                    "cache response body shorter than declared Content-Length",
+                    "cache response body shorter than expected length",
                 ))));
             }
         } else if matches!(&frame, Some(Err(_))) {

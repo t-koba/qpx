@@ -70,9 +70,10 @@ check_crate() {
 # `merge_after_304_preserving` to retain selected opaque origin fields verbatim.
 # CachePolicyConfig exposes `enable_cache_groups` (default false) for opt-in RFC 9875 support.
 # CachePolicyConfig exposes `target_cdn_cache_control` (default false) to opt in to RFC 9213 CDN field targeting.
+# CachePolicyConfig exposes `enable_partial_responses` (default false) for opt-in exact-match 206 partial caching.
 # ConnectUdpConfig exposes `allowed_destination_cidrs` for opt-in direct HTTP/3
 # CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
-check_crate qpx-core 3a7ab7db85319316d9c58ffde3a76caee8b4f345539e94e989fc9f95e52ccfeb
+check_crate qpx-core f5ae674de822b7773134e236e5304f90f462e0c6a48c45dac7523742c90c0547
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a

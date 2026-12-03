@@ -36,6 +36,8 @@ fn matches_candidate(
     content_digest: Option<&str>,
     envelope: &CachedResponseEnvelope,
     policy: &CachePolicyConfig,
+    req: &RequestDirectives,
+    request_method: &Method,
 ) -> bool {
     if envelope.headers.targets_cdn_cache_control() != policy.target_cdn_cache_control {
         return false;
@@ -52,7 +54,32 @@ fn matches_candidate(
     {
         return false;
     }
-    matches_vary(request_headers.view(), content_digest, envelope)
+    let partial_status = envelope.status == StatusCode::PARTIAL_CONTENT.as_u16();
+    let partial_selectors = super::partial::is_partial_envelope(envelope);
+    if partial_status != partial_selectors {
+        // Only the opt-in writer may publish 206 entries, and every such
+        // entry must carry both private selectors. Fail closed on malformed
+        // or legacy metadata instead of treating a body fragment as complete.
+        return false;
+    }
+    if partial_status {
+        // Exact-match partial: only an enabled GET with identical canonical
+        // Range/If-Range reuses the entry; full-body or other-range requests
+        // never do, and ranges are never combined.
+        if !policy.enable_partial_responses || *request_method != Method::GET {
+            return false;
+        }
+        if !matches_vary(request_headers.view(), content_digest, envelope) {
+            return false;
+        }
+        return super::partial::request_matches_partial(req, envelope);
+    }
+    if !matches_vary(request_headers.view(), content_digest, envelope) {
+        return false;
+    }
+    // A full 200 entry never serves as a partial hit confusion: a stored
+    // partial is the only 206 source, and 200 slicing is unchanged.
+    true
 }
 
 pub async fn lookup(
@@ -91,6 +118,8 @@ pub async fn lookup(
             key.content_digest.as_deref(),
             candidate.envelope.as_ref(),
             policy,
+            &req,
+            request_method,
         ) && matches!(
             classify_for_request(&req, candidate.envelope.as_ref(), lookup_time_ms),
             CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
@@ -215,7 +244,14 @@ impl Lookup<'_> {
         let lookup_time_ms = now_millis();
         let mut revalidation = None;
         for (stored_key, variant_key, envelope) in candidates {
-            if !matches_candidate(request_headers, content_digest, envelope, policy) {
+            if !matches_candidate(
+                request_headers,
+                content_digest,
+                envelope,
+                policy,
+                req,
+                request_method,
+            ) {
                 continue;
             }
             let disposition = classify_for_request(req, envelope, lookup_time_ms);
@@ -314,6 +350,8 @@ pub fn build_hot_hit_response(
 ) -> Result<Option<Response<Body>>> {
     if candidate.envelope.headers.targets_cdn_cache_control() != target_cdn_cache_control
         || !candidate.envelope.vary_values.is_empty()
+        || candidate.envelope.status == StatusCode::PARTIAL_CONTENT.as_u16()
+        || super::partial::is_partial_envelope(candidate.envelope.as_ref())
     {
         return Ok(None);
     }

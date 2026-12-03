@@ -342,6 +342,7 @@ async fn runtime_cache_writeback_concurrency_limits_admission_through_constructi
         allow_authorization_without_vary_store: false,
         target_cdn_cache_control: false,
         enable_cache_groups: false,
+        enable_partial_responses: false,
     };
     let timeout = Duration::from_secs(5);
 

@@ -402,8 +402,8 @@ async fn foreground_304_cancellation_and_invalid_streams_do_not_refresh() {
                             if let Err(error) = frame {
                                 let message = error.to_string();
                                 assert!(message.contains(match ending {
-                                    Ending::Short => "shorter than declared",
-                                    Ending::Long => "exceeds declared",
+                                    Ending::Short => "shorter than expected",
+                                    Ending::Long => "exceeds expected",
                                     _ => "abort",
                                 }));
                                 saw_error = true;

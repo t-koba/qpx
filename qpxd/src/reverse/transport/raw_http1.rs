@@ -1366,6 +1366,7 @@ mod tests {
                 allow_authorization_without_vary_store: false,
                 target_cdn_cache_control: false,
                 enable_cache_groups: false,
+                enable_partial_responses: false,
             }),
             capture: None,
             rate_limit: None,
@@ -1587,6 +1588,7 @@ mod tests {
             allow_authorization_without_vary_store: false,
             target_cdn_cache_control: false,
             enable_cache_groups: false,
+            enable_partial_responses: false,
         };
         let reference = qpxd_cache::lookup(
             &snapshot_request,

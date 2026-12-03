@@ -95,6 +95,29 @@ and namespace as the grouped responses. See
 [`reverse-cache-groups.yaml`](../config/usecases/05-caching/reverse-cache-groups.yaml)
 for an opt-in disk-cache example.
 
+### Exact-match partial (206) caching
+
+`CachePolicyConfig.enable_partial_responses` is opt-in and defaults to
+`false`. With it enabled only, a complete origin `206` for a `GET` with a
+single parsed `bytes` `Range` may be stored when its numeric `Content-Range:
+bytes first-last/complete-length` resolves against that complete length to
+exactly the requested interval (closed, open-ended, or suffix); if
+`Content-Length` is declared it must match, and the actual body length must
+equal the interval. The entry is a
+private range-specific variant: `Range`/`If-Range` become canonical synthetic
+selectors (`@range`, `@if-range`) in the variant key, never in origin `Vary`
+nor replayed fields. Lookup serves the `206` only to a `GET` with the
+identical canonical selectors; full-body or other-range requests never reuse
+it, ranges are never combined, and full-`200` range slicing is unchanged. URI
+matching follows the cache's exact-target default; only its existing strict
+origin-declared No-Vary-Search secondary lookup may equate queries under the
+existing scheme/authority/path/Vary rules.
+Unsupported or malformed ranges, weak `If-Range` entity-tags, unknown totals (`*`),
+mismatches, multi-range, non-`GET`, and existing `no-store`/`private`/`authorization`/
+`Set-Cookie`/`Vary: *`/TTL/object-limit/digest exclusions bypass storage
+without changing the client stream. `304` revalidation preserves the private
+selectors. The existing 256-variant cap and most-recent-`Date` ordering remain.
+
 Remote leases are bounded by `writer_lease_ttl_ms` (default `5000`, minimum
 `30`). TTLs below `30` ms are rejected because one third of the TTL would be
 shorter than the 10 ms heartbeat timer tick and the first renewal could be

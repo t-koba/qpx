@@ -72,6 +72,18 @@ pub struct CachePolicyConfig {
     /// are not served before group membership is recorded.
     #[serde(default)]
     pub enable_cache_groups: bool,
+    /// Opt-in exact-match caching of complete origin 206 partial responses.
+    /// Off by default. When enabled, a complete GET 206 with a single parsed
+    /// `bytes` Range and a matching numeric `Content-Range: bytes
+    /// first-last/complete-length` is stored as a private range-specific
+    /// variant and served only to requests with the identical canonical
+    /// Range/If-Range (weak `If-Range` entity-tags are not reusable). URI
+    /// lookup follows the cache's exact-target default;
+    /// only existing origin-declared No-Vary-Search query equivalence can widen
+    /// it under the cache's existing scheme/authority/path/Vary rules. No
+    /// combining, slicing composition, or cross-range reuse.
+    #[serde(default)]
+    pub enable_partial_responses: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -183,5 +195,15 @@ mod cache_policy_tests {
 
         let enabled: CachePolicyConfig = serde_yaml::from_str("enable_cache_groups: true").unwrap();
         assert!(enabled.enable_cache_groups);
+    }
+
+    #[test]
+    fn partial_responses_are_disabled_by_default_and_can_be_enabled() {
+        let default: CachePolicyConfig = serde_yaml::from_str("{}").unwrap();
+        assert!(!default.enable_partial_responses);
+
+        let enabled: CachePolicyConfig =
+            serde_yaml::from_str("enable_partial_responses: true").unwrap();
+        assert!(enabled.enable_partial_responses);
     }
 }
