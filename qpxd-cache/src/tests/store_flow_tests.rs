@@ -96,6 +96,69 @@ async fn connection_nominated_cache_control_does_not_filter_stored_fields() {
 }
 
 #[tokio::test]
+async fn qualified_private_field_is_stripped_from_shared_cache_hits() {
+    // RFC 9111 §5.2.2.7: a shared cache may reuse the remainder of a response
+    // after omitting fields named by a qualified private directive.
+    let req = make_get_request("/qualified-private-field");
+    let key = CacheRequestKey::for_lookup(&req, "http")
+        .expect("key")
+        .expect("some key");
+    let backends = backend_map();
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CACHE_CONTROL, "private=\"X-User\", max-age=60")
+        .header("x-user", "alice")
+        .header("x-shared", "visible")
+        .header(CONTENT_LENGTH, "4")
+        .body(Body::from("body"))
+        .expect("response");
+    let origin_response = store_and_drain(
+        &req,
+        &key,
+        &policy(),
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store");
+    assert_eq!(
+        origin_response
+            .headers()
+            .get("x-user")
+            .and_then(|value| value.to_str().ok()),
+        Some("alice"),
+        "the origin response to its original request is unchanged"
+    );
+
+    let hit = match lookup(&req, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("lookup")
+    {
+        LookupOutcome::Hit(hit) => hit,
+        other => panic!("expected fresh cache hit, got {other:?}"),
+    };
+    let headers = crate::tests::wire_headers(hit.headers());
+    assert!(headers.get("x-user").is_none());
+    assert_eq!(
+        headers
+            .get("x-shared")
+            .and_then(|value| value.to_str().ok()),
+        Some("visible")
+    );
+    assert_eq!(
+        qpx_http::body::to_bytes(hit.into_http_for_library().into_body())
+            .await
+            .expect("cached body"),
+        "body"
+    );
+}
+
+#[tokio::test]
 async fn stale_revalidation_lookup_defers_body_fetch_until_stale_fallback() {
     let req = make_get_request("/revalidate-body-lazy");
     let key = CacheRequestKey::for_lookup(&req, "http")
