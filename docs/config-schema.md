@@ -47,6 +47,10 @@ stored under sharded SHA-256 filenames with atomic same-directory renames.
 alone is never treated as cross-process safety. Remote backends enforce one
 writer per namespace with a backend lease during publication, independently of
 that setting; `writer_mode: shared` stays rejected for them.
+The configured or default cache namespace is a logical base: qpx may append
+internal generation markers for incompatible cache modes or metadata
+semantics. A new namespace generation does not read older entries; those objects
+expire under their existing backend TTLs.
 
 ### RFC 9213 targeted cache control
 
