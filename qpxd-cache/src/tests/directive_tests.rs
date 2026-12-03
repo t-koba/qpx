@@ -91,6 +91,47 @@ fn response_cache_control_keeps_directives_around_quoted_obs_text_extensions() {
 }
 
 #[test]
+fn unmatched_cache_control_quotes_fail_closed_for_request_and_response() {
+    let mut request_headers = qpx_core::http_message::Headers::new();
+    request_headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary"),
+        http::HeaderValue::from_static("x-note=\"unfinished, no-store"),
+    );
+    let request = parse_request_directives(&request_headers);
+    assert!(request.no_store);
+    assert!(request.no_cache);
+
+    let mut response_headers = http::HeaderMap::new();
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("max-age=60, x-note=\"unfinished, no-store"),
+    );
+    response_headers.append(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("must-understand"),
+    );
+    let owned = crate::tests::owned_headers(&response_headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(parsed.no_store);
+    assert!(parsed.invalid_freshness);
+    assert!(!parsed.must_understand);
+
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+    assert!(!crate::store::is_response_storable(
+        &qpx_core::http_message::Headers::new(),
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+}
+
+#[test]
 fn delta_seconds_requires_ascii_digits_and_preserves_overflow() {
     use crate::freshness::DeltaSeconds;
 

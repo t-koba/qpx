@@ -55,9 +55,12 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     };
 
     let mut saw_cache_control = false;
+    let mut malformed_cache_control = false;
     for value in headers.get_all(&ord("cache-control")) {
         saw_cache_control = true;
-        for token in split_cache_control_tokens(value.as_bytes()) {
+        let (tokens, unterminated_quote) = split_cache_control_tokens(value.as_bytes());
+        malformed_cache_control |= unterminated_quote;
+        for token in tokens {
             let Some((directive, value)) = parse_cache_control_directive(token) else {
                 continue;
             };
@@ -89,6 +92,11 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
                 }
             }
         }
+    }
+
+    if malformed_cache_control {
+        directives.no_store = true;
+        directives.no_cache = true;
     }
 
     if !saw_cache_control {
@@ -207,8 +215,11 @@ pub fn parse_cache_control_response_directives(
     let mut out = ResponseDirectives::default();
     let mut saw_max_age = false;
     let mut saw_s_maxage = false;
+    let mut malformed_cache_control = false;
     for value in headers.ordinary_values(&ord(CACHE_CONTROL.as_str())) {
-        for token in split_cache_control_tokens(value.as_bytes()) {
+        let (tokens, unterminated_quote) = split_cache_control_tokens(value.as_bytes());
+        malformed_cache_control |= unterminated_quote;
+        for token in tokens {
             let Some((directive, value)) = parse_cache_control_directive(token) else {
                 continue;
             };
@@ -279,12 +290,21 @@ pub fn parse_cache_control_response_directives(
             }
         }
     }
+    if malformed_cache_control {
+        // An unmatched quote can hide later storage directives. Do not let a
+        // parsed `must-understand` authorize the no-store exception on an
+        // invalid Cache-Control field.
+        out.no_store = true;
+        out.must_understand = false;
+        out.invalid_freshness = true;
+    }
     out
 }
 
 /// Split list members on commas outside quoted strings while keeping values as
 /// bytes: an unknown extension may contain obs-text inside a valid string.
-fn split_cache_control_tokens(value: &[u8]) -> Vec<&[u8]> {
+/// Returns whether a quote remained open at the end of the field value.
+fn split_cache_control_tokens(value: &[u8]) -> (Vec<&[u8]>, bool) {
     let mut out = Vec::new();
     let mut start = 0;
     let mut in_quotes = false;
@@ -315,11 +335,12 @@ fn split_cache_control_tokens(value: &[u8]) -> Vec<&[u8]> {
         }
     }
 
+    let unterminated_quote = in_quotes;
     let token = trim_cache_control_ows(&value[start..]);
     if !token.is_empty() {
         out.push(token);
     }
-    out
+    (out, unterminated_quote)
 }
 
 fn trim_cache_control_ows(mut value: &[u8]) -> &[u8] {
