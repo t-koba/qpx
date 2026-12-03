@@ -222,7 +222,8 @@ pub fn parse_cache_control_response_directives(
                         _ => out.no_cache = true,
                     },
                 }
-            } else if directive == "must-understand" {
+            } else if directive == "must-understand" && value.is_none() {
+                // A malformed argument must not authorize the no-store exception.
                 out.must_understand = true;
             } else if directive == "private" {
                 match value {
@@ -232,7 +233,7 @@ pub fn parse_cache_control_response_directives(
                         _ => out.private = true,
                     },
                 }
-            } else if directive == "public" {
+            } else if directive == "public" && value.is_none() {
                 out.public = true;
             } else if directive == "must-revalidate" {
                 out.must_revalidate = true;

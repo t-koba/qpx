@@ -759,3 +759,69 @@ fn response_cache_control_numeric_directives_decode_quoted_pairs() {
         assert_eq!(parsed.max_age, None);
     }
 }
+
+#[test]
+fn permission_granting_cache_control_directives_require_no_argument() {
+    fn response_is_storable(
+        headers: &http::HeaderMap,
+        request_headers: &qpx_core::http_message::Headers,
+    ) -> bool {
+        let owned = crate::tests::owned_headers(headers);
+        let directives = parse_response_directives(&owned);
+        let response = crate::store::ResponseHead {
+            status: http::StatusCode::OK,
+            headers: &owned,
+        };
+        crate::store::is_response_storable(
+            request_headers,
+            &http::Method::GET,
+            None,
+            &response,
+            &crate::tests::policy(),
+            Some(60),
+            &directives,
+        )
+    }
+
+    let mut request_headers = qpx_core::http_message::Headers::new();
+    request_headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("authorization").expect("ordinary"),
+        http::HeaderValue::from_static(""),
+    );
+    let mut response_headers = http::HeaderMap::new();
+    response_headers.insert(VARY, http::HeaderValue::from_static("authorization"));
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("public=\"x\", max-age=60"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert!(!parsed.public);
+    assert!(!response_is_storable(&response_headers, &request_headers));
+
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("public, max-age=60"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert!(parsed.public);
+    assert!(response_is_storable(&response_headers, &request_headers));
+
+    request_headers = qpx_core::http_message::Headers::new();
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("must-understand=bogus, no-store, max-age=60"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert!(!parsed.must_understand);
+    assert!(parsed.no_store);
+    assert!(!response_is_storable(&response_headers, &request_headers));
+
+    response_headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("must-understand, no-store, max-age=60"),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&response_headers));
+    assert!(parsed.must_understand);
+    assert!(parsed.no_store);
+    assert!(response_is_storable(&response_headers, &request_headers));
+}
