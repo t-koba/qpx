@@ -163,6 +163,132 @@ fn response_cache_control_malformed_quoting_forces_revalidation() {
 }
 
 #[test]
+fn malformed_private_field_qualifier_prevents_shared_storage() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("private=\"\"authorization\"\", max-age=60"),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    let request_headers = qpx_core::http_message::Headers::new();
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+
+    assert!(parsed.private);
+    assert!(parsed.private_fields.is_empty());
+    assert!(!crate::store::is_response_storable(
+        &request_headers,
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+}
+
+#[test]
+fn malformed_response_field_name_qualifiers_fail_closed() {
+    let mut headers = http::HeaderMap::new();
+    for value in [
+        "private=\"authorization",
+        "private=authorization\"",
+        "private=\"\"authorization\"\"",
+        "private=\"authorization, Set Cookie\"",
+        "no-cache=\"authorization",
+        "no-cache=authorization\"",
+        "no-cache=\"\"authorization\"\"",
+        "no-cache=\"authorization,,cookie\"",
+    ] {
+        headers.insert(CACHE_CONTROL, http::HeaderValue::from_static(value));
+        let owned = crate::tests::owned_headers(&headers);
+        let parsed = parse_response_directives(&owned);
+        if value.starts_with("private") {
+            assert!(
+                parsed.private,
+                "malformed private must fail closed: {value}"
+            );
+            assert!(
+                parsed.private_fields.is_empty(),
+                "partial private list: {value}"
+            );
+        } else {
+            assert!(
+                parsed.no_cache,
+                "malformed no-cache must force validation: {value}"
+            );
+            assert!(
+                parsed.no_cache_fields.is_empty(),
+                "partial no-cache list: {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unqualified_private_directive_dominates_qualified_field_list() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("private, private=\"authorization\", max-age=60"),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    let request_headers = qpx_core::http_message::Headers::new();
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+
+    assert!(parsed.private);
+    assert_eq!(parsed.private_fields, vec!["authorization"]);
+    assert!(!crate::store::is_response_storable(
+        &request_headers,
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+}
+
+#[test]
+fn valid_private_field_qualifier_remains_storable() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("private=\"authorization , set-cookie\", max-age=60"),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    let request_headers = qpx_core::http_message::Headers::new();
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+
+    assert!(!parsed.private);
+    assert_eq!(parsed.private_fields, vec!["authorization", "set-cookie"]);
+    assert_eq!(
+        parsed.excluded_fields().collect::<Vec<_>>(),
+        vec!["authorization", "set-cookie"]
+    );
+    assert!(crate::store::is_response_storable(
+        &request_headers,
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+}
+
+#[test]
 fn parse_request_directives_supports_single_byte_range() {
     let mut headers = qpx_core::http_message::Headers::new();
     headers.insert(

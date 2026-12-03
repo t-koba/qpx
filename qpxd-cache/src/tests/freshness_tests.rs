@@ -455,13 +455,29 @@ fn qualified_no_cache_fields_still_allow_swr() {
     // so the same age-11 entry stays reusable via SWR.
     let req = RequestDirectives::default();
     let envelope = s_maxage_envelope(
-        "no-cache=\"authorization\", max-age=10, stale-while-revalidate=60",
+        "no-cache=\"authorization , set-cookie\", max-age=10, stale-while-revalidate=60",
         10,
     );
     let disposition = classify_for_request(&req, &envelope, 11_000);
     assert!(matches!(
         disposition,
         CacheEntryDisposition::ServeStaleWhileRevalidate
+    ));
+}
+
+#[test]
+fn malformed_qualified_no_cache_requires_revalidation() {
+    // Repeated inner quotes are not a field-name list. Treating this as a
+    // partial qualifier would incorrectly permit stale-while-revalidate.
+    let req = RequestDirectives::default();
+    let envelope = s_maxage_envelope(
+        "no-cache=\"\"authorization\"\", max-age=10, stale-while-revalidate=60",
+        10,
+    );
+    let disposition = classify_for_request(&req, &envelope, 11_000);
+    assert!(matches!(
+        disposition,
+        CacheEntryDisposition::RequiresRevalidation
     ));
 }
 

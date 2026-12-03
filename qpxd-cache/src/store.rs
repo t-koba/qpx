@@ -1486,7 +1486,7 @@ pub(super) fn is_response_storable(
     // requirements; §5.2.2.5 notes that override. Without that combination,
     // no-store still forbids storage unconditionally.
     if (directives.no_store && !(directives.must_understand && understands_status_requirements))
-        || (directives.private && directives.private_fields.is_empty())
+        || directives.private
     {
         return false;
     }

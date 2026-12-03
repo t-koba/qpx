@@ -154,29 +154,19 @@ fn parse_targeted_response_directives(
             "no-store" => out.no_store = require_true(value).ok_or(())?,
             "no-cache" => match value {
                 BareItem::Boolean(true) => out.no_cache = true,
-                BareItem::String(fields) => {
-                    let parsed = parse_cache_field_name_list(fields.as_str());
-                    // Fail closed: `private=""`-style empty values must act as bare.
-                    if parsed.is_empty() {
-                        out.no_cache = true;
-                    } else {
-                        out.no_cache_fields.extend(parsed);
-                    }
-                }
+                BareItem::String(fields) => match parse_cache_field_name_list(fields.as_str()) {
+                    Some(parsed) if !parsed.is_empty() => out.no_cache_fields.extend(parsed),
+                    _ => out.no_cache = true,
+                },
                 _ => return Err(()),
             },
             "must-understand" => out.must_understand = require_true(value).ok_or(())?,
             "private" => match value {
                 BareItem::Boolean(true) => out.private = true,
-                BareItem::String(fields) => {
-                    let parsed = parse_cache_field_name_list(fields.as_str());
-                    // Fail closed: empty values must act as bare whole-message `private`.
-                    if parsed.is_empty() {
-                        out.private = true;
-                    } else {
-                        out.private_fields.extend(parsed);
-                    }
-                }
+                BareItem::String(fields) => match parse_cache_field_name_list(fields.as_str()) {
+                    Some(parsed) if !parsed.is_empty() => out.private_fields.extend(parsed),
+                    _ => out.private = true,
+                },
                 _ => return Err(()),
             },
             "public" => out.public = require_true(value).ok_or(())?,
@@ -230,30 +220,20 @@ pub fn parse_cache_control_response_directives(
             } else if directive == "no-cache" {
                 match value.as_deref() {
                     None => out.no_cache = true,
-                    Some(value) => {
-                        let fields = parse_cache_field_name_list(value);
-                        // Fail closed: `no-cache =`, `no-cache=""` must force revalidation.
-                        if fields.is_empty() {
-                            out.no_cache = true;
-                        } else {
-                            out.no_cache_fields.extend(fields);
-                        }
-                    }
+                    Some(value) => match parse_cache_field_name_list(value) {
+                        Some(fields) if !fields.is_empty() => out.no_cache_fields.extend(fields),
+                        _ => out.no_cache = true,
+                    },
                 }
             } else if directive == "must-understand" {
                 out.must_understand = true;
             } else if directive == "private" {
                 match value.as_deref() {
                     None => out.private = true,
-                    Some(value) => {
-                        let fields = parse_cache_field_name_list(value);
-                        // Fail closed: `private =`, `private=""` must mean whole-message private.
-                        if fields.is_empty() {
-                            out.private = true;
-                        } else {
-                            out.private_fields.extend(fields);
-                        }
-                    }
+                    Some(value) => match parse_cache_field_name_list(value) {
+                        Some(fields) if !fields.is_empty() => out.private_fields.extend(fields),
+                        _ => out.private = true,
+                    },
                 }
             } else if directive == "public" {
                 out.public = true;
@@ -379,11 +359,37 @@ fn parse_u64_directive(value: &str) -> Option<u64> {
     }
 }
 
-fn parse_cache_field_name_list(value: &str) -> Vec<String> {
-    value
+fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
+    let value = value.trim();
+    let fields = if value.starts_with('"') || value.ends_with('"') {
+        let fields = value.strip_prefix('"')?.strip_suffix('"')?;
+        if fields.contains('"') {
+            return None;
+        }
+        fields
+    } else {
+        if value.contains('"') {
+            return None;
+        }
+        value
+    };
+
+    let fields = fields.trim();
+    if fields.is_empty() {
+        return Some(Vec::new());
+    }
+
+    fields
         .split(',')
-        .map(|token| token.trim().trim_matches('"').trim().to_ascii_lowercase())
-        .filter(|token| !token.is_empty())
+        .map(|field| {
+            let field = field.trim();
+            if field.is_empty() {
+                return None;
+            }
+            HeaderName::from_bytes(field.as_bytes())
+                .ok()
+                .map(|name| name.as_str().to_string())
+        })
         .collect()
 }
 
