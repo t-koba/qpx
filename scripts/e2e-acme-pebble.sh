@@ -13,10 +13,58 @@ LOG_DIR="$TMP_DIR/logs"
 STATE_ROOT="$TMP_DIR/state"
 mkdir -p "$BIN_DIR" "$LOG_DIR" "$STATE_ROOT"
 
+DNS01_SNI="f3-dns01.example.com"
+CHALL_DNS_HOST="_acme-challenge.${DNS01_SNI}."
 PIDS=()
 
+report_dns_history() {
+  local history
+  local body url
+  local -a request
+  printf -v body '{"host":"%s"}' "$CHALL_DNS_HOST"
+  url="http://127.0.0.1:${CHALL_MGMT_PORT}/dns-request-history"
+  request=(-fsS --max-time 2 -H 'Content-Type: application/json' --data "$body" "$url")
+  if ! history="$(curl "${request[@]}" 2>/dev/null)"; then
+    echo "[ACME-E2E] Pebble DNS request history unavailable" >&2
+    return 0
+  fi
+  printf '%s\n' "$history" | python3 -c '
+import json, sys
+expected = sys.argv[1].lower().rstrip(".")
+try:
+    events = json.load(sys.stdin)
+except (json.JSONDecodeError, TypeError):
+    print("[ACME-E2E] Pebble DNS request history malformed")
+    raise SystemExit(0)
+if not isinstance(events, list):
+    print("[ACME-E2E] Pebble DNS request history malformed")
+    raise SystemExit(0)
+questions = []
+for event in events:
+    if not isinstance(event, dict):
+        continue
+    question = event.get("Question")
+    if not isinstance(question, dict):
+        continue
+    name = question.get("Name")
+    qtype = question.get("Qtype")
+    qclass = question.get("Qclass")
+    if (isinstance(name, str) and name.lower().rstrip(".") == expected
+            and type(qtype) is int and type(qclass) is int):
+        questions.append({"name": name, "type": qtype, "class": qclass})
+print(f"[ACME-E2E] Pebble DNS questions for challenge host: {len(questions)}")
+for question in questions:
+    print("[ACME-E2E] DNS question: " + json.dumps(question, sort_keys=True))
+' "$CHALL_DNS_HOST" >&2 || true
+}
+
 cleanup() {
+  local exit_status=$?
   local pid
+  trap - EXIT
+  if [ "$exit_status" -ne 0 ] && [ -n "${CHALL_MGMT_PORT:-}" ]; then
+    report_dns_history
+  fi
   for pid in "${PIDS[@]:-}"; do
     if kill -0 "$pid" >/dev/null 2>&1; then
       kill "$pid" >/dev/null 2>&1 || true
@@ -24,6 +72,7 @@ cleanup() {
     fi
   done
   rm -rf "$TMP_DIR"
+  exit "$exit_status"
 }
 trap cleanup EXIT
 
@@ -342,6 +391,6 @@ read -r DNS_SET_HOOK DNS_CLEAR_HOOK < <(write_dns_hooks "$CHALL_MGMT_PORT")
 
 run_case "http-01" "f3-http01.example.com" "$PEBBLE_PORT" "$HTTP_PORT" "$TLS_PORT"
 run_case "tls-alpn-01" "f3-tlsalpn.example.com" "$PEBBLE_PORT" "$HTTP_PORT" "$TLS_PORT"
-run_case "dns-01" "f3-dns01.example.com" "$PEBBLE_PORT" "$HTTP_PORT" "$TLS_PORT" "$DNS_SET_HOOK" "$DNS_CLEAR_HOOK"
+run_case "dns-01" "$DNS01_SNI" "$PEBBLE_PORT" "$HTTP_PORT" "$TLS_PORT" "$DNS_SET_HOOK" "$DNS_CLEAR_HOOK"
 
 echo "[ACME-E2E] all Pebble checks passed"
