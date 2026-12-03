@@ -264,9 +264,11 @@ fn malformed_response_field_name_qualifiers_fail_closed() {
         "private=authorization\"",
         "private=\"\"authorization\"\"",
         "private=\"authorization, Set Cookie\"",
+        "private=\"authorization\\\"",
         "no-cache=\"authorization",
         "no-cache=authorization\"",
         "no-cache=\"\"authorization\"\"",
+        "no-cache=\"authorization\\\"",
         "no-cache=\"authorization,,cookie\"",
     ] {
         headers.insert(CACHE_CONTROL, http::HeaderValue::from_static(value));
@@ -576,4 +578,80 @@ fn cacheable_content_length_rejects_a_signed_member() {
         cacheable_content_length(&crate::tests::owned_headers(&headers)),
         None
     );
+}
+
+#[test]
+fn quoted_pair_escaped_tchar_is_decoded_for_http_qualifiers() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static(r#"private="x-foo\!bar", max-age=60"#),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(!parsed.private);
+    assert_eq!(parsed.private_fields, vec!["x-foo!bar"]);
+
+    let request_headers = qpx_core::http_message::Headers::new();
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+    assert!(crate::store::is_response_storable(
+        &request_headers,
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static(r#"no-cache="x-foo\!bar""#),
+    );
+    let parsed = parse_response_directives(&crate::tests::owned_headers(&headers));
+    assert!(!parsed.no_cache);
+    assert_eq!(parsed.no_cache_fields, vec!["x-foo!bar"]);
+}
+
+#[test]
+fn targeted_cache_qualifiers_validate_decoded_structured_field_data() {
+    let target = qpx_core::http_message::OrdinaryHeaderName::try_from("qpx-cache-control")
+        .expect("ordinary");
+    let mut headers = qpx_core::http_message::Headers::new();
+    headers.insert(
+        target.clone(),
+        http::HeaderValue::from_static("private=\"authorization, set-cookie\""),
+    );
+    let parsed = parse_response_directives(&headers);
+    assert!(!parsed.private);
+    assert_eq!(parsed.private_fields, vec!["authorization", "set-cookie"]);
+
+    headers.insert(
+        target,
+        http::HeaderValue::from_static("private=\"\\\"authorization\\\"\""),
+    );
+    let parsed = parse_response_directives(&headers);
+    assert!(parsed.private);
+    assert!(parsed.private_fields.is_empty());
+
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("qpx-cache-control")
+            .expect("ordinary"),
+        http::HeaderValue::from_static("no-cache=\"authorization, set-cookie\""),
+    );
+    let parsed = parse_response_directives(&headers);
+    assert!(!parsed.no_cache);
+    assert_eq!(parsed.no_cache_fields, vec!["authorization", "set-cookie"]);
+
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("qpx-cache-control")
+            .expect("ordinary"),
+        http::HeaderValue::from_static("no-cache=\"\\\"authorization\\\"\""),
+    );
+    let parsed = parse_response_directives(&headers);
+    assert!(parsed.no_cache);
+    assert!(parsed.no_cache_fields.is_empty());
 }

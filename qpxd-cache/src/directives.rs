@@ -217,10 +217,7 @@ pub fn parse_cache_control_response_directives(
             } else if directive == "no-cache" {
                 match value {
                     None => out.no_cache = true,
-                    Some(value) => match std::str::from_utf8(value)
-                        .ok()
-                        .and_then(parse_cache_field_name_list)
-                    {
+                    Some(value) => match parse_cache_control_field_name_list(value) {
                         Some(fields) if !fields.is_empty() => out.no_cache_fields.extend(fields),
                         _ => out.no_cache = true,
                     },
@@ -230,10 +227,7 @@ pub fn parse_cache_control_response_directives(
             } else if directive == "private" {
                 match value {
                     None => out.private = true,
-                    Some(value) => match std::str::from_utf8(value)
-                        .ok()
-                        .and_then(parse_cache_field_name_list)
-                    {
+                    Some(value) => match parse_cache_control_field_name_list(value) {
                         Some(fields) if !fields.is_empty() => out.private_fields.extend(fields),
                         _ => out.private = true,
                     },
@@ -388,22 +382,41 @@ fn parse_u64_directive(value: &str) -> Option<u64> {
     }
 }
 
-fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
-    let value = value.trim();
-    let fields = if value.starts_with('"') || value.ends_with('"') {
-        let fields = value.strip_prefix('"')?.strip_suffix('"')?;
-        if fields.contains('"') {
-            return None;
-        }
-        fields
-    } else {
-        if value.contains('"') {
-            return None;
-        }
-        value
-    };
+/// Decode ordinary Cache-Control quoted-string syntax before validating its fields.
+fn parse_cache_control_field_name_list(value: &[u8]) -> Option<Vec<String>> {
+    let value = trim_cache_control_ows(value);
+    if value.first() == Some(&b'"') || value.last() == Some(&b'"') {
+        let fields = decode_cache_control_quoted_string(value)?;
+        return parse_cache_field_name_list(std::str::from_utf8(&fields).ok()?);
+    }
+    parse_cache_field_name_list(std::str::from_utf8(value).ok()?)
+}
 
-    let fields = fields.trim();
+fn decode_cache_control_quoted_string(value: &[u8]) -> Option<Vec<u8>> {
+    let value = value.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.iter().copied();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                let escaped = bytes.next()?;
+                if !matches!(escaped, b'\t' | b' ' | 0x21..=0x7e | 0x80..=0xff) {
+                    return None;
+                }
+                decoded.push(escaped);
+            }
+            b'\t' | b' ' | b'!' | 0x23..=0x5b | 0x5d..=0x7e | 0x80..=0xff => {
+                decoded.push(byte);
+            }
+            _ => return None,
+        }
+    }
+    Some(decoded)
+}
+
+/// Validate an already-decoded comma-separated field-name list without interpreting quotes.
+fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
+    let fields = value.trim();
     if fields.is_empty() {
         return Some(Vec::new());
     }
