@@ -241,6 +241,8 @@ pub struct RuntimeConfig {
     pub max_observed_request_body_bytes: usize,
     #[serde(default = "default_runtime_max_observed_response_body_bytes")]
     pub max_observed_response_body_bytes: usize,
+    #[serde(default = "default_runtime_cache_writeback_concurrency")]
+    pub cache_writeback_concurrency: usize,
     #[serde(default)]
     pub unknown_length_exact_size: UnknownLengthExactSizePolicy,
     #[serde(default = "default_runtime_upstream_http_timeout_ms")]
@@ -318,6 +320,7 @@ impl Default for RuntimeConfig {
                 default_runtime_max_reverse_retry_template_body_bytes(),
             max_observed_request_body_bytes: default_runtime_max_observed_request_body_bytes(),
             max_observed_response_body_bytes: default_runtime_max_observed_response_body_bytes(),
+            cache_writeback_concurrency: default_runtime_cache_writeback_concurrency(),
             unknown_length_exact_size: UnknownLengthExactSizePolicy::default(),
             upstream_http_timeout_ms: default_runtime_upstream_http_timeout_ms(),
             upstream_proxy_max_concurrent_per_endpoint:

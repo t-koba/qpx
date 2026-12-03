@@ -50,7 +50,7 @@ check_crate() {
 # RuntimeConfig also exposes downstream H3 receive/send window policy as three u64 fields,
 # downstream H3 bidirectional and unidirectional stream caps as usize fields, downstream
 # QUIC connection-migration policy as a bool, and downstream H2 server header-list and
-# stream limits as two u32 fields.
+# stream limits as two u32 fields, and per-runtime cache writeback concurrency as a usize.
 # qpx-core exposes opaque owner-backed request/header carriers, owner-safe ordinary-field
 # mutation, policy/Vary operations, and `value_members` for parsing borrowed values without
 # projecting an owner-backed header map. CORS preflight field mutation accepts owner-backed
@@ -72,7 +72,7 @@ check_crate() {
 # CachePolicyConfig exposes `target_cdn_cache_control` (default false) to opt in to RFC 9213 CDN field targeting.
 # ConnectUdpConfig exposes `allowed_destination_cidrs` for opt-in direct HTTP/3
 # CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
-check_crate qpx-core 54b8d1ed06c0a227935e95003ea6ecf26f214450c18096ddb78f13bb019d826a
+check_crate qpx-core 3a7ab7db85319316d9c58ffde3a76caee8b4f345539e94e989fc9f95e52ccfeb
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a

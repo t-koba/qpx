@@ -3,6 +3,12 @@ mod load;
 mod types;
 mod validate;
 
+// Tokio Semaphore::MAX_PERMITS is an intrinsic storage limit, not a tuning policy.
+// Config and schema are also built without the optional Tokio dependency.
+const MAX_CACHE_WRITEBACK_CONCURRENCY: usize = usize::MAX >> 3;
+#[cfg(feature = "ipc-support")]
+const _: () = assert!(MAX_CACHE_WRITEBACK_CONCURRENCY == tokio::sync::Semaphore::MAX_PERMITS);
+
 pub use load::{
     ConfigLoadError, load_config, load_config_value, load_config_with_sources, load_configs,
     load_configs_with_sources,

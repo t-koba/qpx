@@ -1,6 +1,7 @@
+use crate::config::defaults::default_runtime_cache_writeback_concurrency;
 use crate::config::{
-    MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES, MAX_SSE_EVENT_ID_BYTES,
-    MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
+    MAX_CACHE_WRITEBACK_CONCURRENCY, MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES,
+    MAX_SSE_EVENT_ID_BYTES, MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
 };
 use serde_json::json;
 
@@ -75,6 +76,11 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "max_reverse_retry_template_body_bytes": {"type": "integer", "minimum": 0, "maximum": usize::MAX},
                     "max_observed_request_body_bytes": {"type": "integer", "minimum": 0, "maximum": usize::MAX},
                     "max_observed_response_body_bytes": {"type": "integer", "minimum": 0, "maximum": usize::MAX},
+                    "cache_writeback_concurrency": {
+                        "type": "integer", "minimum": 1, "maximum": MAX_CACHE_WRITEBACK_CONCURRENCY,
+                        "default": default_runtime_cache_writeback_concurrency(),
+                        "description": "Concurrent cache writebacks per runtime. The upper bound is Tokio Semaphore::MAX_PERMITS."
+                    },
                     "unknown_length_exact_size": {"enum": ["reject", "buffer"]},
                     "upstream_http_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
                     "upstream_proxy_max_concurrent_per_endpoint": {"type": "integer", "minimum": 0, "maximum": usize::MAX},

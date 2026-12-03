@@ -52,6 +52,18 @@ internal generation markers for incompatible cache modes or metadata
 semantics. A new namespace generation does not read older entries; those objects
 expire under their existing backend TTLs.
 
+### Cache writeback concurrency
+
+`runtime.cache_writeback_concurrency` defaults to `16`. The limit is shared
+across cache backends in a runtime. When all slots are occupied, a cacheable
+miss is forwarded as a miss without waiting for capacity or storing the
+response. Admitted writebacks still use the backend's usual publication and
+lease rules.
+
+The setting must be a positive integer. Its inclusive upper bound is Tokio's
+intrinsic `Semaphore::MAX_PERMITS` (`usize::MAX >> 3` for the target), not a
+recommended operating limit.
+
 ### RFC 9213 targeted cache control
 
 On forward and reverse cache policies, `target_cdn_cache_control` defaults to

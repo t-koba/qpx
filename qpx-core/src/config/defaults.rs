@@ -372,6 +372,10 @@ pub(super) fn default_runtime_max_observed_response_body_bytes() -> usize {
     8 * 1024 * 1024
 }
 
+pub(super) fn default_runtime_cache_writeback_concurrency() -> usize {
+    16
+}
+
 pub(super) fn default_runtime_upstream_http_timeout_ms() -> u64 {
     30_000
 }

@@ -61,6 +61,8 @@ fn canonical_schema_runtime_rejects_malformed_known_fields() {
         serde_json::json!({"max_concurrent_connections": null}),
         serde_json::json!({"max_concurrent_connections": -1}),
         serde_json::json!({"upstream_http_timeout_ms": 1.5}),
+        serde_json::json!({"cache_writeback_concurrency": null}),
+        serde_json::json!({"cache_writeback_concurrency": "16"}),
         serde_json::json!({"h2_server_max_concurrent_streams": u64::from(u32::MAX) + 1}),
         serde_json::json!({"tcp_backlog": i64::from(i32::MIN) - 1}),
         serde_json::json!({"tcp_backlog": i64::from(i32::MAX) + 1}),
@@ -79,6 +81,51 @@ fn canonical_schema_runtime_rejects_malformed_known_fields() {
         let config = serde_json::json!({"edges": [], "runtime": runtime});
         assert!(!validator.is_valid(&config), "schema accepted {config}");
         assert!(serde_json::from_value::<crate::config::Config>(config).is_err());
+    }
+}
+
+#[test]
+fn cache_writeback_concurrency_matches_schema_and_loader() {
+    let schema = canonical_schema_value();
+    let runtime_schema = &schema["$defs"]["runtimeConfig"]["properties"];
+    assert_eq!(runtime_schema["cache_writeback_concurrency"]["default"], 16);
+    let validator = jsonschema::validator_for(&schema).expect("canonical schema compiles");
+    let base = serde_json::json!({"edges": [{
+        "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+        "default_action": {"type": "direct"}
+    }]});
+    let runtime_with =
+        |capacity| Some(serde_json::json!({"cache_writeback_concurrency": capacity}));
+    for (runtime, expected) in [
+        (None, Some(16)),
+        (Some(serde_json::json!({})), Some(16)),
+        (runtime_with(1), Some(1)),
+        (runtime_with(32), Some(32)),
+        (
+            runtime_with(MAX_CACHE_WRITEBACK_CONCURRENCY),
+            Some(MAX_CACHE_WRITEBACK_CONCURRENCY),
+        ),
+        (runtime_with(0), None),
+        (runtime_with(MAX_CACHE_WRITEBACK_CONCURRENCY + 1), None),
+    ] {
+        let mut config = base.clone();
+        if let Some(runtime) = runtime {
+            config["runtime"] = runtime;
+        }
+        assert_eq!(validator.is_valid(&config), expected.is_some(), "{config}");
+        let loaded = load_config_value(serde_yaml::to_value(config).unwrap(), "cache runtime test");
+        if let Some(expected) = expected {
+            assert_eq!(
+                loaded.unwrap().runtime.cache_writeback_concurrency,
+                expected
+            );
+        } else {
+            let error = loaded.unwrap_err().to_string();
+            assert!(
+                error.contains("runtime.cache_writeback_concurrency"),
+                "{error}"
+            );
+        }
     }
 }
 

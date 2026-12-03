@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 
+use super::super::MAX_CACHE_WRITEBACK_CONCURRENCY;
 use super::super::types::{
     Config, IdentityConfig, MAX_OBSERVED_BODY_BYTES, MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES,
     MessagesConfig, RuntimeConfig,
@@ -123,6 +124,11 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.max_observed_response_body_bytes > MAX_OBSERVED_BODY_BYTES {
         return Err(anyhow!(
             "runtime.max_observed_response_body_bytes must be <= {MAX_OBSERVED_BODY_BYTES}"
+        ));
+    }
+    if !(1..=MAX_CACHE_WRITEBACK_CONCURRENCY).contains(&runtime.cache_writeback_concurrency) {
+        return Err(anyhow!(
+            "runtime.cache_writeback_concurrency must be in 1..={MAX_CACHE_WRITEBACK_CONCURRENCY} (Tokio semaphore maximum)"
         ));
     }
     if runtime.max_ftp_concurrency == 0 {

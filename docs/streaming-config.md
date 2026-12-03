@@ -240,10 +240,12 @@ Cache writeback uses a lossy mirror so downstream response streaming is not
 blocked by a slow cache backend. Dropped writeback mirror chunks increment
 `qpx_body_mirror_drops_total{mirror="cache_writeback",...}` so hit-rate loss
 under load is visible without putting cache completeness back on the hot path.
-Each runtime also bounds concurrent writebacks. A cacheable miss that arrives
-while every durable writeback slot is occupied remains a correct forwarded
-miss and increments `qpx_cache_writeback_admission_rejections_total`; admitted
-writes retain the backend's durability and atomic-commit guarantees.
+Each runtime also bounds concurrent writebacks with
+[`runtime.cache_writeback_concurrency`](config-schema.md#cache-writeback-concurrency)
+(default `16`). A cacheable miss arriving with all slots occupied is forwarded
+without waiting or storing the response and increments
+`qpx_cache_writeback_admission_rejections_total`. Admitted writes retain the
+backend's durability and atomic-commit guarantees.
 Reverse streaming mirrors use the same primary-protecting drop behavior and
 report `qpx_body_mirror_drops_total{mirror="reverse_streaming_mirror",...}`.
 Built-in HTTP and Redis cache backends stream the mirrored body directly from

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use qpxd_cache::CacheBackend;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,15 +17,17 @@ pub struct CacheRuntime {
 
 impl CacheRuntime {
     pub(super) fn build(config: &RuntimeResources) -> Result<Self> {
+        let writeback_admission = qpxd_cache::CacheWritebackAdmission::with_capacity(
+            config.operational.runtime.cache_writeback_concurrency,
+        )
+        .context("invalid runtime.cache_writeback_concurrency")?;
         let backends = qpxd_cache::build_backends(
             &config.operational.caches,
             config.operational.identity.generated_user_agent.as_deref(),
         )?;
         Ok(Self {
             backends,
-            writeback_admission: Arc::new(
-                qpxd_cache::CacheWritebackAdmission::with_default_capacity(),
-            ),
+            writeback_admission: Arc::new(writeback_admission),
             request_collapse: Arc::new(qpxd_cache::InFlightLookups::with_default_shards()),
             background_revalidations: Arc::new(
                 qpxd_cache::InFlightRevalidations::with_default_shards(),

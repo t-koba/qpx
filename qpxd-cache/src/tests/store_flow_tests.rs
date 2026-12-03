@@ -1,5 +1,52 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn saturated_writeback_admission_forwards_cacheable_response_as_miss() {
+    let request = make_get_request("/while-writeback-saturated");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .unwrap()
+        .unwrap();
+    let backend = Arc::new(MockBackend::new());
+    let backends = HashMap::from([("b".to_string(), backend.clone() as Arc<dyn CacheBackend>)]);
+    let admission = crate::CacheWritebackAdmission::with_capacity(1).unwrap();
+    let _reserved = admission.try_acquire().expect("single permit");
+    let response = tokio::time::timeout(
+        Duration::from_secs(1),
+        maybe_store(
+            &request,
+            &key,
+            &policy(),
+            qpx_core::http_message::Response::from_http(make_response(
+                StatusCode::OK,
+                "public, max-age=60",
+                "origin body",
+            )),
+            CacheStoreContext {
+                timing: CacheStoreTiming {
+                    response_delay_secs: 0,
+                    body_read_timeout: Duration::from_secs(1),
+                    request_collapse_guard: None,
+                },
+                writeback_admission: &admission,
+                backends: &backends,
+            },
+        ),
+    )
+    .await
+    .expect("writeback saturation must not delay the response")
+    .unwrap()
+    .into_http_for_library();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CACHE_HEADER], "qpx; fwd=miss");
+    assert_eq!(
+        qpx_http::body::to_bytes(response.into_body())
+            .await
+            .unwrap(),
+        "origin body"
+    );
+    assert!(backend.map.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn connection_nominated_cache_control_does_not_filter_stored_fields() {
     // RFC 9110 §7.6.1: fields nominated by Connection are hop-by-hop and must

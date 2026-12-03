@@ -3,6 +3,7 @@ use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use bytes::Bytes;
 use hyper::{Method, StatusCode};
+use qpx_core::config::RuntimeConfig;
 use qpx_core::http_content_length::VarySelector;
 use qpx_core::http_message::Response;
 use qpx_http::body::Body;
@@ -32,7 +33,6 @@ pub const MAX_CACHE_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_VARIANTS_PER_PRIMARY: usize = 256;
 const BACKGROUND_REVALIDATIONS_SHARDS: usize = 64;
 const REQUEST_COLLAPSE_SHARDS: usize = 64;
-const CACHE_WRITEBACK_CONCURRENCY: usize = 16;
 
 /// Cross-client publication lease owned by a backend.
 ///
@@ -76,11 +76,24 @@ pub struct CacheWritebackAdmission {
 }
 
 impl CacheWritebackAdmission {
-    /// Creates the per-runtime writeback admission controller.
+    /// Creates the per-runtime controller with the runtime config's default capacity.
     pub fn with_default_capacity() -> Self {
-        Self {
-            permits: Arc::new(Semaphore::new(CACHE_WRITEBACK_CONCURRENCY)),
+        Self::with_capacity(RuntimeConfig::default().cache_writeback_concurrency)
+            .expect("default cache writeback capacity is valid")
+    }
+
+    /// Creates a controller with a positive capacity. The upper bound is Tokio's
+    /// intrinsic `Semaphore::MAX_PERMITS`, not a recommended operating limit.
+    pub fn with_capacity(capacity: usize) -> Result<Self> {
+        if !(1..=Semaphore::MAX_PERMITS).contains(&capacity) {
+            return Err(anyhow!(
+                "cache writeback capacity must be in 1..={} (Tokio semaphore maximum)",
+                Semaphore::MAX_PERMITS
+            ));
         }
+        Ok(Self {
+            permits: Arc::new(Semaphore::new(capacity)),
+        })
     }
 
     pub(crate) fn try_acquire(&self) -> Option<CacheWritebackPermit> {
@@ -801,10 +814,7 @@ pub enum VarySpec {
 
 #[cfg(test)]
 mod cache_status_tests {
-    use super::{
-        CACHE_WRITEBACK_CONCURRENCY, CacheWritebackAdmission, CachedBody, CachedResponseEnvelope,
-        cache_status_header,
-    };
+    use super::{CacheWritebackAdmission, CachedBody, CachedResponseEnvelope, cache_status_header};
     use std::sync::{Arc, OnceLock};
 
     #[test]
@@ -832,14 +842,27 @@ mod cache_status_tests {
 
     #[test]
     fn cache_writeback_admission_is_bounded_and_recovers_capacity() {
-        let admission = CacheWritebackAdmission::with_default_capacity();
-        let mut permits = (0..CACHE_WRITEBACK_CONCURRENCY)
-            .map(|_| admission.try_acquire().expect("writeback permit"))
-            .collect::<Vec<_>>();
+        for (admission, capacity) in [
+            (CacheWritebackAdmission::with_default_capacity(), 16),
+            (CacheWritebackAdmission::with_capacity(2).unwrap(), 2),
+        ] {
+            let mut permits = (0..capacity)
+                .map(|_| admission.try_acquire().expect("writeback permit"))
+                .collect::<Vec<_>>();
 
-        assert!(admission.try_acquire().is_none());
-        permits.pop();
-        assert!(admission.try_acquire().is_some());
+            assert!(admission.try_acquire().is_none());
+            permits.pop();
+            assert!(admission.try_acquire().is_some());
+        }
+    }
+
+    #[test]
+    fn cache_writeback_admission_rejects_invalid_capacity_before_constructing_semaphore() {
+        use tokio::sync::Semaphore;
+
+        assert!(CacheWritebackAdmission::with_capacity(0).is_err());
+        assert!(CacheWritebackAdmission::with_capacity(Semaphore::MAX_PERMITS + 1).is_err());
+        assert!(CacheWritebackAdmission::with_capacity(Semaphore::MAX_PERMITS).is_ok());
     }
 
     #[test]

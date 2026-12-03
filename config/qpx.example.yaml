@@ -29,6 +29,8 @@ runtime:
   max_h3_response_body_bytes: 16777216
   max_observed_request_body_bytes: 8388608
   max_observed_response_body_bytes: 8388608
+  # Shared across cache backends; a saturated cacheable miss skips writeback.
+  cache_writeback_concurrency: 16
   max_reverse_retry_template_body_bytes: 8388608
   upstream_http_timeout_ms: 30000
   upstream_max_idle_connections_per_origin: 128

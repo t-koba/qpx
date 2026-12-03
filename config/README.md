@@ -241,6 +241,10 @@ cargo build -p qpxd -p qpxf
   (default `256`), with no separate knob. These server settings do not change
   upstream H2 client header limits, flow-control windows, frame/send sizes,
   reset-flood limits, or HTTP/3 policy.
+- `runtime.cache_writeback_concurrency` limits concurrent cache writebacks per
+  runtime (default `16`). On saturation, cacheable misses are forwarded without
+  waiting or storing. See [the schema guide](../docs/config-schema.md#cache-writeback-concurrency)
+  for the allowed range.
 - Runtime knobs worth calling out explicitly: `runtime.max_h3_streams_per_connection`, `runtime.upstream_http_timeout_ms`, `runtime.upstream_max_idle_connections_per_origin`, `runtime.h2_initial_stream_window_size_bytes`, `runtime.h2_initial_connection_window_size_bytes`, `runtime.max_observed_request_body_bytes`, `runtime.max_observed_response_body_bytes`, `runtime.trace_enabled`, and `runtime.trace_reflect_all_headers`. See `runtime-multicore-scaling.yaml` and `config/qpx.example.yaml`.
 - `forward-trace-debug.yaml` is the dedicated loopback-only sample for TRACE diagnostics. Keep `trace_reflect_all_headers: false` unless you explicitly need full header echo for local troubleshooting.
 - Optional built-in auth supports `auth.users[].ha1` for Digest HA1 preload, and LDAP supports `user_filter`, `group_filter`, and `group_attr`. These require explicit `qpxd` auth features. See `forward-local-auth-basic-digest.yaml` and `forward-ldap-group-policy.yaml`.
