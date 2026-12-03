@@ -354,8 +354,9 @@ fn revalidation_content_digest_is_kept_only_when_its_content_matches() {
 
     // A 304's empty content and an empty stored body have the same digest
     // input, so the update is safe to retain.
-    let empty_stored =
-        CachedHeaders::from_pairs(vec![("content-digest".into(), EMPTY_DIGEST.into())]);
+    // No stored member is available to satisfy this assertion: it must come
+    // from the empty-content 304 update itself.
+    let empty_stored = CachedHeaders::default();
     let mut empty_update = qpx_core::http_message::Headers::new();
     empty_update.insert(
         ord("content-digest"),
