@@ -1028,7 +1028,7 @@ fn build_qpx_h3_server_config() -> Result<quinn::ServerConfig> {
         certified.signing_key.serialize_der(),
     ));
 
-    let provider = quinn::rustls::crypto::ring::default_provider();
+    let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
     let mut tls = quinn::rustls::ServerConfig::builder_with_provider(provider.clone().into())
         .with_protocol_versions(&[&quinn::rustls::version::TLS13])
         .map_err(|_| anyhow!("failed to configure qpx-h3 perf server tls versions"))?

@@ -23,4 +23,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Fixtures use the same AWS-LC provider as production QUIC TLS.
+rustls.workspace = true
 rcgen.workspace = true

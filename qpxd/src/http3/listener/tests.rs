@@ -338,7 +338,7 @@ async fn h3_loopback() -> Result<(
 
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let der = cert.cert.der().clone();
-    let provider = quinn::rustls::crypto::ring::default_provider();
+    let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
     let mut tls = quinn::rustls::ServerConfig::builder_with_provider(provider.clone().into())
         .with_protocol_versions(&[&quinn::rustls::version::TLS13])?
         .with_no_client_auth()

@@ -19,7 +19,7 @@ pub fn build_h3_test_client_config(ca_cert_pem: &Path) -> Result<quinn::ClientCo
         return Err(anyhow!("no certs loaded from {}", ca_cert_pem.display()));
     }
 
-    let provider = quinn::rustls::crypto::ring::default_provider();
+    let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
     let mut tls = quinn::rustls::ClientConfig::builder_with_provider(provider.into())
         .with_protocol_versions(&[&quinn::rustls::version::TLS13])
         .map_err(|_| anyhow!("failed to configure h3 client tls versions"))?

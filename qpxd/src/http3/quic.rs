@@ -196,7 +196,7 @@ mod tests {
         use quinn::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])?;
-        let provider = quinn::rustls::crypto::ring::default_provider();
+        let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
         Ok(
             quinn::rustls::ServerConfig::builder_with_provider(provider.into())
                 .with_protocol_versions(&[&quinn::rustls::version::TLS13])?
