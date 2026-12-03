@@ -25,6 +25,85 @@ fn parse_request_directives_invalid_max_stale_is_ignored() {
 }
 
 #[test]
+fn delta_seconds_requires_ascii_digits_and_preserves_overflow() {
+    use crate::freshness::DeltaSeconds;
+
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("5"),
+        DeltaSeconds::Value(5)
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("005"),
+        DeltaSeconds::Value(5)
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("+5"),
+        DeltaSeconds::Malformed
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("-5"),
+        DeltaSeconds::Malformed
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds(""),
+        DeltaSeconds::Malformed
+    );
+    assert_eq!(
+        crate::freshness::parse_delta_seconds("18446744073709551616"),
+        DeltaSeconds::Overflow
+    );
+}
+
+#[test]
+fn request_cache_control_numeric_directives_reject_signed_values() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary"),
+        http::HeaderValue::from_static("max-age=+5, min-fresh=+5, max-stale=+5"),
+    );
+    let parsed = parse_request_directives(&headers);
+    assert_eq!(parsed.max_age, None);
+    assert_eq!(parsed.min_fresh, None);
+    assert_eq!(parsed.max_stale, None);
+
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary"),
+        http::HeaderValue::from_static("max-age=\"5\", min-fresh=\"5\", max-stale=\"5\""),
+    );
+    let parsed = parse_request_directives(&headers);
+    assert_eq!(parsed.max_age, Some(5));
+    assert_eq!(parsed.min_fresh, Some(5));
+    assert_eq!(parsed.max_stale, Some(Some(5)));
+}
+
+#[test]
+fn response_cache_control_max_age_rejects_signed_values() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(CACHE_CONTROL, http::HeaderValue::from_static("max-age=+5"));
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(parsed.invalid_freshness);
+    assert_eq!(parsed.max_age, None);
+    assert_eq!(
+        crate::freshness::freshness_lifetime_secs(&owned, &crate::tests::policy(), 0, &parsed,),
+        Some(0)
+    );
+
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("max-age=\"5\""),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(!parsed.invalid_freshness);
+    assert_eq!(parsed.max_age, Some(5));
+    assert_eq!(
+        crate::freshness::freshness_lifetime_secs(&owned, &crate::tests::policy(), 0, &parsed,),
+        Some(5)
+    );
+}
+
+#[test]
 fn parse_request_directives_supports_single_byte_range() {
     let mut headers = qpx_core::http_message::Headers::new();
     headers.insert(

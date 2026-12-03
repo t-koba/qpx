@@ -27,34 +27,22 @@ pub enum DeltaSeconds {
 }
 
 /// Shared owner for delta-seconds parsing, used by both `Age` and the
-/// `Cache-Control` numeric directives. A well-formed decimal that overflows is
-/// distinct from a malformed token so callers can saturate overflow instead of
-/// dropping the directive: RFC 9111 §1.2.2 requires overflowing delta-seconds
-/// to become a very large value, never absence or youth. A leading `+` is not
-/// all digits but is accepted by the numeric parser; keep that historical
-/// acceptance here so only overflow changes behavior.
+/// `Cache-Control` numeric directives. RFC 9111 §1.2.2 defines the grammar as
+/// `1*DIGIT`; keep malformed tokens distinct from overflowing digit-only
+/// values so callers can retain their respective conservative policies.
 pub fn parse_delta_seconds(value: &str) -> DeltaSeconds {
     let value = value.trim();
-    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return match value.parse::<u64>() {
-            Ok(seconds) => DeltaSeconds::Value(seconds),
-            Err(_) => DeltaSeconds::Overflow,
-        };
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return DeltaSeconds::Malformed;
     }
     match value.parse::<u64>() {
         Ok(seconds) => DeltaSeconds::Value(seconds),
-        Err(_) => DeltaSeconds::Malformed,
+        Err(_) => DeltaSeconds::Overflow,
     }
 }
 
-/// `Age` policy: any invalid or overflowing delta-seconds must not imply youth,
-/// so both saturate to `u64::MAX`. The all-digits guard preserves the stricter
-/// historical `Age` behavior that rejects a leading `+`.
+/// `Age` policy: invalid or overflowing delta-seconds must not imply youth.
 fn parse_age_delta_seconds(value: &str) -> u64 {
-    let value = value.trim();
-    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return u64::MAX;
-    }
     match parse_delta_seconds(value) {
         DeltaSeconds::Value(seconds) => seconds,
         DeltaSeconds::Overflow | DeltaSeconds::Malformed => u64::MAX,
