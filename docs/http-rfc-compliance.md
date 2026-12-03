@@ -250,9 +250,6 @@ configured address families, source/destination CIDRs, range containment, and
 MTU. A prefix or route that merely has an allowed endpoint but escapes the
 configured CIDR is rejected.
 
-0-RTT is disabled by default. Safe mode excludes QUERY, unknown methods,
-CONNECT-family requests, bodies, credentials, cookies, and signatures.
-
 ## WebDAV and origin execution
 
 | RFC | Classification | Implemented contract | Evidence |
