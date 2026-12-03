@@ -93,6 +93,14 @@ giving either implementation a fixed first position.
   cache-maintenance locks. Expiry sweeping is owned by one delayed background
   task rather than being opportunistically duplicated by requests. Hot payloads
   retain the single-frame `Bytes` fast path without a producer task or copy.
+- `proxy_cache_miss_http1` compares qpx and nginx for 1 KiB unique cache misses
+  using the fixed `persistent_cache_unique_miss_v1` profile. The harness requires
+  the timed qpx request to be a MISS and a unique follow-up request to be a HIT.
+  The competitive qpx result is valid only when every raw qpxd-cache attempt has
+  a well-formed nonnegative integer `cache_writeback_admission_rejections`
+  value of zero; the aggregate preserves the maximum, and nonzero or incomplete
+  evidence is `INCONCLUSIVE`. This report-only validity rule does not change
+  runtime admission settings or establish a performance improvement.
 - `origin_local_http1` compares qpx local origin responses with nginx static
   responses for the 1 KiB request-rate lane.
 - `origin_webdav_http1` compares qpx WebDAV GET with Apache `mod_dav_fs` for
