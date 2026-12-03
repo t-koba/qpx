@@ -19,6 +19,8 @@ pub(crate) use dns::discover_origin_endpoints;
 pub(crate) use dns::resolve_upstream_socket_addr;
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 pub(crate) use http_backend::H3OriginPool;
+#[cfg(all(test, feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+pub(crate) use http_backend::complete_http_response;
 pub(crate) use http_backend::{
     DirectOriginPools, HttpOriginOptions, PreparedPlainHttp1ConnectionAffinity,
     PreparedPlainHttp1Origin, PreparedPlainHttp1Session, prepare_plain_http1_origin,

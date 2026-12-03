@@ -3,7 +3,7 @@ use arc_swap::ArcSwapOption;
 use hyper::Request;
 use hyper::header::{HOST, HeaderValue};
 use qpx_core::http_message::{
-    OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
+    Headers, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_http::body::Body;
 use std::cell::RefCell;
@@ -296,18 +296,48 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
     }?;
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    let headers = proxied.response.headers();
-    let receipt =
-        CacheResponseReceipt::capture_before(options.cache_started, qpx_http::now_millis, async {
+    Ok(complete_http_response(
+        proxied,
+        origin,
+        trust,
+        options.cache_started,
+        qpx_http::now_millis,
+        async |headers| {
             #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-            if matches!(scheme, OriginScheme::Https | OriginScheme::Wss) && trust.is_none() {
-                // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
-                h3_pool::record_h3_alt_svc(origin, headers).await;
-            }
-        })
-        .await;
-    Ok((proxied, receipt))
+            h3_pool::record_h3_alt_svc(origin, headers).await;
+            #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+            let _ = headers;
+        },
+    )
+    .await)
+}
+
+pub(crate) async fn complete_http_response(
+    proxied: Http1ResponseWithInterim,
+    origin: &OriginEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    cache_started: Option<Instant>,
+    now_millis: impl FnOnce() -> u64,
+    record_h3_alt_svc: impl AsyncFnOnce(&Headers),
+) -> (Http1ResponseWithInterim, Option<CacheResponseReceipt>) {
+    // Sample both clocks at the response head, before local work such as Alt-Svc recording.
+    let receipt =
+        cache_started.map(|started| CacheResponseReceipt::capture_at(started, now_millis()));
+    #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+    {
+        let _ = origin;
+        let _ = trust;
+        let _ = &record_h3_alt_svc;
+    }
+    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+    if origin_scheme(origin)
+        .is_ok_and(|scheme| matches!(scheme, OriginScheme::Https | OriginScheme::Wss))
+        && trust.is_none()
+    {
+        // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
+        record_h3_alt_svc(proxied.response.headers()).await;
+    }
+    (proxied, receipt)
 }
 
 async fn proxy_h3(

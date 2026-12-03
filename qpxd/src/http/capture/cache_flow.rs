@@ -90,18 +90,7 @@ impl CacheResponseReceipt {
         Self::capture_at(request_started, qpx_http::now_millis())
     }
 
-    /// Sample both clocks before running any post-head work.
-    pub(crate) async fn capture_before(
-        request_started: Option<Instant>,
-        now_millis: impl FnOnce() -> u64,
-        post_head: impl Future<Output = ()>,
-    ) -> Option<Self> {
-        let receipt = request_started.map(|started| Self::capture_at(started, now_millis()));
-        post_head.await;
-        receipt
-    }
-
-    fn capture_at(request_started: Instant, response_time_ms: u64) -> Self {
+    pub(crate) fn capture_at(request_started: Instant, response_time_ms: u64) -> Self {
         Self {
             response_time_ms,
             response_delay_secs: request_started.elapsed().as_secs(),

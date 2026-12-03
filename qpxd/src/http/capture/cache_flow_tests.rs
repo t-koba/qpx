@@ -67,18 +67,147 @@ impl CacheBackend for RecordingBackend {
     }
 }
 
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 #[tokio::test(start_paused = true)]
 async fn cache_writeback_excludes_post_head_alt_svc_delay() {
+    use crate::upstream::origin::{OriginEndpoint, complete_http_response};
+    use crate::upstream::raw_http1::Http1ResponseWithInterim;
+    use qpx_core::http_message::OrdinaryHeaderMut;
+
+    fn https_proxied() -> Http1ResponseWithInterim {
+        Http1ResponseWithInterim {
+            interim: Vec::new(),
+            response: Response::from_http(
+                http::Response::builder()
+                    .header("cache-control", "public, max-age=300")
+                    .header("age", "7")
+                    .header("alt-svc", "h3=\":443\"; ma=600")
+                    .body(Body::from("asset"))
+                    .unwrap(),
+            ),
+            upstream_cert: None,
+            response_finalized: false,
+        }
+    }
+
     let started = Instant::now();
     tokio::time::advance(Duration::from_secs(3)).await;
     let head_time_ms = 1_600_000_000_123;
     let wall_clock = std::cell::Cell::new(head_time_ms);
-    // Use the origin's capture boundary with controlled post-head work in place of Alt-Svc.
-    let receipt = CacheResponseReceipt::capture_before(Some(started), || wall_clock.get(), async {
-        tokio::time::advance(Duration::from_secs(120)).await;
-        wall_clock.set(head_time_ms + 120_000);
-    })
+    let origin_https = OriginEndpoint::direct("https://example.test");
+    let invoked = std::cell::Cell::new(false);
+    let observed_alt_svc = std::cell::RefCell::new(Vec::<String>::new());
+    // Production passes the real Alt-Svc recorder here; the test injects only a
+    // deterministic delayed recorder. The completion helper itself owns the
+    // H3-only HTTPS without custom trust decision and the receipt-before-record
+    // order.
+    let (proxied, receipt) = complete_http_response(
+        https_proxied(),
+        &origin_https,
+        None,
+        Some(started),
+        || wall_clock.get(),
+        async |headers| {
+            invoked.set(true);
+            for value in headers.ordinary_values(&ordinary("alt-svc")) {
+                observed_alt_svc
+                    .borrow_mut()
+                    .push(value.to_str().unwrap().to_owned());
+            }
+            tokio::time::advance(Duration::from_secs(120)).await;
+            wall_clock.set(head_time_ms + 120_000);
+        },
+    )
     .await;
+    assert_eq!(wall_clock.get(), head_time_ms + 120_000);
+    assert!(
+        invoked.get(),
+        "HTTPS without custom trust must invoke the Alt-Svc recorder"
+    );
+    assert!(
+        observed_alt_svc
+            .borrow()
+            .iter()
+            .any(|value| value.contains("h3")),
+        "recorder must observe the HTTPS response Alt-Svc headers"
+    );
+    let captured = receipt.expect("completion returned a cache receipt");
+    assert_eq!(captured.response_time_ms, head_time_ms);
+    assert_eq!(captured.response_delay_secs, 3);
+
+    // Plain HTTP shares the completion path but must not record Alt-Svc. A
+    // bypassed H3-only condition would invoke the delayed recorder here.
+    {
+        let origin_http = OriginEndpoint::direct("http://example.test");
+        let http_invoked = std::cell::Cell::new(false);
+        let http_wall = std::cell::Cell::new(head_time_ms);
+        let (_, http_receipt) = complete_http_response(
+            https_proxied(),
+            &origin_http,
+            None,
+            Some(started),
+            || http_wall.get(),
+            async |_| {
+                http_invoked.set(true);
+                tokio::time::advance(Duration::from_secs(120)).await;
+                http_wall.set(head_time_ms + 120_000);
+            },
+        )
+        .await;
+        assert!(
+            !http_invoked.get(),
+            "plain HTTP must not invoke the Alt-Svc recorder"
+        );
+        assert_eq!(
+            http_wall.get(),
+            head_time_ms,
+            "plain HTTP must not run post-head recording work"
+        );
+        assert!(
+            http_receipt.is_some(),
+            "completion must still return a cache receipt when recording is skipped"
+        );
+    }
+
+    // A custom upstream trust disables automatic H3 discovery. A bypassed
+    // no-custom-trust condition would invoke the delayed recorder here.
+    {
+        let trust_config = qpx_core::config::UpstreamTlsTrustConfig {
+            pin_sha256: vec!["deadbeef".to_owned()],
+            ..Default::default()
+        };
+        let trust = qpx_core::tls::CompiledUpstreamTlsTrust::from_config(Some(&trust_config))
+            .unwrap()
+            .unwrap();
+        let trust_invoked = std::cell::Cell::new(false);
+        let trust_wall = std::cell::Cell::new(head_time_ms);
+        let (_, trust_receipt) = complete_http_response(
+            https_proxied(),
+            &origin_https,
+            Some(trust.as_ref()),
+            Some(started),
+            || trust_wall.get(),
+            async |_| {
+                trust_invoked.set(true);
+                tokio::time::advance(Duration::from_secs(120)).await;
+                trust_wall.set(head_time_ms + 120_000);
+            },
+        )
+        .await;
+        assert!(
+            !trust_invoked.get(),
+            "custom upstream trust must not invoke the Alt-Svc recorder"
+        );
+        assert_eq!(
+            trust_wall.get(),
+            head_time_ms,
+            "custom trust must not run post-head recording work"
+        );
+        assert!(
+            trust_receipt.is_some(),
+            "completion must still return a cache receipt when recording is skipped"
+        );
+    }
 
     let (writes, mut written) = mpsc::unbounded_channel();
     let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
@@ -89,23 +218,17 @@ async fn cache_writeback_excludes_post_head_alt_svc_delay() {
     let policy: CachePolicyConfig =
         serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
     let request = OwnerRequest::from_http(
-        http::Request::get("http://example.test/asset")
+        http::Request::get("https://example.test/asset")
             .body(())
             .unwrap(),
     );
-    let key = CacheRequestKey::for_lookup(&request, "http")
+    let key = CacheRequestKey::for_lookup(&request, "https")
         .unwrap()
         .unwrap();
     let writeback_admission = CacheWritebackAdmission::with_default_capacity();
     let timeout = Duration::from_secs(5);
     let response = process_upstream_response_for_cache(
-        Response::from_http(
-            http::Response::builder()
-                .header("cache-control", "public, max-age=300")
-                .header("age", "7")
-                .body(Body::from("asset"))
-                .unwrap(),
-        ),
+        proxied.response,
         CacheWritebackContext {
             request_snapshot: &request,
             response_receipt: receipt,
