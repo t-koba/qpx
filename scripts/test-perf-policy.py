@@ -887,7 +887,7 @@ class SamplerScriptTests(unittest.TestCase):
                 else:
                     self.assertIn("missing or malformed", process.stderr)
 
-    def test_cache_admission_metric_is_paired_candidate_only(self):
+    def test_paired_cache_admission_metric_is_current_candidate_only(self):
         lane = next(
             lane for lane in objectives("origin")[1]
             if lane["bench"] == "proxy_cache_miss_http1" and lane["qpx"] == "qpxd-cache"
@@ -924,6 +924,139 @@ class SamplerScriptTests(unittest.TestCase):
             (self.directory / "previous/cache-writeback-admission-validation.json").exists()
         )
 
+    def test_competitive_cache_admission_metric_requires_candidate_zero(self):
+        lane = next(
+            lane for lane in objectives("origin")[1]
+            if lane["bench"] == "proxy_cache_miss_http1" and lane["qpx"] == "qpxd-cache"
+        )
+        sampler = fixture_sampler(lane)
+        metric = "cache_writeback_admission_rejections"
+        for name, evidence, status, validation_status, reason in (
+            ("zero", {metric: 0}, "REPORT_ONLY", "zero_rejections_observed", None),
+            ("nonzero", {metric: 2}, "INCONCLUSIVE", "rejections_observed", "2 cache writeback admission rejection(s)"),
+            ("missing", {}, "INCONCLUSIVE", "unestablished", "metric is missing or malformed"),
+            ("malformed", {metric: "0"}, "INCONCLUSIVE", "unestablished", "metric is missing or malformed"),
+        ):
+            with self.subTest(name=name):
+                def fake_sampler(command, env, **_kwargs):
+                    self.assertEqual(env["QPX_PROXY_COMPARE_CACHE_ADMISSION_METRICS_PORT"], "19093")
+                    log_dir = Path(env["QPX_PROXY_COMPARE_LOG_DIR"])
+                    log_dir.mkdir(parents=True)
+                    (log_dir / "qpxd-cache.log").write_text("")
+                    references = [record(lane, proxy) for proxy in lane["references"]]
+                    # A reference's counter must neither invalidate nor rescue the candidate.
+                    references[0][metric] = 9 if name == "zero" else 0
+                    candidate = {**record(lane, lane["qpx"]), **evidence}
+                    write_jsonl(command[-1], [*references, candidate])
+                    return SimpleNamespace(returncode=0)
+
+                directory = self.directory / name
+                with patch.object(DRIVER.subprocess, "run", side_effect=fake_sampler) as run:
+                    result = bounded_measure(lane, False, sampler, directory, mode="shared")
+                self.assertEqual((result["status"], run.call_count, exit_code([result])), (status, 1, 0))
+                if reason:
+                    self.assertIn(reason, result["reasons"][0])
+                validation = json.loads(
+                    (directory / "attempt-1/competitive/cache-writeback-admission-validation.json").read_text()
+                )
+                self.assertEqual((validation["status"], validation["rejections"]),
+                                 (validation_status, evidence.get(metric) if validation_status != "unestablished" else None))
+
+    def test_competitive_cache_admission_failure_before_records_is_inconclusive(self):
+        lane = next(
+            lane for lane in objectives("origin")[1]
+            if lane["bench"] == "proxy_cache_miss_http1" and lane["qpx"] == "qpxd-cache"
+        )
+        sampler = fixture_sampler(lane)
+        for name, message, status in (
+            ("missing-or-malformed", "cache writeback admission rejection metric is missing or malformed", "INCONCLUSIVE"),
+            ("startup-rejects", "cache writeback admission rejection metric is nonzero: 1", "INCONCLUSIVE"),
+            ("endpoint-unavailable", "qpxd-cache metrics endpoint unavailable during sample-1", "INCONCLUSIVE"),
+            ("unrelated-failure", "qpxd-cache produced an invalid benchmark sample", "ERROR"),
+        ):
+            with self.subTest(name=name):
+                def fake_sampler(command, env, stdout, **_kwargs):
+                    log_dir = Path(env["QPX_PROXY_COMPARE_LOG_DIR"])
+                    log_dir.mkdir(parents=True)
+                    (log_dir / "qpxd-cache.log").write_text("")
+                    Path(command[-1]).touch()
+                    print(message, file=stdout)
+                    return SimpleNamespace(returncode=1)
+
+                with patch.object(DRIVER.subprocess, "run", side_effect=fake_sampler) as run:
+                    result = bounded_measure(lane, False, sampler, self.directory / name, mode="shared")
+                self.assertEqual((result["status"], run.call_count), (status, 1))
+                if status == "INCONCLUSIVE":
+                    self.assertIn(message, result["reasons"][0])
+
+    def test_competitive_admission_aggregation_uses_every_raw_round(self):
+        lane = next(
+            lane for lane in objectives("origin")[1]
+            if lane["bench"] == "proxy_cache_miss_http1" and lane["qpx"] == "qpxd-cache"
+        )
+        source = (ROOT / "scripts/perf-audit-proxy-compare.sh").read_text()
+        match = re.search(
+            r"(?ms)^    def cache_writeback_admission_aggregate\(\$records\):\n(.*?);",
+            source,
+        )
+        self.assertIsNotNone(match, "production jq admission aggregator not found")
+        self.assertEqual(source.count("| .cache_writeback_admission_rejections = $admission_rejections"), 1)
+        jq_function = "def cache_writeback_admission_aggregate($records):\n" + match.group(1) + ";"
+
+        def aggregate_attempts(values, *, invalid_index=None):
+            attempts = []
+            for index, value in enumerate(values):
+                attempt = {"valid": index != invalid_index}
+                if value != "MISSING":
+                    attempt["cache_writeback_admission_rejections"] = value
+                attempts.append(attempt)
+            process = subprocess.run(
+                [
+                    "jq", "-cn", "--argjson", "attempts", json.dumps(attempts),
+                    f"{jq_function}\ncache_writeback_admission_aggregate($attempts)",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(process.returncode, 0, process.stderr)
+            return json.loads(process.stdout)
+
+        sampler = fixture_sampler(lane)
+        for name, attempts, aggregate, expected_status in (
+            ("all-zero", [0, 0, 0], 0, "REPORT_ONLY"),
+            ("non-median-rejection", [0, 0, 2], 2, "INCONCLUSIVE"),
+            ("missing", [0, "MISSING", 0], None, "INCONCLUSIVE"),
+            ("malformed", [0, "0", 0], None, "INCONCLUSIVE"),
+            ("invalid-attempt-rejection", [0, 3, 0], 3, "INCONCLUSIVE"),
+            ("fractional", [0, 0.5, 0], None, "INCONCLUSIVE"),
+            ("negative", [0, -1, 0], None, "INCONCLUSIVE"),
+        ):
+            with self.subTest(name=name):
+                # The 2/3 rejection is outside the performance median; evidence
+                # must still survive aggregation. Raw attempts include invalid
+                # samples too, so their evidence cannot disappear from $all.
+                invalid_index = 1 if name == "invalid-attempt-rejection" else None
+                self.assertEqual(aggregate_attempts(attempts, invalid_index=invalid_index), aggregate)
+
+                candidate = record(lane, lane["qpx"])
+                candidate["cache_writeback_admission_rejections"] = aggregate
+                references = [record(lane, proxy) for proxy in lane["references"]]
+                references[0]["cache_writeback_admission_rejections"] = 99
+
+                def fake_sampler(command, env, **_kwargs):
+                    log_dir = Path(env["QPX_PROXY_COMPARE_LOG_DIR"])
+                    log_dir.mkdir(parents=True)
+                    (log_dir / "qpxd-cache.log").write_text("")
+                    write_jsonl(command[-1], [*references, candidate])
+                    return SimpleNamespace(returncode=0)
+
+                with patch.object(DRIVER.subprocess, "run", side_effect=fake_sampler):
+                    result = bounded_measure(
+                        lane, False, sampler, self.directory / name, mode="shared"
+                    )
+                self.assertEqual(result["status"], expected_status)
+                self.assertEqual(exit_code([result]), 0)
+
     def test_cache_admission_metric_record_validation_rejects_bad_candidate_evidence(self):
         sampler = object.__new__(DRIVER.Sampler)
         cases = (({"cache_writeback_admission_rejections": 0}, "zero_rejections_observed"),
@@ -939,8 +1072,9 @@ class SamplerScriptTests(unittest.TestCase):
                 with self.assertRaisesRegex(DRIVER.InconclusiveCandidate, "1 cache writeback admission rejection"):
                     sampler._validate_cache_writeback_admission_metric(directory, [record_data])
             else:
-                with self.assertRaisesRegex(ValueError, "cache writeback admission validity unestablished"):
+                with self.assertRaisesRegex(ValueError, "cache writeback admission validity unestablished") as error:
                     sampler._validate_cache_writeback_admission_metric(directory, [record_data])
+                self.assertIs(type(error.exception), ValueError)
             result = json.loads((directory / "cache-writeback-admission-validation.json").read_text())
             self.assertEqual(result["status"], status)
 

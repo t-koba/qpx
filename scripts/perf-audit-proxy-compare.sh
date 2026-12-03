@@ -2162,8 +2162,17 @@ jq -cs \
             | $values[$start + $window - 1] / $values[$start]]
         | min
         end;
+    # Preserve admission evidence across raw attempts, not only valid median inputs.
+    def cache_writeback_admission_aggregate($records):
+      [$records[].cache_writeback_admission_rejections] as $admissions
+      | if ($admissions | length) > 0 and ($admissions | all(type == "number")) then
+          if ($admissions | all(. >= 0 and floor == .)) then
+            if ($admissions | all(. == 0)) then 0 else ($admissions | max) end
+          else null end
+        else null end;
     group_by([.bench, .proxy, .body_bytes])[]
     | . as $all
+    | cache_writeback_admission_aggregate($all) as $admission_rejections
     | [$all[] | select(.valid == true)] as $valid
     | if ($valid | length) >= $minimum then
         ($valid | sort_by(.requests_per_sec)) as $ordered
@@ -2249,6 +2258,7 @@ jq -cs \
         | .valid = false
         | .error = "insufficient_valid_samples"
       end
+    | .cache_writeback_admission_rejections = $admission_rejections
   ' "$RAW_OUT_JSON" >"$FINAL_OUT_JSON"
 OUT_JSON="$FINAL_OUT_JSON"
 SAMPLE_ATTEMPTS="$REQUESTED_SAMPLE_ATTEMPTS"

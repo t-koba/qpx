@@ -261,11 +261,16 @@ class Sampler:
                                      "binary_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                      "toolchain": toolchain, "runner": runner}
 
-    def _validate_cache_writeback_admission_metric(self, directory, records):
-        """Record admission rejects and make this paired cache-miss lane inconclusive."""
+    def _validate_cache_writeback_admission_metric(self, directory, records, *, competitive_proxy=None):
+        """Require admission evidence from the current cache-miss candidate."""
+        if competitive_proxy is not None:
+            records = [record for record in records if record["proxy"] == competitive_proxy]
         validation = {"status": "unestablished", "rejections": None}
         if len(records) != 1:
-            validation["detail"] = "paired cache-miss sampler did not return exactly one record"
+            validation["detail"] = (
+                "paired cache-miss sampler did not return exactly one record" if competitive_proxy is None
+                else "competitive cache-miss sampler did not return exactly one candidate record"
+            )
         else:
             value = records[0].get("cache_writeback_admission_rejections")
             if type(value) is not int or value < 0:
@@ -283,10 +288,13 @@ class Sampler:
                 "see cache-writeback-admission-validation.json"
             )
         if validation["status"] != "zero_rejections_observed":
-            fail(
+            message = (
                 "cache writeback admission validity unestablished "
                 f"({validation['detail']}); see cache-writeback-admission-validation.json"
             )
+            if competitive_proxy is not None:
+                raise InconclusiveCandidate(message)
+            fail(message)
 
     def _validate_cache_writeback_log(self, directory, role):
         log_relative_path = Path("logs/qpxd-cache.log")
@@ -319,6 +327,8 @@ class Sampler:
         env.update(self.sample_env)
         env["QPXD_BIN"] = str(self.binaries[role])
         prefix = "QPX_HTTP2_COMPARE_" if lane["kind"] == "http2" else "QPX_PROXY_COMPARE_"
+        cache_miss = lane.get("bench") == "proxy_cache_miss_http1" and lane.get("qpx") == "qpxd-cache"
+        check_admission = cache_miss and role == "current"
         env.update({prefix + "BODY_SIZES": str(lane["body_bytes"]),
                     prefix + "SAMPLE_ATTEMPTS": "1" if paired else "3",
                     prefix + "MIN_VALID_SAMPLES": "1" if paired else "3",
@@ -331,12 +341,7 @@ class Sampler:
         else:
             env[prefix + "BENCH_FILTER"] = lane["bench"]
             env[prefix + "MISS_SAMPLE_ATTEMPTS"] = "1" if paired else "3"
-            if (
-                paired
-                and role == "current"
-                and lane.get("bench") == "proxy_cache_miss_http1"
-                and lane.get("qpx") == "qpxd-cache"
-            ):
+            if check_admission:
                 env[prefix + "CACHE_ADMISSION_METRICS_PORT"] = "19093"
         out = directory / "samples.jsonl"
         script = ROOT / "scripts" / ("perf-audit-http2-compare.sh" if lane["kind"] == "http2" else "perf-audit-proxy-compare.sh")
@@ -346,9 +351,10 @@ class Sampler:
                 "command": [str(script), str(out)],
                 "parameters": {k: v for k, v in env.items() if k.startswith(prefix)},
             })
-        with (directory / "command.log").open("w") as log:
+        command_log = directory / "command.log"
+        with command_log.open("w") as log:
             process = subprocess.run([str(script), str(out)], env=env, stdout=log, stderr=subprocess.STDOUT)
-        if lane.get("bench") == "proxy_cache_miss_http1" and lane.get("qpx") == "qpxd-cache":
+        if cache_miss:
             # Validate the collected log after the sampler has shut down so
             # late background-write failures are not hidden by MISS headers or
             # the single post-sample sentinel.
@@ -359,6 +365,19 @@ class Sampler:
             message = f"sampler exited {process.returncode}; see {directory.name}/command.log (not retryable)"
             raise InconclusiveReference(f"pinned reference measurement unavailable: {message}")
         if process.returncode and not paired and role == "current":
+            if check_admission:
+                # A failed startup check or scrape stops the sampler before it emits a record.
+                with command_log.open(errors="replace") as log:
+                    for line in log:
+                        if line.startswith((
+                            "cache writeback admission rejection metric is missing or malformed",
+                            "cache writeback admission rejection metric is nonzero:",
+                            "qpxd-cache metrics endpoint unavailable during ",
+                        )):
+                            raise InconclusiveCandidate(
+                                f"candidate cache-miss measurement is inconclusive: {line.strip()}; "
+                                f"see {directory.name}/command.log"
+                            )
             try:
                 records = load_jsonl(out, validate_records=False)
                 result = evaluate(records, lane, mode="shared")
@@ -367,6 +386,8 @@ class Sampler:
                     f"sampler exited {process.returncode}; candidate measurement invalid or unavailable; "
                     f"see {directory.name}/command.log"
                 )
+            if check_admission:
+                self._validate_cache_writeback_admission_metric(directory, records, competitive_proxy=lane["qpx"])
             if result["status"] == "INCONCLUSIVE":
                 reasons = result.get("reasons", [])
                 if any(reason.startswith(lane["qpx"] + " ") for reason in reasons):
@@ -388,13 +409,11 @@ class Sampler:
             if role == "previous":
                 raise InconclusiveReference(f"pinned reference measurement invalid: {error}") from error
             raise
-        if (
-            paired
-            and role == "current"
-            and lane.get("bench") == "proxy_cache_miss_http1"
-            and lane.get("qpx") == "qpxd-cache"
-        ):
-            self._validate_cache_writeback_admission_metric(directory, records)
+        if check_admission:
+            competitive_proxy = None if paired else lane["qpx"]
+            self._validate_cache_writeback_admission_metric(
+                directory, records, competitive_proxy=competitive_proxy
+            )
         return records
 
     def __call__(self, lane, paired, directory):
