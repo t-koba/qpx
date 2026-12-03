@@ -480,6 +480,39 @@ fn parse_response_directives_no_cache_with_field_names() {
 }
 
 #[test]
+fn valued_must_revalidate_only_forbids_stale_reuse() {
+    let parse = |value: &str| {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CACHE_CONTROL,
+            http::HeaderValue::from_str(value).expect("valid test header"),
+        );
+        parse_response_directives(&crate::tests::owned_headers(&headers))
+    };
+    let parsed = parse("must-revalidate=invalid");
+    assert!(parsed.must_revalidate);
+    assert!(parsed.forbids_stale_reuse());
+    assert!(!parsed.must_revalidate_authorization_storage);
+
+    let bare = parse("must-revalidate");
+    assert!(bare.must_revalidate);
+    assert!(bare.must_revalidate_authorization_storage);
+}
+
+#[test]
+fn targeted_must_revalidate_remains_an_authorization_storage_permission() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("qpx-cache-control")
+            .expect("ordinary"),
+        http::HeaderValue::from_static("must-revalidate"),
+    );
+    let parsed = parse_response_directives(&headers);
+    assert!(parsed.must_revalidate);
+    assert!(parsed.must_revalidate_authorization_storage);
+}
+
+#[test]
 fn parse_response_directives_must_understand() {
     let mut headers = http::HeaderMap::new();
     headers.insert(

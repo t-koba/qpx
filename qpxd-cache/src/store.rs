@@ -1503,11 +1503,13 @@ pub(super) fn is_response_storable(
         }
     }
     // RFC 9111 §3.5: shared reuse of Authorization-bearing responses requires
-    // public, must-revalidate, or s-maxage. proxy-revalidate alone governs
+    // public, bare must-revalidate, or s-maxage. proxy-revalidate alone governs
     // stale revalidation, not storage permission (s-maxage implies
     // proxy-revalidate semantics, not the reverse).
     if request_headers.contains_key(&ord("authorization"))
-        && !(directives.public || directives.s_maxage.is_some() || directives.must_revalidate)
+        && !(directives.public
+            || directives.s_maxage.is_some()
+            || directives.must_revalidate_authorization_storage)
     {
         return false;
     }

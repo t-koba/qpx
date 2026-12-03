@@ -693,8 +693,50 @@ async fn authorization_proxy_revalidate_alone_opt_out_still_misses() {
 }
 
 #[tokio::test]
+async fn authorization_must_revalidate_with_argument_does_not_grant_storage() {
+    let mut req_a = make_get_request("/auth-must-revalidate-argument");
+    req_a.headers_mut().insert(
+        ord("authorization"),
+        http::HeaderValue::from_static("Bearer A"),
+    );
+    let key = CacheRequestKey::for_lookup(&req_a, "http")
+        .expect("key")
+        .expect("some key");
+    let mut response = make_response(
+        StatusCode::OK,
+        "max-age=60, must-revalidate=invalid",
+        "private-a",
+    );
+    response
+        .headers_mut()
+        .insert(VARY, http::HeaderValue::from_static("Authorization"));
+    let backends = backend_map();
+    let _ = store_and_drain(
+        &req_a,
+        &key,
+        &policy(),
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store");
+    let out = lookup(&req_a, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("lookup");
+    assert!(
+        !matches!(out, LookupOutcome::Hit(_)),
+        "a valued must-revalidate must not satisfy the Authorization storage exception"
+    );
+}
+
+#[tokio::test]
 async fn authorization_must_revalidate_with_vary_is_partitioned_hit() {
-    // Positive control: must-revalidate grants §3.5 permission; Vary partitions.
+    // Positive control: bare must-revalidate grants §3.5 permission; Vary partitions.
     let mut req_a = make_get_request("/auth-must-revalidate");
     req_a.headers_mut().insert(
         ord("authorization"),

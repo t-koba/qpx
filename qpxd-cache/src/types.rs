@@ -653,6 +653,9 @@ pub struct ResponseDirectives {
     pub private_fields: Vec<String>,
     pub public: bool,
     pub must_revalidate: bool,
+    /// True only for bare ordinary syntax or its valid targeted equivalent;
+    /// permits shared storage of Authorization-bearing responses under RFC 9111 §3.5.
+    pub must_revalidate_authorization_storage: bool,
     pub proxy_revalidate: bool,
     pub immutable: bool,
     pub no_transform: bool,

@@ -178,7 +178,11 @@ fn parse_targeted_response_directives(
                 _ => return Err(()),
             },
             "public" => out.public = require_true(value).ok_or(())?,
-            "must-revalidate" => out.must_revalidate = require_true(value).ok_or(())?,
+            "must-revalidate" => {
+                let valid = require_true(value).ok_or(())?;
+                out.must_revalidate = valid;
+                out.must_revalidate_authorization_storage = valid;
+            }
             "proxy-revalidate" => out.proxy_revalidate = require_true(value).ok_or(())?,
             "immutable" => out.immutable = require_true(value).ok_or(())?,
             "max-age" => out.max_age = Some(require_non_negative_integer(value).ok_or(())?),
@@ -248,6 +252,9 @@ pub fn parse_cache_control_response_directives(
                 out.public = true;
             } else if directive == "must-revalidate" {
                 out.must_revalidate = true;
+                if value.is_none() {
+                    out.must_revalidate_authorization_storage = true;
+                }
             } else if directive == "proxy-revalidate" {
                 out.proxy_revalidate = true;
             } else if directive == "immutable" {
