@@ -234,7 +234,7 @@ fn clamped_seconds_duration_is_stable_under_the_timer_clamp() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn runtime_cache_writeback_concurrency_limits_admission_through_construction() {
     use std::collections::HashMap;
     use std::sync::{
@@ -395,6 +395,7 @@ async fn runtime_cache_writeback_concurrency_limits_admission_through_constructi
         .await
         .expect("drain second body");
     assert_eq!(second_body.as_ref(), b"second-body");
+    // Paused Tokio time advances this negative deadline without wall-clock delay.
     // A wrongly admitted writeback signals as soon as its body reaches the backend.
     assert!(
         tokio::time::timeout(
