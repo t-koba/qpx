@@ -175,9 +175,10 @@ aborts the chunked request without its terminating chunk.
 
 The cache implements [draft-ietf-httpbis-no-vary-search-11][nvs-draft], in the
 RFC Editor queue as of 2026-12-01; it is not a published RFC. Exact URI lookup
-comes first. An origin can opt in to query equivalence for the same scheme,
-authority, and path with `No-Vary-Search`. Cached field values are replayed
-verbatim. Absent, invalid, and default-equivalent policies retain exact
+comes first. An origin can opt in to query equivalence when scheme, authority,
+and the path components produced by WHATWG URL parsing match, including
+standard dot-segment normalization. Cached field values are replayed verbatim.
+Absent, invalid, and default-equivalent policies retain exact
 query matching; a newer non-empty invalid field can still suppress older
 policies.
 The bounded secondary index never bypasses `Vary`, freshness, or request

@@ -1,6 +1,7 @@
 //! No-Vary-Search (draft-ietf-httpbis-no-vary-search-11), secondary to exact URI lookup.
 use crate::entry::primary_from_variant_key;
 use crate::hash::sha256_hex_parts;
+use crate::key::normalize_url_authority;
 use crate::store::commit::{self, CommitGuard};
 use crate::types::{
     CacheBackend, CacheRequestKey, CachedHeaders, CachedResponseEnvelope, MAX_VARIANTS_PER_PRIMARY,
@@ -117,13 +118,80 @@ fn path(target: &str) -> &str {
     target.split_once('?').map_or(target, |(path, _)| path)
 }
 
+fn valid_uri_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        if !bytes[i].is_ascii_alphanumeric()
+            && !matches!(
+                bytes[i],
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+                    | b'/'
+            )
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Draft-11 compares parsed URL path components, not raw request-target bytes.
+// Keep malformed/non-HTTP paths exact-only so URL-parser recovery never widens
+// equivalence beyond the URI syntax accepted for NVS matching.
+fn comparison_path(key: &CacheRequestKey) -> String {
+    let raw_path = path(&key.path_and_query);
+    if !matches!(key.scheme.as_ref(), "http" | "https") || !valid_uri_path(raw_path) {
+        return raw_path.to_owned();
+    }
+    let Some(url) = key.absolute_url() else {
+        return raw_path.to_owned();
+    };
+    if url.fragment().is_some()
+        || url.scheme() != key.scheme.as_ref()
+        || normalize_url_authority(&url).as_deref() != Some(key.authority.as_ref())
+    {
+        return raw_path.to_owned();
+    }
+    url.path().to_owned()
+}
+
 pub(crate) fn index_key(key: &CacheRequestKey) -> String {
+    let comparison_path = comparison_path(key);
     let digest = sha256_hex_parts(&[
         key.scheme.as_bytes(),
         b"\0",
         key.authority.as_bytes(),
         b"\0",
-        path(&key.path_and_query).as_bytes(),
+        comparison_path.as_bytes(),
     ]);
     format!("nvs:{digest}")
 }
@@ -401,6 +469,7 @@ pub(crate) async fn candidates(
     let Some(policy) = Policy::parse(&latest.field) else {
         return Ok(Vec::new());
     };
+    let target_path = comparison_path(target);
     let target_query = policy.simplify(&target.path_and_query);
     let simplified = sha256_hex_parts(&[target_query.as_bytes()]);
     let newest_other_date = index
@@ -432,7 +501,6 @@ pub(crate) async fn candidates(
         };
         if row.expires <= now
             || row.target == *target.path_and_query
-            || path(&row.target) != path(&target.path_and_query)
             || !(row.method == *target.method
                 || (target.method.as_ref() == "HEAD" && row.method == "GET"))
             || (if row.field == latest.field {
@@ -442,6 +510,15 @@ pub(crate) async fn candidates(
             })
             .is_some_and(|date| date > row.date)
         {
+            continue;
+        }
+        let key = CacheRequestKey::from_parts(
+            Arc::from(row.method.as_str()),
+            target.scheme.clone(),
+            target.authority.clone(),
+            Arc::from(row.target.as_str()),
+        );
+        if comparison_path(&key) != target_path {
             continue;
         }
         if row.field == latest.field {
@@ -457,12 +534,6 @@ pub(crate) async fn candidates(
                 continue;
             }
         }
-        let key = CacheRequestKey::from_parts(
-            Arc::from(row.method.as_str()),
-            target.scheme.clone(),
-            target.authority.clone(),
-            Arc::from(row.target.as_str()),
-        );
         if primary_from_variant_key(&row.variant) != Some(key.primary_hash_arc().as_ref()) {
             return Ok(Vec::new());
         }
@@ -546,6 +617,24 @@ mod tests {
 
         headers.append(name, http::HeaderValue::from_static("params=(\"ref\")"));
         assert!(Policy::parse(&field_value(&headers).unwrap()).is_none());
+    }
+
+    #[test]
+    fn comparison_path_uses_whatwg_dot_segments_only_for_valid_http_paths() {
+        let key = |target: &str| {
+            CacheRequestKey::from_normalized_parts(
+                "GET",
+                "https",
+                "example.com".into(),
+                target.into(),
+            )
+        };
+        assert_eq!(comparison_path(&key("/a/../b?x=1")), "/b");
+        assert_eq!(comparison_path(&key("/%2e%2e/b?x=1")), "/b");
+        assert_eq!(comparison_path(&key("/%61?x=1")), "/%61");
+        assert_eq!(comparison_path(&key("/a//b?x=1")), "/a//b");
+        assert_eq!(comparison_path(&key("/bad%2G/path?x=1")), "/bad%2G/path");
+        assert_eq!(comparison_path(&key("/back\\slash?x=1")), "/back\\slash");
     }
 
     #[test]

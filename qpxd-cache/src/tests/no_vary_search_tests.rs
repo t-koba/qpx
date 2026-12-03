@@ -173,6 +173,97 @@ async fn equivalent_fresh_lookup_preserves_fields_vary_and_exact_precedence() {
 }
 
 #[tokio::test]
+async fn draft_11_path_equivalence_normalizes_dot_segments_only() {
+    let backends = backend_map();
+    let policy = policy();
+
+    let dot_segments = make_get_request("/prefix/../item?id=1&ref=old");
+    store(
+        &dot_segments,
+        &policy,
+        response(
+            "dot-segments",
+            "max-age=120",
+            &[(NAME, r#"params=("ref")"#)],
+        ),
+        &backends,
+    )
+    .await;
+    hit(
+        find(&make_get_request("/item?id=1&ref=new"), &policy, &backends).await,
+        "dot-segments",
+    )
+    .await;
+
+    let encoded_dot_segments = make_get_request("/prefix/%2e%2e/encoded?id=2&ref=old");
+    store(
+        &encoded_dot_segments,
+        &policy,
+        response(
+            "encoded-dot-segments",
+            "max-age=120",
+            &[(NAME, r#"params=("ref")"#)],
+        ),
+        &backends,
+    )
+    .await;
+    hit(
+        find(
+            &make_get_request("/encoded?id=2&ref=new"),
+            &policy,
+            &backends,
+        )
+        .await,
+        "encoded-dot-segments",
+    )
+    .await;
+
+    let encoded_letter = make_get_request("/letter/%61?id=3&ref=old");
+    store(
+        &encoded_letter,
+        &policy,
+        response(
+            "encoded-letter",
+            "max-age=120",
+            &[(NAME, r#"params=("ref")"#)],
+        ),
+        &backends,
+    )
+    .await;
+    assert!(matches!(
+        find(
+            &make_get_request("/letter/a?id=3&ref=new"),
+            &policy,
+            &backends
+        )
+        .await,
+        LookupOutcome::Miss
+    ));
+
+    let duplicate_slash = make_get_request("/slash//child?id=4&ref=old");
+    store(
+        &duplicate_slash,
+        &policy,
+        response(
+            "duplicate-slash",
+            "max-age=120",
+            &[(NAME, r#"params=("ref")"#)],
+        ),
+        &backends,
+    )
+    .await;
+    assert!(matches!(
+        find(
+            &make_get_request("/slash/child?id=4&ref=new"),
+            &policy,
+            &backends,
+        )
+        .await,
+        LookupOutcome::Miss
+    ));
+}
+
+#[tokio::test]
 async fn default_equivalent_policy_keeps_raw_query_matching() {
     let backends = backend_map();
     let policy = policy();
