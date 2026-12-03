@@ -7,7 +7,7 @@ use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::http::response_carrier::ResponseCarrier;
 use anyhow::{Result, anyhow};
-use http::header::{CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE};
+use http::header::{CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LOCATION, CONTENT_TYPE};
 use http_body::Body as HttpBody;
 use hyper::Method;
 use qpx_core::http_message::{
@@ -95,7 +95,12 @@ pub(crate) async fn buffer_query_for_cache_key(
     let trailers = read_body_trailers(&mut body, body_read_timeout).await?;
     let mut hasher = Sha256::new();
     hasher.update(b"qpx-query-cache-key-v1\0");
-    for name in [CONTENT_TYPE, CONTENT_ENCODING, CONTENT_LANGUAGE] {
+    for name in [
+        CONTENT_TYPE,
+        CONTENT_ENCODING,
+        CONTENT_LANGUAGE,
+        CONTENT_LOCATION,
+    ] {
         hasher.update(name.as_str().as_bytes());
         hasher.update([0]);
         let ordinary = OrdinaryHeaderName::try_from(name.as_str())

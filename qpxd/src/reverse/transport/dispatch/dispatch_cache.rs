@@ -534,19 +534,27 @@ async fn reverse_cache_collapse_response(
 mod query_cache_tests {
     use super::*;
     use crate::http::dispatch::cache::buffer_query_for_cache_key;
-    use http::header::CONTENT_TYPE;
+    use http::header::{CONTENT_LOCATION, CONTENT_TYPE};
     use hyper::Request;
     use qpx_core::http_message::Request as OwnerRequest;
 
     async fn digest(content_type: &str, body: &'static str) -> String {
-        let request = OwnerRequest::from_http(
-            Request::builder()
-                .method(Method::QUERY)
-                .uri("https://example.com/search")
-                .header(CONTENT_TYPE, content_type)
-                .body(Body::from(body))
-                .unwrap(),
-        );
+        digest_with_location(content_type, body, None).await
+    }
+
+    async fn digest_with_location(
+        content_type: &str,
+        body: &'static str,
+        content_location: Option<&str>,
+    ) -> String {
+        let mut builder = Request::builder()
+            .method(Method::QUERY)
+            .uri("https://example.com/search")
+            .header(CONTENT_TYPE, content_type);
+        if let Some(content_location) = content_location {
+            builder = builder.header(CONTENT_LOCATION, content_location);
+        }
+        let request = OwnerRequest::from_http(builder.body(Body::from(body)).unwrap());
         buffer_query_for_cache_key(request, 1024, std::time::Duration::from_secs(1))
             .await
             .unwrap()
@@ -655,5 +663,18 @@ mod query_cache_tests {
         assert_ne!(first, digest("application/sql", "select 2").await);
         assert_ne!(first, digest("text/plain", "select 1").await);
         assert_eq!(first, digest("application/sql", "select 1").await);
+    }
+
+    #[tokio::test]
+    async fn query_cache_digest_includes_content_location() {
+        let first = digest_with_location("application/sql", "select 1", Some("/queries/a")).await;
+        let other_location =
+            digest_with_location("application/sql", "select 1", Some("/queries/b")).await;
+        let same_location =
+            digest_with_location("application/sql", "select 1", Some("/queries/a")).await;
+        let absent_location = digest("application/sql", "select 1").await;
+        assert_ne!(first, other_location);
+        assert_eq!(first, same_location);
+        assert_ne!(first, absent_location);
     }
 }
