@@ -167,7 +167,7 @@ aborts the chunked request without its terminating chunk.
 | 9449 | native / external-authority | DPoP proof signature, htm/htu/iat/jti/ath/nonce, cnf.jkt binding, and bounded atomic replay protection; the authorization server remains the token issuer | `dpop::tests`, bearer runtime tests, and HTTP transport contract tests |
 | 6797 | native | reverse TLS origin HSTS policy | `hsts::tests` and response module tests |
 | 9421 | native | generic HTTP message signing/verification and external-service request signing | decision-service signature tests |
-| 9530 | native | Content-Digest/Repr-Digest parse, generation, and verification | `digest_fields::tests`, body-spool tests |
+| 9530 | native | Content-Digest/Repr-Digest parse, generation, verification, and cache association across bodyless, range, and revalidated responses | `digest_fields::tests`, body-spool, cache replay, and revalidation tests |
 | 9205 | native | origin API configuration lint | configuration validation tests |
 | 9457 | native | machine-readable qpx origin errors use Problem Details | `problem::tests`, local response tests |
 

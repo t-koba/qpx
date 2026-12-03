@@ -704,10 +704,11 @@ pub async fn revalidate_not_modified_at<B>(
         response_delay_secs,
         body_read_timeout,
     } = timing;
-    let (merged_headers, mut date_is_origin) = state
-        .envelope
-        .headers
-        .merge_after_304(not_modified.headers_mut(), response_time_ms)?;
+    let (merged_headers, mut date_is_origin) = state.envelope.headers.merge_after_304(
+        not_modified.headers_mut(),
+        state.envelope.body_len,
+        response_time_ms,
+    )?;
     // The merge normalizes the received 304 in place. Age describes this
     // receipt, not any older Age field retained by the stored-header merge.
     let initial_age_secs = initial_age_secs(

@@ -64,7 +64,7 @@ fn opaque_304_date_cannot_preserve_origin_provenance() {
     );
     let (merged, date_is_origin) = old_envelope()
         .headers
-        .merge_after_304(&mut headers, 2000)
+        .merge_after_304(&mut headers, 9, 2000)
         .unwrap();
     assert!(!date_is_origin);
     assert_eq!(
@@ -251,6 +251,128 @@ fn decoded_304_uses_representation_length_when_body_is_absent() {
 }
 
 #[test]
+fn bodyless_cache_responses_only_replay_content_digest_for_empty_content() {
+    const HELLO_DIGEST: &str = "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:";
+    const EMPTY_DIGEST: &str = "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:";
+
+    let mut envelope = old_envelope();
+    envelope.body_len = 5;
+    envelope.headers = CachedHeaders::from_pairs(vec![
+        ("content-digest".into(), HELLO_DIGEST.into()),
+        ("repr-digest".into(), HELLO_DIGEST.into()),
+    ]);
+    let head = response_from_envelope_for_request(
+        &Method::HEAD,
+        &RequestDirectives::default(),
+        &envelope,
+        2000,
+        "HIT",
+    )
+    .expect("HEAD from stored GET");
+    assert!(head.headers().get(&ord("content-digest")).is_none());
+    assert_eq!(
+        head.headers().get(&ord("repr-digest")).unwrap(),
+        HELLO_DIGEST
+    );
+
+    let not_modified =
+        not_modified_from_envelope(&Method::GET, &envelope, 2000, "HIT").expect("generated 304");
+    assert!(not_modified.headers().get(&ord("content-digest")).is_none());
+    assert_eq!(
+        not_modified.headers().get(&ord("repr-digest")).unwrap(),
+        HELLO_DIGEST
+    );
+
+    // With an empty stored body, the generated messages have the same digest
+    // input and can retain the valid empty-content field.
+    envelope.body_len = 0;
+    envelope.headers = CachedHeaders::from_pairs(vec![
+        ("content-length".into(), "0".into()),
+        ("content-digest".into(), EMPTY_DIGEST.into()),
+    ]);
+    let head = response_from_envelope_for_request(
+        &Method::HEAD,
+        &RequestDirectives::default(),
+        &envelope,
+        2000,
+        "HIT",
+    )
+    .expect("HEAD from empty stored body");
+    assert_eq!(
+        head.headers().get(&ord("content-digest")).unwrap(),
+        EMPTY_DIGEST
+    );
+    let not_modified = not_modified_from_envelope(&Method::GET, &envelope, 2000, "HIT")
+        .expect("304 from empty stored body");
+    assert_eq!(
+        not_modified.headers().get(&ord("content-digest")).unwrap(),
+        EMPTY_DIGEST
+    );
+}
+
+#[test]
+fn revalidation_content_digest_is_kept_only_when_its_content_matches() {
+    const HELLO_DIGEST: &str = "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:";
+    const EMPTY_DIGEST: &str = "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:";
+
+    let stored = CachedHeaders::from_pairs(vec![
+        ("content-digest".into(), HELLO_DIGEST.into()),
+        ("repr-digest".into(), HELLO_DIGEST.into()),
+    ]);
+    let mut updated = qpx_core::http_message::Headers::new();
+    updated.insert(
+        ord("content-digest"),
+        http::HeaderValue::from_static(EMPTY_DIGEST),
+    );
+    let (merged, _) = stored
+        .merge_after_304(&mut updated, 5, 2000)
+        .expect("non-empty 304 update");
+    assert!(
+        merged
+            .get(http::HeaderName::from_static("content-digest"))
+            .is_none()
+    );
+    assert_eq!(
+        merged
+            .get(http::HeaderName::from_static("repr-digest"))
+            .unwrap(),
+        HELLO_DIGEST
+    );
+
+    // An omitted field follows ordinary 304 update rules and keeps the cached
+    // digest because the stored body itself did not change.
+    let mut omitted = qpx_core::http_message::Headers::new();
+    let (merged, _) = stored
+        .merge_after_304(&mut omitted, 5, 2000)
+        .expect("304 without digest");
+    assert_eq!(
+        merged
+            .get(http::HeaderName::from_static("content-digest"))
+            .unwrap(),
+        HELLO_DIGEST
+    );
+
+    // A 304's empty content and an empty stored body have the same digest
+    // input, so the update is safe to retain.
+    let empty_stored =
+        CachedHeaders::from_pairs(vec![("content-digest".into(), EMPTY_DIGEST.into())]);
+    let mut empty_update = qpx_core::http_message::Headers::new();
+    empty_update.insert(
+        ord("content-digest"),
+        http::HeaderValue::from_static(EMPTY_DIGEST),
+    );
+    let (merged, _) = empty_stored
+        .merge_after_304(&mut empty_update, 0, 2000)
+        .expect("empty-body 304 update");
+    assert_eq!(
+        merged
+            .get(http::HeaderName::from_static("content-digest"))
+            .unwrap(),
+        EMPTY_DIGEST
+    );
+}
+
+#[test]
 fn head_falls_back_to_stored_body_length_for_absent_invalid_or_conflicting_declarations() {
     for values in [
         vec![],
@@ -324,7 +446,11 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
     nm.append("x-repeat", http::HeaderValue::from_static("new-second"));
     let (merged, _) = envelope
         .headers
-        .merge_after_304(&mut crate::tests::owned_headers(&nm), 2000)
+        .merge_after_304(
+            &mut crate::tests::owned_headers(&nm),
+            envelope.body_len,
+            2000,
+        )
         .unwrap();
     assert_eq!(
         &merged.pairs_for_test()[..3],

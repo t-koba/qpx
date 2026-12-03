@@ -5,6 +5,7 @@ use crate::directives::{CDN_CACHE_CONTROL, parse_response_directives};
 use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
+use qpx_http::digest_fields::CONTENT_DIGEST;
 use qpx_http::protocol::semantics::{
     ensure_date_header, http_date_header_value_at, is_hop_by_hop_header_name,
     sanitize_hop_by_hop_headers,
@@ -81,6 +82,7 @@ impl CachedHeaders {
     pub(crate) fn merge_after_304(
         &self,
         headers: &mut qpx_core::http_message::Headers,
+        stored_body_len: u64,
         response_time_ms: u64,
     ) -> Result<(Self, bool)> {
         // RFC 9110 §6.6.1 supplies Date at receipt before the RFC 9111 §4.3.4
@@ -97,16 +99,24 @@ impl CachedHeaders {
             },
             true,
         )?;
+        // Content-Digest covers message content, not the selected
+        // representation. A bodyless 304 cannot replace a digest for a
+        // non-empty stored body, and the replaced value must not be revived.
+        let discard_content_digest =
+            stored_body_len != 0 && headers.contains_key(&ord(CONTENT_DIGEST.as_str()));
         let merged = Self {
             fields: self.fields.merge_after_304_preserving(
                 headers,
-                is_hop_by_hop_header_name,
+                |name| {
+                    is_hop_by_hop_header_name(name)
+                        || (discard_content_digest && name == CONTENT_DIGEST.as_str())
+                },
                 // Framing of the unchanged stored body is not updated.
                 |name| {
                     matches!(
                         name,
                         "content-length" | "content-encoding" | "content-range"
-                    )
+                    ) || (discard_content_digest && name == CONTENT_DIGEST.as_str())
                 },
                 preserve_field_bytes,
             ),

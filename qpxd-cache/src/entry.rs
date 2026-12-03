@@ -35,7 +35,7 @@ pub fn response_from_envelope_for_request(
                 .declared_content_length()
                 .unwrap_or(full_len)
         });
-        return build_response(BuildResponseParams {
+        let mut response = build_response(BuildResponseParams {
             envelope,
             now_ms,
             cache_state,
@@ -52,7 +52,13 @@ pub fn response_from_envelope_for_request(
             status_override: None,
             content_length_override: content_length,
             content_range: None,
-        });
+        })?;
+        if head_response && full_len != 0 {
+            // The cached digest covers the stored GET content, not this empty
+            // HEAD message. Empty stored content keeps the same digest input.
+            response.headers_mut().remove(&ord(CONTENT_DIGEST.as_str()));
+        }
+        return Ok(response);
     };
     let Some((start, end)) = resolve_range(range, full_len) else {
         let content_range = format!("bytes */{full_len}");
@@ -155,6 +161,11 @@ pub fn not_modified_from_envelope(
         content_length_override,
         content_range: None,
     })?;
+    if envelope.body_len != 0 {
+        // A generated 304 has no message content; do not copy a digest for
+        // the non-empty stored response body.
+        response.headers_mut().remove(&ord(CONTENT_DIGEST.as_str()));
+    }
     if head_response && declared_length.is_none() {
         // A HEAD-populated entry stores no body, so its body length would put
         // a misleading zero on the wire. An absent declaration stays absent.

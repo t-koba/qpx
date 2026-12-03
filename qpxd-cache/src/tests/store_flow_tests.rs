@@ -634,6 +634,14 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
                 ("etag".to_string(), "\"v1\"".to_string()),
                 ("content-type".to_string(), "text/plain".to_string()),
                 (
+                    "content-digest".to_string(),
+                    "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:".to_string(),
+                ),
+                (
+                    "repr-digest".to_string(),
+                    "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:".to_string(),
+                ),
+                (
                     "content-security-policy".to_string(),
                     "default-src *".to_string(),
                 ),
@@ -663,6 +671,10 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         .header("x-new-policy", "added")
         .header("x-repeated", "one")
         .header("x-repeated", "two")
+        .header(
+            "content-digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        )
         .header(http::header::CONTENT_LENGTH, "99")
         .header(http::header::CONTENT_ENCODING, "br")
         .header(http::header::CONNECTION, "x-hop")
@@ -708,6 +720,13 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         .collect();
     assert_eq!(repeated, vec!["one".to_string(), "two".to_string()]);
     assert_eq!(get("cache-control").as_deref(), Some("public, max-age=300"));
+    // The 304's digest covers its empty content and cannot replace the stored
+    // GET body's digest; representation integrity metadata remains applicable.
+    assert!(get("content-digest").is_none());
+    assert_eq!(
+        get("repr-digest").as_deref(),
+        Some("sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:")
+    );
     // Framing of the unchanged body is preserved, not taken from the 304.
     assert_eq!(get("content-length").as_deref(), Some("5"));
     assert!(headers.get(http::header::CONTENT_ENCODING).is_none());
