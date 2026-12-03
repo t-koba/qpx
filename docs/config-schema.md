@@ -115,8 +115,12 @@ existing scheme/authority/path/Vary rules.
 Unsupported or malformed ranges, weak `If-Range` entity-tags, unknown totals (`*`),
 mismatches, multi-range, non-`GET`, and existing `no-store`/`private`/`authorization`/
 `Set-Cookie`/`Vary: *`/TTL/object-limit/digest exclusions bypass storage
-without changing the client stream. `304` revalidation preserves the private
-selectors. The existing 256-variant cap and most-recent-`Date` ordering remain.
+without changing the client stream. A qualified `no-cache` or `private` field
+list naming `Content-Range` also bypasses storage, because filtering that required
+field would make the `206` incomplete; if a `304` adds such a qualifier, the
+revalidated response is served once and the partial entry is retired. `304`
+revalidation preserves the private selectors. The existing 256-variant cap and
+most-recent-`Date` ordering remain.
 
 Remote leases are bounded by `writer_lease_ttl_ms` (default `5000`, minimum
 `30`). TTLs below `30` ms are rejected because one third of the TTL would be

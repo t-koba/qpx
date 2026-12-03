@@ -31,7 +31,8 @@ selectors; only an identical `GET` range reuses it within the cache's target-URI
 matching rules (exact target by default, or existing origin-declared
 No-Vary-Search query equivalence). Ranges are not combined, composed, or reused
 across different ranges; weak `If-Range` entity-tags cannot satisfy strong
-comparison and are not cached as partials.
+comparison and are not cached as partials. Qualified `no-cache` or `private`
+field lists naming `Content-Range` also bypass reusable partial storage.
 
 Superseded generations remain available to already-open remote body producers
 until their writer-assigned retention TTL expires (disk also retains its normal

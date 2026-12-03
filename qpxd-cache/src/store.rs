@@ -235,6 +235,17 @@ pub async fn maybe_store_at(
             .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
         return Ok(response);
     };
+    // A qualified no-cache/private directive can remove a named field from
+    // cached metadata. Content-Range is mandatory to replay a 206, so such a
+    // partial response cannot be stored as a reusable entry.
+    if response.status() == StatusCode::PARTIAL_CONTENT
+        && content_range_is_excluded(&resp_directives)
+    {
+        response
+            .headers_mut()
+            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
+        return Ok(response);
+    }
     // Exact-match partial: validate the complete 206 before publication and
     // diversify the variant with private Range/If-Range selectors. Any
     // mismatch bypasses storage without touching the client stream.
@@ -861,8 +872,11 @@ pub async fn revalidate_not_modified_at<B>(
     // A changed (or unrepresentable) Vary selector cannot be written under the
     // old variant key. Serve this successful revalidation to its request, but
     // evict the stale variant instead of leaving its metadata inconsistent.
-    let storable = policy_storable && selectors_unchanged;
-    let sanitized = if policy_storable {
+    // If a 304 now excludes the required Content-Range, keep the validated
+    // field only for this response and retire the shared partial afterwards.
+    let content_range_excluded = is_partial_refresh && content_range_is_excluded(&directives);
+    let storable = policy_storable && selectors_unchanged && !content_range_excluded;
+    let sanitized = if policy_storable && !content_range_excluded {
         date_is_origin &= !directives
             .excluded_fields()
             .any(|name| name == DATE.as_str());
@@ -1666,6 +1680,12 @@ fn response_storage_key(
         }
         _ => None,
     }
+}
+
+fn content_range_is_excluded(directives: &ResponseDirectives) -> bool {
+    directives
+        .excluded_fields()
+        .any(|name| name.eq_ignore_ascii_case("content-range"))
 }
 
 fn has_explicit_freshness(

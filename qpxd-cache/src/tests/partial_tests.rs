@@ -619,6 +619,113 @@ async fn missing_content_length_uses_content_range_to_check_stream() {
 }
 
 #[tokio::test]
+async fn partial_content_range_exclusion_does_not_store_invalid_206() {
+    for (path, cache_control) in [
+        (
+            "/partial-no-cache-content-range",
+            "public, max-age=60, no-cache=\"Content-Range\"",
+        ),
+        (
+            "/partial-private-content-range",
+            "public, max-age=60, private=\"Content-Range\"",
+        ),
+    ] {
+        let req = get_with_range(path, "bytes=0-9", None);
+        let key = CacheRequestKey::for_lookup(&req, "http")
+            .expect("key")
+            .expect("some");
+        let backends = backend_map();
+        let policy = partial_policy();
+        let response = partial_response("0123456789", "bytes 0-9/20", cache_control);
+        let forwarded = store_partial(&req, &key, &policy, response, &backends).await;
+        assert_eq!(forwarded.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(forwarded.headers()[CONTENT_RANGE], "bytes 0-9/20");
+        assert_eq!(
+            qpx_http::body::to_bytes(forwarded.into_body())
+                .await
+                .expect("forwarded body")
+                .as_ref(),
+            b"0123456789"
+        );
+
+        let out = lookup(&req, &key, &policy, &backends, &test_revalidations())
+            .await
+            .expect("lookup");
+        assert!(
+            matches!(out, LookupOutcome::Miss),
+            "a required Content-Range excluded by {cache_control} must not be cached: {out:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_304_excluding_content_range_serves_once_then_evicts() {
+    let req = get_with_range("/partial-304-private-range", "bytes=0-9", Some("\"v1\""));
+    let key = CacheRequestKey::for_lookup(&req, "http")
+        .expect("key")
+        .expect("some");
+    let backends = backend_map();
+    let policy = partial_policy();
+    let mut stored = partial_response("0123456789", "bytes 0-9/20", "public, max-age=0");
+    stored
+        .headers_mut()
+        .insert(ETAG, http::HeaderValue::from_static("\"v1\""));
+    store_partial(&req, &key, &policy, stored, &backends).await;
+
+    let LookupOutcome::Revalidate(state) =
+        lookup(&req, &key, &policy, &backends, &test_revalidations())
+            .await
+            .expect("lookup")
+    else {
+        panic!("stale partial must revalidate");
+    };
+    let not_modified = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(
+            CACHE_CONTROL,
+            "public, max-age=60, private=\"Content-Range\"",
+        )
+        .header(ETAG, "\"v1\"")
+        .body(Body::empty())
+        .expect("304");
+    let refreshed = crate::store::revalidate_not_modified(
+        &req,
+        &policy,
+        qpx_core::http_message::Response::from_http(not_modified),
+        state,
+        0,
+        Duration::from_secs(1),
+        &backends,
+    )
+    .await
+    .expect("304 refresh");
+    assert_eq!(refreshed.status(), StatusCode::PARTIAL_CONTENT);
+    let wire = crate::tests::wire_headers(refreshed.headers());
+    assert_eq!(
+        wire.get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()),
+        Some("bytes 0-9/20")
+    );
+    assert_eq!(
+        qpx_http::body::to_bytes(refreshed.into_head_and_body().1)
+            .await
+            .expect("refreshed body")
+            .as_ref(),
+        b"0123456789"
+    );
+    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let out = lookup(&req, &key, &policy, &backends, &test_revalidations())
+        .await
+        .expect("lookup after revalidation");
+    assert!(
+        matches!(out, LookupOutcome::Miss),
+        "a private Content-Range must retire the shared partial after this response: {out:?}"
+    );
+}
+
+#[tokio::test]
 async fn partial_304_preserves_selectors() {
     let req = get_with_range("/partial-304", "bytes=0-9", Some("\"v1\""));
     let key = CacheRequestKey::for_lookup(&req, "http")
