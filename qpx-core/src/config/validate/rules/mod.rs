@@ -227,3 +227,26 @@ pub(crate) fn validate_cache_policy(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cache_policy_tests {
+    use super::{CachePolicyConfig, validate_cache_policy};
+    use std::collections::HashSet;
+
+    #[test]
+    fn cache_namespace_rejects_the_generation_separator() {
+        let policy: CachePolicyConfig = serde_json::from_str(
+            r#"{"backend":"test","namespace":"tenant-a:cache-control-opaque-v1"}"#,
+        )
+        .expect("cache policy");
+        let backends = HashSet::from(["test".to_owned()]);
+        let error = validate_cache_policy(&policy, &backends, "test")
+            .expect_err("configured namespace must not contain the reserved separator");
+        assert!(
+            error
+                .to_string()
+                .contains("cache.namespace must contain only [A-Za-z0-9-_.]"),
+            "{error}"
+        );
+    }
+}

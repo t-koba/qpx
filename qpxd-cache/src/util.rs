@@ -112,7 +112,9 @@ pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
         ""
     };
     // Prior metadata could have omitted a non-ASCII Cache-Control field line,
-    // so never reuse entries captured under the old header policy.
+    // so never reuse entries captured under the old header policy. The colon
+    // is rejected by cache.namespace validation, keeping this marker disjoint
+    // from valid configured base namespaces.
     let cache_control_capture = ":cache-control-opaque-v1";
     format!("{namespace}{groups}{cdn}{cache_control_capture}")
 }
