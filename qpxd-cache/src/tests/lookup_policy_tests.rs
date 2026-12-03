@@ -170,6 +170,91 @@ async fn cdn_cache_control_targeting_is_retained_during_304_revalidation() {
 }
 
 #[tokio::test]
+async fn opaque_qpx_cache_control_on_304_cannot_refresh_a_stored_entry() {
+    let request = make_get_request("/opaque-qpx-cache-control-revalidation");
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .unwrap()
+        .unwrap();
+    let backends = backend_map();
+    let mut response = make_response(StatusCode::OK, "max-age=0", "body");
+    response
+        .headers_mut()
+        .insert(ETAG, http::HeaderValue::from_static("\"v1\""));
+    store_and_drain(
+        &request,
+        &key,
+        &policy(),
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store initial response");
+
+    let head = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(Method::HEAD)
+            .uri("http://example.com/opaque-qpx-cache-control-revalidation")
+            .header(HOST, "example.com")
+            .body(())
+            .unwrap(),
+    );
+    let head_key = CacheRequestKey::for_lookup(&head, "http").unwrap().unwrap();
+    let outcome = lookup(
+        &head,
+        &head_key,
+        &policy(),
+        &backends,
+        &test_revalidations(),
+    )
+    .await
+    .expect("stale HEAD lookup");
+    let LookupOutcome::Revalidate(state) = outcome else {
+        panic!("expected stale entry to revalidate: {outcome:?}");
+    };
+    let mut not_modified = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(CACHE_CONTROL, "max-age=60")
+        .header(ETAG, "\"v1\"")
+        .header("qpx-cache-control", "max-age=60")
+        .body(Body::empty())
+        .expect("304 response");
+    not_modified.headers_mut().append(
+        http::HeaderName::from_static("qpx-cache-control"),
+        http::HeaderValue::from_bytes(b"\xff").expect("opaque targeted field"),
+    );
+    let refreshed = revalidate_not_modified(
+        &head,
+        &policy(),
+        qpx_core::http_message::Response::from_http(not_modified),
+        state,
+        0,
+        Duration::from_secs(1),
+        &backends,
+    )
+    .await
+    .expect("revalidate response");
+    assert!(
+        qpx_http::body::to_bytes(refreshed.into_head_and_body().1)
+            .await
+            .expect("bodyless revalidation")
+            .is_empty()
+    );
+
+    let after = lookup(&request, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("lookup after malformed update");
+    assert!(
+        matches!(after, LookupOutcome::Miss),
+        "unexpected outcome: {after:?}"
+    );
+}
+
+#[tokio::test]
 async fn age_header_controls_stored_response_freshness() {
     let cases: &[(Option<&[u8]>, bool)] = &[
         (Some(b"18446744073709551616"), false), // u64 overflow
