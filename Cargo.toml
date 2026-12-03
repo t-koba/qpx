@@ -77,7 +77,9 @@ dirs-next = "2"
 zeroize = "1"
 
 # TLS
-rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "brotli", "prefer-post-quantum", "ring", "std", "tls12"] }
+# The workspace lock pins 0.23.47 for the QUIC ticket fix; retain the
+# cooled-down floor so the independent fuzz lock resolves under the 3-day policy.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "brotli", "prefer-post-quantum", "ring", "std", "tls12"] }
 tokio-rustls = "0.26"
 webpki-roots = "1"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
