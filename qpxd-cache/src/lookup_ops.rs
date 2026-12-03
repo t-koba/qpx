@@ -77,19 +77,19 @@ pub async fn lookup(
     let namespace = namespace.as_str();
     if can_use_hot_response_candidate(request_method, &req) {
         let storage_key = key.primary_index_storage_key_arc();
-        let now = now_millis();
+        let lookup_time_ms = now_millis();
         if let Some(candidate) = backend.get_response_candidate(
             namespace,
             storage_key.as_ref(),
             key.primary_default_variant_storage_key().as_ref(),
-            now,
+            lookup_time_ms,
         )? && request_matches_vary(
             request_headers,
             key.content_digest.as_deref(),
             candidate.envelope.as_ref(),
             policy,
         ) && matches!(
-            classify_for_request(&req, candidate.envelope.as_ref(), now),
+            classify_for_request(&req, candidate.envelope.as_ref(), lookup_time_ms),
             CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
         ) {
             return Ok(LookupOutcome::Hit(
@@ -97,7 +97,7 @@ pub async fn lookup(
                     request_method,
                     &req,
                     candidate.envelope.as_ref(),
-                    now,
+                    now_millis(),
                     "HIT",
                     candidate.body.body,
                     candidate.body.len,
@@ -209,13 +209,13 @@ impl Lookup<'_> {
             content_digest,
             revalidations,
         } = *self;
-        let now = now_millis();
+        let lookup_time_ms = now_millis();
         let mut revalidation = None;
         for (stored_key, variant_key, envelope) in candidates {
             if !request_matches_vary(request_headers, content_digest, envelope, policy) {
                 continue;
             }
-            let disposition = classify_for_request(req, envelope, now);
+            let disposition = classify_for_request(req, envelope, lookup_time_ms);
             let same_uri = stored_key.scheme == requested_key.scheme
                 && stored_key.authority == requested_key.authority
                 && stored_key.path_and_query == requested_key.path_and_query;
@@ -245,9 +245,15 @@ impl Lookup<'_> {
                 )?)));
             }
             let response = if conditional_not_modified(req, envelope) {
-                not_modified_from_envelope(request_method, envelope, now, "HIT")?
+                not_modified_from_envelope(request_method, envelope, now_millis(), "HIT")?
             } else if *request_method == Method::HEAD {
-                response_from_envelope_for_request(request_method, req, envelope, now, "HIT")?
+                response_from_envelope_for_request(
+                    request_method,
+                    req,
+                    envelope,
+                    now_millis(),
+                    "HIT",
+                )?
             } else {
                 let Some(response) = load_cached_response(
                     backend.as_ref(),
@@ -256,7 +262,6 @@ impl Lookup<'_> {
                     envelope,
                     request_method,
                     req,
-                    now,
                 )
                 .await?
                 else {
@@ -291,7 +296,8 @@ fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectiv
 }
 
 /// Builds the unconditional-GET HIT response for an already validated hot
-/// candidate without touching the backend again.
+/// candidate without touching the backend again. The lookup time governs
+/// selection; the rendered Age and ttl use the time after acquisition.
 ///
 /// Returns `Ok(None)` when the envelope requires request-specific handling
 /// (vary negotiation, conditionals, ranges, revalidation) so the caller can
@@ -300,14 +306,14 @@ fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectiv
 /// not serve must behave exactly as it would have without it.
 pub fn build_hot_hit_response(
     candidate: CachedResponseCandidate,
-    now_ms: u64,
+    lookup_time_ms: u64,
 ) -> Result<Option<Response<Body>>> {
     if !candidate.envelope.vary_values.is_empty() {
         return Ok(None);
     }
     let directives = RequestDirectives::default();
     if !matches!(
-        classify_for_request(&directives, candidate.envelope.as_ref(), now_ms),
+        classify_for_request(&directives, candidate.envelope.as_ref(), lookup_time_ms),
         CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
     ) {
         return Ok(None);
@@ -317,7 +323,7 @@ pub fn build_hot_hit_response(
         &Method::GET,
         &directives,
         &envelope,
-        now_ms,
+        now_millis(),
         "HIT",
         candidate.body.body,
         candidate.body.len,
@@ -393,7 +399,6 @@ async fn load_cached_response(
     envelope: &CachedResponseEnvelope,
     request_method: &Method,
     req: &RequestDirectives,
-    now: u64,
 ) -> Result<Option<Response<Body>>> {
     let range = active_range(req, envelope);
     let stream_range = match range {
@@ -403,7 +408,7 @@ async fn load_cached_response(
                     request_method,
                     req,
                     envelope,
-                    now,
+                    now_millis(),
                     "HIT",
                 )?));
             };
@@ -426,7 +431,7 @@ async fn load_cached_response(
         request_method,
         req,
         envelope,
-        now,
+        now_millis(),
         "HIT",
         body.body,
         body.len,
@@ -538,7 +543,6 @@ pub async fn maybe_build_stale_if_error_response(
         &state.envelope,
         &state.request_method,
         &state.request_directives,
-        now,
     )
     .await
     .ok()

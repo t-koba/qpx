@@ -3,7 +3,7 @@ use super::entry::{
     primary_from_variant_key, resolve_range, response_from_envelope_for_request,
     response_from_envelope_for_request_with_body,
 };
-use super::freshness::{active_range, freshness_lifetime_secs, initial_age_secs};
+use super::freshness::{active_range, current_age_secs, freshness_lifetime_secs, initial_age_secs};
 use super::no_vary_search::{self, PendingMember, Update as SearchUpdate};
 use super::types::{
     BodyStreamWriteOptions, CACHE_HEADER, CacheBackend, CacheRequestKey, CacheWritebackAdmission,
@@ -17,7 +17,7 @@ use super::vary::{
     index_storage_key, parse_vary, variant_storage_key, vary_values_from_request_headers,
 };
 use anyhow::Result;
-use http::header::{CONTENT_LOCATION, DATE, EXPIRES, SET_COOKIE};
+use http::header::{AGE, CONTENT_LOCATION, DATE, EXPIRES, SET_COOKIE};
 use hyper::{Method, StatusCode};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_content_length::VarySelector;
@@ -799,6 +799,7 @@ pub async fn revalidate_not_modified_at<B>(
     let req = parse_request_directives(request_headers);
     let range = active_range(&req, &updated);
     let stream_range = range.and_then(|range| resolve_range(range, updated.body_len));
+    let no_body = *request_method == Method::HEAD || (range.is_some() && stream_range.is_none());
     // Encode/build before opening a producer, so preparation failures cannot
     // strand a body or mutate metadata while a backend permit is held.
     let search_tracked = state.envelope.headers.no_vary_search().is_some();
@@ -826,17 +827,36 @@ pub async fn revalidate_not_modified_at<B>(
     } else {
         None
     };
-    // RFC 9111 §4.2.3: age on the replay includes time resident after receipt.
-    let replay_time_ms = now_millis();
-    let response = if *request_method == Method::HEAD || (range.is_some() && stream_range.is_none())
-    {
-        response_from_envelope_for_request(
+    // Prepare the response with its receipt age before opening a producer or
+    // mutating the cache. Only Age needs updating after the wait: a forwarded
+    // revalidation has no Cache-Status ttl.
+    let mut response = if no_body {
+        let response = response_from_envelope_for_request(
             request_method,
             &req,
             &updated,
-            replay_time_ms,
+            response_time_ms,
             "REVALIDATED",
-        )?
+        )?;
+        // HEAD and unsatisfiable ranges have no stored-body producer to wait for.
+        if let Some(refresh) = refresh {
+            update_revalidated_metadata(
+                backend.as_ref(),
+                &state.namespace,
+                &state.variant_key,
+                refresh,
+            )
+            .await;
+        } else {
+            invalidate_refresh(
+                backend.as_ref(),
+                &state.namespace,
+                &state.variant_key,
+                search_tracked,
+            )
+            .await;
+        }
+        response
     } else {
         let expected_len = stream_range
             .map(|(start, end)| end - start + 1)
@@ -845,7 +865,7 @@ pub async fn revalidate_not_modified_at<B>(
             request_method,
             &req,
             &updated,
-            replay_time_ms,
+            response_time_ms,
             "REVALIDATED",
             Body::empty(),
             expected_len,
@@ -917,26 +937,12 @@ pub async fn revalidate_not_modified_at<B>(
                 }
             },
         );
-        return Ok(response);
+        response
     };
-
-    // HEAD and unsatisfiable ranges have no stored-body producer to wait for.
-    if let Some(refresh) = refresh {
-        update_revalidated_metadata(
-            backend.as_ref(),
-            &state.namespace,
-            &state.variant_key,
-            refresh,
-        )
-        .await;
-    } else {
-        invalidate_refresh(
-            backend.as_ref(),
-            &state.namespace,
-            &state.variant_key,
-            search_tracked,
-        )
-        .await;
+    // RFC 9111 §4.2.3: include all time resident before returning the head.
+    let age = current_age_secs(&updated, now_millis());
+    if age != updated.initial_age_secs {
+        response.headers_mut().insert(ord(AGE.as_str()), age.into());
     }
     Ok(response)
 }

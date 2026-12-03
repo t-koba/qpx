@@ -6,9 +6,22 @@ use http::header::TRANSFER_ENCODING;
 use qpx_core::config::CachePolicyConfig;
 #[cfg(test)]
 use qpx_core::http_message::Headers as OwnedHeaders;
+#[cfg(not(test))]
 pub use qpx_http::now_millis;
 use std::time::Duration;
 use tracing::warn;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_WALL_CLOCK: (u64, tokio::time::Instant);
+}
+
+#[cfg(test)]
+pub fn now_millis() -> u64 {
+    TEST_WALL_CLOCK
+        .try_with(|(epoch_ms, started)| epoch_ms + started.elapsed().as_millis() as u64)
+        .unwrap_or_else(|_| qpx_http::now_millis())
+}
 
 /// Timer resolution we can reliably schedule for a heartbeat. A one-third
 /// cadence needs at least three such ticks in the TTL, so 30 ms is the

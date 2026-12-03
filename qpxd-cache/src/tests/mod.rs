@@ -39,6 +39,8 @@ pub(crate) struct MockBackend {
     map: Mutex<HashMap<String, Vec<u8>>>,
     gets: Mutex<Vec<String>>,
     get_failure: Mutex<Option<String>>,
+    stream_open_delay: Duration,
+    put_delay: Duration,
     fenced_put_pause: Mutex<Option<Arc<FencedPutPause>>>,
 }
 
@@ -57,6 +59,8 @@ impl MockBackend {
             map: Mutex::new(HashMap::new()),
             gets: Mutex::new(Vec::new()),
             get_failure: Mutex::new(None),
+            stream_open_delay: Duration::ZERO,
+            put_delay: Duration::ZERO,
             fenced_put_pause: Mutex::new(None),
         }
     }
@@ -130,6 +134,9 @@ impl CacheBackend for MockBackend {
     }
 
     async fn put(&self, namespace: &str, key: &str, value: &[u8], _ttl_secs: u64) -> Result<()> {
+        if !self.put_delay.is_zero() {
+            tokio::time::sleep(self.put_delay).await;
+        }
         self.map
             .lock()
             .expect("lock")
@@ -195,6 +202,9 @@ impl CacheBackend for MockBackend {
         expected_len: u64,
         range: Option<(u64, u64)>,
     ) -> Result<Option<CachedBodyStream>> {
+        if !self.stream_open_delay.is_zero() {
+            tokio::time::sleep(self.stream_open_delay).await;
+        }
         self.gets
             .lock()
             .expect("lock")
@@ -404,6 +414,7 @@ fn test_writeback_admission() -> crate::CacheWritebackAdmission {
     crate::CacheWritebackAdmission::with_default_capacity()
 }
 
+mod age_timing_tests;
 mod backend_tests;
 mod body_length_tests;
 mod body_spool_tests;
