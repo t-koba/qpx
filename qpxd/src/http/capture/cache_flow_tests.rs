@@ -396,7 +396,7 @@ async fn dateless_304_revalidates_at_response_receipt() {
     assert_eq!(metadata.date(), Some(expected_date.as_str()));
     assert_eq!(metadata.stored_at_ms, response_time_ms);
     assert_eq!(metadata.response_delay_secs, 3);
-    assert_eq!(metadata.initial_age_secs, 10); // Retained Age + upstream delay.
+    assert_eq!(metadata.initial_age_secs, 3); // Missing 304 Age is zero, plus response delay.
     assert_eq!(metadata.freshness_lifetime_secs, 1800);
 
     // The later receipt Date measures age but cannot make Last-Modified
