@@ -107,7 +107,6 @@ async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
         CacheWritebackContext {
             request_snapshot: &request,
             response_receipt: Some(receipt),
-            revalidation_delay_secs: 0,
             cache_target_key: Some(&key),
             cache_lookup_key: Some(&key),
             cache_policy: Some(&policy),
@@ -152,6 +151,148 @@ async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
     assert_eq!(metadata.initial_age_secs, 10); // Age + the upstream delay only.
 }
 
+#[tokio::test(start_paused = true)]
+async fn dateless_304_revalidates_at_response_receipt() {
+    let (writes, mut written) = mpsc::unbounded_channel();
+    let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
+        objects: Mutex::default(),
+        writes,
+    });
+    let backends = HashMap::from([("test".into(), backend.clone())]);
+    let policy: CachePolicyConfig =
+        serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
+    let request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/asset")
+            .body(())
+            .unwrap(),
+    );
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .unwrap()
+        .unwrap();
+    let admission = CacheWritebackAdmission::with_default_capacity();
+    let timeout = Duration::from_secs(5);
+    let revalidations = Arc::new(cache::InFlightRevalidations::with_default_shards());
+
+    // Fix the receipt in the recent past so a later wall-clock sample fails
+    // the timestamp assertion while a normal lookup can still find it fresh.
+    let response_time_ms = qpx_http::now_millis() - 120_000;
+    let old_time_ms = response_time_ms - 3_600_000;
+    let date_at = |ms| httpdate::fmt_http_date(std::time::UNIX_EPOCH + Duration::from_millis(ms));
+    let previous_date = date_at(old_time_ms);
+    let stored = cache::maybe_store_at(
+        &request,
+        &key,
+        &policy,
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=1")
+                .header("date", &previous_date)
+                .header("last-modified", &previous_date)
+                .header("etag", "\"asset\"")
+                .header("age", "7")
+                .body(Body::from("asset"))
+                .unwrap(),
+        ),
+        old_time_ms,
+        cache::CacheStoreContext {
+            timing: cache::CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: timeout,
+                request_collapse_guard: None,
+            },
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    to_bytes(stored.into_head_and_body().1).await.unwrap();
+    tokio::time::timeout(timeout, async {
+        let index_key = format!("idx:{}", key.primary_hash());
+        while written.recv().await.unwrap() != index_key {}
+    })
+    .await
+    .expect("cache writeback published the stale entry");
+
+    // HEAD can refresh the stored GET without starting an asynchronous body
+    // producer to publish the update.
+    let mut head = clone_request_head_for_revalidation(&request);
+    *head.method_mut() = http::Method::HEAD;
+    let LookupOutcome::Revalidate(state) =
+        cache::lookup(&head, &key, &policy, &backends, &revalidations)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the aged response to need revalidation");
+    };
+    let namespace = state.namespace.clone();
+    let variant_key = state.variant_key.clone();
+    let receipt = CacheResponseReceipt {
+        response_time_ms,
+        response_delay_secs: 3,
+    };
+    let response = process_upstream_response_for_cache(
+        Response::from_http(
+            http::Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header("cache-control", "public")
+                .header("expires", date_at(response_time_ms + 1_800_000))
+                .body(Body::empty())
+                .unwrap(),
+        ),
+        CacheWritebackContext {
+            request_snapshot: &head,
+            response_receipt: Some(receipt),
+            cache_target_key: Some(&key),
+            cache_lookup_key: Some(&key),
+            cache_policy: Some(&policy),
+            revalidation_state: Some(state),
+            request_collapse_guard: None,
+            body_read_timeout: timeout,
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    let expected_date = date_at(response_time_ms);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(&ordinary("date")).unwrap(),
+        expected_date.as_str()
+    );
+    let metadata = backend
+        .get_decoded_response_metadata_many(&namespace, &[variant_key])
+        .await
+        .unwrap()
+        .pop()
+        .flatten()
+        .expect("updated metadata");
+    assert_eq!(metadata.date(), Some(expected_date.as_str()));
+    assert_eq!(metadata.stored_at_ms, response_time_ms);
+    assert_eq!(metadata.response_delay_secs, 3);
+    assert_eq!(metadata.initial_age_secs, 10); // Retained Age + upstream delay.
+    assert_eq!(metadata.freshness_lifetime_secs, 1800);
+
+    // The later receipt Date measures age but cannot make Last-Modified
+    // strong enough to honor an If-Range date.
+    let mut ranged = request;
+    ranged
+        .headers_mut()
+        .insert(ordinary("range"), "bytes=0-1".parse().unwrap());
+    ranged
+        .headers_mut()
+        .insert(ordinary("if-range"), previous_date.parse().unwrap());
+    let LookupOutcome::Hit(hit) = cache::lookup(&ranged, &key, &policy, &backends, &revalidations)
+        .await
+        .unwrap()
+    else {
+        panic!("expected the refreshed response to be fresh");
+    };
+    assert_eq!(hit.status(), StatusCode::OK);
+    assert_eq!(to_bytes(hit.into_head_and_body().1).await.unwrap(), "asset");
+}
+
 #[tokio::test]
 async fn cache_owned_304_refreshes_metadata_without_storing_again() {
     let timeout = Duration::from_secs(5);
@@ -189,7 +330,6 @@ async fn cache_owned_304_refreshes_metadata_without_storing_again() {
                     CacheWritebackContext {
                         request_snapshot: &snapshot,
                         response_receipt: Some(CacheResponseReceipt::capture(Instant::now())),
-                        revalidation_delay_secs: 0,
                         cache_target_key: Some(&key),
                         cache_lookup_key: Some(&key),
                         cache_policy: Some(&policy),

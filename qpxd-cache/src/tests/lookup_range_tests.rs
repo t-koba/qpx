@@ -440,7 +440,7 @@ const DATE_TEST_PATH: &str = "/if-range-date";
 const MODIFIED_DATE: &str = "Tue, 02 Jan 2024 00:00:00 GMT";
 const ORIGIN_DATE: &str = "Tue, 02 Jan 2024 00:00:01 GMT";
 const RECEIPT_DATE: &str = "Tue, 02 Jan 2024 00:00:02 GMT";
-const REFRESHED_DATE: &str = "Tue, 02 Jan 2024 00:00:03 GMT";
+const REFRESHED_DATE: &str = "Tuesday, 02-Jan-24 00:00:03 GMT";
 const DATE_TEST_CACHE_CONTROL: &str = "public, max-age=1000000000";
 
 async fn store_dated_representation(
@@ -567,42 +567,30 @@ async fn if_range_equal_date_with_earlier_date_falls_back_to_full_response() {
 
 #[tokio::test(start_paused = true)]
 async fn if_range_date_provenance_survives_304_revalidation() {
-    for (original, updates, connection, expected_date, trusted) in [
-        (None, &[][..], None, RECEIPT_DATE, false),
-        (Some(ORIGIN_DATE), &[][..], None, ORIGIN_DATE, true),
-        (None, &[REFRESHED_DATE][..], None, REFRESHED_DATE, true),
-        // A 304's hop-by-hop Date is ignored, leaving the stored Date alone.
+    const REVALIDATION_RECEIPT_DATE: &str = "Tue, 02 Jan 2024 00:00:04 GMT";
+    let response_time_ms =
+        crate::freshness::parse_http_date_secs(REVALIDATION_RECEIPT_DATE).unwrap() * 1000;
+    for (updates, connection, expected_date, trusted) in [
+        (&[][..], None, REVALIDATION_RECEIPT_DATE, false),
+        // A valid non-canonical origin Date is preserved byte-for-byte.
+        (&[REFRESHED_DATE][..], None, REFRESHED_DATE, true),
+        // A nominated Date is discarded before supplying the receipt Date.
         (
-            None,
             &[REFRESHED_DATE][..],
-            Some("Date"),
-            RECEIPT_DATE,
+            Some("keep-alive, DaTe"),
+            REVALIDATION_RECEIPT_DATE,
             false,
         ),
+        (&["not a date"][..], None, REVALIDATION_RECEIPT_DATE, false),
         (
-            Some(ORIGIN_DATE),
-            &[REFRESHED_DATE][..],
-            Some("Date"),
-            ORIGIN_DATE,
-            true,
-        ),
-        (
-            Some(ORIGIN_DATE),
-            &["not a date"][..],
-            None,
-            "not a date",
-            false,
-        ),
-        (
-            Some(ORIGIN_DATE),
             &[REFRESHED_DATE, REFRESHED_DATE][..],
             None,
-            REFRESHED_DATE,
+            REVALIDATION_RECEIPT_DATE,
             false,
         ),
     ] {
         let backends = backend_map();
-        let key = store_dated_representation(original.as_slice(), None, &backends).await;
+        let key = store_dated_representation(&[ORIGIN_DATE], None, &backends).await;
         // HEAD forces revalidation with no body producer; the metadata update
         // completes before the subsequent ranged GET.
         let head = OwnerRequest::from_http(
@@ -632,13 +620,16 @@ async fn if_range_date_provenance_survives_304_revalidation() {
         if let Some(connection) = connection {
             response = response.header("connection", connection);
         }
-        revalidate_not_modified(
+        revalidate_not_modified_at(
             &head,
             &policy(),
             qpx_core::http_message::Response::from_http(response.body(Body::empty()).unwrap()),
             get_state().await,
-            0,
-            Duration::from_secs(1),
+            CacheRevalidationTiming {
+                response_time_ms,
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(1),
+            },
             &backends,
         )
         .await

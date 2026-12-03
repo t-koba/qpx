@@ -185,7 +185,6 @@ pub(crate) struct DispatchCacheWriteInput<'a> {
     pub(crate) request_collapse_guard: Option<qpxd_cache::RequestCollapseGuard>,
     pub(crate) request_method: &'a Method,
     pub(crate) response_receipt: Option<CacheResponseReceipt>,
-    pub(crate) revalidation_delay_secs: u64,
     pub(crate) state: &'a crate::runtime::RuntimeState,
 }
 
@@ -303,7 +302,6 @@ pub(crate) async fn write_dispatch_cache_result(
             CacheWritebackContext {
                 request_snapshot: snapshot,
                 response_receipt: input.response_receipt,
-                revalidation_delay_secs: input.revalidation_delay_secs,
                 cache_target_key: input.cache_target_key,
                 cache_lookup_key: input.cache_lookup_key,
                 cache_policy: Some(policy),

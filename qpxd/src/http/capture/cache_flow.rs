@@ -82,7 +82,7 @@ pub(crate) struct DeferredSnapshotCacheLookup {
 #[derive(Clone, Copy)]
 pub(crate) struct CacheResponseReceipt {
     response_time_ms: u64,
-    pub(crate) response_delay_secs: u64,
+    response_delay_secs: u64,
 }
 
 impl CacheResponseReceipt {
@@ -97,8 +97,6 @@ impl CacheResponseReceipt {
 pub(crate) struct CacheWritebackContext<'a> {
     pub request_snapshot: &'a OwnerRequest<()>,
     pub response_receipt: Option<CacheResponseReceipt>,
-    // Preserve existing 304 timing until revalidation is updated separately.
-    pub revalidation_delay_secs: u64,
     pub cache_target_key: Option<&'a CacheRequestKey>,
     pub cache_lookup_key: Option<&'a CacheRequestKey>,
     pub cache_policy: Option<&'a CachePolicyConfig>,
@@ -225,7 +223,6 @@ pub(crate) async fn process_upstream_response_for_cache(
     let CacheWritebackContext {
         request_snapshot,
         response_receipt,
-        revalidation_delay_secs,
         cache_target_key,
         cache_lookup_key,
         cache_policy,
@@ -252,13 +249,18 @@ pub(crate) async fn process_upstream_response_for_cache(
         (cache_policy, cache_lookup_key, revalidation_state)
         && response.status() == StatusCode::NOT_MODIFIED
     {
-        response = cache::revalidate_not_modified(
+        let receipt = response_receipt
+            .ok_or_else(|| anyhow::anyhow!("missing upstream 304 receipt timing"))?;
+        response = cache::revalidate_not_modified_at(
             request_snapshot,
             policy,
             response,
             revalidation,
-            revalidation_delay_secs,
-            body_read_timeout,
+            cache::CacheRevalidationTiming {
+                response_time_ms: receipt.response_time_ms,
+                response_delay_secs: receipt.response_delay_secs,
+                body_read_timeout,
+            },
             backends,
         )
         .await?;

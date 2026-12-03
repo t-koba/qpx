@@ -137,7 +137,6 @@ fn maybe_spawn_forward_background_revalidation(
     let state = state.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        let started = std::time::Instant::now();
         let runtime_state = runtime.state();
         let upstream = resolve_upstream(&action, &runtime_state, listener_name.as_str())
             .ok()
@@ -155,11 +154,6 @@ fn maybe_spawn_forward_background_revalidation(
         else {
             return;
         };
-        let revalidation_delay_secs = if resp.status() == http::StatusCode::NOT_MODIFIED {
-            started.elapsed().as_secs()
-        } else {
-            0
-        };
         let response_receipt = CacheResponseReceipt::capture(cache_started);
         let backends = &runtime_state.cache.backends;
         let refreshed = process_upstream_response_for_cache(
@@ -167,7 +161,6 @@ fn maybe_spawn_forward_background_revalidation(
             CacheWritebackContext {
                 request_snapshot: &snapshot,
                 response_receipt: Some(response_receipt),
-                revalidation_delay_secs,
                 cache_target_key: Some(&target_key),
                 cache_lookup_key: Some(&lookup_key),
                 cache_policy: Some(&policy),

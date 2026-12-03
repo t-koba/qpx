@@ -1,9 +1,14 @@
 //! Stored response heads. Historical wire pairs keep their persistence schema;
 //! hydration and live responses use opaque headers with owner-backed framing.
 use super::*;
-use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE, DATE};
+use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
+use qpx_http::protocol::semantics::{
+    ensure_date_header, http_date_header_value_at, is_hop_by_hop_header_name,
+    sanitize_hop_by_hop_headers,
+};
+use std::time::SystemTime;
 
 #[derive(Clone, Default)]
 pub(crate) struct CachedHeaders {
@@ -73,26 +78,39 @@ impl CachedHeaders {
 
     pub(crate) fn merge_after_304(
         &self,
-        headers: &qpx_core::http_message::Headers,
-        date_is_origin: bool,
-    ) -> (Self, bool) {
-        let connection_nominated = connection_nominated_headers(headers);
-        let excluded = |name: &str| is_304_excluded_header(name, &connection_nominated);
-        let date_is_origin = if excluded(DATE.as_str()) {
-            date_is_origin
-        } else {
-            updated_date_is_origin(headers).unwrap_or(date_is_origin)
-        };
+        headers: &mut qpx_core::http_message::Headers,
+        response_time_ms: u64,
+    ) -> Result<(Self, bool)> {
+        // RFC 9110 §6.6.1 supplies Date at receipt before the RFC 9111 §4.3.4
+        // update. Strip hop fields first so a nominated Date cannot survive
+        // as an origin validator or suppress the cache's own Date.
+        sanitize_hop_by_hop_headers(headers, false);
+        let mut date_is_origin = true;
+        ensure_date_header(
+            headers,
+            || {
+                date_is_origin = false;
+                let receipt = SystemTime::UNIX_EPOCH + Duration::from_millis(response_time_ms);
+                http_date_header_value_at(receipt)
+            },
+            true,
+        )?;
         let merged = Self {
             fields: self.fields.merge_after_304_preserving(
                 headers,
-                qpx_http::protocol::semantics::is_hop_by_hop_header_name,
-                excluded,
+                is_hop_by_hop_header_name,
+                // Framing of the unchanged stored body is not updated.
+                |name| {
+                    matches!(
+                        name,
+                        "content-length" | "content-encoding" | "content-range"
+                    )
+                },
                 |name| name == crate::no_vary_search::NAME,
             ),
             map: OnceLock::new(),
         };
-        (merged, date_is_origin)
+        Ok((merged, date_is_origin))
     }
 
     /// Hot admission without a JSON round trip: direct textual capture with
@@ -175,62 +193,6 @@ impl CachedHeaders {
         serde_json::from_str(&self.fields.to_cache_json().expect("fields encode for test"))
             .expect("fields hydrate to pairs for test")
     }
-}
-
-/// The 304 merge captures only textual Date values. If none are captured,
-/// Date is untouched. Otherwise check all incoming occurrences, including
-/// opaque ones, before trusting the replacement.
-fn updated_date_is_origin(headers: &qpx_core::http_message::Headers) -> Option<bool> {
-    let mut dates = headers.get_all(&ord(DATE.as_str()));
-    let first = dates.next()?;
-    Some(
-        dates.next().is_none()
-            && first
-                .to_str()
-                .ok()
-                .is_some_and(|date| httpdate::parse_http_date(date).is_ok()),
-    )
-}
-
-/// Header fields that a 304 response must not merge into the stored entry.
-///
-/// RFC 9111 §3.2 requires updating stored fields except narrowly justified
-/// exclusions: hop-by-hop fields (including `Connection`-nominated ones, which
-/// describe only the 304 transport), and the framing labels of the unchanged
-/// stored body (`content-length`, `content-encoding`, `content-range`).
-/// Everything else — freshness metadata, validators, `Content-Type`, security
-/// policy and extension fields — is replaced or added. Policy gates such as
-/// `no-store`/`private` or cookie storage remain enforced afterwards by the
-/// revalidation-time storability check, not by this merge.
-fn is_304_excluded_header(lower_name: &str, connection_nominated: &HashSet<String>) -> bool {
-    if connection_nominated.contains(lower_name) {
-        return true;
-    }
-    if qpx_http::protocol::semantics::is_hop_by_hop_header_name(lower_name) {
-        return true;
-    }
-    matches!(
-        lower_name,
-        "content-length" | "content-encoding" | "content-range"
-    )
-}
-
-fn connection_nominated_headers(
-    not_modified_headers: &qpx_core::http_message::Headers,
-) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for value in not_modified_headers.get_all(&ord(http::header::CONNECTION.as_str())) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for token in value.split(',') {
-            let token = token.trim().to_ascii_lowercase();
-            if !token.is_empty() {
-                out.insert(token);
-            }
-        }
-    }
-    out
 }
 
 #[derive(Debug, Serialize, Deserialize)]

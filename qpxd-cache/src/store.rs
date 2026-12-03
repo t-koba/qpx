@@ -650,6 +650,37 @@ pub async fn revalidate_not_modified<B>(
     body_read_timeout: Duration,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
+    revalidate_not_modified_at(
+        request,
+        policy,
+        not_modified,
+        state,
+        CacheRevalidationTiming {
+            response_time_ms: now_millis(),
+            response_delay_secs,
+            body_read_timeout,
+        },
+        backends,
+    )
+    .await
+}
+
+/// Both age calculation inputs refer to arrival of the upstream 304 head.
+pub struct CacheRevalidationTiming {
+    pub response_time_ms: u64,
+    pub response_delay_secs: u64,
+    pub body_read_timeout: Duration,
+}
+
+/// Refresh using the recorded upstream head receipt, not the writeback clock.
+pub async fn revalidate_not_modified_at<B>(
+    request: &OwnerRequest<B>,
+    policy: &CachePolicyConfig,
+    mut not_modified: Response<Body>,
+    state: RevalidationState,
+    timing: CacheRevalidationTiming,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+) -> Result<Response<Body>> {
     if !policy.enabled || !state.same_uri {
         // A 304 for an alternate URI cannot freshen this stored response.
         // Foreground lookups do not attach its validators, and this guard also
@@ -662,14 +693,18 @@ pub async fn revalidate_not_modified<B>(
         return Ok(not_modified);
     };
 
-    let now = now_millis();
+    let CacheRevalidationTiming {
+        response_time_ms,
+        response_delay_secs,
+        body_read_timeout,
+    } = timing;
     let (merged_headers, mut date_is_origin) = state
         .envelope
         .headers
-        .merge_after_304(not_modified.headers(), state.envelope.date_is_origin);
+        .merge_after_304(not_modified.headers_mut(), response_time_ms)?;
     let directives = merged_headers.directives();
     let freshness = merged_headers
-        .freshness_lifetime_secs(policy, now, &directives)
+        .freshness_lifetime_secs(policy, response_time_ms, &directives)
         .unwrap_or_else(|| policy.default_ttl_secs.unwrap_or(1));
     let parsed_vary_headers = match merged_headers.vary_spec() {
         VarySpec::Fields(fields) => Some(fields),
@@ -695,7 +730,7 @@ pub async fn revalidate_not_modified<B>(
     };
     let vary_headers = parsed_vary_headers.unwrap_or_else(|| state.envelope.vary_headers.clone());
     let vary_values = refreshed_values.unwrap_or_else(|| state.envelope.vary_values.clone());
-    let initial_age_secs = merged_headers.initial_age_secs(now, response_delay_secs);
+    let initial_age_secs = merged_headers.initial_age_secs(response_time_ms, response_delay_secs);
     let status = qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(state.envelope.status)
             .map_err(|err| anyhow::anyhow!("invalid cached response status: {err}"))?,
@@ -739,7 +774,7 @@ pub async fn revalidate_not_modified<B>(
         date_is_origin,
         body: state.envelope.body,
         body_len: state.envelope.body_len,
-        stored_at_ms: now,
+        stored_at_ms: response_time_ms,
         initial_age_secs,
         response_delay_secs,
         freshness_lifetime_secs: freshness,
@@ -767,7 +802,7 @@ pub async fn revalidate_not_modified<B>(
             &state.stored_key,
             &state.variant_key,
             &updated.headers,
-            now,
+            response_time_ms,
             ttl,
         );
         let search = (search_tracked || member.is_some()).then(|| SearchRefresh {
@@ -785,9 +820,17 @@ pub async fn revalidate_not_modified<B>(
     } else {
         None
     };
+    // RFC 9111 §4.2.3: age on the replay includes time resident after receipt.
+    let replay_time_ms = now_millis();
     let response = if *request_method == Method::HEAD || (range.is_some() && stream_range.is_none())
     {
-        response_from_envelope_for_request(request_method, &req, &updated, now, "REVALIDATED")?
+        response_from_envelope_for_request(
+            request_method,
+            &req,
+            &updated,
+            replay_time_ms,
+            "REVALIDATED",
+        )?
     } else {
         let expected_len = stream_range
             .map(|(start, end)| end - start + 1)
@@ -796,7 +839,7 @@ pub async fn revalidate_not_modified<B>(
             request_method,
             &req,
             &updated,
-            now,
+            replay_time_ms,
             "REVALIDATED",
             Body::empty(),
             expected_len,

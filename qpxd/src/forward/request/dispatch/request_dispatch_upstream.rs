@@ -188,11 +188,6 @@ pub(super) async fn execute_forward_upstream(
             policy_tags
         }
     };
-    let revalidation_delay_secs = if response.status() == http::StatusCode::NOT_MODIFIED {
-        upstream_started.elapsed().as_secs()
-    } else {
-        0
-    };
     if response.status().is_server_error()
         && let Some(stale) = finalize_forward_stale_if_error(
             &revalidation_state,
@@ -218,7 +213,6 @@ pub(super) async fn execute_forward_upstream(
         request_collapse_guard: cache_collapse_guard,
         request_method,
         response_receipt,
-        revalidation_delay_secs,
         state,
     })
     .await?;

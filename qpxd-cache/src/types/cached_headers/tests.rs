@@ -58,10 +58,18 @@ fn origin_date_provenance_round_trips_and_defaults_false_in_legacy_metadata() {
 fn opaque_304_date_cannot_preserve_origin_provenance() {
     let mut headers = qpx_core::http_message::Headers::new();
     headers.insert(
-        ord(DATE.as_str()),
+        ord("date"),
         http::HeaderValue::from_bytes(b"\xff").expect("opaque Date"),
     );
-    assert_eq!(updated_date_is_origin(&headers), Some(false));
+    let (merged, date_is_origin) = old_envelope()
+        .headers
+        .merge_after_304(&mut headers, 2000)
+        .unwrap();
+    assert!(!date_is_origin);
+    assert_eq!(
+        merged.get(http::header::DATE).unwrap(),
+        "Thu, 01 Jan 1970 00:00:02 GMT"
+    );
 }
 
 #[test]
@@ -315,7 +323,8 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
     nm.append("x-repeat", http::HeaderValue::from_static("new-second"));
     let (merged, _) = envelope
         .headers
-        .merge_after_304(&crate::tests::owned_headers(&nm), envelope.date_is_origin);
+        .merge_after_304(&mut crate::tests::owned_headers(&nm), 2000)
+        .unwrap();
     assert_eq!(
         &merged.pairs_for_test()[..3],
         &[

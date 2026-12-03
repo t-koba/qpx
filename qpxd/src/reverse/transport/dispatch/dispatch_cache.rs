@@ -391,7 +391,6 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
             CacheWritebackContext {
                 request_snapshot: &snapshot,
                 response_receipt: Some(response_receipt),
-                revalidation_delay_secs: response_receipt.response_delay_secs,
                 cache_target_key: Some(&target_key),
                 cache_lookup_key: Some(&lookup_key),
                 cache_policy: Some(&policy),

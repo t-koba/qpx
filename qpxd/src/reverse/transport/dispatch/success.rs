@@ -140,7 +140,6 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         cache_lookup_key,
         revalidation_state,
         cache_collapse_guard,
-        started,
         response_receipt,
         route_headers_for_response,
         export_session,
