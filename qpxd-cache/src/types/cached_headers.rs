@@ -200,7 +200,11 @@ impl CachedHeaders {
 }
 
 fn preserve_field_bytes(name: &str) -> bool {
-    name == crate::no_vary_search::NAME || name == CDN_CACHE_CONTROL.as_str()
+    // A valid quoted Cache-Control extension may contain obs-text. Preserve its
+    // whole field line so adjacent cache directives survive storage and 304 merge.
+    name == "cache-control"
+        || name == crate::no_vary_search::NAME
+        || name == CDN_CACHE_CONTROL.as_str()
 }
 
 #[derive(Debug, Serialize, Deserialize)]

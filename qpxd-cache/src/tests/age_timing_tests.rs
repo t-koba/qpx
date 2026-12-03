@@ -15,6 +15,7 @@ async fn delayed_cache() -> (Arc<MockBackend>, HashMap<String, Arc<dyn CacheBack
     });
     let backends = HashMap::from([("b".into(), backend.clone() as Arc<dyn CacheBackend>)]);
     let request = make_get_request(PATH);
+    let namespace = cache_namespace(&policy(), "default");
     let key = CacheRequestKey::for_lookup(&request, "http")
         .unwrap()
         .unwrap();
@@ -52,7 +53,7 @@ async fn delayed_cache() -> (Arc<MockBackend>, HashMap<String, Arc<dyn CacheBack
         (cache_body_storage_key(&variant), b"body".to_vec()),
         (variant, encode_cached_response_metadata(&envelope).unwrap()),
     ] {
-        backend.put("ns", &key, &bytes, 60).await.unwrap();
+        backend.put(&namespace, &key, &bytes, 60).await.unwrap();
     }
     (backend, backends)
 }
@@ -120,7 +121,10 @@ async fn revalidated_replay_age_includes_open_or_refresh_wait() {
                 else {
                     panic!("expected forced revalidation");
                 };
-                let body_key = MockBackend::key("ns", &cache_body_storage_key(&state.variant_key));
+                let body_key = MockBackend::key(
+                    &cache_namespace(&policy, "default"),
+                    &cache_body_storage_key(&state.variant_key),
+                );
                 let upstream = Response::builder()
                     .status(StatusCode::NOT_MODIFIED)
                     .header(AGE, "3")

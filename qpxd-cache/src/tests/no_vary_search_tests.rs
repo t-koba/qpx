@@ -810,6 +810,7 @@ async fn simplified_bucket_does_not_override_a_candidates_own_policy() {
 async fn primary_variant_eviction_removes_its_secondary_policy() {
     let backends = backend_map();
     let policy = policy();
+    let namespace = cache_namespace(&policy, "default");
     let original = make_get_request("/eviction?id=1&ref=a");
     let alternate = make_get_request("/eviction?id=1&ref=b");
     store(
@@ -822,7 +823,7 @@ async fn primary_variant_eviction_removes_its_secondary_policy() {
     hit(find(&alternate, &policy, &backends).await, "original").await;
     let primary = key(&original);
     let backend = backends["b"].as_ref();
-    let mut index = load_variant_index(backend, "ns", &primary.primary_hash())
+    let mut index = load_variant_index(backend, &namespace, &primary.primary_hash())
         .await
         .unwrap();
     index
@@ -830,7 +831,7 @@ async fn primary_variant_eviction_removes_its_secondary_policy() {
         .extend((1..MAX_VARIANTS_PER_PRIMARY).map(|i| format!("fixture-{i}")));
     backend
         .put(
-            "ns",
+            &namespace,
             &primary.primary_index_storage_key(),
             &serde_json::to_vec(&index).unwrap(),
             120,
@@ -848,7 +849,7 @@ async fn primary_variant_eviction_removes_its_secondary_policy() {
     .await;
     assert!(
         backend
-            .get("ns", &index_key(&primary))
+            .get(&namespace, &index_key(&primary))
             .await
             .unwrap()
             .is_none()

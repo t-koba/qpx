@@ -524,6 +524,98 @@ async fn set_cookie_requires_explicit_opt_in_with_public_and_vary_cookie() {
 }
 
 #[tokio::test]
+async fn cache_control_obs_text_survives_storage_and_304_revalidation() {
+    let path = "/cache-control-obs-text";
+    let request = make_get_request(path);
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .expect("key")
+        .expect("some key");
+    let backends = backend_map();
+    let policy = policy();
+    let initial_policy = http::HeaderValue::from_bytes(b"no-cache, x-note=\"origin\x80\"")
+        .expect("obs-text is permitted in a quoted field value");
+    let updated_policy = http::HeaderValue::from_bytes(b"no-cache, x-note=\"updated\x80\"")
+        .expect("obs-text is permitted in a quoted field value");
+    let mut response = make_response(StatusCode::OK, "max-age=60", "body-a");
+    response
+        .headers_mut()
+        .append(CACHE_CONTROL, initial_policy.clone());
+    response
+        .headers_mut()
+        .insert(ETAG, http::HeaderValue::from_static("\"v1\""));
+    store_and_drain(
+        &request,
+        &key,
+        &policy,
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store");
+
+    let state = match lookup(&request, &key, &policy, &backends, &test_revalidations())
+        .await
+        .expect("lookup")
+    {
+        LookupOutcome::Revalidate(state) => state,
+        outcome => panic!("no-cache must survive cached-head capture: {outcome:?}"),
+    };
+    let mut revalidation_request = make_get_request(path);
+    attach_revalidation_headers(revalidation_request.headers_mut(), &state);
+
+    let mut not_modified = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(CACHE_CONTROL, "max-age=60")
+        .body(Body::empty())
+        .expect("304");
+    not_modified
+        .headers_mut()
+        .append(CACHE_CONTROL, updated_policy.clone());
+    let refreshed = revalidate_not_modified(
+        &revalidation_request,
+        &policy,
+        qpx_core::http_message::Response::from_http(not_modified),
+        state,
+        0,
+        Duration::from_secs(1),
+        &backends,
+    )
+    .await
+    .expect("revalidate");
+    let refreshed_headers = crate::tests::wire_headers(refreshed.headers());
+    let refreshed_cache_control = refreshed_headers.get_all(CACHE_CONTROL);
+    assert!(
+        refreshed_cache_control
+            .iter()
+            .any(|value| value == updated_policy)
+    );
+    assert!(
+        !refreshed_cache_control
+            .iter()
+            .any(|value| value == initial_policy)
+    );
+
+    let after = lookup(
+        &make_get_request(path),
+        &key,
+        &policy,
+        &backends,
+        &test_revalidations(),
+    )
+    .await
+    .expect("lookup after 304");
+    assert!(
+        matches!(after, LookupOutcome::Revalidate(_)),
+        "304 Cache-Control no-cache must survive merge: {after:?}"
+    );
+}
+
+#[tokio::test]
 async fn stale_no_cache_entry_revalidates_and_updates() {
     let mut req = make_get_request("/reval");
     let key = CacheRequestKey::for_lookup(&req, "http")

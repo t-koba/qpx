@@ -111,7 +111,10 @@ pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
     } else {
         ""
     };
-    format!("{namespace}{groups}{cdn}")
+    // Prior metadata could have omitted a non-ASCII Cache-Control field line,
+    // so never reuse entries captured under the old header policy.
+    let cache_control_capture = ":cache-control-opaque-v1";
+    format!("{namespace}{groups}{cdn}{cache_control_capture}")
 }
 
 #[cfg(test)]
@@ -149,16 +152,26 @@ mod cache_namespace_tests {
     use super::*;
 
     #[test]
-    fn cache_groups_use_an_isolated_versioned_namespace() {
-        let disabled: CachePolicyConfig =
+    fn cache_policy_modes_use_isolated_versioned_namespaces() {
+        let base: CachePolicyConfig =
             serde_json::from_str(r#"{"namespace":"tenant-a"}"#).expect("default cache policy");
-        let enabled: CachePolicyConfig =
+        let groups: CachePolicyConfig =
             serde_json::from_str(r#"{"namespace":"tenant-a","enable_cache_groups":true}"#)
                 .expect("group-enabled cache policy");
-        assert_eq!(cache_namespace(&disabled, "default"), "tenant-a");
+        let cdn: CachePolicyConfig =
+            serde_json::from_str(r#"{"namespace":"tenant-a","target_cdn_cache_control":true}"#)
+                .expect("CDN-targeted cache policy");
         assert_eq!(
-            cache_namespace(&enabled, "default"),
-            "tenant-a:cache-groups-v1"
+            cache_namespace(&base, "default"),
+            "tenant-a:cache-control-opaque-v1"
+        );
+        assert_eq!(
+            cache_namespace(&groups, "default"),
+            "tenant-a:cache-groups-v1:cache-control-opaque-v1"
+        );
+        assert_eq!(
+            cache_namespace(&cdn, "default"),
+            "tenant-a:cdn-cache-control-v1:cache-control-opaque-v1"
         );
     }
 }

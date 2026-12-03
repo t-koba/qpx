@@ -1235,7 +1235,10 @@ async fn delayed_304_finalizers_cannot_mutate_a_published_replacement() {
                 )
                 .await;
                 let index_before = backend
-                    .get("ns", &index_storage_key(&key.primary_hash()))
+                    .get(
+                        &cache_namespace(&policy(), "default"),
+                        &index_storage_key(&key.primary_hash()),
+                    )
                     .await
                     .unwrap()
                     .unwrap();
@@ -1274,7 +1277,10 @@ async fn delayed_304_finalizers_cannot_mutate_a_published_replacement() {
                 }
                 assert_eq!(
                     backend
-                        .get("ns", &index_storage_key(&key.primary_hash()))
+                        .get(
+                            &cache_namespace(&policy(), "default"),
+                            &index_storage_key(&key.primary_hash())
+                        )
                         .await
                         .unwrap()
                         .unwrap(),

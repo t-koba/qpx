@@ -55,6 +55,7 @@ async fn stale_revalidation_lookup_defers_body_fetch_until_stale_fallback() {
         .expect("key")
         .expect("some key");
     let backend = Arc::new(MockBackend::new());
+    let namespace = cache_namespace(&policy(), "default");
     let mut backends = HashMap::new();
     backends.insert("b".to_string(), backend.clone() as Arc<dyn CacheBackend>);
     let response = make_response(
@@ -82,7 +83,7 @@ async fn stale_revalidation_lookup_defers_body_fetch_until_stale_fallback() {
         .await
         .expect("lookup");
     assert!(matches!(outcome, LookupOutcome::Revalidate(_)));
-    let variant_key = load_variant_index(backend.as_ref(), "ns", &key.primary_hash())
+    let variant_key = load_variant_index(backend.as_ref(), &namespace, &key.primary_hash())
         .await
         .unwrap()
         .variants
@@ -90,7 +91,7 @@ async fn stale_revalidation_lookup_defers_body_fetch_until_stale_fallback() {
     let body_key = cache_body_storage_key(variant_key.as_str());
     let gets = backend.get_log();
     assert!(
-        !gets.contains(&MockBackend::key("ns", body_key.as_str())),
+        !gets.contains(&MockBackend::key(&namespace, body_key.as_str())),
         "revalidation lookup must not materialize stale body before origin result: {gets:?}"
     );
 }
@@ -414,6 +415,7 @@ async fn vary_less_store_publishes_a_generation_in_the_variant_index() {
         .expect("key")
         .expect("some key");
     let backend = Arc::new(MockBackend::new());
+    let namespace = cache_namespace(&policy(), "default");
     let mut backends = HashMap::new();
     backends.insert("b".to_string(), backend.clone() as Arc<dyn CacheBackend>);
     let response = make_response(StatusCode::OK, "max-age=60", "body-a");
@@ -433,7 +435,7 @@ async fn vary_less_store_publishes_a_generation_in_the_variant_index() {
     .expect("store");
 
     let primary = key.primary_hash();
-    let index = load_variant_index(backend.as_ref(), "ns", &primary)
+    let index = load_variant_index(backend.as_ref(), &namespace, &primary)
         .await
         .unwrap();
     assert_eq!(index.variants.len(), 1);
