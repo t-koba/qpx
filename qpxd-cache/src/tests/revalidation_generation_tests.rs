@@ -1,6 +1,7 @@
 use super::*;
 use crate::types::CommitLease;
 use crate::types::{BodyStreamWriteOptions, MetadataEncoder};
+use http::header::{AGE, CONNECTION};
 use tokio::sync::mpsc;
 
 struct FailingReleaseLease {
@@ -604,6 +605,116 @@ async fn retired_legacy_canonical_does_not_resurface_after_short_generation_inde
     })
     .await
     .expect("bounded legacy retirement regression");
+}
+
+#[tokio::test(start_paused = true)]
+async fn revalidated_age_uses_normalized_304_headers() {
+    const OLD_DATE: &str = "Tue, 02 Jan 2024 00:00:00 GMT";
+    const RECEIPT_DATE: &str = "Tue, 02 Jan 2024 00:02:00 GMT";
+    const RESPONSE_DELAY: u64 = 2;
+    let date_ms = |date| crate::freshness::parse_http_date_secs(date).unwrap() * 1000;
+    let response_time_ms = date_ms(RECEIPT_DATE);
+    let policy = policy();
+    let get = make_get_request("/revalidated-age");
+    let key = CacheRequestKey::for_lookup(&get, "http").unwrap().unwrap();
+    // Force revalidation independently of wall-clock time. With HEAD, the 304
+    // commits the update without waiting for body delivery.
+    let mut head = make_head_request("/revalidated-age");
+    head.headers_mut().insert(
+        ord("cache-control"),
+        http::HeaderValue::from_static("no-cache"),
+    );
+
+    for (age, hop_by_hop, received_age) in [
+        (None, false, 0),
+        (Some("9"), false, 9),
+        (Some("9"), true, 0),
+    ] {
+        let backends = backend_map();
+        let revalidations = test_revalidations();
+        let mut stored = make_response(StatusCode::OK, "max-age=60", "cached body");
+        stored.headers_mut().insert(DATE, OLD_DATE.parse().unwrap());
+        stored.headers_mut().insert(AGE, "120".parse().unwrap());
+        store_and_drain_at(
+            &get,
+            &key,
+            &policy,
+            stored,
+            CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(1),
+                request_collapse_guard: None,
+            },
+            &backends,
+            date_ms(OLD_DATE),
+        )
+        .await
+        .expect("store aged response");
+        let get_state = || async {
+            let LookupOutcome::Revalidate(state) =
+                lookup(&head, &key, &policy, &backends, &revalidations)
+                    .await
+                    .expect("lookup metadata")
+            else {
+                panic!("expected forced revalidation");
+            };
+            state
+        };
+        let state = get_state().await;
+        assert_eq!(state.envelope.initial_age_secs, 120);
+        let mut response = Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(DATE, RECEIPT_DATE)
+            .header(CACHE_CONTROL, "max-age=60");
+        if let Some(age) = age {
+            response = response.header(AGE, age);
+        }
+        if hop_by_hop {
+            response = response.header(CONNECTION, "Age");
+        }
+        revalidate_not_modified_at(
+            &head,
+            &policy,
+            qpx_core::http_message::Response::from_http(response.body(Body::empty()).unwrap()),
+            state,
+            CacheRevalidationTiming {
+                response_time_ms,
+                response_delay_secs: RESPONSE_DELAY,
+                body_read_timeout: Duration::from_secs(1),
+            },
+            &backends,
+        )
+        .await
+        .expect("refresh response");
+
+        let updated = get_state().await.envelope;
+        let initial_age = received_age + RESPONSE_DELAY;
+        assert_eq!(updated.initial_age_secs, initial_age);
+        // RFC 9111 §3.2 retains fields the 304 did not update, including Age.
+        assert_eq!(
+            updated.headers.get(AGE).unwrap(),
+            age.filter(|_| !hop_by_hop).unwrap_or("120")
+        );
+
+        let req = RequestDirectives::default();
+        let replay_time_ms = response_time_ms + 5_000;
+        assert!(matches!(
+            classify_for_request(&req, &updated, replay_time_ms),
+            CacheEntryDisposition::ServeFresh
+        ));
+        let hit = crate::entry::response_from_envelope_for_request(
+            &Method::HEAD,
+            &req,
+            &updated,
+            replay_time_ms,
+            "HIT",
+        )
+        .expect("replay cached response");
+        assert_eq!(
+            hit.headers().get(&ord("age")).unwrap(),
+            (initial_age + 5).to_string().as_str()
+        );
+    }
 }
 
 // A successful legacy refresh must persist policy and freshness, not merely

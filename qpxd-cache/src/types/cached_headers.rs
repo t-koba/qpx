@@ -72,10 +72,6 @@ impl CachedHeaders {
         crate::freshness::freshness_lifetime_secs(self.map(), policy, now, directives)
     }
 
-    pub(crate) fn initial_age_secs(&self, now: u64, response_delay_secs: u64) -> u64 {
-        crate::freshness::initial_age_secs(self.map(), now, response_delay_secs)
-    }
-
     pub(crate) fn merge_after_304(
         &self,
         headers: &mut qpx_core::http_message::Headers,

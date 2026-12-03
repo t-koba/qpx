@@ -702,6 +702,13 @@ pub async fn revalidate_not_modified_at<B>(
         .envelope
         .headers
         .merge_after_304(not_modified.headers_mut(), response_time_ms)?;
+    // The merge normalizes the received 304 in place. Age describes this
+    // receipt, not any older Age field retained by the stored-header merge.
+    let initial_age_secs = initial_age_secs(
+        not_modified.headers(),
+        response_time_ms,
+        response_delay_secs,
+    );
     let directives = merged_headers.directives();
     let freshness = merged_headers
         .freshness_lifetime_secs(policy, response_time_ms, &directives)
@@ -730,7 +737,6 @@ pub async fn revalidate_not_modified_at<B>(
     };
     let vary_headers = parsed_vary_headers.unwrap_or_else(|| state.envelope.vary_headers.clone());
     let vary_values = refreshed_values.unwrap_or_else(|| state.envelope.vary_values.clone());
-    let initial_age_secs = merged_headers.initial_age_secs(response_time_ms, response_delay_secs);
     let status = qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(state.envelope.status)
             .map_err(|err| anyhow::anyhow!("invalid cached response status: {err}"))?,
