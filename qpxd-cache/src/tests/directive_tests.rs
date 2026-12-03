@@ -704,3 +704,58 @@ fn non_ascii_whitespace_is_not_cache_control_ows() {
     assert!(parsed.no_cache);
     assert!(parsed.no_cache_fields.is_empty());
 }
+
+#[test]
+fn request_cache_control_numeric_directives_decode_quoted_pairs() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    let name =
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary");
+    headers.insert(
+        name.clone(),
+        http::HeaderValue::from_static(r#"max-age="\5", min-fresh="\6", max-stale="\7""#),
+    );
+    let parsed = parse_request_directives(&headers);
+    assert_eq!(parsed.max_age, Some(5));
+    assert_eq!(parsed.min_fresh, Some(6));
+    assert_eq!(parsed.max_stale, Some(Some(7)));
+
+    for value in [r#"max-age="\+5""#, r#"max-age="5\""#, "max-age=\"\u{a0}5\""] {
+        headers.insert(
+            name.clone(),
+            http::HeaderValue::from_bytes(value.as_bytes()).expect("valid field bytes"),
+        );
+        assert_eq!(
+            parse_request_directives(&headers).max_age,
+            None,
+            "accepted invalid request directive: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn response_cache_control_numeric_directives_decode_quoted_pairs() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static(r#"max-age="\5", s-maxage="\6""#),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert_eq!(parsed.max_age, Some(5));
+    assert_eq!(parsed.s_maxage, Some(6));
+    assert!(!parsed.invalid_freshness);
+
+    for value in [r#"max-age="\+5""#, r#"max-age="5\""#, "max-age=\"\u{a0}5\""] {
+        headers.insert(
+            CACHE_CONTROL,
+            http::HeaderValue::from_bytes(value.as_bytes()).expect("valid field bytes"),
+        );
+        let owned = crate::tests::owned_headers(&headers);
+        let parsed = parse_response_directives(&owned);
+        assert!(
+            parsed.invalid_freshness,
+            "accepted invalid response directive: {value:?}"
+        );
+        assert_eq!(parsed.max_age, None);
+    }
+}

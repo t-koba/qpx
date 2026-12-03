@@ -363,19 +363,21 @@ fn parse_cache_control_directive(token: &[u8]) -> Option<(String, Option<&[u8]>)
 /// invalid/absence policy (RFC 9111 §1.2.2).
 fn parse_u64_directive(value: &str) -> Option<u64> {
     let value = trim_http_ows(value);
-    let digits = if let Some(value) = value.strip_prefix('"') {
-        let value = value.strip_suffix('"')?;
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+    let parsed = if value.starts_with('"') {
+        // RFC 9111 recipients ought to accept quoted-string arguments; decode
+        // their quoted-pairs once before enforcing the delta-seconds grammar.
+        let decoded = decode_cache_control_quoted_string(value.as_bytes())?;
+        if decoded.is_empty() || !decoded.iter().all(u8::is_ascii_digit) {
             return None;
         }
-        value
+        parse_delta_seconds(std::str::from_utf8(&decoded).ok()?)
     } else {
         if value.contains('"') {
             return None;
         }
-        value
+        parse_delta_seconds(value)
     };
-    match parse_delta_seconds(digits) {
+    match parsed {
         DeltaSeconds::Value(seconds) => Some(seconds),
         DeltaSeconds::Overflow => Some(u64::MAX),
         DeltaSeconds::Malformed => None,
