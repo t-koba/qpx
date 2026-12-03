@@ -1,5 +1,6 @@
 use super::super::ReverseTerminalResponse;
 use super::super::mirrors::dispatch_mirrors;
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::{
     DispatchCacheWriteInput, DispatchOutcome, annotate_dispatch_response,
     write_dispatch_cache_result,
@@ -29,6 +30,7 @@ pub(super) struct ReverseFinalizeResponseInput<'a> {
     pub(super) revalidation_state: &'a mut Option<qpxd_cache::RevalidationState>,
     pub(super) cache_collapse_guard: &'a mut Option<qpxd_cache::RequestCollapseGuard>,
     pub(super) started: Option<Instant>,
+    pub(super) response_receipt: Option<CacheResponseReceipt>,
     pub(super) route_headers_for_response: Option<Arc<CompiledHeaderControl>>,
     pub(super) export_session: Option<&'a crate::exporter::ExportSession>,
     pub(super) template: Option<&'a ReverseRequestTemplate>,
@@ -58,6 +60,7 @@ pub(super) async fn finalize_reverse_dispatch_response<R: ReverseTerminalRespons
         revalidation_state,
         cache_collapse_guard,
         started,
+        response_receipt,
         route_headers_for_response,
         export_session,
         template,
@@ -70,6 +73,13 @@ pub(super) async fn finalize_reverse_dispatch_response<R: ReverseTerminalRespons
         audit_ctx,
         policy_tags,
     } = input;
+    let revalidation_delay_secs = if resp.status() == http::StatusCode::NOT_MODIFIED {
+        cache_policy
+            .and_then(|_| started.map(|started| started.elapsed().as_secs()))
+            .unwrap_or(0)
+    } else {
+        0
+    };
     resp = write_dispatch_cache_result(DispatchCacheWriteInput {
         response: resp,
         cache_policy,
@@ -80,9 +90,8 @@ pub(super) async fn finalize_reverse_dispatch_response<R: ReverseTerminalRespons
         revalidation_state: revalidation_state.take(),
         request_collapse_guard: cache_collapse_guard.take(),
         request_method,
-        response_delay_secs: cache_policy
-            .and_then(|_| started.map(|started| started.elapsed().as_secs()))
-            .unwrap_or(0),
+        response_receipt,
+        revalidation_delay_secs,
         state,
     })
     .await?;

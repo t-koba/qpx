@@ -1,3 +1,4 @@
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::DispatchAuditContext;
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::policy_context::EffectivePolicyContext;
@@ -386,6 +387,7 @@ pub(super) struct ReverseSuccessInput<'a> {
     pub(super) upstream_cert: Option<&'a qpx_core::tls::UpstreamCertificateInfo>,
     pub(super) interim: InterimList,
     pub(super) started: Option<Instant>,
+    pub(super) response_receipt: Option<CacheResponseReceipt>,
     pub(super) upstream_status: StatusCode,
     pub(super) response: OwnerResponse<Body>,
     pub(super) export_session: Option<&'a crate::exporter::ExportSession>,

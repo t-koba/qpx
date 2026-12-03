@@ -1,4 +1,5 @@
 use super::super::HostPort;
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::capture::stream::emit_optional_response_for_export;
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheWriteInput, DispatchOutcome, DispatchResponsePolicyInput,
@@ -21,7 +22,7 @@ use qpx_core::prefilter::MatchPrefilterContext;
 use qpx_http::body::Body;
 use qpxd_cache::CacheRequestKey;
 use std::sync::Arc;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 
 pub(super) struct ForwardRequestContext<'a> {
     pub(super) request_method: &'a Method,
@@ -102,6 +103,10 @@ pub(super) async fn execute_forward_upstream(
     .await;
     // Genuine upstream network egress: the origin backend exports exactly once
     // at the Hyper/client serialization boundary.
+    let cache_started = cache_policy
+        .as_ref()
+        .filter(|policy| policy.enabled)
+        .map(|_| Instant::now());
     let proxied_result = proxy_http1_request_with_interim(
         req,
         upstream,
@@ -110,7 +115,11 @@ pub(super) async fn execute_forward_upstream(
         state.pools.as_ref(),
     )
     .await;
-    record_upstream_request_duration(audit.kind, upstream_started.elapsed());
+    let upstream_elapsed = upstream_started.elapsed();
+    let response_receipt = cache_started
+        .filter(|_| proxied_result.is_ok())
+        .map(CacheResponseReceipt::capture);
+    record_upstream_request_duration(audit.kind, upstream_elapsed);
     let proxied = match proxied_result {
         Ok(resp) => resp,
         Err(err) => {
@@ -179,7 +188,11 @@ pub(super) async fn execute_forward_upstream(
             policy_tags
         }
     };
-    let response_delay_secs = upstream_started.elapsed().as_secs();
+    let revalidation_delay_secs = if response.status() == http::StatusCode::NOT_MODIFIED {
+        upstream_started.elapsed().as_secs()
+    } else {
+        0
+    };
     if response.status().is_server_error()
         && let Some(stale) = finalize_forward_stale_if_error(
             &revalidation_state,
@@ -204,7 +217,8 @@ pub(super) async fn execute_forward_upstream(
         revalidation_state,
         request_collapse_guard: cache_collapse_guard,
         request_method,
-        response_delay_secs,
+        response_receipt,
+        revalidation_delay_secs,
         state,
     })
     .await?;

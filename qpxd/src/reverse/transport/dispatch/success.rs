@@ -45,6 +45,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         upstream_cert,
         interim,
         started,
+        response_receipt,
         upstream_status,
         response: resp,
         export_session,
@@ -140,6 +141,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         revalidation_state,
         cache_collapse_guard,
         started,
+        response_receipt,
         route_headers_for_response,
         export_session,
         template,
@@ -424,6 +426,7 @@ edges:
                         upstream_cert: None,
                         interim,
                         started: Some(tokio::time::Instant::now()),
+                        response_receipt: None,
                         upstream_status: if is_error {
                             StatusCode::SERVICE_UNAVAILABLE
                         } else {

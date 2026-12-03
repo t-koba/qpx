@@ -67,6 +67,91 @@ impl CacheBackend for RecordingBackend {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
+    let started = Instant::now();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let receipt = CacheResponseReceipt {
+        response_time_ms: 1_600_000_000_123,
+        ..CacheResponseReceipt::capture(started)
+    };
+    // Model awaited response processing; neither clock input may be resampled.
+    tokio::time::advance(Duration::from_secs(120)).await;
+
+    let (writes, mut written) = mpsc::unbounded_channel();
+    let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
+        objects: Mutex::default(),
+        writes,
+    });
+    let backends = HashMap::from([("test".into(), backend.clone())]);
+    let policy: CachePolicyConfig =
+        serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
+    let request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/asset")
+            .body(())
+            .unwrap(),
+    );
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .unwrap()
+        .unwrap();
+    let writeback_admission = CacheWritebackAdmission::with_default_capacity();
+    let timeout = Duration::from_secs(5);
+    let response = process_upstream_response_for_cache(
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=300")
+                .header("age", "7")
+                .body(Body::from("asset"))
+                .unwrap(),
+        ),
+        CacheWritebackContext {
+            request_snapshot: &request,
+            response_receipt: Some(receipt),
+            revalidation_delay_secs: 0,
+            cache_target_key: Some(&key),
+            cache_lookup_key: Some(&key),
+            cache_policy: Some(&policy),
+            revalidation_state: None,
+            request_collapse_guard: None,
+            body_read_timeout: timeout,
+            writeback_admission: &writeback_admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    let expected_date = "Sun, 13 Sep 2020 12:26:40 GMT";
+    assert_eq!(
+        response.headers().get(&ordinary("date")).unwrap(),
+        expected_date
+    );
+    assert_eq!(
+        to_bytes(response.into_head_and_body().1).await.unwrap(),
+        "asset"
+    );
+
+    let metadata_key = tokio::time::timeout(timeout, async {
+        let _body_key = written.recv().await.unwrap();
+        let metadata_key = written.recv().await.unwrap();
+        assert_eq!(
+            written.recv().await.unwrap(),
+            format!("idx:{}", key.primary_hash())
+        );
+        metadata_key
+    })
+    .await
+    .expect("cache writeback published the entry");
+    let mut metadata = backend
+        .get_decoded_response_metadata_many("test", &[metadata_key])
+        .await
+        .unwrap();
+    let metadata = metadata.pop().flatten().expect("stored response metadata");
+    assert_eq!(metadata.date(), Some(expected_date));
+    assert_eq!(metadata.stored_at_ms, receipt.response_time_ms);
+    assert_eq!(metadata.response_delay_secs, 3);
+    assert_eq!(metadata.initial_age_secs, 10); // Age + the upstream delay only.
+}
+
 #[tokio::test]
 async fn cache_owned_304_refreshes_metadata_without_storing_again() {
     let timeout = Duration::from_secs(5);
@@ -103,7 +188,8 @@ async fn cache_owned_304_refreshes_metadata_without_storing_again() {
                     Response::from_http(upstream),
                     CacheWritebackContext {
                         request_snapshot: &snapshot,
-                        response_delay_secs: 0,
+                        response_receipt: Some(CacheResponseReceipt::capture(Instant::now())),
+                        revalidation_delay_secs: 0,
                         cache_target_key: Some(&key),
                         cache_lookup_key: Some(&key),
                         cache_policy: Some(&policy),

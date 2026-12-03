@@ -27,7 +27,9 @@ pub use lookup_ops::{
     lookup, maybe_build_stale_if_error_response,
 };
 pub use metrics::register_writeback_admission_rejections;
-pub use store::{CacheStoreContext, CacheStoreTiming, maybe_store, revalidate_not_modified};
+pub use store::{
+    CacheStoreContext, CacheStoreTiming, maybe_store, maybe_store_at, revalidate_not_modified,
+};
 pub use types::{
     CacheBackend, CacheRequestKey, CacheWritebackAdmission, CommitLease, LookupOutcome,
     RevalidationState,

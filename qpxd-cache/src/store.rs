@@ -93,20 +93,22 @@ pub async fn maybe_store(
     response: Response<Body>,
     context: CacheStoreContext<'_>,
 ) -> Result<Response<Body>> {
-    if !policy.enabled {
-        return Ok(response);
-    }
     maybe_store_at(request, key, policy, response, now_millis(), context).await
 }
 
-pub(super) async fn maybe_store_at(
+/// Store using the wall-clock time when the upstream response head arrived.
+/// `context.timing.response_delay_secs` must end at that same head.
+pub async fn maybe_store_at(
     request: &OwnerRequest<()>,
     key: &CacheRequestKey,
     policy: &CachePolicyConfig,
     mut response: Response<Body>,
-    now: u64,
+    response_time_ms: u64,
     context: CacheStoreContext<'_>,
 ) -> Result<Response<Body>> {
+    if !policy.enabled {
+        return Ok(response);
+    }
     let request_method = request.method();
     let request_headers = request.headers();
     let req = parse_request_directives(request_headers);
@@ -124,7 +126,7 @@ pub(super) async fn maybe_store_at(
     // RFC 9110 §6.6.1: a cache recipient records receipt time and supplies
     // Date before storing or forwarding a response that lacks a valid field.
     // Carry this receipt value so finalization can restore it after sanitation.
-    let receipt_time = SystemTime::UNIX_EPOCH + Duration::from_millis(now);
+    let receipt_time = SystemTime::UNIX_EPOCH + Duration::from_millis(response_time_ms);
     let receipt_date = qpx_http::protocol::semantics::http_date_header_value_at(receipt_time)?;
     response
         .extensions_mut()
@@ -152,7 +154,8 @@ pub(super) async fn maybe_store_at(
     )?;
 
     let resp_directives = parse_response_directives(&cache_headers);
-    let freshness = freshness_lifetime_secs(&cache_headers, policy, now, &resp_directives);
+    let freshness =
+        freshness_lifetime_secs(&cache_headers, policy, response_time_ms, &resp_directives);
     let is_storable = is_response_storable(
         request_headers,
         request_method,
@@ -214,8 +217,11 @@ pub(super) async fn maybe_store_at(
     let storage_key =
         response_storage_key(request_method, &cache_headers, key).unwrap_or_else(|| key.clone());
     let storage_primary = storage_key.primary_hash_arc();
-    let initial_age_secs =
-        initial_age_secs(&cache_headers, now, context.timing.response_delay_secs);
+    let initial_age_secs = initial_age_secs(
+        &cache_headers,
+        response_time_ms,
+        context.timing.response_delay_secs,
+    );
     let Some(vary_values) = cache_vary_values(
         request_headers.view(),
         &vary,
@@ -239,7 +245,7 @@ pub(super) async fn maybe_store_at(
     let search = cache_headers
         .contains_key(&ord(no_vary_search::NAME))
         .then(|| {
-            PendingMember::new(&storage_key, &variant_key, &headers, now, ttl)
+            PendingMember::new(&storage_key, &variant_key, &headers, response_time_ms, ttl)
                 .map(|member| (no_vary_search::index_key(&storage_key), member))
         })
         .flatten();
@@ -255,7 +261,7 @@ pub(super) async fn maybe_store_at(
             && !resp_directives
                 .excluded_fields()
                 .any(|name| name == DATE.as_str()),
-        stored_at_ms: now,
+        stored_at_ms: response_time_ms,
         initial_age_secs,
         response_delay_secs: context.timing.response_delay_secs,
         freshness_lifetime_secs,

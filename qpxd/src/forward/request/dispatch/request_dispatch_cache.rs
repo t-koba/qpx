@@ -1,8 +1,8 @@
 use crate::forward::request::resolve_upstream;
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheWritebackContext, clone_request_head_for_revalidation,
-    clone_revalidation_head_with_writeback_snapshot, lookup_with_revalidation,
-    process_upstream_response_for_cache,
+    CacheLookupDecision, CacheResponseReceipt, CacheWritebackContext,
+    clone_request_head_for_revalidation, clone_revalidation_head_with_writeback_snapshot,
+    lookup_with_revalidation, process_upstream_response_for_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -143,6 +143,7 @@ fn maybe_spawn_forward_background_revalidation(
             .ok()
             .flatten();
         let bg_req = bg_req.map_body(|()| Body::empty());
+        let cache_started = tokio::time::Instant::now();
         let Ok(resp) = proxy_http1_request(
             bg_req,
             upstream.as_ref(),
@@ -154,13 +155,19 @@ fn maybe_spawn_forward_background_revalidation(
         else {
             return;
         };
-        let response_delay_secs = started.elapsed().as_secs();
+        let revalidation_delay_secs = if resp.status() == http::StatusCode::NOT_MODIFIED {
+            started.elapsed().as_secs()
+        } else {
+            0
+        };
+        let response_receipt = CacheResponseReceipt::capture(cache_started);
         let backends = &runtime_state.cache.backends;
         let refreshed = process_upstream_response_for_cache(
             resp,
             CacheWritebackContext {
                 request_snapshot: &snapshot,
-                response_delay_secs,
+                response_receipt: Some(response_receipt),
+                revalidation_delay_secs,
                 cache_target_key: Some(&target_key),
                 cache_lookup_key: Some(&lookup_key),
                 cache_policy: Some(&policy),

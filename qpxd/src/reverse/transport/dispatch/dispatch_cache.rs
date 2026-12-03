@@ -1,7 +1,7 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheWritebackContext, clone_request_head_for_revalidation,
-    lookup_with_deferred_snapshot, lookup_with_revalidation,
+    CacheLookupDecision, CacheResponseReceipt, CacheWritebackContext,
+    clone_request_head_for_revalidation, lookup_with_deferred_snapshot, lookup_with_revalidation,
     prepare_background_revalidation_request, process_upstream_response_for_cache,
 };
 use crate::http::dispatch::{
@@ -385,12 +385,13 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
         let Ok(Ok(resp)) = resp else {
             return;
         };
-        let response_delay_secs = started.elapsed().as_secs();
+        let response_receipt = CacheResponseReceipt::capture(started.into());
         let refreshed = process_upstream_response_for_cache(
             resp,
             CacheWritebackContext {
                 request_snapshot: &snapshot,
-                response_delay_secs,
+                response_receipt: Some(response_receipt),
+                revalidation_delay_secs: response_receipt.response_delay_secs,
                 cache_target_key: Some(&target_key),
                 cache_lookup_key: Some(&lookup_key),
                 cache_policy: Some(&policy),

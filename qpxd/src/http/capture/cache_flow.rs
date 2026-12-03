@@ -8,6 +8,7 @@ use qpxd_cache::{self as cache, CacheBackend, CacheRequestKey, LookupOutcome, Re
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// Build a cache-owned revalidation request from a client request head.
 ///
@@ -77,9 +78,27 @@ pub(crate) struct DeferredSnapshotCacheLookup {
     pub(crate) request_head_snapshot: Option<OwnerRequest<()>>,
 }
 
-pub struct CacheWritebackContext<'a> {
+/// Cache timing sampled at the upstream response head, before local processing.
+#[derive(Clone, Copy)]
+pub(crate) struct CacheResponseReceipt {
+    response_time_ms: u64,
+    pub(crate) response_delay_secs: u64,
+}
+
+impl CacheResponseReceipt {
+    pub(crate) fn capture(request_started: Instant) -> Self {
+        Self {
+            response_time_ms: qpx_http::now_millis(),
+            response_delay_secs: request_started.elapsed().as_secs(),
+        }
+    }
+}
+
+pub(crate) struct CacheWritebackContext<'a> {
     pub request_snapshot: &'a OwnerRequest<()>,
-    pub response_delay_secs: u64,
+    pub response_receipt: Option<CacheResponseReceipt>,
+    // Preserve existing 304 timing until revalidation is updated separately.
+    pub revalidation_delay_secs: u64,
     pub cache_target_key: Option<&'a CacheRequestKey>,
     pub cache_lookup_key: Option<&'a CacheRequestKey>,
     pub cache_policy: Option<&'a CachePolicyConfig>,
@@ -205,7 +224,8 @@ pub(crate) async fn process_upstream_response_for_cache(
 ) -> Result<Response<Body>> {
     let CacheWritebackContext {
         request_snapshot,
-        response_delay_secs,
+        response_receipt,
+        revalidation_delay_secs,
         cache_target_key,
         cache_lookup_key,
         cache_policy,
@@ -237,22 +257,24 @@ pub(crate) async fn process_upstream_response_for_cache(
             policy,
             response,
             revalidation,
-            response_delay_secs,
+            revalidation_delay_secs,
             body_read_timeout,
             backends,
         )
         .await?;
-    } else if let (Some(policy), Some(key)) = (cache_policy, cache_lookup_key)
+    } else if let (Some(policy), Some(key), Some(receipt)) =
+        (cache_policy, cache_lookup_key, response_receipt)
         && response.status() != StatusCode::NOT_MODIFIED
     {
-        response = cache::maybe_store(
+        response = cache::maybe_store_at(
             request_snapshot,
             key,
             policy,
             response,
+            receipt.response_time_ms,
             cache::CacheStoreContext {
                 timing: cache::CacheStoreTiming {
-                    response_delay_secs,
+                    response_delay_secs: receipt.response_delay_secs,
                     body_read_timeout,
                     request_collapse_guard: request_collapse_guard.take(),
                 },

@@ -8,6 +8,7 @@ use super::{
     build_reverse_attempt_request, finish_reverse_upstream_failure, prepare_reverse_http_retry,
     proxy_reverse_http_attempt, record_reverse_http_loop_error, record_reverse_http_loop_timeout,
 };
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::concurrency_limited_response_for_parts_with_limits;
 use crate::upstream::origin::OriginEndpoint;
 use anyhow::{Result, anyhow};
@@ -124,6 +125,9 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
             true,
         )
         .await;
+        let cache_started = cache_policy
+            .filter(|policy| policy.enabled)
+            .map(|_| Instant::now());
         let response = proxy_reverse_http_attempt(
             &state.pools,
             req_for_upstream,
@@ -137,6 +141,9 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
             },
         )
         .await;
+        let response_receipt = cache_started
+            .filter(|_| matches!(&response, Ok(Ok(_))))
+            .map(CacheResponseReceipt::capture);
         if let Some(guard) = inflight_guard {
             guard.release();
         }
@@ -188,6 +195,7 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
                     attempt_idx,
                     selected_upstream: selected_upstream.as_ref(),
                     started,
+                    response_receipt,
                     interim,
                     upstream_status,
                     response: resp,

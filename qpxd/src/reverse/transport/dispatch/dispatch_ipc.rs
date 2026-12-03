@@ -9,6 +9,7 @@ use super::{
     acquire_reverse_upstream_concurrency, build_reverse_attempt_request,
     consume_reverse_retry_budget, record_reverse_loop_error, reverse_retry_backoff,
 };
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::{
     DispatchOutcome, annotate_dispatch_response,
     concurrency_limited_response_for_parts_with_limits, finalize_dispatch_stale_if_error_response,
@@ -124,6 +125,9 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
             true,
         )
         .await;
+        let cache_started = cache_policy
+            .filter(|policy| policy.enabled)
+            .map(|_| Instant::now());
         let response = timeout(
             timeout_dur,
             proxy_ipc_upstream(
@@ -142,6 +146,7 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
         .await;
         match response {
             Ok(Ok(resp)) => {
+                let response_receipt = cache_started.map(CacheResponseReceipt::capture);
                 let upstream_status = resp.status();
                 let resp = http_modules.on_upstream_response(resp).await?;
                 match handle_reverse_success::<R>(ReverseSuccessInput {
@@ -174,6 +179,7 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
                     upstream_cert: None,
                     interim: InterimList::new(),
                     started,
+                    response_receipt,
                     upstream_status,
                     response: resp,
                     export_session: export_session.as_ref(),
