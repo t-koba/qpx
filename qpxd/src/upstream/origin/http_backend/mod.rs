@@ -9,9 +9,11 @@ use qpx_http::body::Body;
 use std::cell::RefCell;
 use std::sync::Arc;
 use tokio::net::TcpStream;
+use tokio::time::{Duration, Instant};
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 use tracing::warn;
 
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatcher::attach_interim_response_heads;
 use crate::http::protocol::l7::prepare_request_for_fixed_authority_in_place;
 use crate::upstream::raw_http1::{
@@ -227,27 +229,49 @@ pub(crate) async fn proxy_http(
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<OwnerResponse<Body>> {
-    let mut proxied = proxy_http_with_interim(pools, req, origin, proxy_name, trust).await?;
-    attach_interim_response_heads(&mut proxied.response, proxied.interim);
-    Ok(proxied.response)
+    let (response, _) =
+        proxy_http_with_receipt(pools, req, origin, proxy_name, trust, None).await?;
+    Ok(response)
 }
 
-pub(crate) async fn proxy_http_with_interim(
+pub(crate) async fn proxy_http_with_receipt(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,
     origin: &OriginEndpoint,
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
-) -> Result<Http1ResponseWithInterim> {
-    proxy_http_with_interim_timeout(
+    cache_started: Option<Instant>,
+) -> Result<(OwnerResponse<Body>, Option<CacheResponseReceipt>)> {
+    let (mut proxied, receipt) = proxy_http_with_interim_timeout(
         pools,
         req,
         origin,
         proxy_name,
         trust,
-        std::time::Duration::from_secs(30),
+        HttpOriginOptions {
+            cache_started,
+            ..HttpOriginOptions::default()
+        },
     )
-    .await
+    .await?;
+    attach_interim_response_heads(&mut proxied.response, proxied.interim);
+    Ok((proxied.response, receipt))
+}
+
+pub(crate) struct HttpOriginOptions<'a> {
+    pub(crate) timeout: Duration,
+    pub(crate) connection_pool: Option<&'a PreparedPlainHttp1ConnectionAffinity>,
+    pub(crate) cache_started: Option<Instant>,
+}
+
+impl Default for HttpOriginOptions<'_> {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            connection_pool: None,
+            cache_started: None,
+        }
+    }
 }
 
 pub(crate) async fn proxy_http_with_interim_timeout(
@@ -256,54 +280,34 @@ pub(crate) async fn proxy_http_with_interim_timeout(
     origin: &OriginEndpoint,
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
-    timeout_dur: std::time::Duration,
-) -> Result<Http1ResponseWithInterim> {
-    proxy_http_with_interim_timeout_inner(pools, req, origin, proxy_name, trust, timeout_dur, None)
-        .await
-}
-
-pub(crate) async fn proxy_http_with_interim_timeout_on_connection(
-    pools: &crate::pool::PoolRegistry,
-    req: OwnerRequest<Body>,
-    origin: &OriginEndpoint,
-    proxy_name: &str,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-    timeout_dur: std::time::Duration,
-    connection_pool: &PreparedPlainHttp1ConnectionAffinity,
-) -> Result<Http1ResponseWithInterim> {
-    proxy_http_with_interim_timeout_inner(
-        pools,
-        req,
-        origin,
-        proxy_name,
-        trust,
-        timeout_dur,
-        Some(connection_pool),
-    )
-    .await
-}
-
-async fn proxy_http_with_interim_timeout_inner(
-    pools: &crate::pool::PoolRegistry,
-    req: OwnerRequest<Body>,
-    origin: &OriginEndpoint,
-    proxy_name: &str,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-    timeout_dur: std::time::Duration,
-    connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
-) -> Result<Http1ResponseWithInterim> {
-    match origin_scheme(origin)? {
+    options: HttpOriginOptions<'_>,
+) -> Result<(Http1ResponseWithInterim, Option<CacheResponseReceipt>)> {
+    let scheme = origin_scheme(origin)?;
+    let proxied = match scheme {
         OriginScheme::Http | OriginScheme::Ws => {
-            proxy_plain_http(pools, req, origin, proxy_name, connection_pool).await
+            proxy_plain_http(pools, req, origin, proxy_name, options.connection_pool).await
         }
         OriginScheme::Https | OriginScheme::Wss => {
-            proxy_https_with_options(pools, req, origin, proxy_name, trust, true, timeout_dur).await
+            proxy_https_with_options(pools, req, origin, proxy_name, trust, true, options.timeout)
+                .await
         }
-        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, timeout_dur).await,
+        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options.timeout).await,
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
-    }
+    }?;
+    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+    let headers = proxied.response.headers();
+    let receipt =
+        CacheResponseReceipt::capture_before(options.cache_started, qpx_http::now_millis, async {
+            #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+            if matches!(scheme, OriginScheme::Https | OriginScheme::Wss) && trust.is_none() {
+                // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
+                h3_pool::record_h3_alt_svc(origin, headers).await;
+            }
+        })
+        .await;
+    Ok((proxied, receipt))
 }
 
 async fn proxy_h3(
@@ -671,13 +675,7 @@ async fn proxy_https_with_options(
         )
         .await
         {
-            Ok(proxied) => {
-                // The automatic H3 path also carries Alt-Svc withdrawals
-                // (clear, ma=0, h2-only); feed it through the same replacement
-                // path so a withdrawn route does not outlive its H3 response.
-                h3_pool::record_h3_alt_svc(origin, proxied.response.headers()).await;
-                return Ok(proxied);
-            }
+            Ok(proxied) => return Ok(proxied),
             Err(err) => {
                 h3_pool::forget_alt_svc_h3_endpoint(origin).await;
                 warn!(error = ?err, "Alt-Svc HTTP/3 upstream attempt failed; falling back to HTTPS");
@@ -698,7 +696,7 @@ async fn proxy_https_with_options(
     );
     let slot = pools.direct_origin.https_slot(pool_key);
 
-    let proxied = match acquire_https_connection(
+    match acquire_https_connection(
         &slot,
         connect_authority.as_str(),
         server_name.as_str(),
@@ -729,15 +727,7 @@ async fn proxy_https_with_options(
             let req = prepare_proxy_http1_request(req, host_authority.as_str(), proxy_name)?;
             shared::send_tls_http1_with_recycle(slot, entry, req).await
         }
-    };
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    if let Ok(proxied) = proxied.as_ref()
-        && verify_upstream_cert
-        && trust.is_none()
-    {
-        h3_pool::record_h3_alt_svc(origin, proxied.response.headers()).await;
     }
-    proxied
 }
 
 pub(crate) fn prepare_proxy_http1_request(

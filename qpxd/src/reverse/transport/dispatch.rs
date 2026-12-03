@@ -55,8 +55,7 @@ pub(super) fn destination_override_key(
 
 use self::access::enforce_reverse_access_control;
 use self::attempt::{
-    ReverseHttpAttemptTransport, build_reverse_attempt_request, proxy_reverse_http_attempt,
-    reverse_continue_response_rule,
+    build_reverse_attempt_request, proxy_reverse_http_attempt, reverse_continue_response_rule,
 };
 use self::browser_reports::collect_browser_reports;
 use self::dispatch_cache::prepare_reverse_cache;

@@ -1,7 +1,7 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheResponseReceipt, CacheWritebackContext,
-    clone_request_head_for_revalidation, lookup_with_deferred_snapshot, lookup_with_revalidation,
+    CacheLookupDecision, CacheWritebackContext, clone_request_head_for_revalidation,
+    lookup_with_deferred_snapshot, lookup_with_revalidation,
     prepare_background_revalidation_request, process_upstream_response_for_cache,
 };
 use crate::http::dispatch::{
@@ -15,7 +15,7 @@ use crate::http::dispatch::{
 use crate::reverse::router::HttpRoute;
 use crate::runtime;
 use crate::runtime::Runtime;
-use crate::upstream::origin::{OriginEndpoint, proxy_http};
+use crate::upstream::origin::{OriginEndpoint, proxy_http_with_receipt};
 use anyhow::{Result, anyhow};
 use hyper::Method;
 use qpx_core::http_message::Request as OwnerRequest;
@@ -370,27 +370,27 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
     let pools = runtime_state.pools.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         let resp = timeout(
             route_timeout,
-            proxy_http(
+            proxy_http_with_receipt(
                 &pools,
                 bg_req,
                 &target,
                 proxy_name.as_str(),
                 upstream_trust.as_deref(),
+                Some(started),
             ),
         )
         .await;
-        let Ok(Ok(resp)) = resp else {
+        let Ok(Ok((resp, response_receipt))) = resp else {
             return;
         };
-        let response_receipt = CacheResponseReceipt::capture(started.into());
         let refreshed = process_upstream_response_for_cache(
             resp,
             CacheWritebackContext {
                 request_snapshot: &snapshot,
-                response_receipt: Some(response_receipt),
+                response_receipt,
                 cache_target_key: Some(&target_key),
                 cache_lookup_key: Some(&lookup_key),
                 cache_policy: Some(&policy),

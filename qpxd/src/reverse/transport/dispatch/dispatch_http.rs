@@ -8,9 +8,8 @@ use super::{
     build_reverse_attempt_request, finish_reverse_upstream_failure, prepare_reverse_http_retry,
     proxy_reverse_http_attempt, record_reverse_http_loop_error, record_reverse_http_loop_timeout,
 };
-use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::concurrency_limited_response_for_parts_with_limits;
-use crate::upstream::origin::OriginEndpoint;
+use crate::upstream::origin::{HttpOriginOptions, OriginEndpoint};
 use anyhow::{Result, anyhow};
 use tokio::time::Instant;
 
@@ -135,20 +134,18 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
             request_version,
             proxy_name,
             route,
-            super::ReverseHttpAttemptTransport {
+            HttpOriginOptions {
                 timeout: route_timeout,
                 connection_pool,
+                cache_started,
             },
         )
         .await;
-        let response_receipt = cache_started
-            .filter(|_| matches!(&response, Ok(Ok(_))))
-            .map(CacheResponseReceipt::capture);
         if let Some(guard) = inflight_guard {
             guard.release();
         }
         match response {
-            Ok(Ok((interim, resp, upstream_cert))) => {
+            Ok(Ok((interim, resp, upstream_cert, response_receipt))) => {
                 let upstream_status = resp.status();
                 let resp = http_modules.on_upstream_response(resp).await?;
                 let classified_response_destination;

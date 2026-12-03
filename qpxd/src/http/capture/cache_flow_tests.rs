@@ -68,15 +68,17 @@ impl CacheBackend for RecordingBackend {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
+async fn cache_writeback_excludes_post_head_alt_svc_delay() {
     let started = Instant::now();
     tokio::time::advance(Duration::from_secs(3)).await;
-    let receipt = CacheResponseReceipt {
-        response_time_ms: 1_600_000_000_123,
-        ..CacheResponseReceipt::capture(started)
-    };
-    // Model awaited response processing; neither clock input may be resampled.
-    tokio::time::advance(Duration::from_secs(120)).await;
+    let head_time_ms = 1_600_000_000_123;
+    let wall_clock = std::cell::Cell::new(head_time_ms);
+    // Use the origin's capture boundary with controlled post-head work in place of Alt-Svc.
+    let receipt = CacheResponseReceipt::capture_before(Some(started), || wall_clock.get(), async {
+        tokio::time::advance(Duration::from_secs(120)).await;
+        wall_clock.set(head_time_ms + 120_000);
+    })
+    .await;
 
     let (writes, mut written) = mpsc::unbounded_channel();
     let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
@@ -106,7 +108,7 @@ async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
         ),
         CacheWritebackContext {
             request_snapshot: &request,
-            response_receipt: Some(receipt),
+            response_receipt: receipt,
             cache_target_key: Some(&key),
             cache_lookup_key: Some(&key),
             cache_policy: Some(&policy),
@@ -146,7 +148,7 @@ async fn cache_writeback_uses_response_head_timing_after_processing_delay() {
         .unwrap();
     let metadata = metadata.pop().flatten().expect("stored response metadata");
     assert_eq!(metadata.date(), Some(expected_date));
-    assert_eq!(metadata.stored_at_ms, receipt.response_time_ms);
+    assert_eq!(metadata.stored_at_ms, head_time_ms);
     assert_eq!(metadata.response_delay_secs, 3);
     assert_eq!(metadata.initial_age_secs, 10); // Age + the upstream delay only.
 }

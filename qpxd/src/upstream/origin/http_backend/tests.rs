@@ -16,6 +16,25 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 
+async fn proxy_http_with_interim(
+    pools: &crate::pool::PoolRegistry,
+    req: OwnerRequest<Body>,
+    origin: &OriginEndpoint,
+    proxy_name: &str,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+) -> Result<Http1ResponseWithInterim> {
+    let (proxied, _) = proxy_http_with_interim_timeout(
+        pools,
+        req,
+        origin,
+        proxy_name,
+        trust,
+        HttpOriginOptions::default(),
+    )
+    .await?;
+    Ok(proxied)
+}
+
 #[test]
 fn origin_authority_header_values_are_reused() {
     let first = cached_origin_authority("example.test:8080").expect("first");

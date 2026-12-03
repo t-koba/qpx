@@ -5,17 +5,17 @@ use super::{
     ReverseAttemptOutcome, ReverseResponseRuleContinue, ReverseResponseRuleInput,
     consume_reverse_retry_budget, reverse_retry_backoff,
 };
+use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatch::DispatchResponsePolicyOutcome;
 use crate::ipc_client::proxy_ipc;
 use crate::reverse::router::HttpRoute;
 use crate::upstream::origin::{
-    OriginEndpoint, proxy_http, proxy_http_with_interim_timeout,
-    proxy_http_with_interim_timeout_on_connection,
+    HttpOriginOptions, OriginEndpoint, proxy_http_with_interim_timeout, proxy_http_with_receipt,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::http_message::{Request as OwnerRequest, Response as OwnerResponse};
 use qpx_http::body::Body;
-use tokio::time::{Duration, timeout};
+use tokio::time::timeout;
 use url::Url;
 
 pub(super) async fn reverse_continue_response_rule(
@@ -95,12 +95,6 @@ pub(super) async fn build_reverse_attempt_request(
     Err(anyhow!("reverse retry template missing or incomplete"))
 }
 
-pub(super) struct ReverseHttpAttemptTransport<'a> {
-    pub(super) timeout: Duration,
-    pub(super) connection_pool:
-        Option<&'a crate::upstream::origin::PreparedPlainHttp1ConnectionAffinity>,
-}
-
 pub(super) async fn proxy_reverse_http_attempt(
     pools: &crate::pool::PoolRegistry,
     req_for_upstream: OwnerRequest<Body>,
@@ -108,12 +102,13 @@ pub(super) async fn proxy_reverse_http_attempt(
     request_version: http::Version,
     proxy_name: &str,
     route: &HttpRoute,
-    transport: ReverseHttpAttemptTransport<'_>,
+    transport: HttpOriginOptions<'_>,
 ) -> std::result::Result<
     Result<(
         InterimList,
         OwnerResponse<Body>,
         Option<qpx_core::tls::UpstreamCertificateInfo>,
+        Option<CacheResponseReceipt>,
     )>,
     tokio::time::error::Elapsed,
 > {
@@ -123,11 +118,9 @@ pub(super) async fn proxy_reverse_http_attempt(
         {
             let url = Url::parse(upstream_origin.upstream.as_str())
                 .map_err(|err| anyhow!("invalid ipc upstream url: {}", err))?;
-            return Ok((
-                Vec::new(),
-                proxy_ipc(pools, req_for_upstream, &url, proxy_name).await?,
-                None,
-            ));
+            let response = proxy_ipc(pools, req_for_upstream, &url, proxy_name).await?;
+            let receipt = transport.cache_started.map(CacheResponseReceipt::capture);
+            return Ok((Vec::new(), response, None, receipt));
         }
         if matches!(
             request_version,
@@ -136,45 +129,32 @@ pub(super) async fn proxy_reverse_http_attempt(
                 | http::Version::HTTP_2
                 | http::Version::HTTP_3
         ) {
-            let proxied = match transport.connection_pool {
-                Some(connection_pool) => {
-                    proxy_http_with_interim_timeout_on_connection(
-                        pools,
-                        req_for_upstream,
-                        upstream_origin,
-                        proxy_name,
-                        route.upstream_trust.as_deref(),
-                        transport.timeout,
-                        connection_pool,
-                    )
-                    .await?
-                }
-                None => {
-                    proxy_http_with_interim_timeout(
-                        pools,
-                        req_for_upstream,
-                        upstream_origin,
-                        proxy_name,
-                        route.upstream_trust.as_deref(),
-                        transport.timeout,
-                    )
-                    .await?
-                }
-            };
-            return Ok((proxied.interim, proxied.response, proxied.upstream_cert));
-        }
-        Ok((
-            Vec::new(),
-            proxy_http(
+            let (proxied, receipt) = proxy_http_with_interim_timeout(
                 pools,
                 req_for_upstream,
                 upstream_origin,
                 proxy_name,
                 route.upstream_trust.as_deref(),
+                transport,
             )
-            .await?,
-            None,
-        ))
+            .await?;
+            return Ok((
+                proxied.interim,
+                proxied.response,
+                proxied.upstream_cert,
+                receipt,
+            ));
+        }
+        let (response, receipt) = proxy_http_with_receipt(
+            pools,
+            req_for_upstream,
+            upstream_origin,
+            proxy_name,
+            route.upstream_trust.as_deref(),
+            transport.cache_started,
+        )
+        .await?;
+        Ok((Vec::new(), response, None, receipt))
     })
     .await
 }
