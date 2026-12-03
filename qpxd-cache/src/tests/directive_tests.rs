@@ -104,6 +104,65 @@ fn response_cache_control_max_age_rejects_signed_values() {
 }
 
 #[test]
+fn request_cache_control_numeric_directives_reject_malformed_quoting() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    let name =
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary");
+    for value in [
+        "max-age=5\"",
+        "max-age=\"5",
+        "max-age=\"\"5\"\"",
+        "max-age=\" 5 \"",
+    ] {
+        headers.insert(name.clone(), http::HeaderValue::from_static(value));
+        let parsed = parse_request_directives(&headers);
+        assert_eq!(
+            parsed.max_age, None,
+            "accepted malformed request directive: {value}"
+        );
+    }
+
+    headers.insert(name, http::HeaderValue::from_static("max-age = \"5\""));
+    assert_eq!(parse_request_directives(&headers).max_age, Some(5));
+}
+
+#[test]
+fn response_cache_control_malformed_quoting_forces_revalidation() {
+    let mut headers = http::HeaderMap::new();
+    for value in [
+        "max-age=5\"",
+        "max-age=\"5",
+        "max-age=\"\"5\"\"",
+        "max-age=\" 5 \"",
+    ] {
+        headers.insert(CACHE_CONTROL, http::HeaderValue::from_static(value));
+        let owned = crate::tests::owned_headers(&headers);
+        let parsed = parse_response_directives(&owned);
+        assert!(
+            parsed.invalid_freshness,
+            "accepted malformed response directive: {value}"
+        );
+        assert_eq!(
+            parsed.max_age, None,
+            "accepted malformed response directive: {value}"
+        );
+        assert_eq!(
+            crate::freshness::freshness_lifetime_secs(&owned, &crate::tests::policy(), 0, &parsed),
+            Some(0),
+        );
+    }
+
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_static("max-age = \"5\""),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(!parsed.invalid_freshness);
+    assert_eq!(parsed.max_age, Some(5));
+}
+
+#[test]
 fn parse_request_directives_supports_single_byte_range() {
     let mut headers = qpx_core::http_message::Headers::new();
     headers.insert(

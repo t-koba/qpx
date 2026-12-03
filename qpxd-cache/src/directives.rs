@@ -359,7 +359,20 @@ fn parse_cache_control_directive(token: &str) -> Option<(String, Option<String>)
 /// malformed value stays absent so each caller keeps its existing
 /// invalid/absence policy (RFC 9111 §1.2.2).
 fn parse_u64_directive(value: &str) -> Option<u64> {
-    match parse_delta_seconds(value.trim().trim_matches('"')) {
+    let value = value.trim();
+    let digits = if let Some(value) = value.strip_prefix('"') {
+        let value = value.strip_suffix('"')?;
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value
+    } else {
+        if value.contains('"') {
+            return None;
+        }
+        value
+    };
+    match parse_delta_seconds(digits) {
         DeltaSeconds::Value(seconds) => Some(seconds),
         DeltaSeconds::Overflow => Some(u64::MAX),
         DeltaSeconds::Malformed => None,
