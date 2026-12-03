@@ -56,12 +56,9 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
 
     let mut saw_cache_control = false;
     for value in headers.get_all(&ord("cache-control")) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
         saw_cache_control = true;
-        for token in split_cache_control_tokens(value) {
-            let Some((directive, value)) = parse_cache_control_directive(token.as_str()) else {
+        for token in split_cache_control_tokens(value.as_bytes()) {
+            let Some((directive, value)) = parse_cache_control_directive(token) else {
                 continue;
             };
             if directive == "no-store" {
@@ -71,17 +68,20 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
             } else if directive == "only-if-cached" {
                 directives.only_if_cached = true;
             } else if directive == "max-age" {
-                if let Some(value) = value.as_deref() {
+                if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     directives.max_age = parse_u64_directive(value);
                 }
             } else if directive == "min-fresh" {
-                if let Some(value) = value.as_deref() {
+                if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     directives.min_fresh = parse_u64_directive(value);
                 }
             } else if directive == "max-stale" {
-                match value.as_deref() {
-                    Some(v) => {
-                        if let Some(parsed) = parse_u64_directive(v) {
+                match value {
+                    Some(value) => {
+                        if let Some(parsed) = std::str::from_utf8(value)
+                            .ok()
+                            .and_then(parse_u64_directive)
+                        {
                             directives.max_stale = Some(Some(parsed));
                         }
                     }
@@ -208,19 +208,19 @@ pub fn parse_cache_control_response_directives(
     let mut saw_max_age = false;
     let mut saw_s_maxage = false;
     for value in headers.ordinary_values(&ord(CACHE_CONTROL.as_str())) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for token in split_cache_control_tokens(value) {
-            let Some((directive, value)) = parse_cache_control_directive(token.as_str()) else {
+        for token in split_cache_control_tokens(value.as_bytes()) {
+            let Some((directive, value)) = parse_cache_control_directive(token) else {
                 continue;
             };
             if directive == "no-store" {
                 out.no_store = true;
             } else if directive == "no-cache" {
-                match value.as_deref() {
+                match value {
                     None => out.no_cache = true,
-                    Some(value) => match parse_cache_field_name_list(value) {
+                    Some(value) => match std::str::from_utf8(value)
+                        .ok()
+                        .and_then(parse_cache_field_name_list)
+                    {
                         Some(fields) if !fields.is_empty() => out.no_cache_fields.extend(fields),
                         _ => out.no_cache = true,
                     },
@@ -228,9 +228,12 @@ pub fn parse_cache_control_response_directives(
             } else if directive == "must-understand" {
                 out.must_understand = true;
             } else if directive == "private" {
-                match value.as_deref() {
+                match value {
                     None => out.private = true,
-                    Some(value) => match parse_cache_field_name_list(value) {
+                    Some(value) => match std::str::from_utf8(value)
+                        .ok()
+                        .and_then(parse_cache_field_name_list)
+                    {
                         Some(fields) if !fields.is_empty() => out.private_fields.extend(fields),
                         _ => out.private = true,
                     },
@@ -251,7 +254,10 @@ pub fn parse_cache_control_response_directives(
                     out.invalid_freshness = true;
                 }
                 saw_max_age = true;
-                match value.as_deref().and_then(parse_u64_directive) {
+                match value
+                    .and_then(|value| std::str::from_utf8(value).ok())
+                    .and_then(parse_u64_directive)
+                {
                     Some(parsed) => out.max_age = Some(parsed),
                     None => out.invalid_freshness = true,
                 }
@@ -260,16 +266,19 @@ pub fn parse_cache_control_response_directives(
                     out.invalid_freshness = true;
                 }
                 saw_s_maxage = true;
-                match value.as_deref().and_then(parse_u64_directive) {
+                match value
+                    .and_then(|value| std::str::from_utf8(value).ok())
+                    .and_then(parse_u64_directive)
+                {
                     Some(parsed) => out.s_maxage = Some(parsed),
                     None => out.invalid_freshness = true,
                 }
             } else if directive == "stale-while-revalidate" {
-                if let Some(value) = value.as_deref() {
+                if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     out.stale_while_revalidate = parse_u64_directive(value);
                 }
             } else if directive == "stale-if-error"
-                && let Some(value) = value.as_deref()
+                && let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok())
             {
                 out.stale_if_error = parse_u64_directive(value);
             }
@@ -278,60 +287,80 @@ pub fn parse_cache_control_response_directives(
     out
 }
 
-fn split_cache_control_tokens(value: &str) -> Vec<String> {
+/// Split list members on commas outside quoted strings while keeping values as
+/// bytes: an unknown extension may contain obs-text inside a valid string.
+fn split_cache_control_tokens(value: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
-    let mut current = String::new();
+    let mut start = 0;
     let mut in_quotes = false;
     let mut escaped = false;
-    for ch in value.chars() {
+
+    for (index, byte) in value.iter().copied().enumerate() {
         if in_quotes {
-            current.push(ch);
             if escaped {
                 escaped = false;
-                continue;
-            }
-            if ch == '\\' {
+            } else if byte == b'\\' {
                 escaped = true;
-            } else if ch == '"' {
+            } else if byte == b'"' {
                 in_quotes = false;
             }
             continue;
         }
-        match ch {
-            '"' => {
-                in_quotes = true;
-                current.push(ch);
-            }
-            ',' => {
-                let token = current.trim();
+
+        match byte {
+            b'"' => in_quotes = true,
+            b',' => {
+                let token = trim_cache_control_ows(&value[start..index]);
                 if !token.is_empty() {
-                    out.push(token.to_string());
+                    out.push(token);
                 }
-                current.clear();
+                start = index + 1;
             }
-            _ => current.push(ch),
+            _ => {}
         }
     }
-    let token = current.trim();
+
+    let token = trim_cache_control_ows(&value[start..]);
     if !token.is_empty() {
-        out.push(token.to_string());
+        out.push(token);
     }
     out
 }
 
-fn parse_cache_control_directive(token: &str) -> Option<(String, Option<String>)> {
-    let token = token.trim();
+fn trim_cache_control_ows(mut value: &[u8]) -> &[u8] {
+    while matches!(value.first(), Some(b' ' | b'\t')) {
+        value = &value[1..];
+    }
+    while matches!(value.last(), Some(b' ' | b'\t')) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+
+fn parse_cache_control_directive(token: &[u8]) -> Option<(String, Option<&[u8]>)> {
+    let token = trim_cache_control_ows(token);
     if token.is_empty() {
         return None;
     }
-    let (name, value) = match token.split_once('=') {
-        Some((name, value)) => (name.trim(), Some(value.trim().to_string())),
+    let (name, value) = match token.iter().position(|byte| *byte == b'=') {
+        Some(equals) => (
+            trim_cache_control_ows(&token[..equals]),
+            Some(trim_cache_control_ows(&token[equals + 1..])),
+        ),
         None => (token, None),
     };
-    if name.is_empty() {
+    if name.is_empty()
+        || !name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte))
+    {
         return None;
     }
-    Some((name.to_ascii_lowercase(), value))
+    let name = name
+        .iter()
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect();
+    Some((name, value))
 }
 
 /// Maps a `Cache-Control` numeric directive through the shared delta-seconds

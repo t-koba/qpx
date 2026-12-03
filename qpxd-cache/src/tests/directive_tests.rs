@@ -25,6 +25,72 @@ fn parse_request_directives_invalid_max_stale_is_ignored() {
 }
 
 #[test]
+fn request_cache_control_keeps_directives_around_quoted_obs_text_extensions() {
+    let mut headers = qpx_core::http_message::Headers::new();
+    let cache_control =
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary");
+    headers.insert(
+        cache_control.clone(),
+        http::HeaderValue::from_bytes(
+            b"max-age=60, x-note=\"opaque,\x80,tail\", no-store, no-cache",
+        )
+        .expect("obs-text is permitted in a quoted field value"),
+    );
+    let parsed = parse_request_directives(&headers);
+    assert_eq!(parsed.max_age, Some(60));
+    assert!(parsed.no_store);
+    assert!(parsed.no_cache);
+
+    headers.insert(
+        cache_control,
+        http::HeaderValue::from_bytes(b"x-note=\"opaque\x80\"")
+            .expect("obs-text is permitted in a quoted field value"),
+    );
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("pragma").expect("ordinary"),
+        http::HeaderValue::from_static("no-cache"),
+    );
+    assert!(!parse_request_directives(&headers).no_cache);
+
+    headers.insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("cache-control").expect("ordinary"),
+        http::HeaderValue::from_bytes(b"max-age=\"\x80\", no-store")
+            .expect("obs-text is permitted in a quoted field value"),
+    );
+    let parsed = parse_request_directives(&headers);
+    assert_eq!(parsed.max_age, None);
+    assert!(parsed.no_store);
+}
+
+#[test]
+fn response_cache_control_keeps_directives_around_quoted_obs_text_extensions() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_bytes(
+            b"max-age=60, x-note=\"opaque,\x80,tail\", no-store, no-transform",
+        )
+        .expect("obs-text is permitted in a quoted field value"),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert_eq!(parsed.max_age, Some(60));
+    assert!(parsed.no_store);
+    assert!(parsed.no_transform);
+
+    headers.insert(
+        CACHE_CONTROL,
+        http::HeaderValue::from_bytes(b"max-age=\"\x80\", no-store")
+            .expect("obs-text is permitted in a quoted field value"),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = parse_response_directives(&owned);
+    assert!(parsed.invalid_freshness);
+    assert_eq!(parsed.max_age, None);
+    assert!(parsed.no_store);
+}
+
+#[test]
 fn delta_seconds_requires_ascii_digits_and_preserves_overflow() {
     use crate::freshness::DeltaSeconds;
 
