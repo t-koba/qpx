@@ -379,7 +379,8 @@ CHALL_PID=$!
 register_pid "$CHALL_PID"
 wait_for_tcp "pebble-challtestsrv" "127.0.0.1" "$CHALL_MGMT_PORT" "$CHALL_PID" "$LOG_DIR/challtestsrv.log"
 
-PEBBLE_VA_NOSLEEP=1 "$PEBBLE_BIN" \
+# Keep randomized badNonce retry coverage without Pebble's flaky 5% default.
+PEBBLE_WFE_NONCEREJECT="${PEBBLE_WFE_NONCEREJECT:-1}" PEBBLE_VA_NOSLEEP=1 "$PEBBLE_BIN" \
   -config "$TMP_DIR/pebble-config.json" \
   -dnsserver "127.0.0.1:${CHALL_DNS_PORT}" \
   -strict >"$LOG_DIR/pebble.log" 2>&1 &
