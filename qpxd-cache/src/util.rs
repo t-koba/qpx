@@ -101,11 +101,17 @@ pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(fallback);
-    if policy.enable_cache_groups {
-        format!("{namespace}:cache-groups-v1")
+    let groups = if policy.enable_cache_groups {
+        ":cache-groups-v1"
     } else {
-        namespace.to_string()
-    }
+        ""
+    };
+    let cdn = if policy.target_cdn_cache_control {
+        ":cdn-cache-control-v1"
+    } else {
+        ""
+    };
+    format!("{namespace}{groups}{cdn}")
 }
 
 #[cfg(test)]

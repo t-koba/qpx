@@ -20,6 +20,7 @@ fn historical_metadata_migrates_without_changing_stored_fields() {
     let envelope = old_envelope();
     assert_eq!(envelope.headers.declared_content_length(), Some(42));
     assert_eq!(envelope.etag(), Some("\"v1\""));
+    assert!(envelope.headers.targets_cdn_cache_control());
     assert_eq!(envelope.response_directives().max_age, Some(60));
     assert_eq!(
         envelope
@@ -78,7 +79,7 @@ fn opaque_no_vary_search_bytes_round_trip_under_the_new_metadata_version() {
     let mut headers = qpx_core::http_message::Headers::new();
     let opaque = http::HeaderValue::from_bytes(b"\xff").unwrap();
     headers.insert(ord("no-vary-search"), opaque.clone());
-    envelope.headers = CachedHeaders::from_live(&headers, &ResponseDirectives::default());
+    envelope.headers = CachedHeaders::from_live(&headers, &ResponseDirectives::default(), true);
     let encoded = encode_cached_response_metadata(&envelope).unwrap();
     assert!(encoded.starts_with(CACHE_METADATA_MAGIC));
     let restored = decode_cached_response_metadata(Bytes::from(encoded)).unwrap();
@@ -433,7 +434,7 @@ mod closed_persistence_tests {
                 ..Default::default()
             };
             let mut envelope = old_envelope();
-            envelope.headers = CachedHeaders::from_live(owned.headers(), &directives);
+            envelope.headers = CachedHeaders::from_live(owned.headers(), &directives, true);
             assert_eq!(envelope.headers.pairs_for_test(), expected);
             let expected_json = format!(
                 r#"{{"status":200,"headers":{},"body_len":9,"stored_at_ms":1000,"initial_age_secs":2,"response_delay_secs":1,"freshness_lifetime_secs":60,"vary_headers":[],"vary_values":[]}}"#,

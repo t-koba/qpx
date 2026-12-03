@@ -1,4 +1,4 @@
-use super::directives::{parse_request_directives, parse_response_directives};
+use super::directives::parse_request_directives;
 use super::lookup_ops::classify_for_request;
 use super::types::{
     CACHE_HEADER, CacheEntryDisposition, CachedBody, CachedBodyStream, CachedResponseEnvelope,
@@ -286,6 +286,12 @@ impl CacheBackend for DefaultPutObjectBackend {
     }
 }
 
+fn parse_response_directives(
+    headers: &qpx_core::http_message::Headers,
+) -> super::types::ResponseDirectives {
+    super::directives::parse_response_directives(headers, false)
+}
+
 fn policy() -> CachePolicyConfig {
     CachePolicyConfig {
         enabled: true,
@@ -295,6 +301,7 @@ fn policy() -> CachePolicyConfig {
         max_object_bytes: 1024 * 1024,
         allow_set_cookie_store: false,
         allow_authorization_without_vary_store: false,
+        target_cdn_cache_control: false,
         enable_cache_groups: false,
     }
 }

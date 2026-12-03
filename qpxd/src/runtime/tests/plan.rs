@@ -129,6 +129,7 @@ fn runtime_plan_marks_cache_lookup_and_store() {
         max_object_bytes: 1024,
         allow_set_cookie_store: false,
         allow_authorization_without_vary_store: false,
+        target_cdn_cache_control: false,
         enable_cache_groups: false,
     });
     let mut config = base_config();

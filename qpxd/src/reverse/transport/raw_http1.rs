@@ -48,6 +48,7 @@ pub(in crate::reverse) struct PreparedRawHttp1Request {
 /// request or response feature can be bypassed by taking this path.
 struct CacheHitFastPath {
     namespace: Arc<str>,
+    target_cdn_cache_control: bool,
     backend: Arc<dyn qpxd_cache::CacheBackend>,
     key: qpxd_cache::CacheRequestKey,
 }
@@ -451,6 +452,7 @@ fn build_raw_cache_hit_fast_path(
     let namespace = Arc::from(qpxd_cache::cache_namespace(policy, "default"));
     Some(CacheHitFastPath {
         namespace,
+        target_cdn_cache_control: policy.target_cdn_cache_control,
         backend,
         key: qpxd_cache::CacheRequestKey::from_normalized_parts(
             "GET",
@@ -476,7 +478,8 @@ fn try_raw_cache_hit_response(fast: &CacheHitFastPath) -> Option<OwnerResponse<B
         now,
     ) {
         Ok(Some(candidate)) => {
-            let outcome = qpxd_cache::build_hot_hit_response(candidate, now);
+            let outcome =
+                qpxd_cache::build_hot_hit_response(candidate, now, fast.target_cdn_cache_control);
             match outcome {
                 Ok(response) => response,
                 Err(error) => {
@@ -1361,6 +1364,7 @@ mod tests {
                 max_object_bytes: 1024 * 1024,
                 allow_set_cookie_store: false,
                 allow_authorization_without_vary_store: false,
+                target_cdn_cache_control: false,
                 enable_cache_groups: false,
             }),
             capture: None,
@@ -1495,6 +1499,7 @@ mod tests {
                 ("X-Duplicate", "one".to_string()),
                 ("X-Duplicate", "two".to_string()),
                 ("Cache-Control", "max-age=600".to_string()),
+                ("CDN-Cache-Control", "no-store".to_string()),
             ],
             BODY.to_string(),
             4,
@@ -1580,6 +1585,7 @@ mod tests {
             max_object_bytes: 1024 * 1024,
             allow_set_cookie_store: false,
             allow_authorization_without_vary_store: false,
+            target_cdn_cache_control: false,
             enable_cache_groups: false,
         };
         let reference = qpxd_cache::lookup(
@@ -1640,6 +1646,8 @@ mod tests {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.starts_with("qpx; hit"))
         );
+        assert_eq!(hit_headers["cdn-cache-control"], "no-store");
+        assert_eq!(ref_headers["cdn-cache-control"], "no-store");
         assert!(hit_headers.contains_key(http::header::AGE));
         assert_eq!(hit_body.as_ref(), BODY.as_bytes());
 

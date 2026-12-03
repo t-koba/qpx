@@ -11,6 +11,7 @@ fn test_policy() -> CachePolicyConfig {
         max_object_bytes: 1024 * 1024,
         allow_set_cookie_store: false,
         allow_authorization_without_vary_store: false,
+        target_cdn_cache_control: false,
         enable_cache_groups: false,
     }
 }
@@ -36,7 +37,7 @@ fn no_store_is_ignored_with_must_understand_when_status_requirements_are_underst
             .body(Body::from("ok"))
             .expect("response"),
     );
-    let directives = parse_response_directives(response.headers());
+    let directives = parse_response_directives(response.headers(), false);
     assert!(directives.must_understand);
     assert!(is_response_storable(
         request.headers(),
@@ -70,7 +71,7 @@ fn no_store_without_must_understand_is_rejected() {
             .body(Body::from("ok"))
             .expect("response"),
     );
-    let directives = parse_response_directives(response.headers());
+    let directives = parse_response_directives(response.headers(), false);
     assert!(!is_response_storable(
         request.headers(),
         request.method(),
@@ -103,7 +104,7 @@ fn must_understand_allows_storage_of_understood_status_without_no_store() {
             .body(Body::from("ok"))
             .expect("response"),
     );
-    let directives = parse_response_directives(response.headers());
+    let directives = parse_response_directives(response.headers(), false);
     assert!(directives.must_understand);
     assert!(is_response_storable(
         request.headers(),
@@ -137,7 +138,7 @@ fn must_understand_rejects_statuses_with_unimplemented_storage_requirements() {
             .body(Body::from("ok"))
             .expect("response"),
     );
-    let directives = parse_response_directives(response.headers());
+    let directives = parse_response_directives(response.headers(), false);
     assert!(directives.must_understand);
     assert!(!is_response_storable(
         request.headers(),
@@ -171,7 +172,7 @@ fn must_understand_rejects_unknown_final_status_codes() {
             .body(Body::from("ok"))
             .expect("response"),
     );
-    let directives = parse_response_directives(response.headers());
+    let directives = parse_response_directives(response.headers(), false);
     assert!(directives.must_understand);
     assert!(!is_response_storable(
         request.headers(),
@@ -211,7 +212,7 @@ fn rfc_6585_statuses_are_never_stored_even_with_must_understand_override() {
                     .body(Body::from("ok"))
                     .expect("response"),
             );
-            let directives = parse_response_directives(response.headers());
+            let directives = parse_response_directives(response.headers(), false);
             assert!(
                 !is_response_storable(
                     request.headers(),

@@ -153,7 +153,8 @@ pub async fn maybe_store_at(
         true,
     )?;
 
-    let resp_directives = parse_response_directives(&cache_headers);
+    let resp_directives =
+        parse_response_directives(&cache_headers, policy.target_cdn_cache_control);
     let freshness =
         freshness_lifetime_secs(&cache_headers, policy, response_time_ms, &resp_directives);
     let is_storable = is_response_storable(
@@ -241,7 +242,11 @@ pub async fn maybe_store_at(
     let namespace = cache_namespace(policy, "default");
     let namespace = namespace.as_str();
     let ttl = object_retention_ttl_secs(freshness_lifetime_secs, &resp_directives);
-    let headers = CachedHeaders::from_live(&cache_headers, &resp_directives);
+    let headers = CachedHeaders::from_live(
+        &cache_headers,
+        &resp_directives,
+        policy.target_cdn_cache_control,
+    );
     let search = cache_headers
         .contains_key(&ord(no_vary_search::NAME))
         .then(|| {
@@ -681,10 +686,11 @@ pub async fn revalidate_not_modified_at<B>(
     timing: CacheRevalidationTiming,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
-    if !policy.enabled || !state.same_uri {
-        // A 304 for an alternate URI cannot freshen this stored response.
-        // Foreground lookups do not attach its validators, and this guard also
-        // protects background revalidation from updating the wrong URI.
+    if !policy.enabled
+        || !state.same_uri
+        || state.envelope.headers.targets_cdn_cache_control() != policy.target_cdn_cache_control
+    {
+        // A 304 must not freshen a response for a different URI or target policy.
         return Ok(not_modified);
     }
     let request_method = request.method();

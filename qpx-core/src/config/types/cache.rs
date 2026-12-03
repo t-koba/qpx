@@ -62,6 +62,9 @@ pub struct CachePolicyConfig {
     /// credential-varying response from being served to another credential.
     #[serde(default)]
     pub allow_authorization_without_vary_store: bool,
+    /// Target CDN-Cache-Control (RFC 9213) when this cache acts as a CDN.
+    #[serde(default)]
+    pub target_cdn_cache_control: bool,
     /// Enable RFC 9875 Cache-Groups tracking and Cache-Group-Invalidation.
     /// Off by default because shared-host origins can otherwise invalidate
     /// responses associated with other tenants on the same origin. Enabling it
@@ -162,6 +165,16 @@ pub struct RateLimitProfileConfig {
 #[cfg(test)]
 mod cache_policy_tests {
     use super::CachePolicyConfig;
+
+    #[test]
+    fn cdn_cache_control_targeting_is_disabled_by_default_and_can_be_enabled() {
+        let default: CachePolicyConfig = serde_yaml::from_str("{}").unwrap();
+        assert!(!default.target_cdn_cache_control);
+
+        let enabled: CachePolicyConfig =
+            serde_yaml::from_str("target_cdn_cache_control: true").unwrap();
+        assert!(enabled.target_cdn_cache_control);
+    }
 
     #[test]
     fn cache_groups_are_disabled_by_default_and_can_be_enabled() {

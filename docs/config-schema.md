@@ -48,6 +48,19 @@ alone is never treated as cross-process safety. Remote backends enforce one
 writer per namespace with a backend lease during publication, independently of
 that setting; `writer_mode: shared` stays rejected for them.
 
+### RFC 9213 targeted cache control
+
+On forward and reverse cache policies, `target_cdn_cache_control` defaults to
+`false`. The generic cache uses `Qpx-Cache-Control` when present; otherwise it
+uses `Cache-Control` and `Expires`. `CDN-Cache-Control` has no effect and is
+forwarded unchanged. Set `target_cdn_cache_control: true` only for a cache
+acting as a CDN. It then checks `Qpx-Cache-Control` first, `CDN-Cache-Control`
+second, and falls back to ordinary cache controls if neither is present.
+The setting applies to storage, lookup, and 304 updates. CDN mode uses a
+separate effective cache namespace; the generic cache refills entries written
+before target mode was recorded rather than reusing freshness computed under
+CDN rules.
+
 ### RFC 9875 Cache Groups
 
 `CachePolicyConfig.enable_cache_groups` is opt-in and defaults to `false`.

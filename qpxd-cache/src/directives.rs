@@ -13,7 +13,7 @@ fn ord(name: &str) -> OrdinaryHeaderName {
 }
 
 const QPX_CACHE_CONTROL: HeaderName = HeaderName::from_static("qpx-cache-control");
-const CDN_CACHE_CONTROL: HeaderName = HeaderName::from_static("cdn-cache-control");
+pub(crate) const CDN_CACHE_CONTROL: HeaderName = HeaderName::from_static("cdn-cache-control");
 
 pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     if !headers.iter().any(|(name, _)| {
@@ -115,18 +115,12 @@ pub fn parse_if_match(headers: &OwnedHeaders) -> Vec<String> {
     parse_entity_tag_list(headers, "if-match")
 }
 
-pub fn parse_response_directives(headers: &OwnedHeaders) -> ResponseDirectives {
-    parse_response_directives_for_targets(
-        headers,
-        &[QPX_CACHE_CONTROL.clone(), CDN_CACHE_CONTROL.clone()],
-    )
-}
-
-pub fn parse_response_directives_for_targets(
+pub fn parse_response_directives(
     headers: &OwnedHeaders,
-    target_list: &[HeaderName],
+    target_cdn_cache_control: bool,
 ) -> ResponseDirectives {
-    for name in target_list {
+    const TARGETS: [HeaderName; 2] = [QPX_CACHE_CONTROL, CDN_CACHE_CONTROL];
+    for name in &TARGETS[..1 + usize::from(target_cdn_cache_control)] {
         if headers.contains_key(&ord(name.as_str())) {
             return parse_targeted_response_directives(headers, name).unwrap_or_else(|()| {
                 ResponseDirectives {

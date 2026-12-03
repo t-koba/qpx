@@ -31,12 +31,15 @@ fn ord(name: &str) -> OrdinaryHeaderName {
     OrdinaryHeaderName::try_from(name).expect("ordinary header name")
 }
 
-fn request_matches_vary(
+fn matches_candidate(
     request_headers: &OwnedHeaders,
     content_digest: Option<&str>,
     envelope: &CachedResponseEnvelope,
     policy: &CachePolicyConfig,
 ) -> bool {
+    if envelope.headers.targets_cdn_cache_control() != policy.target_cdn_cache_control {
+        return false;
+    }
     // A Vary-less public response cached before credentials were supplied must
     // not become the default representation for an authenticated request.
     // The explicit policy opt-out retains the existing shared-cache behavior.
@@ -83,7 +86,7 @@ pub async fn lookup(
             storage_key.as_ref(),
             key.primary_default_variant_storage_key().as_ref(),
             lookup_time_ms,
-        )? && request_matches_vary(
+        )? && matches_candidate(
             request_headers,
             key.content_digest.as_deref(),
             candidate.envelope.as_ref(),
@@ -212,7 +215,7 @@ impl Lookup<'_> {
         let lookup_time_ms = now_millis();
         let mut revalidation = None;
         for (stored_key, variant_key, envelope) in candidates {
-            if !request_matches_vary(request_headers, content_digest, envelope, policy) {
+            if !matches_candidate(request_headers, content_digest, envelope, policy) {
                 continue;
             }
             let disposition = classify_for_request(req, envelope, lookup_time_ms);
@@ -307,8 +310,11 @@ fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectiv
 pub fn build_hot_hit_response(
     candidate: CachedResponseCandidate,
     lookup_time_ms: u64,
+    target_cdn_cache_control: bool,
 ) -> Result<Option<Response<Body>>> {
-    if !candidate.envelope.vary_values.is_empty() {
+    if candidate.envelope.headers.targets_cdn_cache_control() != target_cdn_cache_control
+        || !candidate.envelope.vary_values.is_empty()
+    {
         return Ok(None);
     }
     let directives = RequestDirectives::default();

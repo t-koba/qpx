@@ -510,8 +510,8 @@ pub struct CachedResponseEnvelope {
     pub freshness_lifetime_secs: u64,
     pub vary_headers: Vec<String>,
     pub vary_values: Vec<(String, VarySelector)>,
-    /// Parsed response cache directives derived from the owned headers. They are immutable
-    /// for the lifetime of an envelope, so repeated hot-cache lookups reuse one parse.
+    /// The parse for this envelope's stored target policy, also used to compute its
+    /// freshness lifetime. Lookups only use envelopes with a matching policy.
     pub response_directives: OnceLock<ResponseDirectives>,
     /// Last rendered age-dependent response fields. Cache age advances in whole
     /// seconds, so all hits within the same second can share immutable values.

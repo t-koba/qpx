@@ -161,7 +161,7 @@ aborts the chunked request without its terminating chunk.
 | 5861 | native | stale-while-revalidate and stale-if-error | `qpxd-cache` freshness/scenario tests |
 | 8246 | native | immutable response handling | `qpxd-cache` directive/freshness tests |
 | 9211 | native | each qpx cache appends its own named Cache-Status member | cache RFC scenarios |
-| 9213 | native | named targeted cache control precedence over CDN-Cache-Control and Cache-Control | `qpxd-cache` directive tests |
+| 9213 | native / CDN opt-in | `Qpx-Cache-Control` takes precedence over `Cache-Control` / `Expires`. The generic cache ignores and forwards `CDN-Cache-Control`; explicit CDN mode targets it after `Qpx-Cache-Control`. | `qpxd-cache` directive and lookup policy tests |
 | 7617, 7616 | native | explicitly enabled Basic/Digest authentication | authentication contract tests |
 | 6750 | external-authority | resource-server JWT/JWKS or RFC 7662 introspection; qpx never issues tokens | bearer identity tests and real-provider integration lane |
 | 9449 | native / external-authority | DPoP proof signature, htm/htu/iat/jti/ath/nonce, cnf.jkt binding, and bounded atomic replay protection; the authorization server remains the token issuer | `dpop::tests`, bearer runtime tests, and HTTP transport contract tests |

@@ -1,6 +1,7 @@
 //! Stored response heads. Historical wire pairs keep their persistence schema;
 //! hydration and live responses use opaque headers with owner-backed framing.
 use super::*;
+use crate::directives::{CDN_CACHE_CONTROL, parse_response_directives};
 use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
@@ -13,6 +14,7 @@ use std::time::SystemTime;
 #[derive(Clone, Default)]
 pub(crate) struct CachedHeaders {
     fields: CacheFields,
+    target_cdn_cache_control: bool,
     map: OnceLock<Box<qpx_core::http_message::Headers>>,
 }
 
@@ -27,7 +29,7 @@ impl CachedHeaders {
     pub(crate) fn from_pairs(pairs: Vec<(String, String)>) -> Self {
         Self {
             fields: CacheFields::from_cache_json(&serde_json::to_string(&pairs).unwrap()).unwrap(),
-            map: OnceLock::new(),
+            ..Self::default()
         }
     }
 
@@ -51,8 +53,12 @@ impl CachedHeaders {
         crate::no_vary_search::field_value(self.map())
     }
 
+    pub(crate) fn targets_cdn_cache_control(&self) -> bool {
+        self.target_cdn_cache_control
+    }
+
     pub(crate) fn directives(&self) -> ResponseDirectives {
-        crate::directives::parse_response_directives(self.map())
+        parse_response_directives(self.map(), self.target_cdn_cache_control)
     }
 
     pub(crate) fn cache_groups(&self) -> Option<HashSet<String>> {
@@ -102,8 +108,9 @@ impl CachedHeaders {
                         "content-length" | "content-encoding" | "content-range"
                     )
                 },
-                |name| name == crate::no_vary_search::NAME,
+                preserve_field_bytes,
             ),
+            target_cdn_cache_control: self.target_cdn_cache_control,
             map: OnceLock::new(),
         };
         Ok((merged, date_is_origin))
@@ -115,17 +122,18 @@ impl CachedHeaders {
     pub(crate) fn from_live(
         headers: &qpx_core::http_message::Headers,
         directives: &ResponseDirectives,
+        target_cdn_cache_control: bool,
     ) -> Self {
         let excluded = directives.excluded_fields().map(str::to_owned).collect();
         Self {
-            fields: headers
-                .cache_fields_preserving(&excluded, |name| name == crate::no_vary_search::NAME),
+            fields: headers.cache_fields_preserving(&excluded, preserve_field_bytes),
+            target_cdn_cache_control,
             map: OnceLock::new(),
         }
     }
 
     pub(crate) fn sanitized(&self, directives: &ResponseDirectives) -> Self {
-        Self::from_live(self.map(), directives)
+        Self::from_live(self.map(), directives, self.target_cdn_cache_control)
     }
 
     pub(crate) fn is_revalidation_storable(
@@ -179,8 +187,8 @@ impl CachedHeaders {
     #[cfg(test)]
     pub(crate) fn from_hydrated_for_test(headers: http::HeaderMap) -> Self {
         Self {
-            fields: CacheFields::default(),
             map: OnceLock::from(Box::new(crate::tests::owned_headers(&headers))),
+            ..Self::default()
         }
     }
 
@@ -189,6 +197,10 @@ impl CachedHeaders {
         serde_json::from_str(&self.fields.to_cache_json().expect("fields encode for test"))
             .expect("fields hydrate to pairs for test")
     }
+}
+
+fn preserve_field_bytes(name: &str) -> bool {
+    name == crate::no_vary_search::NAME || name == CDN_CACHE_CONTROL.as_str()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -205,6 +217,10 @@ struct CachedResponseMetadata {
     vary_values: Vec<(String, VarySelector)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     date_is_origin: bool,
+    // Older metadata always targeted CDN-Cache-Control. Its freshness cannot
+    // be reused by a generic cache, so absence denotes the old target list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ignore_cdn_cache_control: bool,
 }
 
 const CACHE_METADATA_MAGIC_V1: &[u8] = b"QPX-CACHE-META\0\x01";
@@ -224,6 +240,7 @@ pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Res
         vary_headers: envelope.vary_headers.clone(),
         vary_values: envelope.vary_values.clone(),
         date_is_origin: envelope.date_is_origin,
+        ignore_cdn_cache_control: !envelope.headers.targets_cdn_cache_control(),
     };
     let metadata = serde_json::to_vec(&metadata)?;
     let mut out = Vec::with_capacity(CACHE_METADATA_MAGIC.len() + metadata.len());
@@ -251,6 +268,7 @@ pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvel
         status: metadata.status,
         headers: CachedHeaders {
             fields: CacheFields::from_cache_json(metadata.headers.get())?,
+            target_cdn_cache_control: !metadata.ignore_cdn_cache_control,
             map: OnceLock::new(),
         },
         date_is_origin: metadata.date_is_origin,

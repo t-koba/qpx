@@ -562,7 +562,8 @@ fn qpx_targeted_cache_control_takes_precedence() {
         http::HeaderValue::from_static("max-age=600, immutable"),
     );
 
-    let parsed = parse_response_directives(&crate::tests::owned_headers(&headers));
+    let parsed =
+        crate::directives::parse_response_directives(&crate::tests::owned_headers(&headers), true);
     assert_eq!(parsed.max_age, Some(600));
     assert!(parsed.immutable);
     assert!(!parsed.no_store);
@@ -577,7 +578,8 @@ fn cdn_targeted_cache_control_takes_precedence_over_cache_control() {
         http::HeaderValue::from_static("max-age=120"),
     );
 
-    let parsed = parse_response_directives(&crate::tests::owned_headers(&headers));
+    let parsed =
+        crate::directives::parse_response_directives(&crate::tests::owned_headers(&headers), true);
     assert_eq!(parsed.max_age, Some(120));
     assert!(!parsed.no_store);
 }
