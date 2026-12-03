@@ -341,10 +341,11 @@ mod tests {
 
     #[test]
     fn cached_range_does_not_replay_the_full_body_digest() {
-        let mut envelope = envelope_with_headers(vec![(
-            "content-digest".to_owned(),
-            "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:".to_owned(),
-        )]);
+        const FULL_DIGEST: &str = "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:";
+        let mut envelope = envelope_with_headers(vec![
+            ("content-digest".to_owned(), FULL_DIGEST.to_owned()),
+            ("repr-digest".to_owned(), FULL_DIGEST.to_owned()),
+        ]);
         envelope.body_len = 3;
         let request = RequestDirectives {
             range: Some(ByteRangeSpec::From {
@@ -365,6 +366,10 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert!(response.headers().get(&ord("content-digest")).is_none());
+        assert_eq!(
+            response.headers().get(&ord("repr-digest")).unwrap(),
+            FULL_DIGEST
+        );
     }
 
     #[test]
