@@ -234,6 +234,198 @@ fn clamped_seconds_duration_is_stable_under_the_timer_clamp() {
     );
 }
 
+#[tokio::test]
+async fn runtime_cache_writeback_concurrency_limits_admission_through_construction() {
+    use std::collections::HashMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    use qpx_core::http_message::{Request as OwnerRequest, Response as OwnerResponse};
+    use qpx_http::body::{Body, to_bytes};
+    use qpxd_cache::{CacheBackend, CacheRequestKey, CacheStoreContext, CacheStoreTiming};
+
+    struct CountingBackend {
+        body_writes: AtomicUsize,
+        body_write_completed: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl CacheBackend for CountingBackend {
+        async fn get(&self, _namespace: &str, _key: &str) -> anyhow::Result<Option<bytes::Bytes>> {
+            Ok(None)
+        }
+
+        async fn get_many(
+            &self,
+            _namespace: &str,
+            keys: &[String],
+        ) -> anyhow::Result<Vec<Option<bytes::Bytes>>> {
+            Ok(vec![None; keys.len()])
+        }
+
+        async fn put(
+            &self,
+            _namespace: &str,
+            _key: &str,
+            _value: &[u8],
+            _ttl_secs: u64,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn put_object_stream(
+            &self,
+            _namespace: &str,
+            _key: &str,
+            body: Body,
+            _max_body_bytes: usize,
+            body_read_timeout: Duration,
+            _ttl_secs: u64,
+        ) -> anyhow::Result<u64> {
+            let bytes = tokio::time::timeout(body_read_timeout, to_bytes(body))
+                .await
+                .map_err(|_| anyhow::anyhow!("backend body read timed out"))??;
+            self.body_writes.fetch_add(1, Ordering::SeqCst);
+            self.body_write_completed.notify_one();
+            Ok(bytes.len() as u64)
+        }
+
+        async fn delete(&self, _namespace: &str, _key: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn cacheable_response(body: Body, content_length: Option<usize>) -> OwnerResponse<Body> {
+        let mut builder = http::Response::builder()
+            .status(http::StatusCode::OK)
+            .header("cache-control", "public, max-age=60");
+        if let Some(len) = content_length {
+            builder = builder.header("content-length", len.to_string());
+        }
+        OwnerResponse::from_http(builder.body(body).expect("cacheable response"))
+    }
+
+    fn get_request(path: &str) -> OwnerRequest<()> {
+        OwnerRequest::from_http(
+            http::Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("http://example.test{path}"))
+                .header("host", "example.test")
+                .body(())
+                .expect("cache request"),
+        )
+    }
+
+    let mut config = base_config();
+    config.runtime.cache_writeback_concurrency = 1;
+    let state = RuntimeState::build(config).expect("runtime state builds");
+
+    let backend = Arc::new(CountingBackend {
+        body_writes: AtomicUsize::new(0),
+        body_write_completed: Notify::new(),
+    });
+    let backends: HashMap<String, Arc<dyn CacheBackend>> = HashMap::from([(
+        "counting".to_string(),
+        backend.clone() as Arc<dyn CacheBackend>,
+    )]);
+    let policy = CachePolicyConfig {
+        enabled: true,
+        backend: "counting".to_string(),
+        namespace: Some("test".to_string()),
+        default_ttl_secs: Some(30),
+        max_object_bytes: 1024 * 1024,
+        allow_set_cookie_store: false,
+        allow_authorization_without_vary_store: false,
+        target_cdn_cache_control: false,
+        enable_cache_groups: false,
+    };
+    let timeout = Duration::from_secs(5);
+
+    // The first response uses a pending channel body, so its admitted writeback
+    // keeps the sole configured permit until the body is produced and drained.
+    let (mut first_sender, first_source) = Body::channel();
+    let first_request = get_request("/runtime-writeback-first");
+    let first_key = CacheRequestKey::for_lookup(&first_request, "http")
+        .expect("first key")
+        .expect("first key present");
+    let first_pending = qpxd_cache::maybe_store(
+        &first_request,
+        &first_key,
+        &policy,
+        cacheable_response(first_source, None),
+        CacheStoreContext {
+            timing: CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: timeout,
+                request_collapse_guard: None,
+            },
+            writeback_admission: &state.cache.writeback_admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .expect("first store admitted");
+
+    let second_request = get_request("/runtime-writeback-second");
+    let second_key = CacheRequestKey::for_lookup(&second_request, "http")
+        .expect("second key")
+        .expect("second key present");
+    let second_pending = qpxd_cache::maybe_store(
+        &second_request,
+        &second_key,
+        &policy,
+        cacheable_response(Body::from("second-body"), Some("second-body".len())),
+        CacheStoreContext {
+            timing: CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: timeout,
+                request_collapse_guard: None,
+            },
+            writeback_admission: &state.cache.writeback_admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .expect("second store attempt");
+    let second_body = to_bytes(second_pending.into_head_and_body().1)
+        .await
+        .expect("drain second body");
+    assert_eq!(second_body.as_ref(), b"second-body");
+    // A wrongly admitted writeback signals as soon as its body reaches the backend.
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            backend.body_write_completed.notified()
+        )
+        .await
+        .is_err(),
+        "saturated writeback must skip the backend body write"
+    );
+    assert_eq!(backend.body_writes.load(Ordering::SeqCst), 0);
+
+    first_sender
+        .send_data(bytes::Bytes::from_static(b"first-body"))
+        .await
+        .expect("provide first body");
+    drop(first_sender);
+    let first_body = to_bytes(first_pending.into_head_and_body().1)
+        .await
+        .expect("drain first body");
+    assert_eq!(first_body.as_ref(), b"first-body");
+    tokio::time::timeout(timeout, backend.body_write_completed.notified())
+        .await
+        .expect("draining the first body must complete the single admitted backend body write");
+    assert_eq!(
+        backend.body_writes.load(Ordering::SeqCst),
+        1,
+        "exactly one admitted writeback must reach the backend"
+    );
+}
+
 mod hot_reload;
 mod hot_reload_tail_tests;
 mod named_sets;
