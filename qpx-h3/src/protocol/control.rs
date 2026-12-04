@@ -544,7 +544,7 @@ fn parse_single_varint_payload(
 }
 
 pub(crate) fn parse_priority_fields(headers: &impl OrdinaryHeaderMut) -> Option<StreamPriority> {
-    let name = OrdinaryHeaderName::try_from("priority").expect("priority is an ordinary field");
+    let name = OrdinaryHeaderName::try_from("priority").ok()?;
     qpx_http::structured_fields::parse_ordinary_dictionary_fields(headers, &name)
         .ok()
         .flatten()

@@ -18,7 +18,7 @@ impl Default for StreamPriority {
 pub(crate) fn priority_from_header_fields(
     headers: &impl OrdinaryHeaderMut,
 ) -> Option<StreamPriority> {
-    let name = OrdinaryHeaderName::try_from("priority").expect("priority is an ordinary field");
+    let name = OrdinaryHeaderName::try_from("priority").ok()?;
     let mut values = headers.ordinary_values(&name);
     let first = values.next()?;
     if first.to_str().is_err() || values.any(|value| value.to_str().is_err()) {

@@ -4,7 +4,6 @@
 # Format: path<TAB>function<TAB>method<TAB>count
 qpx-auth/src/auth/authenticator.rs	authenticate_proxy	expect	1
 qpx-h3/src/qpack/fields.rs	build_request_uri	expect	1
-qpx-h3/src/server/connection.rs	handle_request_stream	expect	1
 qpx-http/src/body/spool.rs	handle	expect	1
 qpx-http/src/body/spool.rs	handle_mut	expect	1
 qpx-http/src/client_cert.rs	client_cert_chain_name	expect	1
@@ -82,7 +81,7 @@ qpxd/src/http/rpc/deadline.rs	apply_grpc_deadline_header	expect	2
 qpxd/src/http/rpc/deadline.rs	resolve_rpc_deadline	expect	2
 qpxd/src/http/rpc/protocol.rs	request_content_type	expect	1
 qpxd/src/http/rpc/protocol.rs	request_rpc_protocol	expect	1
-qpxd/src/http3/listener.rs	handle_stream	expect	2
+qpxd/src/http3/listener.rs	handle_stream	expect	1
 qpxd/src/http3/listener.rs	parse_expect_continue	expect	1
 qpxd/src/http3/listener/scheduler.rs	run_priority_scheduler	expect	1
 qpxd/src/policy_context/bearer.rs	dpop_header_name	expect	1
