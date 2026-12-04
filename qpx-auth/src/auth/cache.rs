@@ -31,18 +31,7 @@ impl LdapCache {
         Self::with_max_entries(ttl, Self::DEFAULT_MAX_ENTRIES)
     }
 
-    #[cfg(test)]
     pub(super) fn with_max_entries(ttl: Duration, max_entries: usize) -> Self {
-        let shard_count = Self::SHARDS.min(max_entries.max(1));
-        let per_shard = (max_entries.max(1) / shard_count).max(1);
-        Self {
-            ttl,
-            shards: build_shards(shard_count, per_shard),
-        }
-    }
-
-    #[cfg(not(test))]
-    fn with_max_entries(ttl: Duration, max_entries: usize) -> Self {
         let shard_count = Self::SHARDS.min(max_entries.max(1));
         let per_shard = (max_entries.max(1) / shard_count).max(1);
         Self {
@@ -82,6 +71,16 @@ impl LdapCache {
                 },
             );
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn limits(&self) -> (Duration, usize) {
+        let capacity = self
+            .shards
+            .iter()
+            .map(|shard| shard.lock().expect("ldap cache mutex").entries.cap().get())
+            .sum();
+        (self.ttl, capacity)
     }
 
     #[cfg(test)]

@@ -91,6 +91,64 @@ fn parse_digest_rejects_malformed_directives() {
 
 #[cfg(feature = "ldap-auth")]
 #[test]
+fn no_ldap_config_leaves_ldap_runtime_absent() {
+    let auth = Authenticator::new(&AuthConfig::default(), "qpx").expect("authenticator");
+    assert!(auth.ldap.is_none());
+}
+
+#[cfg(feature = "ldap-auth")]
+#[tokio::test]
+async fn configured_ldap_uses_the_default_cache_for_basic_auth() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use qpx_core::config::LdapConfig;
+    use qpx_core::http_message::{Headers, OrdinaryHeaderName};
+
+    let config = AuthConfig {
+        users: Vec::new(),
+        ldap: Some(LdapConfig {
+            url: "ldap://127.0.0.1:389".to_string(),
+            bind_dn: "cn=service,dc=example,dc=test".to_string(),
+            // The cache hit needs no LDAP server or real bind credentials.
+            bind_password_env: "PATH".to_string(),
+            user_base_dn: "ou=users,dc=example,dc=test".to_string(),
+            group_base_dn: "ou=groups,dc=example,dc=test".to_string(),
+            timeout_ms: 25,
+            require_starttls: true,
+            user_filter: "(uid={username})".to_string(),
+            group_filter: "(member={user_dn})".to_string(),
+            group_attr: "cn".to_string(),
+        }),
+    };
+    let auth = Authenticator::new(&config, "qpx").expect("authenticator");
+    let (_, cache) = auth
+        .ldap
+        .as_ref()
+        .expect("configured LDAP runtime and cache");
+    assert_eq!(cache.limits(), (Duration::from_secs(60), 16_384));
+    assert!(cache.get("alice", "test-password").is_none());
+    cache.put("alice", "test-password", vec!["ops".to_string()]);
+    assert!(cache.get("alice", "different-password").is_none());
+
+    let mut headers = Headers::new();
+    headers.insert(
+        OrdinaryHeaderName::try_from("proxy-authorization").expect("ordinary header name"),
+        http::HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("alice:test-password")))
+            .expect("Basic header"),
+    );
+    let outcome = auth
+        .authenticate_proxy(None, &headers, &["ldap".to_string()], "GET", "/resource")
+        .await
+        .expect("authenticate from cache");
+    let AuthOutcome::Allowed(user) = outcome else {
+        panic!("cached LDAP credentials should be allowed");
+    };
+    assert_eq!(user.username, "alice");
+    assert_eq!(user.provider, "ldap");
+    assert_eq!(user.groups, ["ops"]);
+}
+
+#[cfg(feature = "ldap-auth")]
+#[test]
 fn ldap_cache_caps_growth() {
     let cache = LdapCache::with_max_entries(Duration::from_secs(3600), 4);
     for i in 0..32 {

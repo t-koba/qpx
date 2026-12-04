@@ -88,11 +88,9 @@ pub struct Authenticator {
     #[cfg(any(feature = "basic-auth", feature = "digest-auth"))]
     local: HashMap<String, LocalUserEntry>,
     #[cfg(feature = "ldap-auth")]
-    ldap: Option<LdapAuthenticator>,
+    ldap: Option<(LdapAuthenticator, LdapCache)>,
     #[cfg(feature = "digest-auth")]
     nonces: NonceStore,
-    #[cfg(feature = "ldap-auth")]
-    ldap_cache: LdapCache,
 }
 
 #[cfg(test)]

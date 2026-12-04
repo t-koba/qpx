@@ -76,7 +76,10 @@ impl Authenticator {
                 let bind_password = env::var(&cfg.bind_password_env).with_context(|| {
                     format!("missing LDAP bind password env {}", cfg.bind_password_env)
                 })?;
-                Some(LdapAuthenticator::new(cfg.clone(), bind_password))
+                Some((
+                    LdapAuthenticator::new(cfg.clone(), bind_password),
+                    LdapCache::new(Duration::from_secs(60)),
+                ))
             }
             None => None,
         };
@@ -109,8 +112,6 @@ impl Authenticator {
             ldap,
             #[cfg(feature = "digest-auth")]
             nonces: NonceStore::new(Duration::from_secs(300)),
-            #[cfg(feature = "ldap-auth")]
-            ldap_cache: LdapCache::new(Duration::from_secs(60)),
         })
     }
 
@@ -339,9 +340,9 @@ impl Authenticator {
 
         #[cfg(feature = "ldap-auth")]
         if required_providers.iter().any(|p| p == "ldap")
-            && let Some(ldap) = &self.ldap
+            && let Some((ldap, cache)) = &self.ldap
         {
-            if let Some(groups) = self.ldap_cache.get(username, password) {
+            if let Some(groups) = cache.get(username, password) {
                 return Ok(Some(AuthenticatedUser {
                     username: username.to_string(),
                     groups,
@@ -349,7 +350,7 @@ impl Authenticator {
                 }));
             }
             if let Some(groups) = ldap.authenticate(username, password).await? {
-                self.ldap_cache.put(username, password, groups.clone());
+                cache.put(username, password, groups.clone());
                 return Ok(Some(AuthenticatedUser {
                     username: username.to_string(),
                     groups,
