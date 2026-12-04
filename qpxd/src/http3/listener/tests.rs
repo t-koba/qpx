@@ -48,6 +48,23 @@ async fn grpc_deadline_error_response_passes_resolved_budget_to_send_adapter() -
 }
 
 #[test]
+fn request_priority_combines_repeated_priority_fields() {
+    use crate::http3::listener::scheduler::request_priority;
+
+    let mut headers = http::HeaderMap::new();
+    headers.append("priority", http::HeaderValue::from_static("u=1"));
+    headers.append("priority", http::HeaderValue::from_static("i"));
+
+    assert_eq!(
+        request_priority(&headers),
+        crate::http3::priority::StreamPriority {
+            urgency: 1,
+            incremental: true,
+        }
+    );
+}
+
+#[test]
 fn priority_scheduler_prioritizes_urgency_and_non_incremental_work() {
     let mut scheduler = PriorityScheduler::new();
     scheduler.enqueue(

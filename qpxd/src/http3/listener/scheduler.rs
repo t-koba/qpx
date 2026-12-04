@@ -141,9 +141,27 @@ impl<T> PriorityScheduler<T> {
 pub(super) fn request_priority(
     headers: &::http::HeaderMap,
 ) -> crate::http3::priority::StreamPriority {
-    headers
-        .get("priority")
-        .and_then(|value| value.to_str().ok())
-        .map(crate::http3::priority::parse_priority)
-        .unwrap_or_default()
+    let mut values = headers.get_all("priority").iter();
+    let Some(first) = values.next().and_then(|value| value.to_str().ok()) else {
+        return crate::http3::priority::StreamPriority::default();
+    };
+    let Some(second) = values.next() else {
+        return crate::http3::priority::parse_priority(first);
+    };
+    let Ok(second) = second.to_str() else {
+        return crate::http3::priority::StreamPriority::default();
+    };
+
+    let mut combined = String::with_capacity(first.len() + second.len() + 1);
+    combined.push_str(first);
+    combined.push(',');
+    combined.push_str(second);
+    for value in values {
+        let Ok(value) = value.to_str() else {
+            return crate::http3::priority::StreamPriority::default();
+        };
+        combined.push(',');
+        combined.push_str(value);
+    }
+    crate::http3::priority::parse_priority(&combined)
 }
