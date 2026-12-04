@@ -1,5 +1,5 @@
 use super::*;
-use http::header::{CONTENT_LENGTH, CONTENT_RANGE};
+use http::header::{CONTENT_LENGTH, CONTENT_RANGE, DATE};
 
 fn partial_policy() -> CachePolicyConfig {
     CachePolicyConfig {
@@ -794,6 +794,74 @@ async fn partial_304_preserves_selectors() {
         matches!(out, LookupOutcome::Miss),
         "other range still miss: {out:?}"
     );
+}
+
+#[tokio::test]
+async fn exact_range_prefers_newest_date_across_full_and_partial_entries() {
+    let now = std::time::SystemTime::now();
+    let newer_date = httpdate::fmt_http_date(now - Duration::from_secs(2));
+    let older_date = httpdate::fmt_http_date(now - Duration::from_secs(3));
+
+    for full_is_newer in [true, false] {
+        for full_first in [true, false] {
+            let path = format!("/partial-date-order-{full_is_newer}-{full_first}");
+            let full_req = make_get_request(&path);
+            let range_req = get_with_range(&path, "bytes=0-4", None);
+            let key = CacheRequestKey::for_lookup(&full_req, "http")
+                .expect("key")
+                .expect("some");
+            let backends = backend_map();
+            let policy = partial_policy();
+
+            let (full_date, partial_date) = if full_is_newer {
+                (newer_date.as_str(), older_date.as_str())
+            } else {
+                (older_date.as_str(), newer_date.as_str())
+            };
+            let mut full = make_response(StatusCode::OK, "public, max-age=60", "abcdefghij");
+            full.headers_mut().insert(
+                DATE,
+                http::HeaderValue::from_str(full_date).expect("full Date"),
+            );
+            let mut partial = partial_response("vwxyz", "bytes 0-4/10", "public, max-age=60");
+            partial.headers_mut().insert(
+                DATE,
+                http::HeaderValue::from_str(partial_date).expect("partial Date"),
+            );
+
+            if full_first {
+                store_partial(&full_req, &key, &policy, full, &backends).await;
+                store_partial(&range_req, &key, &policy, partial, &backends).await;
+            } else {
+                store_partial(&range_req, &key, &policy, partial, &backends).await;
+                store_partial(&full_req, &key, &policy, full, &backends).await;
+            }
+
+            let out = lookup(&range_req, &key, &policy, &backends, &test_revalidations())
+                .await
+                .expect("lookup");
+            let hit = match out {
+                LookupOutcome::Hit(hit) => hit,
+                other => panic!("expected a suitable ranged hit: {other:?}"),
+            };
+            assert_eq!(hit.status(), StatusCode::PARTIAL_CONTENT);
+            let expected_body: &[u8] = if full_is_newer { b"abcde" } else { b"vwxyz" };
+            let wire = crate::tests::wire_headers(hit.headers());
+            assert_eq!(
+                wire.get(DATE).and_then(|value| value.to_str().ok()),
+                Some(newer_date.as_str()),
+                "full_is_newer={full_is_newer}, full_first={full_first}"
+            );
+            let body = qpx_http::body::to_bytes(hit.into_head_and_body().1)
+                .await
+                .expect("body");
+            assert_eq!(
+                body.as_ref(),
+                expected_body,
+                "full_is_newer={full_is_newer}, full_first={full_first}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
