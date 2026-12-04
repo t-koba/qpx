@@ -71,7 +71,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Authentication and integrity | 6750, 6797, 7616, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, Basic/Digest, signatures, digests, optimistic-data safety |
 | Provider-neutral security interfaces | 6749, 7517, 7519, 7662, 8705 | external-authority | client credentials, JWK/JWKS, JWT, introspection, mTLS client authentication |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
-| QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK, priority, DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
+| QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK, HTTP/3 Priority; no local HTTP/2 priority scheduling; DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
 | MASQUE and tunnels | 9297, 9298, 9484 | complete | capsules, CONNECT-UDP, CONNECT-IP |
 | WebSocket | 6455, 8441, 9220 | complete | HTTP/1.1, HTTP/2, and HTTP/3 WebSocket paths |
 | WebDAV and CalDAV | 3253, 3744, 4791, 4918, 5323, 5689, 5842 | complete | versioning, ACL, calendars, core DAV, search, MKCOL, bindings |
@@ -217,7 +217,7 @@ mTLS, and RFC 9421 transport protection are separate configuration concerns.
 | RFC | Classification | Implemented contract | Evidence |
 |---|---|---|---|
 | 9204 | transport-library-with-contract | QPACK limits and backend parity | qpx-h3 unit/E2E suites |
-| 9218 | native | RFC 9651 Priority parsing and live PRIORITY_UPDATE scheduling | qpx-h3 priority tests |
+| 9218 | native | qpx-h3 parses initial Priority and PRIORITY_UPDATE and exposes the latest per-request value; qpxd HTTP/3 admission scheduling uses the initial request field only and does not consume live updates. qpxd HTTP/2 does not schedule locally on Priority, and locked h2 0.4.21 ignores unknown PRIORITY_UPDATE frames. RFC 9218 permits servers to ignore client priority signals. | qpx-h3 protocol-control tests; qpxd HTTP/3 Priority parser/scheduler tests; qpxd HTTP/2 request conversion and h2 0.4.21 unknown-frame decoder |
 | 9000, 9001, 9002 | transport-library-with-contract | QUIC transport/TLS/loss behavior with qpx resource limits | qpx-h3 E2E and interop lane |
 | 9221 | transport-library-with-contract | bounded QUIC DATAGRAM handling | qpx-h3 datagram tests |
 | 9297 | native | HTTP Datagrams, context IDs, Capsule fallback; Capsule-Protocol Boolean Structured Field parsing | shared protocol semantics unit tests; both-backend datagram/capsule tests |
