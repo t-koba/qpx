@@ -71,8 +71,8 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Authentication and integrity | 6750, 6797, 7616, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, Basic/Digest, signatures, digests, optimistic-data safety |
 | Provider-neutral security interfaces | 6749, 7517, 7519, 7662, 8705 | external-authority | client credentials, JWK/JWKS, JWT, introspection, mTLS client authentication |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
-| QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; `http3-backend-h3` schedules admission by initial Priority, while `http3-backend-qpx` exposes Priority metadata/updates without Priority-based admission; no local HTTP/2 priority scheduling; DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
-| MASQUE and tunnels | 9297, 9298, 9484 | complete | capsules, CONNECT-UDP, CONNECT-IP |
+| QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | native / transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; `http3-backend-h3` schedules admission by initial Priority, while `http3-backend-qpx` exposes Priority metadata/updates without Priority-based admission; no local HTTP/2 priority scheduling; DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
+| MASQUE and tunnels | 9297, 9298, 9484 | complete / backend-scoped | HTTP Datagrams and Capsule fallback plus CONNECT-UDP on both HTTP/3 backends; CONNECT-IP only on `http3-backend-qpx` |
 | WebSocket | 6455, 8441, 9220 | complete | HTTP/1.1, HTTP/2, and HTTP/3 WebSocket paths |
 | WebDAV and CalDAV | 3253, 3744, 4791, 4918, 5323, 5689, 5842 | complete | versioning, ACL, calendars, core DAV, search, MKCOL, bindings |
 | Shared foundations | 3986, 6838, 7301, 8446, 8879 | complete / transport-library-with-contract | URI, media types, ALPN, TLS 1.3, certificate compression |
@@ -86,7 +86,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | 9875 | native / opt-in | combined RFC 9651 String lists for Cache-Groups and Cache-Group-Invalidation; group invalidation of matching Vary generations is scoped to normalized origin and cache namespace, applies only to unsafe-method responses, and is disabled by default | `groups::tests`, cache-group storage/revalidation/invalidation tests; no cross-origin or independent-cache synchronization |
 | 9112 | native | strict HTTP/1.1 framing, connection lifecycle, trailers, Upgrade, CONNECT, absolute-form authority/target handling, and empty-path/asterisk-form OPTIONS normalization | H1 codec tests, target-form validation, smuggling regressions, configured-upstream/direct-origin E2E, and the Hyper H1 `max_header_size` helper (`qpx-http` `protocol::common`, fixture-derived allowance, unset preserves Hyper default) |
 | 9113 | transport-library-with-contract | pinned h2 transport with non-poisoning low-contention stream locks; HTTP/2 framing, stream lifecycle, extended CONNECT, limits, and forward/reverse/transparent paths | qpxd HTTP/2 codec lifecycle tests; HTTP/2 contract, E2E, and comparative performance suites |
-| 9114 | transport-library-with-contract | HTTP semantics over QUIC, control streams, settings, QPACK, request pseudo-header validation (:authority/Host same-value and :path form), H3 errors, and backend parity | qpx-h3 unit/E2E and external H3 matrix |
+| 9114 | native / transport-library-with-contract | HTTP semantics over QUIC, control streams, settings, QPACK, pseudo-header validation (:authority/Host same-value and :path form), and H3 errors; field-section caps are backend-specific (128 KiB for `http3-backend-h3`; qpx-h3 defaults to 256 KiB). | qpxd H3 cap test; qpx-h3 `Settings` and QPACK decoder; per-backend HTTP/3 E2E; external H3 GET-only smoke |
 
 ### HTTP/1 raw framing guards
 
@@ -216,13 +216,13 @@ mTLS, and RFC 9421 transport protection are separate configuration concerns.
 
 | RFC | Classification | Implemented contract | Evidence |
 |---|---|---|---|
-| 9204 | transport-library-with-contract | QPACK limits and backend parity | qpx-h3 unit/E2E suites |
+| 9204 | native / transport-library-with-contract / backend-specific | QPACK uses the selected HTTP/3 stack; field-section caps differ: 128 KiB with `http3-backend-h3` and qpx-h3's 256 KiB default with `http3-backend-qpx`. | qpxd `h3_field_section_cap_matches_edge_caps`; qpxd QPX handler settings; qpx-h3 QPACK tests, `Settings` default, and field-section decoder |
 | 9218 | native | qpx-h3 parses initial Priority and PRIORITY_UPDATE and exposes the latest per-request value. qpxd `http3-backend-h3` schedules admission by the initial Priority field only and does not consume live updates. `http3-backend-qpx` exposes parsed Priority metadata and a per-request `PriorityUpdates` observer through qpx-h3, but acquires its request-concurrency permit before decoding Priority and does not use Priority for admission. qpxd HTTP/2 does not schedule locally on Priority, and locked h2 0.4.21 ignores unknown PRIORITY_UPDATE frames. RFC 9218 permits servers to ignore client priority signals. | qpx-h3 protocol-control tests and server `Request`/admission path; qpxd `http3-backend-h3` Priority parser/scheduler tests; qpxd HTTP/2 request conversion and h2 0.4.21 unknown-frame decoder |
 | 9000, 9001, 9002 | transport-library-with-contract | QUIC transport/TLS/loss behavior with qpx resource limits | qpx-h3 E2E and interop lane |
 | 9221 | transport-library-with-contract | bounded QUIC DATAGRAM handling | qpx-h3 datagram tests |
 | 9297 | native | HTTP Datagrams, context IDs, Capsule fallback; Capsule-Protocol Boolean Structured Field parsing | shared protocol semantics unit tests; both-backend datagram/capsule tests |
 | 9298 | native | CONNECT-UDP URI template, flow policy, chained relay; no H1 optimistic data; single target per tunnel with non-zero Context IDs dropped fail-closed; LISTEN-style multi-target and ECN/DSCP context extensions not supported | both-backend MASQUE tests |
-| 9484 | native | CONNECT-IP capsules, MTU/CIDR policy, chained relay, Linux TUN, macOS utun, Windows Wintun | `connect_ip` codec/relay tests; platform and interop lanes |
+| 9484 | native | Forward-proxy CONNECT-IP capsules, MTU/CIDR policy, chained relay, Linux TUN, macOS utun, and Windows Wintun are available only on `http3-backend-qpx`; qpxd's feature-capability validation rejects `http3.connect_ip.enabled` when that backend is unavailable. | qpxd feature-capability gate; qpx-backend CONNECT-IP relay/device tests; platform and interop lanes |
 | 6455, 8441, 9220 | native | strict WebSocket handshake and H1/H2/H3 tunnel paths | WebSocket unit and forward/reverse E2E tests |
 | 9931 | native | rejected H1 CONNECT/Upgrade closes; data is not forwarded before success | tunnel RFC scenarios |
 
@@ -230,7 +230,7 @@ Capsule-Protocol negotiation requires exactly one field occurrence containing a
 Boolean true Structured Field Item. Valid unknown parameters are ignored. Absent,
 false, non-Boolean, malformed, comma-list, and repeated fields are treated as
 absent; CONNECT-UDP and CONNECT-IP paths that require negotiation reject them.
-Generated negotiation fields remain canonical `Capsule-Protocol: ?1`.
+Generated negotiation fields remain canonical `Capsule-Protocol: ?1`. CONNECT-IP is available only on `http3-backend-qpx`; qpxd's feature-capability validation rejects `http3.connect_ip.enabled` when that backend is unavailable.
 
 The CONNECT-UDP idle timeout defaults to 120 seconds per RFC 9298 section 3.1's
 guidance not to close inactive UDP sockets after less than two minutes. It is
