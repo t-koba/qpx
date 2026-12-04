@@ -5,6 +5,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 
+use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName};
+
 use super::settings::PeerSettings;
 use super::settings::read_varint_from_payload;
 use super::{
@@ -180,9 +182,9 @@ impl PeerControlState {
     pub(crate) async fn priority_for_request(
         &self,
         stream_id: u64,
-        header_value: Option<&str>,
+        header_priority: Option<StreamPriority>,
     ) -> StreamPriority {
-        let mut priority = header_value.map(parse_priority).unwrap_or_default();
+        let mut priority = header_priority.unwrap_or_default();
         let mut inner = self.inner.lock().await;
         track_started_request_stream(&mut inner, stream_id);
         if let Some(update) = inner.request_priorities.remove(&stream_id) {
@@ -541,11 +543,24 @@ fn parse_single_varint_payload(
     Ok(value)
 }
 
+pub(crate) fn parse_priority_fields(headers: &impl OrdinaryHeaderMut) -> Option<StreamPriority> {
+    let name = OrdinaryHeaderName::try_from("priority").expect("priority is an ordinary field");
+    qpx_http::structured_fields::parse_ordinary_dictionary_fields(headers, &name)
+        .ok()
+        .flatten()
+        .map(|dictionary| parse_priority_dictionary(&dictionary))
+}
+
 pub(crate) fn parse_priority(value: &str) -> StreamPriority {
+    qpx_http::structured_fields::parse_dictionary(value.as_bytes())
+        .map(|dictionary| parse_priority_dictionary(&dictionary))
+        .unwrap_or_default()
+}
+
+fn parse_priority_dictionary(
+    dictionary: &qpx_http::structured_fields::Dictionary,
+) -> StreamPriority {
     let mut priority = StreamPriority::default();
-    let Ok(dictionary) = qpx_http::structured_fields::parse_dictionary(value.as_bytes()) else {
-        return priority;
-    };
     if let Some(qpx_http::structured_fields::ListEntry::Item(item)) = dictionary.get("u")
         && let qpx_http::structured_fields::BareItem::Integer(value) = item.bare_item
         && let Ok(urgency) = u8::try_from(value)

@@ -14,12 +14,11 @@ use crate::protocol::{
     SETTING_QPACK_MAX_TABLE_CAPACITY, SETTING_WEBTRANSPORT_MAX_SESSIONS, STREAM_CONTROL,
     STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, STREAM_WEBTRANSPORT_BIDI,
     STREAM_WEBTRANSPORT_UNI, decode_settings_frame_from_reader, discard_frame_payload,
-    read_frame_header, read_frame_header_after_idle, read_varint,
+    parse_priority_fields, read_frame_header, read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::QpackConnection;
 use crate::transport::{BidiStream, DatagramDispatch, OpenStreams, RequestStream, UniRecvStream};
 use anyhow::anyhow;
-use qpx_core::http_message::OrdinaryHeaderName;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -407,14 +406,7 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
     };
     let priority = ctx
         .control
-        .priority_for_request(
-            stream_id,
-            decoded
-                .request
-                .headers()
-                .get(&OrdinaryHeaderName::try_from("priority").expect("ordinary"))
-                .and_then(|value| value.to_str().ok()),
-        )
+        .priority_for_request(stream_id, parse_priority_fields(decoded.request.headers()))
         .await;
     decoded.request.extensions_mut().insert(priority);
 

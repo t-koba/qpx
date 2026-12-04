@@ -3,8 +3,8 @@ use super::{
     FRAME_PRIORITY_UPDATE_PUSH, FRAME_PRIORITY_UPDATE_REQUEST, FRAME_PUSH_PROMISE,
     FRAME_WINDOW_UPDATE, H3_EXCESSIVE_LOAD, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_ID_ERROR,
     H3_STREAM_CREATION_ERROR, MAX_BUFFERED_PRIORITY_UPDATES, PeerControlState, StreamPriority,
-    decode_settings_frame, encode_varint, parse_priority, push_varint, read_frame,
-    read_frame_header_after_idle, read_varint_slice, validate_control_stream_frame,
+    decode_settings_frame, encode_varint, parse_priority, parse_priority_fields, push_varint,
+    read_frame, read_frame_header_after_idle, read_varint_slice, validate_control_stream_frame,
     validate_message_stream_frame,
 };
 use std::time::Duration;
@@ -180,6 +180,30 @@ async fn control_state_enforces_max_push_id_monotonicity() {
     assert_eq!(err.code, H3_ID_ERROR);
 }
 
+#[test]
+fn parse_priority_fields_combines_repeated_field_lines() {
+    assert_eq!(parse_priority_fields(&http::HeaderMap::new()), None);
+
+    let mut malformed = http::HeaderMap::new();
+    malformed.append(
+        "priority",
+        http::HeaderValue::from_static("u=\"unterminated"),
+    );
+    assert_eq!(parse_priority_fields(&malformed), None);
+
+    let mut headers = http::HeaderMap::new();
+    headers.append("priority", http::HeaderValue::from_static("u=1"));
+    headers.append("priority", http::HeaderValue::from_static("i"));
+
+    assert_eq!(
+        parse_priority_fields(&headers),
+        Some(StreamPriority {
+            urgency: 1,
+            incremental: true,
+        })
+    );
+}
+
 #[tokio::test]
 async fn control_state_applies_request_priority_update_once() {
     let state = PeerControlState::default();
@@ -193,14 +217,18 @@ async fn control_state_applies_request_priority_update_once() {
         .unwrap();
 
     assert_eq!(
-        state.priority_for_request(4, Some("u=7")).await,
+        state
+            .priority_for_request(4, Some(parse_priority("u=7")))
+            .await,
         StreamPriority {
             urgency: 0,
             incremental: true
         }
     );
     assert_eq!(
-        state.priority_for_request(4, Some("u=7")).await,
+        state
+            .priority_for_request(4, Some(parse_priority("u=7")))
+            .await,
         StreamPriority {
             urgency: 7,
             incremental: false
@@ -212,7 +240,9 @@ async fn control_state_applies_request_priority_update_once() {
 async fn control_state_applies_priority_updates_after_request_start_without_buffering() {
     let state = PeerControlState::default();
     assert_eq!(
-        state.priority_for_request(4, Some("u=7")).await,
+        state
+            .priority_for_request(4, Some(parse_priority("u=7")))
+            .await,
         StreamPriority {
             urgency: 7,
             incremental: false

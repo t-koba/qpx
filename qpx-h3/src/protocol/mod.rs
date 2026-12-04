@@ -9,7 +9,7 @@ mod settings;
 
 pub(crate) use control::{
     ConnectionClose, PeerControlState, close_quic_connection, control_frame_payload_is_known,
-    discard_uni_stream, reject_wt_stream, validate_message_stream_frame,
+    discard_uni_stream, parse_priority_fields, reject_wt_stream, validate_message_stream_frame,
 };
 #[cfg(test)]
 pub(crate) use control::{
