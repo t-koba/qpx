@@ -73,7 +73,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
 | QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | native / transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; `http3-backend-h3` schedules admission by initial Priority, while `http3-backend-qpx` exposes Priority metadata/updates without Priority-based admission; no local HTTP/2 priority scheduling; DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
 | MASQUE and tunnels | 9297, 9298, 9484 | complete / backend-scoped | HTTP Datagrams and Capsule fallback plus CONNECT-UDP on both HTTP/3 backends; CONNECT-IP only on `http3-backend-qpx` |
-| WebSocket | 6455, 8441, 9220 | complete | HTTP/1.1, HTTP/2, and HTTP/3 WebSocket paths |
+| WebSocket | 6455, 8441, 9220 | complete / backend-specific | HTTP/1.1 Upgrade; HTTP/2 and HTTP/3 extended CONNECT. WebSocket-specific handshake validation runs on HTTP/1.1, HTTP/2, and `http3-backend-qpx`; `http3-backend-h3` relays extended CONNECT generically without WebSocket-specific validation. |
 | WebDAV and CalDAV | 3253, 3744, 4791, 4918, 5323, 5689, 5842 | complete | versioning, ACL, calendars, core DAV, search, MKCOL, bindings |
 | Shared foundations | 3986, 6838, 7301, 8446, 8879 | complete / transport-library-with-contract | URI, media types, ALPN, TLS 1.3, certificate compression |
 
@@ -223,7 +223,7 @@ mTLS, and RFC 9421 transport protection are separate configuration concerns.
 | 9297 | native | HTTP Datagrams, context IDs, Capsule fallback; Capsule-Protocol Boolean Structured Field parsing | shared protocol semantics unit tests; both-backend datagram/capsule tests |
 | 9298 | native | HTTP/3-only CONNECT-UDP URI template, flow policy, and chained relay; no HTTP/1.x CONNECT-UDP endpoint or optimistic-datagram path; single target per tunnel with non-zero Context IDs dropped fail-closed; LISTEN-style multi-target and ECN/DSCP context extensions not supported | both-backend MASQUE tests |
 | 9484 | native | Forward-proxy CONNECT-IP capsules, MTU/CIDR policy, chained relay, Linux TUN, macOS utun, and Windows Wintun are available only on `http3-backend-qpx`; qpxd's feature-capability validation rejects `http3.connect_ip.enabled` when that backend is unavailable. | qpxd feature-capability gate; qpx-backend CONNECT-IP relay/device tests; platform and interop lanes |
-| 6455, 8441, 9220 | native | strict WebSocket handshake and H1/H2/H3 tunnel paths | WebSocket unit and forward/reverse E2E tests |
+| 6455, 8441, 9220 | native / backend-specific | HTTP/1.1 Upgrade and HTTP/2/HTTP/3 extended CONNECT. WebSocket-specific handshake validation runs on H1, H2, and `http3-backend-qpx`; `http3-backend-h3` provides generic extended-CONNECT relay only. | H1 forward/reverse WebSocket E2E; H2 extended-CONNECT handler/relay unit tests (no H2 WebSocket E2E); H3 qpx-backend WebSocket extended-CONNECT E2E; standard H3 handler: `qpxd/src/forward/h3/connect/standard/extended_handler.rs` |
 | 9931 | native | An HTTP/1.1 proxy server closes a rejected CONNECT without processing subsequent requests. This close requirement is CONNECT-specific; RFC 9931 does not require an ordinary rejected Upgrade to close. | `rejected_connect_closes_http1_connection`; HTTP/1 response serializer CONNECT policy |
 
 Capsule-Protocol negotiation requires exactly one field occurrence containing a
