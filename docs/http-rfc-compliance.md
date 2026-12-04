@@ -221,10 +221,10 @@ mTLS, and RFC 9421 transport protection are separate configuration concerns.
 | 9000, 9001, 9002 | transport-library-with-contract | QUIC transport/TLS/loss behavior with qpx resource limits | qpx-h3 E2E and interop lane |
 | 9221 | transport-library-with-contract | bounded QUIC DATAGRAM handling | qpx-h3 datagram tests |
 | 9297 | native | HTTP Datagrams, context IDs, Capsule fallback; Capsule-Protocol Boolean Structured Field parsing | shared protocol semantics unit tests; both-backend datagram/capsule tests |
-| 9298 | native | CONNECT-UDP URI template, flow policy, chained relay; no H1 optimistic data; single target per tunnel with non-zero Context IDs dropped fail-closed; LISTEN-style multi-target and ECN/DSCP context extensions not supported | both-backend MASQUE tests |
+| 9298 | native | HTTP/3-only CONNECT-UDP URI template, flow policy, and chained relay; no HTTP/1.x CONNECT-UDP endpoint or optimistic-datagram path; single target per tunnel with non-zero Context IDs dropped fail-closed; LISTEN-style multi-target and ECN/DSCP context extensions not supported | both-backend MASQUE tests |
 | 9484 | native | Forward-proxy CONNECT-IP capsules, MTU/CIDR policy, chained relay, Linux TUN, macOS utun, and Windows Wintun are available only on `http3-backend-qpx`; qpxd's feature-capability validation rejects `http3.connect_ip.enabled` when that backend is unavailable. | qpxd feature-capability gate; qpx-backend CONNECT-IP relay/device tests; platform and interop lanes |
 | 6455, 8441, 9220 | native | strict WebSocket handshake and H1/H2/H3 tunnel paths | WebSocket unit and forward/reverse E2E tests |
-| 9931 | native | rejected H1 CONNECT/Upgrade closes; data is not forwarded before success | tunnel RFC scenarios |
+| 9931 | native | An HTTP/1.1 proxy server closes a rejected CONNECT without processing subsequent requests. This close requirement is CONNECT-specific; RFC 9931 does not require an ordinary rejected Upgrade to close. | `rejected_connect_closes_http1_connection`; HTTP/1 response serializer CONNECT policy |
 
 Capsule-Protocol negotiation requires exactly one field occurrence containing a
 Boolean true Structured Field Item. Valid unknown parameters are ignored. Absent,
