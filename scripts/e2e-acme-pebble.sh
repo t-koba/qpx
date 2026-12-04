@@ -39,7 +39,31 @@ except (json.JSONDecodeError, TypeError):
 if not isinstance(events, list):
     print("[ACME-E2E] Pebble DNS request history malformed")
     raise SystemExit(0)
+# Keep diagnostics aggregate and bounded: never print names or unknown raw codes.
+type_names = {
+    1: "A",
+    2: "NS",
+    5: "CNAME",
+    6: "SOA",
+    12: "PTR",
+    15: "MX",
+    16: "TXT",
+    28: "AAAA",
+    33: "SRV",
+    65: "HTTPS",
+    255: "ANY",
+    257: "CAA",
+}
+class_names = {
+    1: "IN",
+    3: "CH",
+    4: "HS",
+    254: "NONE",
+    255: "ANY",
+}
 question_count = 0
+type_counts = {}
+class_counts = {}
 for event in events:
     if not isinstance(event, dict):
         continue
@@ -52,7 +76,17 @@ for event in events:
     if (isinstance(name, str) and name.lower().rstrip(".") == expected
             and type(qtype) is int and type(qclass) is int):
         question_count += 1
+        type_name = type_names.get(qtype, "OTHER")
+        class_name = class_names.get(qclass, "OTHER")
+        type_counts[type_name] = type_counts.get(type_name, 0) + 1
+        class_counts[class_name] = class_counts.get(class_name, 0) + 1
+
+def summarize(counts):
+    return ",".join(f"{name}={counts[name]}" for name in sorted(counts)) or "none"
+
 print(f"[ACME-E2E] Pebble DNS questions for challenge host: {question_count}")
+print(f"[ACME-E2E] Pebble DNS query types for challenge host: {summarize(type_counts)}")
+print(f"[ACME-E2E] Pebble DNS query classes for challenge host: {summarize(class_counts)}")
 ' "$CHALL_DNS_HOST" >&2 || true
 }
 

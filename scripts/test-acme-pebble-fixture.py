@@ -37,7 +37,21 @@ curl() {
           shift
         fi
       done
-      python3 -c 'import json,sys; host=json.loads(sys.argv[1])["host"]; open(sys.argv[2],"w").write(host); print(json.dumps([{"Question":{"Name":host,"Qtype":16,"Qclass":1}}]))' "$payload" "$TEST_EXPECTED_HOST_FILE"
+      python3 - "$payload" "$TEST_EXPECTED_HOST_FILE" <<'PY'
+import json
+import sys
+
+host = json.loads(sys.argv[1])["host"]
+with open(sys.argv[2], "w", encoding="utf-8") as host_file:
+    host_file.write(host)
+questions = [
+    {"Question": {"Name": host, "Qtype": 16, "Qclass": 1}},
+    {"Question": {"Name": host, "Qtype": 28, "Qclass": 1}},
+    {"Question": {"Name": host, "Qtype": 65000, "Qclass": 65000}},
+    {"Question": {"Name": "unrelated.invalid", "Qtype": 1, "Qclass": 1}},
+]
+print(json.dumps(questions))
+PY
       return 0
       ;;
   esac
@@ -136,7 +150,7 @@ class PebbleFixtureTests(unittest.TestCase):
         self.assertNotIn(private_path, result.stderr)
         self.assertEqual(self.calls.read_text(), "")
 
-    def test_dns_history_failure_output_contains_count_not_question_name(self):
+    def test_dns_history_failure_output_contains_aggregate_categories_not_names(self):
         host_file = self.root / "dns-history-host"
         result = self.run_fixture(
             PEBBLE_BIN="./missing",
@@ -146,18 +160,23 @@ class PebbleFixtureTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, "fixture should fail before starting Pebble")
         expected_host = host_file.read_text()
         self.assertTrue(expected_host)
-        self.assertTrue(
-            "Pebble DNS questions for challenge host: 1" in result.stderr,
-            "failure diagnostics should report only the aggregate question count",
+        self.assertIn("Pebble DNS questions for challenge host: 3", result.stderr)
+        self.assertIn(
+            "Pebble DNS query types for challenge host: AAAA=1,OTHER=1,TXT=1",
+            result.stderr,
         )
-        self.assertFalse(
-            expected_host in result.stderr,
-            "failure diagnostics must not expose the challenge hostname",
+        self.assertIn(
+            "Pebble DNS query classes for challenge host: IN=2,OTHER=1",
+            result.stderr,
         )
-        self.assertFalse(
-            "[ACME-E2E] DNS question:" in result.stderr,
-            "failure diagnostics must not emit individual DNS questions",
+        self.assertNotIn(
+            expected_host, result.stderr, "diagnostics must not expose the challenge hostname"
         )
+        self.assertNotIn(
+            "unrelated.invalid", result.stderr, "diagnostics must not expose other query names"
+        )
+        self.assertNotIn("65000", result.stderr, "unknown raw type/class codes must be bucketed")
+        self.assertNotIn("[ACME-E2E] DNS question:", result.stderr)
 
     def test_failure_output_withholds_service_log_values(self):
         challenger = self.root / "challtestsrv-with-sensitive-output"
