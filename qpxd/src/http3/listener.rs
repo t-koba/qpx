@@ -379,9 +379,6 @@ async fn handle_stream<H: H3RequestHandler>(
     if let Some(deadline) = grpc_deadline {
         req.extensions_mut().insert(deadline);
     }
-    if let Some(priority) = crate::http3::priority::priority_from_header_fields(req.headers()) {
-        req.extensions_mut().insert(priority);
-    }
     let response = if let Some(deadline) = grpc_deadline {
         match tokio::time::timeout_at(
             deadline.instant(),
