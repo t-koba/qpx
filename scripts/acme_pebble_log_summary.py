@@ -34,20 +34,22 @@ SIGNALS = (
 
 
 def summarize(component, lines):
-    """Return fixed labels and counts without retaining or printing log values."""
+    """Count matching lines by fixed signal label without printing log values."""
     if component not in COMPONENTS:
         raise ValueError("unknown diagnostic component")
     line_count = 0
-    found = set()
+    signal_counts = {}
     for line in lines:
         line_count += 1
         for name, pattern in SIGNALS:
-            if name not in found and pattern.search(line):
-                found.add(name)
+            if pattern.search(line):
+                signal_counts[name] = signal_counts.get(name, 0) + 1
     return {
         "component": component,
         "line_count": line_count,
-        "signals": [name for name, _ in SIGNALS if name in found],
+        "signal_counts": {
+            name: signal_counts[name] for name, _ in SIGNALS if name in signal_counts
+        },
     }
 
 

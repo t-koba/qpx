@@ -205,8 +205,8 @@ class PebbleDiagnosticTests(unittest.TestCase):
             ["failed to parse CA certificate /private/ca.pem: x509: malformed certificate token=secret"],
         )
 
-        self.assertEqual(address_in_use["signals"], ["address_in_use"])
-        self.assertEqual(malformed_ca["signals"], ["ca_certificate_invalid"])
+        self.assertEqual(address_in_use["signal_counts"], {"address_in_use": 1})
+        self.assertEqual(malformed_ca["signal_counts"], {"ca_certificate_invalid": 1})
         for result in (address_in_use, malformed_ca):
             rendered = repr(result)
             self.assertNotIn("127.0.0.1", rendered)
@@ -218,14 +218,20 @@ class PebbleDiagnosticTests(unittest.TestCase):
         content = (
             f"ACME finalize failed: badNonce {sensitive}\n"
             "acme dns-01 cleanup hook failed: HTTP 400 Bad Request\n"
+            f"ACME finalize failed: badNonce {sensitive}\n"
         )
         summary = acme_pebble_log_summary.summarize("qpxd-dns-01", content.splitlines())
         rendered = repr(summary)
         self.assertEqual(
-            summary["signals"],
-            ["acme_bad_nonce", "acme_finalize_failed", "dns_cleanup_hook_failed", "http_400"],
+            summary["signal_counts"],
+            {
+                "acme_bad_nonce": 2,
+                "acme_finalize_failed": 2,
+                "dns_cleanup_hook_failed": 1,
+                "http_400": 1,
+            },
         )
-        self.assertEqual(summary["line_count"], 2)
+        self.assertEqual(summary["line_count"], 3)
         for value in ("private-nonce", "private-token", "private-key", sensitive):
             self.assertNotIn(value, rendered)
 
