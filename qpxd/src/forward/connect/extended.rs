@@ -1,4 +1,4 @@
-use crate::http::codec::h2::{h1_headers_to_http, http_uri_to_http1_uri, tuned_h2_client_builder};
+use crate::http::codec::h2::{http_uri_to_http1_uri, tuned_h2_client_builder};
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use ::http::{Method, Response as Http1Response, StatusCode, Uri};
 use anyhow::{Result, anyhow};
@@ -423,7 +423,11 @@ pub(super) fn spawn_h2_extended_connect_relay(
                                 match tokio::time::timeout(tunnel_idle_timeout, upstream_body.trailers()).await {
                                 Ok(trailers) => trailers,
                                 Err(_) => {
-                                    abort_downstream(&mut sender);
+                                    reset_upstream_and_abort(
+                                        &mut upstream_send,
+                                        H2Reason::CANCEL,
+                                        &mut sender,
+                                    );
                                     return;
                                 }
                             };
@@ -435,22 +439,14 @@ pub(super) fn spawn_h2_extended_connect_relay(
                                     return;
                                 }
                             };
-                            if let Some(trailers) = trailers {
-                                let mut trailers = match h1_headers_to_http(&trailers) {
-                                    Ok(trailers) => trailers,
-                                    Err(err) => {
-                                        warn!(error = ?err, "invalid HTTP/2 extended CONNECT upstream trailers");
-                                        abort_downstream(&mut sender);
-                                        return;
-                                    }
-                                };
-                                let removed = qpx_http::protocol::semantics::sanitize_response_trailers(&mut trailers);
-                                if removed > 0 {
-                                    warn!(removed, "dropping forbidden HTTP/2 extended CONNECT response trailers");
-                                }
-                                if let Some(sender) = sender.as_mut() {
-                                    let _ = sender.send_trailers(trailers).await;
-                                }
+                            if trailers.is_some() {
+                                warn!("HTTP/2 extended CONNECT upstream sent forbidden trailing HEADERS");
+                                reset_upstream_and_abort(
+                                    &mut upstream_send,
+                                    H2Reason::PROTOCOL_ERROR,
+                                    &mut sender,
+                                );
+                                return;
                             }
                             download_done = true;
                             if upload_done {
@@ -496,30 +492,21 @@ async fn finish_h2_extended_connect_upload(
         reset_upstream_and_abort(upstream_send, H2Reason::PROTOCOL_ERROR, sender);
         return false;
     }
-    let Some(trailers) = trailers else {
-        return send_empty_h2_end_stream(upstream_send, sender);
-    };
-    if let Err(err) = qpx_http::protocol::semantics::validate_request_trailers(&trailers) {
-        warn!(error = ?err, "dropping forbidden HTTP/2 extended CONNECT request trailers");
-        return send_empty_h2_end_stream(upstream_send, sender);
-    }
-    if upstream_send.send_trailers(trailers).is_err() {
-        abort_downstream(sender);
+    if trailers.is_some() {
+        warn!("HTTP/2 extended CONNECT downstream sent forbidden trailing HEADERS");
+        reset_upstream_and_abort(upstream_send, H2Reason::CANCEL, sender);
         return false;
     }
-    true
+    send_h2_connect_data_end_stream(upstream_send, sender)
 }
 
-fn send_empty_h2_end_stream(
+fn send_h2_connect_data_end_stream(
     upstream_send: &mut h2::SendStream<Bytes>,
     sender: &mut Option<qpx_http::body::Sender>,
 ) -> bool {
-    // A zero-field trailing HEADERS block half-closes this direction without
-    // triggering h2 0.4.21's cancellation of the still-open response side.
-    if upstream_send
-        .send_trailers(::http::HeaderMap::new())
-        .is_err()
-    {
+    // CONNECT tunnel data uses DATA frames; END_STREAM on an empty DATA frame
+    // half-closes the upload direction while leaving the response direction open.
+    if upstream_send.send_data(Bytes::new(), true).is_err() {
         abort_downstream(sender);
         false
     } else {
