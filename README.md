@@ -21,8 +21,11 @@ qpx runs continuous performance regression tests. These CI results are used to d
 ## Features
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
-  upstream proxy chaining, FTP-over-HTTP, WebSocket upgrade, HTTP/3
-  CONNECT-UDP / MASQUE, and generic non-WebTransport extended CONNECT.
+  upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
+  HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the standard
+  `http3-backend-h3` build uses `h3` 0.0.8, which rejects
+  `:protocol=websocket`. HTTP/3 also supports CONNECT-UDP / MASQUE and generic
+  non-WebTransport extended CONNECT.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
