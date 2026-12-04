@@ -65,13 +65,23 @@ runtime:
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-pub(super) async fn forward_h2_extended_connect_websocket_tunnels_bytes() -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum H2ExtendedConnectTestMode {
+    Payload,
+    EmptyUpload,
+    RequestTrailers,
+    ResponseTrailers,
+}
+
+async fn run_forward_h2_extended_connect_websocket_tunnel(
+    mode: H2ExtendedConnectTestMode,
+) -> Result<()> {
     use bytes::Bytes;
 
     let deadline = Duration::from_secs(5);
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let upstream_addr = upstream_listener.local_addr()?;
+    let (release_upstream, wait_to_release_upstream) = tokio::sync::oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = timeout(deadline, upstream_listener.accept())
             .await
@@ -106,40 +116,100 @@ pub(super) async fn forward_h2_extended_connect_websocket_tunnels_bytes() -> Res
             .header("sec-websocket-protocol", "chat")
             .body(())?;
         let mut response_body = respond.send_response(response, false)?;
-        let ping = timeout(deadline, request_body.data())
-            .await
-            .context("timed out waiting for tunneled WebSocket data")?
-            .ok_or_else(|| anyhow::anyhow!("missing tunneled WebSocket data"))??;
-        assert_eq!(ping, Bytes::from_static(b"ping"));
-        request_body
-            .flow_control()
-            .release_capacity(ping.len())
-            .context("releasing ping flow-control capacity")?;
-        response_body
-            .send_data(Bytes::from_static(b"pong"), false)
-            .context("sending tunneled pong")?;
-
-        let tail = timeout(deadline, request_body.data())
-            .await
-            .context("timed out waiting for the WebSocket half-close")?
-            .ok_or_else(|| anyhow::anyhow!("missing final WebSocket data"))??;
-        assert_eq!(tail, Bytes::from_static(b"tail"));
-        request_body
-            .flow_control()
-            .release_capacity(tail.len())
-            .context("releasing tail flow-control capacity")?;
-        match timeout(deadline, request_body.data())
-            .await
-            .context("timed out waiting for WebSocket request EOF")?
-        {
-            None => {}
-            Some(Ok(data)) => {
-                return Err(anyhow::anyhow!(
-                    "expected WebSocket request EOF, got {} bytes",
-                    data.len()
-                ));
+        if mode == H2ExtendedConnectTestMode::ResponseTrailers {
+            response_body
+                .send_trailers(http::HeaderMap::new())
+                .context("sending forbidden upstream tunnel trailers")?;
+            let _ = wait_to_release_upstream.await;
+            return Ok::<_, anyhow::Error>(());
+        }
+        if mode == H2ExtendedConnectTestMode::RequestTrailers {
+            loop {
+                match timeout(deadline, request_body.data())
+                    .await
+                    .context("timed out waiting for the proxy to reject request trailers")?
+                {
+                    Some(Err(_)) => return Ok::<_, anyhow::Error>(()),
+                    Some(Ok(data)) if data.is_empty() => {}
+                    Some(Ok(data)) => {
+                        return Err(anyhow::anyhow!(
+                            "unexpected tunneled request data before trailers: {} bytes",
+                            data.len()
+                        ));
+                    }
+                    None => {
+                        match timeout(deadline, request_body.trailers())
+                            .await
+                            .context("timed out reading request trailers at upstream")?
+                        {
+                            Err(_) => return Ok::<_, anyhow::Error>(()),
+                            Ok(Some(_)) => {
+                                return Err(anyhow::anyhow!(
+                                    "proxy forwarded forbidden request trailers upstream"
+                                ));
+                            }
+                            Ok(None) => {
+                                return Err(anyhow::anyhow!(
+                                    "proxy ended the request without rejecting trailers"
+                                ));
+                            }
+                        }
+                    }
+                }
             }
-            Some(Err(err)) => return Err(err.into()),
+        }
+        if mode == H2ExtendedConnectTestMode::Payload {
+            let ping = timeout(deadline, request_body.data())
+                .await
+                .context("timed out waiting for tunneled WebSocket data")?
+                .ok_or_else(|| anyhow::anyhow!("missing tunneled WebSocket data"))?
+                .context("reading upstream tunnel DATA")?;
+            assert_eq!(ping, Bytes::from_static(b"ping"));
+            request_body
+                .flow_control()
+                .release_capacity(ping.len())
+                .context("releasing ping flow-control capacity")?;
+            response_body
+                .send_data(Bytes::from_static(b"pong"), false)
+                .context("sending tunneled pong")?;
+
+            let tail = timeout(deadline, request_body.data())
+                .await
+                .context("timed out waiting for the WebSocket half-close")?
+                .ok_or_else(|| anyhow::anyhow!("missing final WebSocket data"))?
+                .context("reading final upstream tunnel DATA")?;
+            assert_eq!(tail, Bytes::from_static(b"tail"));
+            request_body
+                .flow_control()
+                .release_capacity(tail.len())
+                .context("releasing tail flow-control capacity")?;
+        }
+        loop {
+            match timeout(deadline, request_body.data())
+                .await
+                .context("timed out waiting for WebSocket request EOF")?
+            {
+                None => break,
+                Some(Ok(data)) if data.is_empty() => {}
+                Some(Ok(data)) => {
+                    return Err(anyhow::anyhow!(
+                        "expected WebSocket request EOF, got {} bytes",
+                        data.len()
+                    ));
+                }
+                Some(Err(err)) => {
+                    return Err(anyhow::anyhow!("upstream request DATA failed: {err}"));
+                }
+            }
+        }
+        let trailers = timeout(deadline, request_body.trailers())
+            .await
+            .context("timed out reading WebSocket request trailers")?
+            .context("reading upstream tunnel trailers")?;
+        if trailers.is_some() {
+            return Err(anyhow::anyhow!(
+                "expected DATA END_STREAM without trailing HEADERS"
+            ));
         }
         response_body
             .send_data(Bytes::from_static(b"done"), true)
@@ -198,26 +268,63 @@ runtime:
     assert_eq!(response.headers()["sec-websocket-protocol"], "chat");
     let mut download = response.into_body();
 
-    upload
-        .send_data(Bytes::from_static(b"ping"), false)
-        .context("sending ping through the proxy")?;
-    let pong = timeout(deadline, download.data())
-        .await
-        .context("timed out waiting for tunneled response data")?
-        .ok_or_else(|| anyhow::anyhow!("missing tunneled response data"))??;
-    download
-        .flow_control()
-        .release_capacity(pong.len())
-        .context("releasing pong flow-control capacity")?;
-    assert_eq!(pong, Bytes::from_static(b"pong"));
+    if mode == H2ExtendedConnectTestMode::Payload {
+        upload
+            .send_data(Bytes::from_static(b"ping"), false)
+            .context("sending ping through the proxy")?;
+        let pong = timeout(deadline, download.data())
+            .await
+            .context("timed out waiting for tunneled response data")?
+            .ok_or_else(|| anyhow::anyhow!("missing tunneled response data"))?
+            .context("reading proxied tunnel response DATA")?;
+        download
+            .flow_control()
+            .release_capacity(pong.len())
+            .context("releasing pong flow-control capacity")?;
+        assert_eq!(pong, Bytes::from_static(b"pong"));
+        upload
+            .send_data(Bytes::from_static(b"tail"), true)
+            .context("sending final WebSocket data through the proxy")?;
+    } else if mode == H2ExtendedConnectTestMode::RequestTrailers {
+        upload
+            .send_trailers(http::HeaderMap::new())
+            .context("sending forbidden WebSocket request trailers")?;
+    } else {
+        // Exercise the empty half-close: it must still be a DATA END_STREAM
+        // and must not close the reverse direction of the CONNECT tunnel.
+        upload
+            .send_data(Bytes::new(), true)
+            .context("half-closing an empty WebSocket upload")?;
+    }
 
-    upload
-        .send_data(Bytes::from_static(b"tail"), true)
-        .context("sending final WebSocket data through the proxy")?;
+    if matches!(
+        mode,
+        H2ExtendedConnectTestMode::RequestTrailers | H2ExtendedConnectTestMode::ResponseTrailers
+    ) {
+        match timeout(deadline, download.data())
+            .await
+            .context("timed out waiting for the proxy to reject tunnel trailers")?
+        {
+            Some(Err(_)) => {}
+            Some(Ok(data)) => {
+                return Err(anyhow::anyhow!(
+                    "expected tunnel reset, received {} response bytes",
+                    data.len()
+                ));
+            }
+            None => return Err(anyhow::anyhow!("expected tunnel reset, received clean EOF")),
+        }
+        let _ = release_upstream.send(());
+        upstream_task.await.context("upstream H2 task failed")??;
+        client_driver.abort();
+        return Ok(());
+    }
+
     let done = timeout(deadline, download.data())
         .await
         .context("timed out waiting for final tunneled response data")?
-        .ok_or_else(|| anyhow::anyhow!("missing final tunneled response data"))??;
+        .ok_or_else(|| anyhow::anyhow!("missing final tunneled response data"))?
+        .context("reading final proxied tunnel response DATA")?;
     download
         .flow_control()
         .release_capacity(done.len())
@@ -240,9 +347,42 @@ runtime:
     })
     .await
     .context("timed out waiting for WebSocket response EOF")??;
+    let trailers = timeout(deadline, download.trailers())
+        .await
+        .context("timed out checking WebSocket response trailers")?
+        .context("reading WebSocket response trailers")?;
+    if trailers.is_some() {
+        return Err(anyhow::anyhow!(
+            "expected DATA END_STREAM without trailing HEADERS"
+        ));
+    }
     upstream_task.await.context("upstream H2 task failed")??;
     client_driver.abort();
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h2_extended_connect_websocket_tunnels_bytes() -> Result<()> {
+    run_forward_h2_extended_connect_websocket_tunnel(H2ExtendedConnectTestMode::Payload).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h2_extended_connect_websocket_empty_upload_keeps_response_open()
+-> Result<()> {
+    run_forward_h2_extended_connect_websocket_tunnel(H2ExtendedConnectTestMode::EmptyUpload).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h2_extended_connect_websocket_rejects_request_trailers() -> Result<()> {
+    run_forward_h2_extended_connect_websocket_tunnel(H2ExtendedConnectTestMode::RequestTrailers)
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h2_extended_connect_websocket_rejects_response_trailers() -> Result<()>
+{
+    run_forward_h2_extended_connect_websocket_tunnel(H2ExtendedConnectTestMode::ResponseTrailers)
+        .await
 }
 
 #[cfg(all(feature = "tls-rustls", feature = "mitm"))]
