@@ -58,6 +58,26 @@ for question in questions:
 ' "$CHALL_DNS_HOST" >&2 || true
 }
 
+report_failure_diagnostics() {
+  local challenge log_file
+  for challenge in http-01 tls-alpn-01 dns-01; do
+    log_file="$LOG_DIR/qpxd-$challenge.log"
+    if [ -f "$log_file" ]; then
+      python3 "$ROOT_DIR/scripts/acme_pebble_log_summary.py" "qpxd-$challenge" "$log_file" >&2 || true
+    fi
+  done
+  for challenge in pebble pebble-challtestsrv; do
+    if [ "$challenge" = pebble ]; then
+      log_file="$LOG_DIR/pebble.log"
+    else
+      log_file="$LOG_DIR/challtestsrv.log"
+    fi
+    if [ -f "$log_file" ]; then
+      python3 "$ROOT_DIR/scripts/acme_pebble_log_summary.py" "$challenge" "$log_file" >&2 || true
+    fi
+  done
+}
+
 cleanup() {
   local exit_status=$?
   local pid
@@ -71,6 +91,9 @@ cleanup() {
       wait "$pid" >/dev/null 2>&1 || true
     fi
   done
+  if [ "$exit_status" -ne 0 ]; then
+    report_failure_diagnostics
+  fi
   rm -rf "$TMP_DIR"
   exit "$exit_status"
 }
@@ -111,14 +134,14 @@ resolve_pebble_binary() {
   if [ "${!override_var+x}" = x ]; then
     override="${!override_var}"
     if ! output="$(type -P -- "$override")" || [ ! -f "$output" ] || [ ! -x "$output" ]; then
-      printf '[ACME-E2E] invalid %s override (not an executable path or command): %s\n' "$override_var" "$override" >&2
+      printf '[ACME-E2E] invalid %s override (not an executable path or command)\n' "$override_var" >&2
       return 1
     fi
     case "$output" in
       */*) ;;
       *) output="./$output" ;;
     esac
-    printf '[ACME-E2E] %s: using %s override (%s)\n' "$name" "$override_var" "$output" >&2
+    printf '[ACME-E2E] %s: using explicit %s override\n' "$name" "$override_var" >&2
     printf '%s\n' "$output"
     return
   fi
@@ -166,8 +189,7 @@ wait_for_url() {
   local name="$1"
   local url="$2"
   local pid="$3"
-  local log_file="$4"
-  local curl_args=("${@:5}")
+  local curl_args=("${@:4}")
   local tries=0
   while [ "$tries" -lt 150 ]; do
     if curl -fsS --max-time 2 "${curl_args[@]}" "$url" >/dev/null 2>&1; then
@@ -175,14 +197,12 @@ wait_for_url() {
     fi
     if ! kill -0 "$pid" >/dev/null 2>&1; then
       echo "$name exited before becoming ready" >&2
-      cat "$log_file" >&2 || true
       exit 1
     fi
     tries=$((tries + 1))
     sleep 0.2
   done
-  echo "timeout waiting for $name at $url" >&2
-  cat "$log_file" >&2 || true
+  echo "timeout waiting for $name" >&2
   exit 1
 }
 
@@ -191,22 +211,19 @@ wait_for_tcp() {
   local host="$2"
   local port="$3"
   local pid="$4"
-  local log_file="$5"
   local tries=0
   while [ "$tries" -lt 150 ]; do
     if (echo >/dev/tcp/"$host"/"$port") >/dev/null 2>&1; then
       return 0
     fi
     if ! kill -0 "$pid" >/dev/null 2>&1; then
-      echo "$name exited before opening $host:$port" >&2
-      cat "$log_file" >&2 || true
+      echo "$name exited before opening its management listener" >&2
       exit 1
     fi
     tries=$((tries + 1))
     sleep 0.2
   done
-  echo "timeout waiting for $name at $host:$port" >&2
-  cat "$log_file" >&2 || true
+  echo "timeout waiting for $name" >&2
   exit 1
 }
 
@@ -214,25 +231,25 @@ wait_for_cert() {
   local sni="$1"
   local state_dir="$2"
   local qpxd_pid="$3"
-  local log_file="$4"
   local cert="$state_dir/acme/certs/$sni/cert.pem"
   local key="$state_dir/acme/certs/$sni/key.pem"
   local tries=0
   while [ "$tries" -lt 180 ]; do
     if [ -s "$cert" ] && [ -s "$key" ]; then
-      openssl x509 -in "$cert" -noout -subject -issuer >/dev/null
+      if ! openssl x509 -in "$cert" -noout -subject -issuer >/dev/null 2>&1; then
+        echo "qpxd wrote an invalid ACME certificate" >&2
+        exit 1
+      fi
       return 0
     fi
     if ! kill -0 "$qpxd_pid" >/dev/null 2>&1; then
-      echo "qpxd exited before issuing ACME certificate for $sni" >&2
-      cat "$log_file" >&2 || true
+      echo "qpxd exited before issuing an ACME certificate" >&2
       exit 1
     fi
     tries=$((tries + 1))
     sleep 1
   done
-  echo "timeout waiting for ACME certificate for $sni" >&2
-  cat "$log_file" >&2 || true
+  echo "timeout waiting for an ACME certificate" >&2
   exit 1
 }
 
@@ -336,7 +353,7 @@ run_case() {
   QPX_ACME_ROOT_CERT="$TMP_DIR/pebble-ca.pem" QPX_STATE_DIR="$state_dir" "$QPXD_BIN" run --config "$config" >"$log_file" 2>&1 &
   local pid=$!
   register_pid "$pid"
-  wait_for_cert "$sni" "$state_dir" "$pid" "$log_file"
+  wait_for_cert "$sni" "$state_dir" "$pid"
   stop_pid "$pid"
   echo "[ACME-E2E] $challenge issued certificate for $sni"
 }
@@ -346,7 +363,7 @@ require_cmd openssl
 require_cmd python3
 
 if [ ! -x "$QPXD_BIN" ]; then
-  echo "missing qpxd binary: $QPXD_BIN" >&2
+  echo "missing qpxd binary (QPXD_BIN must refer to an executable)" >&2
   exit 1
 fi
 
@@ -409,7 +426,7 @@ JSON
   -doh "" >"$LOG_DIR/challtestsrv.log" 2>&1 &
 CHALL_PID=$!
 register_pid "$CHALL_PID"
-wait_for_tcp "pebble-challtestsrv" "127.0.0.1" "$CHALL_MGMT_PORT" "$CHALL_PID" "$LOG_DIR/challtestsrv.log"
+wait_for_tcp "pebble-challtestsrv" "127.0.0.1" "$CHALL_MGMT_PORT" "$CHALL_PID"
 
 # Keep randomized badNonce retry coverage without Pebble's flaky 5% default.
 PEBBLE_WFE_NONCEREJECT="${PEBBLE_WFE_NONCEREJECT:-1}" PEBBLE_VA_NOSLEEP=1 "$PEBBLE_BIN" \
@@ -418,7 +435,7 @@ PEBBLE_WFE_NONCEREJECT="${PEBBLE_WFE_NONCEREJECT:-1}" PEBBLE_VA_NOSLEEP=1 "$PEBB
   -strict >"$LOG_DIR/pebble.log" 2>&1 &
 PEBBLE_PID=$!
 register_pid "$PEBBLE_PID"
-wait_for_url "pebble" "https://127.0.0.1:${PEBBLE_PORT}/dir" "$PEBBLE_PID" "$LOG_DIR/pebble.log" --cacert "$TMP_DIR/pebble-ca.pem"
+wait_for_url "pebble" "https://127.0.0.1:${PEBBLE_PORT}/dir" "$PEBBLE_PID" --cacert "$TMP_DIR/pebble-ca.pem"
 
 read -r DNS_SET_HOOK DNS_CLEAR_HOOK < <(write_dns_hooks "$CHALL_MGMT_PORT")
 

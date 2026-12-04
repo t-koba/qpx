@@ -6,11 +6,15 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("e2e-acme-pebble.sh").resolve()
+SUMMARY = Path(__file__).with_name("acme_pebble_log_summary.py").resolve()
+sys.path.insert(0, str(SCRIPT.parent))
+import acme_pebble_log_summary  # noqa: E402
 RELEASE = "https://github.com/letsencrypt/pebble/releases/download/v2.10.3"
 
 MOCKS = r'''
@@ -93,14 +97,87 @@ class PebbleFixtureTests(unittest.TestCase):
                     self.assertIn(f"SHA-256 mismatch for {asset} v2.10.3:", result.stderr)
                     self.assertIn(f"got {self.digest}", result.stderr)
                     if overrides:
-                        self.assertIn("using PEBBLE_BIN override", result.stderr)
+                        self.assertIn("using explicit PEBBLE_BIN override", result.stderr)
 
     def test_explicit_overrides_do_not_fall_back_to_downloads(self):
         result = self.run_fixture(PEBBLE_BIN="./pebble", CHALLTESTSRV_BIN="./missing")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("using PEBBLE_BIN override (./pebble)", result.stderr)
+        self.assertIn("using explicit PEBBLE_BIN override", result.stderr)
         self.assertIn("invalid CHALLTESTSRV_BIN override", result.stderr)
+        self.assertNotIn("./pebble", result.stderr)
+        self.assertNotIn("./missing", result.stderr)
         self.assertEqual(self.calls.read_text(), "")
+
+
+    def test_missing_qpxd_path_is_not_emitted(self):
+        private_path = str(self.root / "private-qpxd-location")
+        result = self.run_fixture(
+            PEBBLE_BIN=str(self.root / "pebble"),
+            CHALLTESTSRV_BIN=str(self.root / "pebble-challtestsrv"),
+            QPXD_BIN=private_path,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("missing qpxd binary", result.stderr)
+        self.assertNotIn(private_path, result.stderr)
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_failure_output_withholds_service_log_values(self):
+        challenger = self.root / "challtestsrv-with-sensitive-output"
+        challenger.write_text(
+            "#!/bin/sh\nprintf '%s\n' 'badNonce nonce=must-not-be-printed challenge=must-not-be-printed'\n"
+        )
+        challenger.chmod(0o755)
+        result = self.run_fixture(
+            PEBBLE_BIN=str(self.root / "pebble"),
+            CHALLTESTSRV_BIN=str(challenger),
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('"component":"pebble-challtestsrv"', result.stderr)
+        self.assertIn('"line_count":1', result.stderr)
+        self.assertNotIn("must-not-be-printed", result.stderr)
+        self.assertNotIn("nonce=", result.stderr)
+
+class PebbleDiagnosticTests(unittest.TestCase):
+    def test_summary_emits_only_allowlisted_categories(self):
+        sensitive = "nonce=private-nonce challenge=private-token key=private-key"
+        content = (
+            f"ACME finalize failed: badNonce {sensitive}\n"
+            "acme dns-01 cleanup hook failed: HTTP 400 Bad Request\n"
+        )
+        summary = acme_pebble_log_summary.summarize("qpxd-dns-01", content.splitlines())
+        rendered = repr(summary)
+        self.assertEqual(
+            summary["signals"],
+            ["acme_bad_nonce", "acme_finalize_failed", "dns_cleanup_hook_failed", "http_400"],
+        )
+        self.assertEqual(summary["line_count"], 2)
+        for value in ("private-nonce", "private-token", "private-key", sensitive):
+            self.assertNotIn(value, rendered)
+
+    def test_cli_does_not_emit_log_values_or_path(self):
+        secret = "nonce=private-nonce challenge=private-token"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "sensitive.log"
+            log.write_text(f"acme finalize failed: badNonce {secret}\n")
+            result = subprocess.run(
+                [sys.executable, str(SUMMARY), "qpxd-dns-01", str(log)],
+                text=True, capture_output=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("acme_bad_nonce", result.stdout)
+        self.assertIn("acme_finalize_failed", result.stdout)
+        self.assertNotIn(secret, result.stdout)
+        self.assertNotIn("private-nonce", result.stdout)
+        self.assertNotIn(str(log), result.stdout)
+
+    def test_failure_script_summarizes_instead_of_dumping_logs(self):
+        script = SCRIPT.read_text()
+        self.assertIn("report_failure_diagnostics", script)
+        self.assertNotIn('cat "$log_file"', script)
+        self.assertNotIn("missing qpxd binary: $QPXD_BIN", script)
+
+    def test_unknown_component_fails_without_echoing_arguments(self):
+        self.assertRaises(ValueError, acme_pebble_log_summary.summarize, "other", "private text")
 
 
 if __name__ == "__main__":
