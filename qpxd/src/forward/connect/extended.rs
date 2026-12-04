@@ -175,6 +175,35 @@ pub(super) async fn open_upstream_h2_extended_connect_stream(
             Ok(Err(err)) => return Err(err.into()),
             Err(_) => return Err(anyhow!("extended CONNECT upstream h2 setup timed out")),
         };
+    let mut connection = Box::pin(connection);
+    match timeout(
+        timeout_dur,
+        poll_fn(|cx| {
+            if sender.is_extended_connect_protocol_enabled() {
+                return Poll::Ready(Ok(()));
+            }
+            match connection.as_mut().poll(cx) {
+                Poll::Ready(Ok(())) => Poll::Ready(Err(anyhow!(
+                    "extended CONNECT upstream h2 connection closed before enabling extended CONNECT"
+                ))),
+                Poll::Ready(Err(err)) => Poll::Ready(Err(err.into())),
+                Poll::Pending if sender.is_extended_connect_protocol_enabled() => {
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(anyhow!(
+                "timed out waiting for upstream extended CONNECT support"
+            ));
+        }
+    }
     tokio::spawn(async move {
         if let Err(err) = connection.await {
             warn!(error = ?err, "extended CONNECT upstream h2 connection closed");
@@ -189,11 +218,6 @@ pub(super) async fn open_upstream_h2_extended_connect_stream(
             ));
         }
     };
-    if !sender.is_extended_connect_protocol_enabled() {
-        return Err(anyhow!(
-            "extended CONNECT upstream did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL"
-        ));
-    }
 
     let mut request = prepare_h2_upstream_connect_request(uri, sanitized_headers, proxy_name)?;
     request.extensions_mut().insert(protocol);
