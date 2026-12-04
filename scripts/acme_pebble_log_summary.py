@@ -13,6 +13,16 @@ COMPONENTS = frozenset({
     "pebble-challtestsrv",
 })
 SIGNALS = (
+    ("address_in_use", re.compile(r"\baddress already in use\b", re.IGNORECASE)),
+    (
+        "ca_certificate_invalid",
+        re.compile(
+            r"\b(?:malformed|invalid)\b[^\r\n]{0,80}\b(?:ca|cert(?:ificate)?)\b"
+            r"|\b(?:ca|cert(?:ificate)?)\b[^\r\n]{0,80}\b(?:malformed|invalid)\b"
+            r"|\b(?:failed|unable) to (?:parse|load|decode)\b[^\r\n]{0,80}\b(?:ca|cert(?:ificate)?)\b",
+            re.IGNORECASE,
+        ),
+    ),
     ("acme_bad_nonce", re.compile(r"\bbadnonce\b", re.IGNORECASE)),
     ("acme_account_init_failed", re.compile(r"acme account init failed", re.IGNORECASE)),
     ("acme_finalize_failed", re.compile(r"acme finalize failed", re.IGNORECASE)),

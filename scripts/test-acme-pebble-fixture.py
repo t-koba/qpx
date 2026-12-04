@@ -138,6 +138,24 @@ class PebbleFixtureTests(unittest.TestCase):
         self.assertNotIn("nonce=", result.stderr)
 
 class PebbleDiagnosticTests(unittest.TestCase):
+    def test_startup_failures_have_distinct_sanitized_categories(self):
+        address_in_use = acme_pebble_log_summary.summarize(
+            "pebble",
+            ["listen tcp 127.0.0.1:14000: bind: address already in use /private/path"],
+        )
+        malformed_ca = acme_pebble_log_summary.summarize(
+            "pebble",
+            ["failed to parse CA certificate /private/ca.pem: x509: malformed certificate token=secret"],
+        )
+
+        self.assertEqual(address_in_use["signals"], ["address_in_use"])
+        self.assertEqual(malformed_ca["signals"], ["ca_certificate_invalid"])
+        for result in (address_in_use, malformed_ca):
+            rendered = repr(result)
+            self.assertNotIn("127.0.0.1", rendered)
+            self.assertNotIn("/private", rendered)
+            self.assertNotIn("secret", rendered)
+
     def test_summary_emits_only_allowlisted_categories(self):
         sensitive = "nonce=private-nonce challenge=private-token key=private-key"
         content = (
