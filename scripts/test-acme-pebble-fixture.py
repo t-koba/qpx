@@ -26,6 +26,21 @@ uname() {
   esac
 }
 curl() {
+  case " $* " in
+    *" --data "*)
+      local payload=""
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = --data ]; then
+          payload="$2"
+          shift 2
+        else
+          shift
+        fi
+      done
+      python3 -c 'import json,sys; host=json.loads(sys.argv[1])["host"]; open(sys.argv[2],"w").write(host); print(json.dumps([{"Question":{"Name":host,"Qtype":16,"Qclass":1}}]))' "$payload" "$TEST_EXPECTED_HOST_FILE"
+      return 0
+      ;;
+  esac
   [ "$#" -eq 4 ] && [ "$2" = -o ] || return 99
   printf '%s\n' "$4" >>"$TEST_CALLS"
   cp "$TEST_ARCHIVE" "$3"
@@ -120,6 +135,29 @@ class PebbleFixtureTests(unittest.TestCase):
         self.assertIn("missing qpxd binary", result.stderr)
         self.assertNotIn(private_path, result.stderr)
         self.assertEqual(self.calls.read_text(), "")
+
+    def test_dns_history_failure_output_contains_count_not_question_name(self):
+        host_file = self.root / "dns-history-host"
+        result = self.run_fixture(
+            PEBBLE_BIN="./missing",
+            CHALL_MGMT_PORT="12345",
+            TEST_EXPECTED_HOST_FILE=str(host_file),
+        )
+        self.assertEqual(result.returncode, 1, "fixture should fail before starting Pebble")
+        expected_host = host_file.read_text()
+        self.assertTrue(expected_host)
+        self.assertTrue(
+            "Pebble DNS questions for challenge host: 1" in result.stderr,
+            "failure diagnostics should report only the aggregate question count",
+        )
+        self.assertFalse(
+            expected_host in result.stderr,
+            "failure diagnostics must not expose the challenge hostname",
+        )
+        self.assertFalse(
+            "[ACME-E2E] DNS question:" in result.stderr,
+            "failure diagnostics must not emit individual DNS questions",
+        )
 
     def test_failure_output_withholds_service_log_values(self):
         challenger = self.root / "challtestsrv-with-sensitive-output"

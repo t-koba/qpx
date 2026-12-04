@@ -39,7 +39,7 @@ except (json.JSONDecodeError, TypeError):
 if not isinstance(events, list):
     print("[ACME-E2E] Pebble DNS request history malformed")
     raise SystemExit(0)
-questions = []
+question_count = 0
 for event in events:
     if not isinstance(event, dict):
         continue
@@ -51,10 +51,8 @@ for event in events:
     qclass = question.get("Qclass")
     if (isinstance(name, str) and name.lower().rstrip(".") == expected
             and type(qtype) is int and type(qclass) is int):
-        questions.append({"name": name, "type": qtype, "class": qclass})
-print(f"[ACME-E2E] Pebble DNS questions for challenge host: {len(questions)}")
-for question in questions:
-    print("[ACME-E2E] DNS question: " + json.dumps(question, sort_keys=True))
+        question_count += 1
+print(f"[ACME-E2E] Pebble DNS questions for challenge host: {question_count}")
 ' "$CHALL_DNS_HOST" >&2 || true
 }
 
