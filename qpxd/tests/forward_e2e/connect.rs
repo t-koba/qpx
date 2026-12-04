@@ -65,6 +65,186 @@ runtime:
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h2_extended_connect_websocket_tunnels_bytes() -> Result<()> {
+    use bytes::Bytes;
+
+    let deadline = Duration::from_secs(5);
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream_listener.local_addr()?;
+    let upstream_task = tokio::spawn(async move {
+        let (socket, _) = timeout(deadline, upstream_listener.accept())
+            .await
+            .context("timed out accepting upstream H2 connection")??;
+        let mut builder = h2::server::Builder::new();
+        builder.enable_connect_protocol();
+        let mut connection = builder.handshake::<_, Bytes>(socket).await?;
+        let (request, mut respond) = timeout(deadline, connection.accept())
+            .await
+            .context("timed out waiting for upstream extended CONNECT")?
+            .ok_or_else(|| anyhow::anyhow!("upstream H2 connection closed before request"))??;
+        assert_eq!(request.method(), http::Method::CONNECT);
+        assert_eq!(
+            request
+                .extensions()
+                .get::<h2::ext::Protocol>()
+                .map(h2::ext::Protocol::as_str),
+            Some("websocket")
+        );
+        assert_eq!(request.headers()["sec-websocket-version"], "13");
+        assert_eq!(
+            request.headers()["sec-websocket-protocol"],
+            "chat, superchat"
+        );
+        let mut request_body = request.into_body();
+        let _connection_driver = tokio::spawn(async move {
+            let _ = std::future::poll_fn(|cx| connection.poll_closed(cx)).await;
+        });
+
+        let response = http::Response::builder()
+            .status(http::StatusCode::OK)
+            .header("sec-websocket-protocol", "chat")
+            .body(())?;
+        let mut response_body = respond.send_response(response, false)?;
+        let ping = timeout(deadline, request_body.data())
+            .await
+            .context("timed out waiting for tunneled WebSocket data")?
+            .ok_or_else(|| anyhow::anyhow!("missing tunneled WebSocket data"))??;
+        assert_eq!(ping, Bytes::from_static(b"ping"));
+        request_body
+            .flow_control()
+            .release_capacity(ping.len())
+            .context("releasing ping flow-control capacity")?;
+        response_body
+            .send_data(Bytes::from_static(b"pong"), false)
+            .context("sending tunneled pong")?;
+
+        let tail = timeout(deadline, request_body.data())
+            .await
+            .context("timed out waiting for the WebSocket half-close")?
+            .ok_or_else(|| anyhow::anyhow!("missing final WebSocket data"))??;
+        assert_eq!(tail, Bytes::from_static(b"tail"));
+        request_body
+            .flow_control()
+            .release_capacity(tail.len())
+            .context("releasing tail flow-control capacity")?;
+        match timeout(deadline, request_body.data())
+            .await
+            .context("timed out waiting for WebSocket request EOF")?
+        {
+            None => {}
+            Some(Ok(data)) => {
+                return Err(anyhow::anyhow!(
+                    "expected WebSocket request EOF, got {} bytes",
+                    data.len()
+                ));
+            }
+            Some(Err(err)) => return Err(err.into()),
+        }
+        response_body
+            .send_data(Bytes::from_static(b"done"), true)
+            .context("sending final tunneled response data")?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let dir = temp_dir("qpxd-forward-h2-extended-connect-e2e")?;
+    let cfg = dir.join("forward-h2-extended-connect.yaml");
+    let (port, _qpxd) =
+        spawn_qpxd_on_random_port(&cfg, dir.join("forward-h2-extended-connect.log"), |port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:{port}
+  default_action:
+    type: direct
+  rules: []
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#
+            )
+        })?;
+
+    let proxy_stream = timeout(deadline, TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .context("timed out connecting to forward proxy")??;
+    let (mut client, connection) = h2::client::handshake(proxy_stream).await?;
+    let client_driver = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client = client.ready().await?;
+    timeout(deadline, async {
+        while !client.is_extended_connect_protocol_enabled() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .context("forward proxy did not enable extended CONNECT")?;
+
+    let mut request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri(format!("http://{upstream_addr}/websocket"))
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-protocol", "chat, superchat")
+        .body(())?;
+    request
+        .extensions_mut()
+        .insert(h2::ext::Protocol::from("websocket"));
+    let (response, mut upload) = client.send_request(request, false)?;
+    let response = timeout(deadline, response)
+        .await
+        .context("timed out waiting for WebSocket CONNECT response")??;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    assert_eq!(response.headers()["sec-websocket-protocol"], "chat");
+    let mut download = response.into_body();
+
+    upload
+        .send_data(Bytes::from_static(b"ping"), false)
+        .context("sending ping through the proxy")?;
+    let pong = timeout(deadline, download.data())
+        .await
+        .context("timed out waiting for tunneled response data")?
+        .ok_or_else(|| anyhow::anyhow!("missing tunneled response data"))??;
+    download
+        .flow_control()
+        .release_capacity(pong.len())
+        .context("releasing pong flow-control capacity")?;
+    assert_eq!(pong, Bytes::from_static(b"pong"));
+
+    upload
+        .send_data(Bytes::from_static(b"tail"), true)
+        .context("sending final WebSocket data through the proxy")?;
+    let done = timeout(deadline, download.data())
+        .await
+        .context("timed out waiting for final tunneled response data")?
+        .ok_or_else(|| anyhow::anyhow!("missing final tunneled response data"))??;
+    download
+        .flow_control()
+        .release_capacity(done.len())
+        .context("releasing final response flow-control capacity")?;
+    assert_eq!(done, Bytes::from_static(b"done"));
+    timeout(deadline, async {
+        loop {
+            match download.data().await {
+                None => return Ok(()),
+                Some(Ok(data)) if data.is_empty() => {}
+                Some(Ok(data)) => {
+                    return Err(anyhow::anyhow!(
+                        "expected WebSocket response EOF, got {} bytes",
+                        data.len()
+                    ));
+                }
+                Some(Err(err)) => return Err(err.into()),
+            }
+        }
+    })
+    .await
+    .context("timed out waiting for WebSocket response EOF")??;
+    upstream_task.await.context("upstream H2 task failed")??;
+    client_driver.abort();
+    Ok(())
+}
+
 #[cfg(all(feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forward_connect_mitm_negotiates_http1() -> Result<()> {
