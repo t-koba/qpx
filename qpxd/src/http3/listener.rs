@@ -379,12 +379,7 @@ async fn handle_stream<H: H3RequestHandler>(
     if let Some(deadline) = grpc_deadline {
         req.extensions_mut().insert(deadline);
     }
-    if let Some(priority) = req
-        .headers()
-        .get(&OrdinaryHeaderName::try_from("priority").expect("ordinary"))
-        .and_then(|value| value.to_str().ok())
-        .map(crate::http3::priority::parse_priority)
-    {
+    if let Some(priority) = crate::http3::priority::priority_from_header_fields(req.headers()) {
         req.extensions_mut().insert(priority);
     }
     let response = if let Some(deadline) = grpc_deadline {

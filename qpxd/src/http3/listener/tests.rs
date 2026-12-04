@@ -65,6 +65,27 @@ fn request_priority_combines_repeated_priority_fields() {
 }
 
 #[test]
+fn request_priority_defaults_for_absent_or_invalid_dictionary() {
+    use crate::http3::listener::scheduler::request_priority;
+
+    let empty = http::HeaderMap::new();
+    assert_eq!(
+        request_priority(&empty),
+        crate::http3::priority::StreamPriority::default()
+    );
+
+    let mut invalid = http::HeaderMap::new();
+    invalid.append(
+        "priority",
+        http::HeaderValue::from_static("u=not-an-integer"),
+    );
+    assert_eq!(
+        request_priority(&invalid),
+        crate::http3::priority::StreamPriority::default()
+    );
+}
+
+#[test]
 fn priority_scheduler_prioritizes_urgency_and_non_incremental_work() {
     let mut scheduler = PriorityScheduler::new();
     scheduler.enqueue(
