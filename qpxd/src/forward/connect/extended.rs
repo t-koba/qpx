@@ -514,7 +514,12 @@ fn send_empty_h2_end_stream(
     upstream_send: &mut h2::SendStream<Bytes>,
     sender: &mut Option<qpx_http::body::Sender>,
 ) -> bool {
-    if upstream_send.send_data(Bytes::new(), true).is_err() {
+    // A zero-field trailing HEADERS block half-closes this direction without
+    // triggering h2 0.4.21's cancellation of the still-open response side.
+    if upstream_send
+        .send_trailers(::http::HeaderMap::new())
+        .is_err()
+    {
         abort_downstream(sender);
         false
     } else {
