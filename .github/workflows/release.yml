@@ -71,7 +71,7 @@ jobs:
           exit 1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.96
+        uses: dtolnay/rust-toolchain@1.97
         with:
           targets: ${{ matrix.target }}
 

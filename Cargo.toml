@@ -21,7 +21,7 @@ exclude = ["fuzz"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.96"
+rust-version = "1.97"
 version = "0.5.1"
 
 [workspace.lints.rust]
@@ -127,8 +127,8 @@ pcap-file = "2"
 etherparse = "0.13"
 
 # WASM
-wasmtime = { version = "49.0.7", default-features = false, features = ["async", "cranelift", "parallel-compilation", "reexport-wasmparser", "runtime", "std", "wat"] }
-wasmtime-wasi = { version = "49.0.7", default-features = false, features = ["p1"] }
+wasmtime = { version = "50.0.4", default-features = false, features = ["async", "cranelift", "parallel-compilation", "reexport-wasmparser", "runtime", "std", "wat"] }
+wasmtime-wasi = { version = "50.0.4", default-features = false, features = ["p1"] }
 wat = "1.261.0"
 
 # CLI

@@ -211,8 +211,8 @@ fn workspace_lint_posture_violations(cargo: &toml::Value) -> Vec<String> {
         .and_then(toml::Value::as_table)
         .and_then(|package| package.get("rust-version"))
         .and_then(toml::Value::as_str);
-    if rust_version != Some("1.96") {
-        violations.push("workspace.package.rust-version must be 1.96".to_string());
+    if rust_version != Some("1.97") {
+        violations.push("workspace.package.rust-version must be 1.97".to_string());
     }
     let Some(lints) = workspace.get("lints").and_then(toml::Value::as_table) else {
         violations.push("Cargo.toml missing [workspace.lints]".to_string());
@@ -3467,7 +3467,7 @@ fn ci_acceptance_violations(
 ) -> Vec<String> {
     let mut violations = Vec::new();
     for required in [
-        "dtolnay/rust-toolchain@1.96",
+        "dtolnay/rust-toolchain@1.97",
         "cargo fmt --all -- --check",
         "cargo check --workspace --locked",
         "cargo build --workspace --all-targets --locked",
@@ -3605,7 +3605,7 @@ fn ci_acceptance_violations(
         "workflow_dispatch:",
         "tags:",
         "v*",
-        "dtolnay/rust-toolchain@1.96",
+        "dtolnay/rust-toolchain@1.97",
         "tool: cargo-about",
         "cross build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
         "cargo build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
@@ -6145,7 +6145,7 @@ mod tests {
     #[test]
     fn ci_acceptance_gate_rejects_missing_required_workflow_commands() {
         let ci = r#"
-            dtolnay/rust-toolchain@1.96
+            dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
             cargo build --workspace --all-targets --locked
@@ -6245,7 +6245,7 @@ mod tests {
             workflow_dispatch:
             tags:
             v*
-            dtolnay/rust-toolchain@1.96
+            dtolnay/rust-toolchain@1.97
             tool: cargo-about
             cross build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
             cargo build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
@@ -6282,7 +6282,7 @@ mod tests {
                 "check_crate qpx-core",
             ),
             [
-                "ci.yml missing required job or command: dtolnay/rust-toolchain@1.96",
+                "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
@@ -6472,7 +6472,7 @@ mod tests {
         let good: toml::Value = toml::from_str(
             r#"
             [workspace.package]
-            rust-version = "1.96"
+            rust-version = "1.97"
 
             [workspace.lints.rust]
             dead_code = "deny"
@@ -6503,7 +6503,7 @@ mod tests {
         assert_eq!(
             workspace_lint_posture_violations(&bad),
             [
-                "workspace.package.rust-version must be 1.96",
+                "workspace.package.rust-version must be 1.97",
                 "workspace rust lint dead_code must be deny",
                 "workspace rust lint unsafe_op_in_unsafe_fn must be deny",
                 "workspace rust lint unused must be deny",
