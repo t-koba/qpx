@@ -32,6 +32,9 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-15
             use_cross: false
+          - target: x86_64-apple-darwin
+            os: macos-26-intel
+            use_cross: false
           - target: x86_64-pc-windows-msvc
             os: windows-2022
             use_cross: false
