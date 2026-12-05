@@ -448,6 +448,8 @@ pub(super) fn spawn_h2_extended_connect_relay(
                                 );
                                 return;
                             }
+                            // End the response independently of the still-open upload.
+                            drop(sender.take());
                             download_done = true;
                             if upload_done {
                                 break;

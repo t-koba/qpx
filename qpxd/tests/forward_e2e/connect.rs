@@ -69,6 +69,8 @@ runtime:
 enum H2ExtendedConnectTestMode {
     Payload,
     EmptyUpload,
+    ResponseFirstPayload,
+    ResponseFirstEmptyUpload,
     RequestTrailers,
     ResponseTrailers,
 }
@@ -78,6 +80,11 @@ async fn run_forward_h2_extended_connect_websocket_tunnel(
 ) -> Result<()> {
     use bytes::Bytes;
 
+    let response_first = matches!(
+        mode,
+        H2ExtendedConnectTestMode::ResponseFirstPayload
+            | H2ExtendedConnectTestMode::ResponseFirstEmptyUpload
+    );
     let deadline = Duration::from_secs(5);
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let upstream_addr = upstream_listener.local_addr()?;
@@ -158,7 +165,13 @@ async fn run_forward_h2_extended_connect_websocket_tunnel(
                 }
             }
         }
-        if mode == H2ExtendedConnectTestMode::Payload {
+        let send_final_response = |body: &mut h2::SendStream<Bytes>| {
+            body.send_data(Bytes::from_static(b"done"), true)
+                .context("sending final tunneled response data")
+        };
+        if response_first {
+            send_final_response(&mut response_body)?;
+        } else if mode == H2ExtendedConnectTestMode::Payload {
             let ping = timeout(deadline, request_body.data())
                 .await
                 .context("timed out waiting for tunneled WebSocket data")?
@@ -172,7 +185,12 @@ async fn run_forward_h2_extended_connect_websocket_tunnel(
             response_body
                 .send_data(Bytes::from_static(b"pong"), false)
                 .context("sending tunneled pong")?;
+        }
 
+        if matches!(
+            mode,
+            H2ExtendedConnectTestMode::Payload | H2ExtendedConnectTestMode::ResponseFirstPayload
+        ) {
             let tail = timeout(deadline, request_body.data())
                 .await
                 .context("timed out waiting for the WebSocket half-close")?
@@ -211,9 +229,9 @@ async fn run_forward_h2_extended_connect_websocket_tunnel(
                 "expected DATA END_STREAM without trailing HEADERS"
             ));
         }
-        response_body
-            .send_data(Bytes::from_static(b"done"), true)
-            .context("sending final tunneled response data")?;
+        if !response_first {
+            send_final_response(&mut response_body)?;
+        }
         Ok::<_, anyhow::Error>(())
     });
 
@@ -289,7 +307,7 @@ runtime:
         upload
             .send_trailers(http::HeaderMap::new())
             .context("sending forbidden WebSocket request trailers")?;
-    } else {
+    } else if !response_first {
         // Exercise the empty half-close: it must still be a DATA END_STREAM
         // and must not close the reverse direction of the CONNECT tunnel.
         upload
@@ -356,6 +374,17 @@ runtime:
             "expected DATA END_STREAM without trailing HEADERS"
         ));
     }
+    if response_first {
+        // Keep upload open until the client has observed clean response EOF.
+        let tail = if mode == H2ExtendedConnectTestMode::ResponseFirstPayload {
+            Bytes::from_static(b"tail")
+        } else {
+            Bytes::new()
+        };
+        upload
+            .send_data(tail, true)
+            .context("half-closing the WebSocket upload after response EOF")?;
+    }
     upstream_task.await.context("upstream H2 task failed")??;
     client_driver.abort();
     Ok(())
@@ -370,6 +399,22 @@ pub(super) async fn forward_h2_extended_connect_websocket_tunnels_bytes() -> Res
 pub(super) async fn forward_h2_extended_connect_websocket_empty_upload_keeps_response_open()
 -> Result<()> {
     run_forward_h2_extended_connect_websocket_tunnel(H2ExtendedConnectTestMode::EmptyUpload).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h2_extended_connect_websocket_response_first_keeps_upload_open() -> Result<()> {
+    run_forward_h2_extended_connect_websocket_tunnel(
+        H2ExtendedConnectTestMode::ResponseFirstPayload,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h2_extended_connect_websocket_response_first_allows_empty_upload() -> Result<()> {
+    run_forward_h2_extended_connect_websocket_tunnel(
+        H2ExtendedConnectTestMode::ResponseFirstEmptyUpload,
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
