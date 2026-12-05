@@ -51,31 +51,35 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 Prefer a prebuilt binary? Download the matching archive from the [latest GitHub
 release](https://github.com/t-koba/qpx/releases/latest); the [Platform Support
-table](#platform-support) maps each target to its archive name. The archive
-includes the `config/` samples and companion tools; verify its `.sha256` sidecar
-before use (instructions below). The source-build path remains available here.
+table](#platform-support) maps each target to its archive name. Archives include
+the `config/` samples and companion tools; verify the `.sha256` sidecar before
+use (instructions below).
 
-```bash
-# Build the workspace. qpxd defaults to tls-rustls + http3-backend-h3 + mitm
-# + acme + auth-digest + auth-ldap.
-cargo build --release
+Start with [`forward-minimal.yaml`](config/usecases/01-getting-started/forward-minimal.yaml).
+It listens only on `127.0.0.1:18080`, defaults to blocking, and permits direct
+forwarding only for clients from loopback addresses. Keep this profile bound to
+loopback; do not expose it on a network interface.
 
-# Run the daemon.
-cargo run -p qpxd -- run --config config/qpx.example.yaml
+Build and validate the daemon from the source tree:
 
-# Validate config without starting listeners.
-cargo run -p qpxd -- check --config config/qpx.example.yaml
-
-# Print the machine-readable current config schema.
-cargo run -p qpxd -- schema --format json
-
-# Render the compiled runtime plan.
-cargo run -p qpxd -- explain --config config/qpx.example.yaml
+```sh
+cargo build --release -p qpxd
+./target/release/qpxd check --config config/usecases/01-getting-started/forward-minimal.yaml
+./target/release/qpxd schema --format json
+./target/release/qpxd explain --config config/usecases/01-getting-started/forward-minimal.yaml
 ```
 
-Start with [`config/usecases/01-getting-started`](config/usecases/01-getting-started)
-for small runnable profiles. The full sample index is
-[`config/README.md`](config/README.md).
+Run it in the foreground with:
+
+```sh
+./target/release/qpxd run --config config/usecases/01-getting-started/forward-minimal.yaml
+```
+
+The same profile is bundled in release archives. See [Platform Support](#platform-support)
+for Unix and Windows extraction and invocation commands. The comprehensive
+[`config/qpx.example.yaml`](config/qpx.example.yaml) remains a reference; its
+reverse TLS listener needs certificate and key files, so it is not the first-run
+profile. The full sample index is [`config/README.md`](config/README.md).
 
 <details>
 <summary>Build features</summary>
@@ -248,9 +252,34 @@ Use the archive filename for your target. This optional online check requires
 the GitHub CLI to be authenticated; downloading, checking the sidecar, and using
 the archive do not.
 
-Extract the verified archive and start from its bundled
-`config/qpx.example.yaml`. The package also includes `README.md`, `LICENSE`,
-third-party notices, and the available `qpxr`, `qpxc`, and `qpxf` tools.
+The first-run profile is bundled at
+`config/usecases/01-getting-started/forward-minimal.yaml`. After extracting a
+verified archive, run the matching `qpxd` binary from the archive directory.
+The example below uses Linux x86_64; substitute the matching archive and
+extracted directory for another target:
+
+```sh
+tar -xzf qpx-x86_64-unknown-linux-musl.tar.gz
+cd qpx-x86_64-unknown-linux-musl
+./qpxd check --config config/usecases/01-getting-started/forward-minimal.yaml
+./qpxd run --config config/usecases/01-getting-started/forward-minimal.yaml
+```
+
+On Windows PowerShell, extract the Windows archive and invoke `qpxd.exe`:
+
+```powershell
+Expand-Archive .\qpx-x86_64-pc-windows-msvc.zip -DestinationPath .
+Set-Location .\qpx-x86_64-pc-windows-msvc
+.\qpxd.exe check --config .\config\usecases\01-getting-started\forward-minimal.yaml
+.\qpxd.exe run --config .\config\usecases\01-getting-started\forward-minimal.yaml
+```
+
+Do not use `config/qpx.example.yaml` as a first-run config: its reverse TLS
+listener defaults to certificate and key paths under `/etc/qpx/certs`, which
+are not shipped in the archive. Supply the required TLS files and configure any
+other referenced services before running that comprehensive reference sample.
+Archives also include `README.md`, `LICENSE`, third-party notices, and the
+available `qpxr`, `qpxc`, and `qpxf` tools.
 
 <details>
 <summary>Platform-specific behavior</summary>
