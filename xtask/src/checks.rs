@@ -3609,13 +3609,15 @@ fn ci_acceptance_violations(
         "tool: cargo-about",
         "cross build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
         "cargo build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
-        "cargo about generate --fail --config about.toml --workspace --locked licenses/about.hbs > THIRDPARTY.md",
+        "actions/setup-python@v6",
+        "python-version: \"3.12\"",
+        "python ./scripts/release_archive.py package \"${{ matrix.target }}\"",
+        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
         "softprops/action-gh-release@v3",
         "id-token: write",
         "attestations: write",
         "actions/attest-build-provenance@v4.1.1",
         "subject-path: ${{ env.ASSET }}",
-        "ASSET_SHA256=",
         "files: |",
         "${{ env.ASSET_SHA256 }}",
     ] {
@@ -6249,13 +6251,15 @@ mod tests {
             tool: cargo-about
             cross build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
             cargo build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
-            cargo about generate --fail --config about.toml --workspace --locked licenses/about.hbs > THIRDPARTY.md
+            actions/setup-python@v6
+            python-version: "3.12"
+            python ./scripts/release_archive.py package "${{ matrix.target }}"
+            python ./scripts/release_archive.py verify "${{ matrix.target }}"
             softprops/action-gh-release@v3
             id-token: write
             attestations: write
             actions/attest-build-provenance@v4.1.1
             subject-path: ${{ env.ASSET }}
-            ASSET_SHA256=
             files: |
             ${{ env.ASSET_SHA256 }}
         "#;
