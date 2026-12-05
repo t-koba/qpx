@@ -799,13 +799,12 @@ jobs:
           CROSS_IMAGE_PULL_ATTEMPTS: "3"
           CROSS_IMAGE_PULL_RETRY_DELAY_SECONDS: "10"
           RUSTFLAGS: "-D warnings"
-          QPXD_SAMPLE_RUSTLS_FEATURES: qpxd/auth-digest,qpxd/auth-ldap
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
-            bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
+            bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
           else
-            cargo build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
+            cargo build --workspace --release --locked --target ${{ matrix.target }}
           fi
 
       - name: Package
