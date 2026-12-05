@@ -3609,6 +3609,7 @@ fn ci_acceptance_violations(
         "tool: cargo-about",
         "cross build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
         "cargo build --workspace --release --locked --target ${{ matrix.target }} --features \"${QPXD_SAMPLE_RUSTLS_FEATURES}\"",
+        "QPXD_SAMPLE_RUSTLS_FEATURES: qpxd/auth-digest,qpxd/auth-ldap",
         "actions/setup-python@v6",
         "python-version: \"3.12\"",
         "python ./scripts/release_archive.py package \"${{ matrix.target }}\"",
@@ -6251,6 +6252,7 @@ mod tests {
             tool: cargo-about
             cross build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
             cargo build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"
+            QPXD_SAMPLE_RUSTLS_FEATURES: qpxd/auth-digest,qpxd/auth-ldap
             actions/setup-python@v6
             python-version: "3.12"
             python ./scripts/release_archive.py package "${{ matrix.target }}"
@@ -6273,6 +6275,23 @@ mod tests {
         assert!(
             ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api)
                 .is_empty()
+        );
+
+        let release_without_features = release.replace(
+            "QPXD_SAMPLE_RUSTLS_FEATURES: qpxd/auth-digest,qpxd/auth-ldap",
+            "",
+        );
+        assert_eq!(
+            ci_acceptance_violations(
+                ci,
+                security,
+                codeql,
+                structure,
+                &release_without_features,
+                about,
+                public_api,
+            ),
+            ["release.yml missing release build, package, or publish gate"]
         );
 
         assert_eq!(
