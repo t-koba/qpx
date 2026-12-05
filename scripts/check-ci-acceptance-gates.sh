@@ -25,14 +25,15 @@ reject() {
   fi
 }
 
-reject_step_value() {
-  local file="$1"
-  local step_name="$2"
-  local needle="$3"
-  python3 - "$file" "$step_name" "$needle" <<'PY'
+check_step_value() {
+  local mode="$1"
+  local file="$2"
+  local step_name="$3"
+  local needle="$4"
+  python3 - "$mode" "$file" "$step_name" "$needle" <<'PY'
 import sys
 
-path, step_name, needle = sys.argv[1:4]
+mode, path, step_name, needle = sys.argv[1:5]
 lines = open(path, "r", encoding="utf-8").readlines()
 marker = f"- name: {step_name}"
 for index, line in enumerate(lines):
@@ -46,7 +47,12 @@ for index, line in enumerate(lines):
         if candidate_indent == indent and candidate.strip().startswith("- name:"):
             break
         end += 1
-    if any(needle in candidate for candidate in lines[index:end]):
+    found = any(needle in candidate for candidate in lines[index:end])
+    if mode == "require" and not found:
+        raise SystemExit(
+            f"{path}: step {step_name!r} is missing required value {needle!r}"
+        )
+    if mode == "reject" and found:
         raise SystemExit(
             f"{path}: step {step_name!r} contains forbidden value {needle!r}"
         )
@@ -54,6 +60,14 @@ for index, line in enumerate(lines):
 else:
     raise SystemExit(f"{path}: workflow step not found: {step_name}")
 PY
+}
+
+reject_step_value() {
+  check_step_value reject "$@"
+}
+
+require_step_value() {
+  check_step_value require "$@"
 }
 
 require_json_number_at_least() {
@@ -972,7 +986,16 @@ require .github/workflows/release.yml 'dtolnay/rust-toolchain@1.97'
 require .github/workflows/release.yml 'tool: cargo-about'
 require .github/workflows/release.yml 'cross build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"'
 require .github/workflows/release.yml 'cargo build --workspace --release --locked --target ${{ matrix.target }} --features "${QPXD_SAMPLE_RUSTLS_FEATURES}"'
-require .github/workflows/release.yml 'cargo about generate --fail --config about.toml --workspace --locked licenses/about.hbs > THIRDPARTY.md'
+require .github/workflows/release.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
+require .github/workflows/release.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
+require .github/workflows/ci.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
+require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
+require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'shell: bash'
+require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'CARGO_TARGET_DIR: target/alternate-features-preflight'
+require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap'
+require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"'
+require scripts/release_archive.py '["cargo", "about", "generate", "--fail", "--config", "about.toml",'
+require scripts/release_archive.py '"--workspace", "--locked", "licenses/about.hbs"'
 require .github/workflows/release.yml 'merge-base --is-ancestor'
 require .github/workflows/release.yml 'main receives releases only'
 require .github/workflows/release.yml 'fetch-depth: 0'
@@ -986,7 +1009,7 @@ require .github/workflows/release.yml 'id-token: write'
 require .github/workflows/release.yml 'attestations: write'
 require .github/workflows/release.yml 'actions/attest-build-provenance@v4.1.1'
 require .github/workflows/release.yml 'subject-path: ${{ env.ASSET }}'
-require .github/workflows/release.yml 'ASSET_SHA256='
+require scripts/release_archive.py 'ASSET_SHA256='
 require .github/workflows/release.yml 'files: |'
 require .github/workflows/release.yml '${{ env.ASSET_SHA256 }}'
 require about.toml '"MIT-0"'

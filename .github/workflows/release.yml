@@ -100,56 +100,17 @@ jobs:
           fi
         shell: bash
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Package
         shell: bash
-        run: |
-          case "${{ matrix.target }}" in
-            *-pc-windows-*) EXT=".exe" ;;
-            *) EXT="" ;;
-          esac
+        run: python ./scripts/release_archive.py package "${{ matrix.target }}"
 
-          BINARY_NAME="qpxd"
-          RELEASE_NAME="qpx-${{ matrix.target }}"
-          mkdir -p "$RELEASE_NAME"
-
-          # Generate licenses for the full workspace using our pinned config/lockfile.
-          cargo about generate --fail --config about.toml --workspace --locked licenses/about.hbs > THIRDPARTY.md
-
-          # Copy binaries
-          cp "target/${{ matrix.target }}/release/${BINARY_NAME}${EXT}" "$RELEASE_NAME/"
-          if [ -f "target/${{ matrix.target }}/release/qpxr${EXT}" ]; then
-            cp "target/${{ matrix.target }}/release/qpxr${EXT}" "$RELEASE_NAME/"
-          fi
-          if [ -f "target/${{ matrix.target }}/release/qpxc${EXT}" ]; then
-            cp "target/${{ matrix.target }}/release/qpxc${EXT}" "$RELEASE_NAME/"
-          fi
-          if [ -f "target/${{ matrix.target }}/release/qpxf${EXT}" ]; then
-            cp "target/${{ matrix.target }}/release/qpxf${EXT}" "$RELEASE_NAME/"
-          fi
-
-          # Copy other files
-          cp README.md LICENSE THIRDPARTY.md "$RELEASE_NAME/"
-          cp -r config "$RELEASE_NAME/"
-
-          # Create archive
-          case "${{ matrix.target }}" in
-            *-pc-windows-*)
-              7z a "${RELEASE_NAME}.zip" "${RELEASE_NAME}"
-              ASSET="${RELEASE_NAME}.zip"
-              ;;
-            *)
-              tar czvf "${RELEASE_NAME}.tar.gz" "${RELEASE_NAME}"
-              ASSET="${RELEASE_NAME}.tar.gz"
-              ;;
-          esac
-
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$ASSET" > "${ASSET}.sha256"
-          else
-            shasum -a 256 "$ASSET" > "${ASSET}.sha256"
-          fi
-          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
-          echo "ASSET_SHA256=${ASSET}.sha256" >> "$GITHUB_ENV"
+      - name: Verify packaged release
+        shell: bash
+        run: python ./scripts/release_archive.py verify "${{ matrix.target }}"
 
       - name: Attest archive provenance
         if: startsWith(github.ref, 'refs/tags/')

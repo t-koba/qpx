@@ -52,8 +52,8 @@ qpx runs continuous performance regression tests. These CI results are used to d
 Prefer a prebuilt binary? Download the matching archive from the [latest GitHub
 release](https://github.com/t-koba/qpx/releases/latest); the [Platform Support
 table](#platform-support) maps each target to its archive name. Archives include
-the `config/` samples and companion tools; verify the `.sha256` sidecar before
-use (instructions below).
+the `config/` samples and available companion tools; verify the `.sha256` sidecar
+before use (instructions below).
 
 Start with [`forward-minimal.yaml`](config/usecases/01-getting-started/forward-minimal.yaml).
 It listens only on `127.0.0.1:18080`, defaults to blocking, and permits direct
@@ -205,6 +205,10 @@ Detailed component guides:
 CI runs native build/test coverage on Linux, Windows, macOS Intel, and macOS
 Apple Silicon, and preflights the release-target matrix for Linux musl
 `x86_64` / `aarch64`, macOS `x86_64` / `aarch64`, and Windows `x86_64`.
+Preflight builds archives with the release packager and verifies their checksums
+and contents. On native runners it also validates the bundled first-run profile
+with `qpxd check` and sends an HTTP/1 proxy request to a loopback origin. Linux
+`aarch64` musl is cross-built and its archive is checked without running it.
 
 Release binaries are published for:
 
@@ -278,8 +282,8 @@ Do not use `config/qpx.example.yaml` as a first-run config: its reverse TLS
 listener defaults to certificate and key paths under `/etc/qpx/certs`, which
 are not shipped in the archive. Supply the required TLS files and configure any
 other referenced services before running that comprehensive reference sample.
-Archives also include `README.md`, `LICENSE`, third-party notices, and the
-available `qpxr`, `qpxc`, and `qpxf` tools.
+Archives also include `README.md`, `LICENSE`, `THIRDPARTY.md`, and any
+available `qpxr`, `qpxc`, and `qpxf` companion tools.
 
 <details>
 <summary>Platform-specific behavior</summary>
