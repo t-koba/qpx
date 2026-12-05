@@ -237,6 +237,17 @@ $actual = (Get-FileHash $asset -Algorithm SHA256).Hash
 if ($actual -ne $expected) { throw "SHA-256 mismatch" }
 ```
 
+For tagged archives, verify the signed build-provenance attestation with the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify qpx-x86_64-unknown-linux-musl.tar.gz --repo t-koba/qpx
+```
+
+Use the archive filename for your target. This optional online check requires
+the GitHub CLI to be authenticated; downloading, checking the sidecar, and using
+the archive do not.
+
 Extract the verified archive and start from its bundled
 `config/qpx.example.yaml`. The package also includes `README.md`, `LICENSE`,
 third-party notices, and the available `qpxr`, `qpxc`, and `qpxf` tools.
