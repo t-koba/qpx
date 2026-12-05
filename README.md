@@ -49,6 +49,12 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 ## Quick Start
 
+Prefer a prebuilt binary? Download the matching archive from the [latest GitHub
+release](https://github.com/t-koba/qpx/releases/latest); the [Platform Support
+table](#platform-support) maps each target to its archive name. The archive
+includes the `config/` samples and companion tools; verify its `.sha256` sidecar
+before use (instructions below). The source-build path remains available here.
+
 ```bash
 # Build the workspace. qpxd defaults to tls-rustls + http3-backend-h3 + mitm
 # + acme + auth-digest + auth-ldap.
@@ -198,13 +204,42 @@ Apple Silicon, and preflights the release-target matrix for Linux musl
 
 Release binaries are published for:
 
-| Target | Notes |
-|---|---|
-| `x86_64-unknown-linux-musl` | Static musl binary |
-| `aarch64-unknown-linux-musl` | Static musl binary |
-| `x86_64-apple-darwin` | macOS Intel |
-| `aarch64-apple-darwin` | macOS Apple Silicon |
-| `x86_64-pc-windows-msvc` | Windows |
+| Target | Release archive | Notes |
+|---|---|---|
+| `x86_64-unknown-linux-musl` | `qpx-x86_64-unknown-linux-musl.tar.gz` | Static musl binary |
+| `aarch64-unknown-linux-musl` | `qpx-aarch64-unknown-linux-musl.tar.gz` | Static musl binary |
+| `x86_64-apple-darwin` | `qpx-x86_64-apple-darwin.tar.gz` | macOS Intel |
+| `aarch64-apple-darwin` | `qpx-aarch64-apple-darwin.tar.gz` | macOS Apple Silicon |
+| `x86_64-pc-windows-msvc` | `qpx-x86_64-pc-windows-msvc.zip` | Windows |
+
+Tagged release archives include `.sha256` sidecars and GitHub build-provenance
+attestations. Download the archive and matching sidecar from [GitHub
+Releases](https://github.com/t-koba/qpx/releases/latest) into the same
+directory, then verify the checksum before extracting:
+
+```sh
+# Linux
+asset=qpx-x86_64-unknown-linux-musl.tar.gz
+sha256sum --check "$asset.sha256"
+
+# macOS
+asset=qpx-aarch64-apple-darwin.tar.gz
+shasum -a 256 -c "$asset.sha256"
+```
+
+On Windows PowerShell, compare the archive hash with the first field in its
+`.sha256` sidecar:
+
+```powershell
+$asset = "qpx-x86_64-pc-windows-msvc.zip"
+$expected = ((Get-Content "$asset.sha256" -Raw) -split '\s+')[0]
+$actual = (Get-FileHash $asset -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw "SHA-256 mismatch" }
+```
+
+Extract the verified archive and start from its bundled
+`config/qpx.example.yaml`. The package also includes `README.md`, `LICENSE`,
+third-party notices, and the available `qpxr`, `qpxc`, and `qpxf` tools.
 
 <details>
 <summary>Platform-specific behavior</summary>
