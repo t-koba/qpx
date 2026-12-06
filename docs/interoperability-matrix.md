@@ -88,15 +88,18 @@ The release workflow does not rerun these suites on a separate host.
 
 ## Release workflow
 
-`.github/workflows/release-preflight.yml` is the reusable five-target archive
-and first-run smoke matrix used by CI. It can be dispatched directly without
-the full CI suite, but it only establishes archive health: it does not run the
-HTTP RFC release gate, publish, or attest artifacts.
+`.github/workflows/release-preflight.yml` is the reusable-only five-target
+archive and first-run smoke matrix used by CI. A non-tag `workflow_dispatch` of
+the existing `.github/workflows/release.yml` calls that matrix with Rust 1.97,
+stages all five archive/checksum pairs, and runs four target-native smokes plus a
+native ARM64 smoke of the exact staged AArch64 archive. This path establishes
+archive health only; it does not run the HTTP RFC release gate, publish, attest,
+or make a build eligible for release.
 
 For tag-triggered releases, `.github/workflows/release.yml` waits for the
 `HTTP RFC compliance release gate` check on the exact tag commit to succeed
 before building and packaging artifacts for the target matrix.
 `.github/workflows/ci.yml` produces that gate by requiring its configured
 test, performance-audit, and release-preflight jobs. The release workflow
-does not run the performance lanes or a `benchmark_gate` job. Its
-`workflow_dispatch` path does not execute the tag-only gate check.
+does not run the performance lanes or a `benchmark_gate` job. Its tag-only
+publisher verifies the complete staged asset set before attesting and publishing.

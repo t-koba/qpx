@@ -184,9 +184,21 @@ def steps_in_order(job, *required):
 
 
 jobs = block(release, "jobs:")
+preflight_caller = block(jobs, "  preflight:")
 build = block(jobs, "  build:")
 smoke_arm64 = block(jobs, "  smoke_arm64:")
 publish = block(jobs, "  publish:")
+require(sorted(job_headers(jobs)) == sorted(["  preflight:", "  build:", "  smoke_arm64:", "  publish:"]),
+        "release must only run the manual preflight caller, the tag-only build, the tag-only ARM64 smoke, and the tag-only publisher")
+require("    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')" in preflight_caller.splitlines()
+        and "    uses: ./.github/workflows/release-preflight.yml" in preflight_caller.splitlines()
+        and any('toolchain:' in line and '1.97' in line for line in preflight_caller.splitlines())
+        and "    permissions:" in preflight_caller.splitlines()
+        and "      contents: read" in preflight_caller.splitlines(),
+        "manual release dispatch must call the reusable preflight with Rust 1.97")
+require("    if: startsWith(github.ref, 'refs/tags/')" in build.splitlines()
+        and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_arm64.splitlines(),
+        "release build and ARM64 smoke must be tag-only so manual dispatches do not duplicate builds")
 matrix = block(build, "      matrix:")
 targets = matrix_targets(matrix)
 require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
@@ -210,8 +222,7 @@ require("permissions: {}" in release.splitlines()
         and block(build, "    permissions:").rstrip() == "      contents: read\n      checks: read"
         and "softprops/action-gh-release@" not in build and "actions/attest" not in build,
         "build must be read-only and must not publish or attest")
-require(not any(line.startswith(("    if:", "    continue-on-error:")) for line in build.splitlines())
-        and steps_in_order(
+require(steps_in_order(
             build,
             {'run: python ./scripts/release_archive.py package "${{ matrix.target }}"'},
             {'RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}',
@@ -240,8 +251,19 @@ require(release.count("softprops/action-gh-release@") == release.count("actions/
 
 preflight_path = path = Path(sys.argv[2])
 preflight = path.read_text(encoding="utf-8")
-require(block(preflight, "on:").rstrip() == "  workflow_call:\n  workflow_dispatch:",
-        "preflight must support reusable calls and input-free dispatch only")
+on_block = block(preflight, "on:")
+require("  workflow_call:" in on_block.splitlines()
+        and "  workflow_dispatch:" not in on_block.splitlines(),
+        "preflight must be reusable-only with no workflow_dispatch trigger")
+call_block = block(on_block, "  workflow_call:")
+inputs_block = block(call_block, "    inputs:")
+toolchain_block = block(inputs_block, "      toolchain:")
+require({"type: string", "default: stable", "required: false"}
+        <= set(map(str.strip, toolchain_block.splitlines())),
+        "preflight toolchain input must default to stable for CI")
+require("toolchain: ${{ inputs.toolchain }}" in preflight
+        and "dtolnay/rust-toolchain@stable" in preflight,
+        "preflight must build with the caller-selected toolchain")
 jobs = block(preflight, "jobs:")
 preflight_job = "  release_target_preflight:"
 arm64_job = "  release_target_preflight_arm64_smoke:"
@@ -286,11 +308,13 @@ require('''          if [ "$RELEASE_ARCHIVE_SMOKE" = "true" ]; then
           else
             python ./scripts/release_archive.py verify "${{ matrix.target }}"
           fi''' in verify, "preflight must smoke four archives inline and verify the fifth")
-artifact = "name: release-target-preflight-aarch64-musl"
-stage = block(build, "      - name: Stage ARM64 archive for native smoke")
-require({"if: matrix.target == 'aarch64-unknown-linux-musl'", "uses: actions/upload-artifact@v7",
-         artifact, "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}", "if-no-files-found: error"}
+artifact = "name: release-target-preflight-aarch64-unknown-linux-musl"
+staged = "name: release-target-preflight-${{ matrix.target }}"
+stage = block(build, "      - name: Stage preflight archive and checksum")
+require({"uses: actions/upload-artifact@v7",
+         staged, "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}", "if-no-files-found: error", "retention-days: 7"}
         <= set(map(str.strip, stage.splitlines()))
+        and "if: matrix.target" not in stage
         and "        continue-on-error:" not in stage
         and {"    needs: release_target_preflight", "    runs-on: ubuntu-24.04-arm"}
         <= set(smoke_arm64.splitlines())
@@ -1185,6 +1209,16 @@ require .github/workflows/release.yml 'workflow_dispatch:'
 require .github/workflows/release.yml 'tags:'
 require .github/workflows/release.yml 'v*'
 require .github/workflows/release.yml 'dtolnay/rust-toolchain@1.97'
+require .github/workflows/release.yml 'uses: ./.github/workflows/release-preflight.yml'
+require .github/workflows/release.yml 'toolchain: "1.97"'
+require .github/workflows/release.yml "if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')"
+require .github/workflows/release-preflight.yml 'workflow_call:'
+require .github/workflows/release-preflight.yml 'toolchain:'
+require .github/workflows/release-preflight.yml 'default: stable'
+require .github/workflows/release-preflight.yml 'toolchain: ${{ inputs.toolchain }}'
+require .github/workflows/release-preflight.yml 'name: release-target-preflight-${{ matrix.target }}'
+require .github/workflows/release-preflight.yml 'name: release-target-preflight-aarch64-unknown-linux-musl'
+reject .github/workflows/release-preflight.yml 'workflow_dispatch:'
 require .github/workflows/release.yml 'tool: cargo-about'
 require .github/workflows/release.yml 'cross build --workspace --release --locked --target ${{ matrix.target }}'
 require .github/workflows/release.yml 'cargo build --workspace --release --locked --target ${{ matrix.target }}'

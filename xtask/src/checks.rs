@@ -3269,6 +3269,7 @@ pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
     let codeql = fs::read_to_string(root.join(".github/workflows/codeql.yml"))?;
     let structure = fs::read_to_string(root.join(".github/workflows/structure.yml"))?;
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))?;
+    let preflight = fs::read_to_string(root.join(".github/workflows/release-preflight.yml"))?;
     let about = fs::read_to_string(root.join("about.toml"))?;
     let public_api = fs::read_to_string(root.join("scripts/check-public-api.sh"))?;
     let violations = ci_acceptance_violations(
@@ -3277,6 +3278,7 @@ pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
         &codeql,
         &structure,
         &release,
+        &preflight,
         &about,
         &public_api,
     );
@@ -3552,9 +3554,10 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     let mut saw_preflight = false;
     let mut preflight_is_gated = false;
     let mut release_gate_name_is_scoped = false;
-    let mut gate_needs = [false; 5];
+    let mut gate_needs = [false; 4];
     let mut saw_arm64_smoke = false;
     let mut arm64_smoke_is_gated = false;
+    let mut gate_has_arm64 = false;
 
     for line in &lines[jobs_index + 1..] {
         let indent = line
@@ -3606,7 +3609,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
                 "- perf_audit_proxy" => gate_needs[1] = true,
                 "- perf_audit_protocol" => gate_needs[2] = true,
                 "- release_target_preflight" => gate_needs[3] = true,
-                "- release_target_preflight_arm64_smoke" => gate_needs[4] = true,
+                "- release_target_preflight_arm64_smoke" => gate_has_arm64 = true,
                 _ => {}
             }
         }
@@ -3615,11 +3618,14 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     if !saw_preflight {
         violations.push("ci.yml is missing release_target_preflight".to_string());
     }
-    if !saw_arm64_smoke {
-        violations.push("ci.yml is missing the native ARM64 archive smoke job".to_string());
+    if saw_arm64_smoke {
+        violations.push(
+            "CI must call the reusable preflight unconditionally, with no inline ARM64 job"
+                .to_string(),
+        );
     }
     for (job, guarded) in jobs {
-        if job == "release_target_preflight" || job == "release_target_preflight_arm64_smoke" {
+        if job == "release_target_preflight" {
             continue;
         }
         if !guarded {
@@ -3638,34 +3644,11 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
             .push("ci.yml native ARM64 smoke must run when preflight-only is selected".to_string());
     }
     let preflight = workflow_job_block(ci, "release_target_preflight").unwrap_or_default();
-    let arm64_smoke =
-        workflow_job_block(ci, "release_target_preflight_arm64_smoke").unwrap_or_default();
-    let download_index = arm64_smoke.find("actions/download-artifact@v8");
-    let verify_index = arm64_smoke
-        .find("python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke");
-    let smoke_ordered = matches!((download_index, verify_index), (Some(download), Some(verify)) if download < verify);
-    if !matrix_entry_matches(
-        &preflight,
-        "aarch64-unknown-linux-musl",
-        &["os: ubuntu-latest", "use_cross: true", "smoke: false"],
-    ) || !preflight.contains("if: matrix.target == 'aarch64-unknown-linux-musl'")
-        || !preflight.contains("name: release-target-preflight-aarch64-musl")
-        || !preflight.contains("${{ env.ASSET }}")
-        || !preflight.contains("${{ env.ASSET_SHA256 }}")
-        || !arm64_smoke.contains("needs: release_target_preflight")
-        || !arm64_smoke.contains("runs-on: ubuntu-24.04-arm")
-        || !arm64_smoke.contains("actions/checkout@v5")
-        || !arm64_smoke.contains("actions/setup-python@v6")
-        || !arm64_smoke.contains("python-version: \"3.12\"")
-        || !arm64_smoke.contains("actions/download-artifact@v8")
-        || !arm64_smoke.contains("name: release-target-preflight-aarch64-musl")
-        || !arm64_smoke.contains(
-            "python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke",
-        )
-        || !smoke_ordered
+    if !preflight.contains("uses: ./.github/workflows/release-preflight.yml")
+        || preflight.contains("- target:")
     {
         violations.push(
-            "ci.yml must build the ARM64 archive on x64 and smoke the staged bytes on ubuntu-24.04-arm"
+            "CI must call the reusable preflight unconditionally, with no inline ARM64 job"
                 .to_string(),
         );
     }
@@ -3675,9 +3658,9 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
                 .to_string(),
         );
     }
-    if !gate_needs.into_iter().all(|dependency| dependency) {
+    if !gate_needs.into_iter().all(|dependency| dependency) || gate_has_arm64 {
         violations.push(
-            "ci.yml HTTP RFC gate must require all performance audits and both archive preflight jobs"
+            "ci.yml HTTP RFC gate must require all performance audits and the reusable preflight result"
                 .to_string(),
         );
     }
@@ -3718,7 +3701,8 @@ fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
 fn release_workflow_violations(release: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let jobs = release_block(release, "jobs:").unwrap_or_default();
-    let (Some(build), Some(smoke_arm64), Some(publish)) = (
+    let (Some(caller), Some(build), Some(smoke_arm64), Some(publish)) = (
+        release_block(jobs, "  preflight:"),
         release_block(jobs, "  build:"),
         release_block(jobs, "  smoke_arm64:"),
         release_block(jobs, "  publish:"),
@@ -3728,6 +3712,31 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
                 .to_string(),
         ];
     };
+    if !caller.contains(
+        "if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')",
+    ) || !caller.contains("uses: ./.github/workflows/release-preflight.yml")
+        || !caller
+            .lines()
+            .any(|line| line.contains("toolchain:") && line.contains("1.97"))
+        || !caller.contains("contents: read")
+    {
+        violations.push(
+            "release.yml manual dispatch must call the reusable preflight with Rust 1.97"
+                .to_string(),
+        );
+    }
+    if !build
+        .lines()
+        .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
+        || !smoke_arm64
+            .lines()
+            .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
+    {
+        violations.push(
+            "release.yml build and ARM64 smoke must be tag-only so manual dispatches do not duplicate builds"
+                .to_string(),
+        );
+    }
     if !["workflow_dispatch:", "tags:", "v*"]
         .iter()
         .all(|required| release.contains(required))
@@ -3812,30 +3821,30 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
         violations
             .push("release.yml build must be read-only and must not publish or attest".to_string());
     }
-    if build
-        .lines()
-        .any(|line| line.starts_with("    if:") || line.starts_with("    continue-on-error:"))
-        || !release_steps_in_order(
-            build,
+    if build.lines().any(|line| {
+        line.starts_with("    continue-on-error:")
+            || (line.starts_with("    if:")
+                && line != "    if: startsWith(github.ref, 'refs/tags/')")
+    }) || !release_steps_in_order(
+        build,
+        &[
+            &["run: python ./scripts/release_archive.py package \"${{ matrix.target }}\""],
             &[
-                &["run: python ./scripts/release_archive.py package \"${{ matrix.target }}\""],
-                &[
-                    "RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}",
-                    "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
-                    "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
-                ],
-                &[
-                    "uses: actions/upload-artifact@v7",
-                    "name: release-assets-${{ matrix.target }}",
-                    "path: |",
-                    "${{ env.ASSET }}",
-                    "${{ env.ASSET_SHA256 }}",
-                    "if-no-files-found: error",
-                    "retention-days: 7",
-                ],
+                "RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}",
+                "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
+                "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
             ],
-        )
-    {
+            &[
+                "uses: actions/upload-artifact@v7",
+                "name: release-assets-${{ matrix.target }}",
+                "path: |",
+                "${{ env.ASSET }}",
+                "${{ env.ASSET_SHA256 }}",
+                "if-no-files-found: error",
+                "retention-days: 7",
+            ],
+        ],
+    ) {
         violations
             .push("release.yml build must verify and stage each archive and sidecar".to_string());
     }
@@ -3885,16 +3894,122 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     violations
 }
 
+fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let on = preflight.split("permissions:").next().unwrap_or(preflight);
+    if !on.contains("workflow_call:") || on.contains("workflow_dispatch:") {
+        violations.push(
+            "release-preflight.yml must be reusable-only with no workflow_dispatch trigger"
+                .to_string(),
+        );
+    }
+    if !preflight.contains("toolchain:")
+        || !preflight.contains("default: stable")
+        || !preflight.contains("toolchain: ${{ inputs.toolchain }}")
+    {
+        violations.push(
+            "release-preflight.yml must expose a toolchain input defaulting to stable".to_string(),
+        );
+    }
+    let jobs = release_block(preflight, "jobs:").unwrap_or_default();
+    let (Some(build), Some(smoke)) = (
+        release_block(jobs, "  release_target_preflight:"),
+        release_block(jobs, "  release_target_preflight_arm64_smoke:"),
+    ) else {
+        violations.push(
+            "release-preflight.yml must only run the target matrix and the native ARM64 smoke"
+                .to_string(),
+        );
+        return violations;
+    };
+    for target in [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        if !matrix_entry_matches(
+            release_block(build, "      matrix:").unwrap_or_default(),
+            target,
+            match target {
+                "x86_64-unknown-linux-musl" => &[
+                    "- target: x86_64-unknown-linux-musl",
+                    "os: ubuntu-latest",
+                    "use_cross: true",
+                    "smoke: true",
+                ][..],
+                "aarch64-unknown-linux-musl" => &[
+                    "- target: aarch64-unknown-linux-musl",
+                    "os: ubuntu-latest",
+                    "use_cross: true",
+                    "smoke: false",
+                ][..],
+                "aarch64-apple-darwin" => &[
+                    "- target: aarch64-apple-darwin",
+                    "os: macos-15",
+                    "use_cross: false",
+                    "smoke: true",
+                ][..],
+                "x86_64-apple-darwin" => &[
+                    "- target: x86_64-apple-darwin",
+                    "os: macos-15-intel",
+                    "use_cross: false",
+                    "smoke: true",
+                ][..],
+                _ => &[
+                    "- target: x86_64-pc-windows-msvc",
+                    "os: windows-2022",
+                    "use_cross: false",
+                    "smoke: true",
+                ][..],
+            },
+        ) {
+            violations.push(format!(
+                "release-preflight.yml wrong runner, build mode or inline smoke setting for {target}"
+            ));
+        }
+    }
+    if !build.contains("name: release-target-preflight-${{ matrix.target }}")
+        || !build.contains("${{ env.ASSET }}")
+        || !build.contains("${{ env.ASSET_SHA256 }}")
+        || build.contains("if: matrix.target == 'aarch64-unknown-linux-musl'")
+        || !smoke.contains("needs: release_target_preflight")
+        || !smoke.contains("runs-on: ubuntu-24.04-arm")
+        || !smoke.contains("name: release-target-preflight-aarch64-unknown-linux-musl")
+        || !smoke.contains(
+            "python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke",
+        )
+    {
+        violations.push(
+            "release-preflight.yml must stage all five archives and smoke the exact staged ARM64 bytes"
+                .to_string(),
+        );
+    }
+    if preflight.contains("action-gh-release@")
+        || preflight.contains("actions/attest")
+        || preflight.contains("secrets.")
+    {
+        violations.push(
+            "release-preflight.yml must be read-only and must not publish or attest".to_string(),
+        );
+    }
+    violations
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ci_acceptance_violations(
     ci: &str,
     security: &str,
     codeql: &str,
     structure: &str,
     release: &str,
+    preflight: &str,
     about: &str,
     public_api: &str,
 ) -> Vec<String> {
     let mut violations = ci_preflight_dispatch_violations(ci);
+    violations.extend(preflight_workflow_violations(preflight));
     for required in [
         "dtolnay/rust-toolchain@1.97",
         "cargo fmt --all -- --check",
@@ -3908,7 +4023,6 @@ fn ci_acceptance_violations(
         "cargo clippy -p \"${pkg}\" --locked --all-targets --no-default-features --features \"${features}\" -- -D warnings",
         "cargo audit",
         "cargo deny check",
-        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
         "bash ./scripts/e2e-control-plane.sh",
         "bash ./scripts/e2e-control-plane-soak.sh",
         "bash ./scripts/e2e-config-samples.sh",
@@ -6565,38 +6679,7 @@ mod tests {
                 if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
                 runs-on: ubuntu-latest
               release_target_preflight:
-                matrix:
-                  include:
-                    - target: aarch64-unknown-linux-musl
-                      os: ubuntu-latest
-                      use_cross: true
-                      smoke: false
-                steps:
-                  bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
-                  python ./scripts/release_archive.py verify "${{ matrix.target }}"
-                  python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
-                  - name: Stage ARM64 archive for native smoke
-                    if: matrix.target == 'aarch64-unknown-linux-musl'
-                    uses: actions/upload-artifact@v7
-                    with:
-                      name: release-target-preflight-aarch64-musl
-                      path: |
-                        ${{ env.ASSET }}
-                        ${{ env.ASSET_SHA256 }}
-              release_target_preflight_arm64_smoke:
-                needs: release_target_preflight
-                runs-on: ubuntu-24.04-arm
-                steps:
-                  - uses: actions/checkout@v5
-                  - uses: actions/setup-python@v6
-                    with:
-                      python-version: "3.12"
-                  - uses: actions/download-artifact@v8
-                    with:
-                      name: release-target-preflight-aarch64-musl
-                      path: .
-                  - name: smoke staged ARM64 release archive
-                    run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke
+                uses: ./.github/workflows/release-preflight.yml
               runner_minutes:
                 if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
               http_rfc_compliance:
@@ -6607,7 +6690,6 @@ mod tests {
                   - perf_audit_proxy
                   - perf_audit_protocol
                   - release_target_preflight
-                  - release_target_preflight_arm64_smoke
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
@@ -6705,6 +6787,7 @@ mod tests {
         let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
         let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure\ncargo xtask budget";
         let release = include_str!("../../.github/workflows/release.yml");
+        let preflight = include_str!("../../.github/workflows/release-preflight.yml");
         let about = r#"
             accepted = [
                 "MIT",
@@ -6712,8 +6795,9 @@ mod tests {
             ]
         "#;
         let public_api = "check_crate qpx-core\ncheck_crate qpx-auth\ncheck_crate qpx-h3\ncheck_crate qpx-acme\ncheck_crate qpx-observability";
-        let violations =
-            ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api);
+        let violations = ci_acceptance_violations(
+            ci, security, codeql, structure, release, preflight, about, public_api,
+        );
         assert!(violations.is_empty(), "{violations:#?}");
         let actual_ci = include_str!("../../.github/workflows/ci.yml");
         let actual_violations = ci_preflight_dispatch_violations(actual_ci);
@@ -6730,6 +6814,7 @@ mod tests {
                 codeql,
                 structure,
                 release,
+                preflight,
                 about,
                 public_api
             )
@@ -6738,13 +6823,15 @@ mod tests {
                     .to_string()
             )
         );
-        let missing_native_smoke = ci.replace(
-            "release_target_preflight_arm64_smoke:",
-            "missing_native_smoke:",
+        let inline_arm64 = ci.replace(
+            "              runner_minutes:",
+            "              release_target_preflight_arm64_smoke:\n                needs: release_target_preflight\n              runner_minutes:",
         );
         assert!(
-            ci_preflight_dispatch_violations(&missing_native_smoke)
-                .contains(&"ci.yml is missing the native ARM64 archive smoke job".to_string())
+            ci_preflight_dispatch_violations(&inline_arm64).contains(
+                &"CI must call the reusable preflight unconditionally, with no inline ARM64 job"
+                    .to_string()
+            )
         );
         let colliding_ci_name = ci.replace(
             "name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}",
@@ -6756,23 +6843,24 @@ mod tests {
                     .to_string()
             )
         );
-        let wrong_ci_runner = ci.replace(
-            "os: ubuntu-latest\n                      use_cross: true\n                      smoke: false",
-            "os: ubuntu-24.04-arm\n                      use_cross: true\n                      smoke: true",
+        let wrong_preflight_runner = preflight.replace(
+            "os: ubuntu-latest\n            use_cross: true\n            smoke: false",
+            "os: ubuntu-24.04-arm\n            use_cross: true\n            smoke: true",
         );
-        assert_ne!(wrong_ci_runner, ci);
+        assert_ne!(wrong_preflight_runner, preflight);
         assert!(
             ci_acceptance_violations(
-                &wrong_ci_runner,
+                ci,
                 security,
                 codeql,
                 structure,
                 release,
+                &wrong_preflight_runner,
                 about,
                 public_api,
             )
             .contains(
-                &"ci.yml must build the ARM64 archive on x64 and smoke the staged bytes on ubuntu-24.04-arm"
+                &"release-preflight.yml wrong runner, build mode or inline smoke setting for aarch64-unknown-linux-musl"
                     .to_string()
             )
         );
@@ -6784,11 +6872,15 @@ mod tests {
                 "cargo xtask structure",
                 "softprops/action-gh-release@v3",
                 "",
+                "",
                 "check_crate qpx-core",
             ),
             [
                 "ci.yml workflow_dispatch must expose release_target_preflight_only as an opt-in boolean defaulting to false",
                 "ci.yml is missing its jobs section",
+                "release-preflight.yml must be reusable-only with no workflow_dispatch trigger",
+                "release-preflight.yml must expose a toolchain input defaulting to stable",
+                "release-preflight.yml must only run the target matrix and the native ARM64 smoke",
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
