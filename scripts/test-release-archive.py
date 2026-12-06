@@ -4,6 +4,7 @@
 import hashlib
 import os
 import re
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -80,6 +81,11 @@ class ReleaseArchiveTest(unittest.TestCase):
                 with patch.object(release_archive, "smoke_test", side_effect=check_extracted) as smoke:
                     release_archive.verify(self.repo, target, smoke=True)
                     smoke.assert_called_once()
+
+    def test_layout_verification_does_not_require_build_tree(self):
+        self.package(LINUX, "", "tar.gz", companions=True)
+        shutil.rmtree(self.repo / "target")
+        release_archive.verify(self.repo, LINUX)
 
     def test_companion_tools_are_optional(self):
         asset, _ = self.package(LINUX, "", "tar.gz", companions=False)

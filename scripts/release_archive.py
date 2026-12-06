@@ -90,13 +90,14 @@ def package(repo, target):
 
 def verify_layout(archive, repo, target):
     root = f"qpx-{target}"
-    build = repo / "target" / target / "release"
-    binaries = {
-        f"{root}/{name}"
-        for index, name in enumerate(release_binaries(target))
-        if index == 0 or (build / name).is_file()
+    binary_names = release_binaries(target)
+    binary_paths = {f"{root}/{name}" for name in binary_names}
+    required_binary = f"{root}/{binary_names[0]}"
+    # Companion tools are optional; infer their presence from the archive, not local build output.
+    optional_binaries = binary_paths - {required_binary}
+    files = {required_binary} | {
+        f"{root}/{name}" for name in (*DOCS, NOTICES, SAMPLE)
     }
-    files = binaries | {f"{root}/{name}" for name in (*DOCS, NOTICES, SAMPLE)}
     expected = {root: "dir", f"{root}/config": "dir"}
     expected.update({
         f"{root}/{path.relative_to(repo).as_posix()}": "dir" if path.is_dir() else "file"
@@ -116,9 +117,13 @@ def verify_layout(archive, repo, target):
         )
 
     for name, kind, executable in members:
-        if expected.pop(name, None) != kind:
+        if name in optional_binaries:
+            if kind != "file":
+                raise ValueError(f"unexpected archive entry: {name} ({kind})")
+            optional_binaries.remove(name)
+        elif expected.pop(name, None) != kind:
             raise ValueError(f"unexpected archive entry: {name} ({kind})")
-        if name in binaries and not executable:
+        if name in binary_paths and not executable:
             raise ValueError(f"bundled binary is not executable: {name}")
     if expected:
         raise ValueError(f"missing archive entries: {', '.join(sorted(expected))}")
