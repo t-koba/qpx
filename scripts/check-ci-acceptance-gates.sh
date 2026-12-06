@@ -126,8 +126,9 @@ if not math.isfinite(number) or number > maximum:
 PY
 }
 
-check_release_publication() {
-  python3 -B - "$1" <<'PY'
+check_release_workflows() {
+  python3 -B - "$@" <<'PY'
+import re
 import sys
 from itertools import takewhile
 from pathlib import Path
@@ -154,6 +155,15 @@ def block(body, header):
                                len(line) - len(line.lstrip()) > indent, lines))
 
 
+def job_headers(jobs):
+    return re.findall(r"^  [\w-]+:", jobs, re.MULTILINE)
+
+
+def matrix_targets(matrix):
+    return [line.strip().removeprefix("- target: ") for line in matrix.splitlines()
+            if line.strip().startswith("- target: ")]
+
+
 def matrix_entry(matrix, target):
     lines = matrix.splitlines()
     start = next((i for i, line in enumerate(lines)
@@ -178,8 +188,7 @@ build = block(jobs, "  build:")
 smoke_arm64 = block(jobs, "  smoke_arm64:")
 publish = block(jobs, "  publish:")
 matrix = block(build, "      matrix:")
-targets = [line.strip().removeprefix("- target: ") for line in matrix.splitlines()
-           if line.strip().startswith("- target: ")]
+targets = matrix_targets(matrix)
 require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
         "build must include all five release targets exactly once")
 arm64_build = matrix_entry(matrix, "aarch64-unknown-linux-musl")
@@ -228,6 +237,94 @@ require(release.count("softprops/action-gh-release@") == release.count("actions/
             {"uses: softprops/action-gh-release@v3", "files: release-assets/qpx-*",
              "fail_on_unmatched_files: true"}),
         "publish must verify the merged assets before attesting and publishing them once")
+
+preflight_path = path = Path(sys.argv[2])
+preflight = path.read_text(encoding="utf-8")
+require(block(preflight, "on:").rstrip() == "  workflow_call:\n  workflow_dispatch:",
+        "preflight must support reusable calls and input-free dispatch only")
+jobs = block(preflight, "jobs:")
+preflight_job = "  release_target_preflight:"
+arm64_job = "  release_target_preflight_arm64_smoke:"
+require(sorted(job_headers(jobs)) == sorted([preflight_job, arm64_job]),
+        "preflight must only run the target matrix and the native ARM64 smoke")
+require(block(preflight, "permissions:").rstrip() == "  contents: read"
+        and "    permissions:" not in jobs
+        and not any(marker in preflight for marker in (
+            "action-gh-release@", "actions/attest", "gh release", "gh attestation", "secrets.",
+        )), "preflight must be read-only and must not publish or attest")
+build = block(jobs, preflight_job)
+smoke_arm64 = block(jobs, arm64_job)
+require(not any(line.startswith(("    if:", "    continue-on-error:"))
+                for job in (build, smoke_arm64) for line in job.splitlines()),
+        "neither preflight job may skip or ignore failures")
+matrix = block(build, "      matrix:")
+include = block(matrix, "        include:")
+targets = matrix_targets(include)
+require(matrix.rstrip() == ("        include:\n" + include).rstrip()
+        and len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS)
+        and "    runs-on: ${{ matrix.os }}" in build.splitlines(),
+        "preflight must build exactly the five release targets on their matrix runners")
+for target, runner, cross, smoke in (
+    ("x86_64-unknown-linux-musl", "ubuntu-latest", "true", "true"),
+    ("aarch64-unknown-linux-musl", "ubuntu-latest", "true", "false"),
+    ("aarch64-apple-darwin", "macos-15", "false", "true"),
+    ("x86_64-apple-darwin", "macos-15-intel", "false", "true"),
+    ("x86_64-pc-windows-msvc", "windows-2022", "false", "true"),
+):
+    entry = matrix_entry(include, target)
+    require({line.strip() for line in entry.splitlines() if line.strip()}
+            == {f"- target: {target}", f"os: {runner}", f"use_cross: {cross}", f"smoke: {smoke}"},
+            f"wrong runner, build mode or inline smoke setting for {target}")
+require(steps_in_order(
+            build,
+            {'run: python ./scripts/release_archive.py package "${{ matrix.target }}"'},
+            {"name: Verify packaged release", 'RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}'}),
+        "preflight must package each target before verifying it")
+verify = block(build, "      - name: Verify packaged release")
+require('''          if [ "$RELEASE_ARCHIVE_SMOKE" = "true" ]; then
+            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+          else
+            python ./scripts/release_archive.py verify "${{ matrix.target }}"
+          fi''' in verify, "preflight must smoke four archives inline and verify the fifth")
+artifact = "name: release-target-preflight-aarch64-musl"
+stage = block(build, "      - name: Stage ARM64 archive for native smoke")
+require({"if: matrix.target == 'aarch64-unknown-linux-musl'", "uses: actions/upload-artifact@v7",
+         artifact, "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}", "if-no-files-found: error"}
+        <= set(map(str.strip, stage.splitlines()))
+        and "        continue-on-error:" not in stage
+        and {"    needs: release_target_preflight", "    runs-on: ubuntu-24.04-arm"}
+        <= set(smoke_arm64.splitlines())
+        and steps_in_order(
+            smoke_arm64,
+            {"uses: actions/download-artifact@v8", artifact, "path: ."},
+            {"run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke"}),
+        "native ARM64 preflight must smoke the exact staged archive and checksum")
+
+path = Path(sys.argv[3])
+ci = path.read_text(encoding="utf-8")
+inputs = block(block(block(ci, "on:"), "  workflow_dispatch:"), "    inputs:")
+preflight_only = block(inputs, "      release_target_preflight_only:")
+require({"type: boolean", "default: false", "required: false"}
+        <= set(map(str.strip, preflight_only.splitlines())),
+        "archive-only CI dispatch must remain opt-in")
+jobs = block(ci, "jobs:")
+require(block(jobs, preflight_job).rstrip() == f"    uses: ./{preflight_path}"
+        and arm64_job not in job_headers(jobs),
+        "CI must call the reusable preflight unconditionally, with no inline ARM64 job")
+guard = "github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true"
+for job in job_headers(jobs):
+    if job != preflight_job:
+        require({f"    if: {guard}", f"    if: always() && ({guard})"}
+                & set(block(jobs, job).splitlines()), f"{job} must skip archive-only dispatches")
+gate = block(jobs, "  http_rfc_compliance:")
+needs = block(gate, "    needs:").splitlines()
+require(f"    if: always() && ({guard})" in gate.splitlines()
+        and "      - release_target_preflight" in needs
+        and "      - release_target_preflight_arm64_smoke" not in needs
+        and steps_in_order(gate, {"name: require every HTTP RFC gate",
+                                  "RESULTS: ${{ join(needs.*.result, ' ') }}",
+                                  'if [ "$result" != "success" ]; then', "exit 1"}),
+        "the full RFC gate must require the reusable preflight result")
 PY
 }
 
@@ -1096,29 +1193,15 @@ require .github/workflows/release.yml 'smoke_arm64:'
 require .github/workflows/release.yml 'name: release-assets-aarch64-unknown-linux-musl'
 require .github/workflows/release.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
 require .github/workflows/release.yml 'needs: [build, smoke_arm64]'
-require .github/workflows/ci.yml 'release_target_preflight_only:'
 require .github/workflows/ci.yml 'Archive preflight only (not release gate)'
 require .github/workflows/ci.yml 'description: Run only archive preflight; this does not run the HTTP RFC release gate.'
-require .github/workflows/ci.yml 'type: boolean'
-require .github/workflows/ci.yml 'default: false'
-require .github/workflows/ci.yml "github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true"
-require .github/workflows/ci.yml "if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)"
 require .github/workflows/ci.yml '      - perf_audit_qpx'
 require .github/workflows/ci.yml '      - perf_audit_proxy'
 require .github/workflows/ci.yml '      - perf_audit_protocol'
-require .github/workflows/ci.yml '      - release_target_preflight'
-require .github/workflows/ci.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
-require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
-require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke'
-require .github/workflows/ci.yml 'runs-on: ubuntu-24.04-arm'
-require .github/workflows/ci.yml 'release_target_preflight_arm64_smoke:'
-require .github/workflows/ci.yml 'release-target-preflight-aarch64-musl'
-require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
-require .github/workflows/ci.yml '      - release_target_preflight_arm64_smoke'
-require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'shell: bash'
-require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'CARGO_TARGET_DIR: target/alternate-features-preflight'
-require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap'
-require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"'
+require_step_value .github/workflows/release-preflight.yml 'build alternate qpxd feature variant (no warnings)' 'shell: bash'
+require_step_value .github/workflows/release-preflight.yml 'build alternate qpxd feature variant (no warnings)' 'CARGO_TARGET_DIR: target/alternate-features-preflight'
+require_step_value .github/workflows/release-preflight.yml 'build alternate qpxd feature variant (no warnings)' 'QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap'
+require_step_value .github/workflows/release-preflight.yml 'build alternate qpxd feature variant (no warnings)' 'run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"'
 require scripts/release_archive.py '["cargo", "about", "generate", "--fail", "--config", "about.toml",'
 require scripts/release_archive.py '"--workspace", "--locked", "licenses/about.hbs"'
 require .github/workflows/release.yml 'merge-base --is-ancestor'
@@ -1131,7 +1214,8 @@ require .github/workflows/release.yml '--method GET'
 require .github/workflows/release.yml "check_name='HTTP RFC compliance release gate'"
 require .github/workflows/release.yml 'select(.name == "HTTP RFC compliance release gate")'
 require scripts/release_archive.py 'ASSET_SHA256='
-check_release_publication .github/workflows/release.yml
+check_release_workflows .github/workflows/release.yml \
+  .github/workflows/release-preflight.yml .github/workflows/ci.yml
 require about.toml '"MIT-0"'
 require .github/workflows/security-qa.yml 'RUSTFLAGS: -Zsanitizer=address'
 require .github/workflows/security-qa.yml 'cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpx-core --lib shm_ring --no-default-features --features ipc-support -- --nocapture'

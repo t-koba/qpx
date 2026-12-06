@@ -205,10 +205,13 @@ Detailed component guides:
 CI runs native build/test coverage on Linux, Windows, macOS Intel, and macOS
 Apple Silicon, and preflights the release-target matrix for Linux musl
 `x86_64` / `aarch64`, macOS `x86_64` / `aarch64`, and Windows `x86_64`.
-Preflight builds archives with the release packager and verifies their checksums
-and contents. On native runners it also validates the bundled first-run profile
-with `qpxd check` and sends an HTTP/1 proxy request to a loopback origin. Linux
-`aarch64` musl is cross-built and its archive is checked without running it.
+The same non-publishing `.github/workflows/release-preflight.yml` can be
+requested directly to run only this archive-health check; it does not replace
+the full HTTP RFC release gate. Preflight builds archives with the release
+packager, verifies their checksums and contents, validates the bundled first-run
+profile with `qpxd check`, and sends an HTTP/1 proxy request to a loopback origin
+on native runners. Linux `aarch64` musl is cross-built on x86_64, then the exact
+staged archive is smoke-tested on native ARM64.
 
 Release binaries are published for:
 

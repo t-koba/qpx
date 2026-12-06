@@ -88,6 +88,11 @@ The release workflow does not rerun these suites on a separate host.
 
 ## Release workflow
 
+`.github/workflows/release-preflight.yml` is the reusable five-target archive
+and first-run smoke matrix used by CI. It can be dispatched directly without
+the full CI suite, but it only establishes archive health: it does not run the
+HTTP RFC release gate, publish, or attest artifacts.
+
 For tag-triggered releases, `.github/workflows/release.yml` waits for the
 `HTTP RFC compliance release gate` check on the exact tag commit to succeed
 before building and packaging artifacts for the target matrix.

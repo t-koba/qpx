@@ -1,0 +1,125 @@
+name: release preflight
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  release_target_preflight:
+    name: release preflight (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            use_cross: true
+            smoke: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            use_cross: true
+            smoke: false
+          - target: aarch64-apple-darwin
+            os: macos-15
+            use_cross: false
+            smoke: true
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            use_cross: false
+            smoke: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+            use_cross: false
+            smoke: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-preflight-${{ matrix.target }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: test cross retry wrapper
+        if: ${{ matrix.use_cross }}
+        run: python3 ./scripts/test-cross-build-retry.py
+      - name: Install cross
+        if: ${{ matrix.use_cross }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: build release targets (no warnings)
+        env:
+          CROSS_IMAGE_PULL_ATTEMPTS: "3"
+          CROSS_IMAGE_PULL_RETRY_DELAY_SECONDS: "10"
+          RUSTFLAGS: "-D warnings"
+        shell: bash
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
+          else
+            cargo build --workspace --release --locked --target ${{ matrix.target }}
+          fi
+
+      - name: Package
+        shell: bash
+        run: python ./scripts/release_archive.py package "${{ matrix.target }}"
+      - name: Verify packaged release
+        shell: bash
+        env:
+          RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}
+        run: |
+          if [ "$RELEASE_ARCHIVE_SMOKE" = "true" ]; then
+            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+          else
+            python ./scripts/release_archive.py verify "${{ matrix.target }}"
+          fi
+      - name: Stage ARM64 archive for native smoke
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-target-preflight-aarch64-musl
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET_SHA256 }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: build alternate qpxd feature variant (no warnings)
+        if: matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
+        env:
+          CARGO_TARGET_DIR: target/alternate-features-preflight
+          QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap
+          RUSTFLAGS: "-D warnings"
+        shell: bash
+        run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"
+
+  release_target_preflight_arm64_smoke:
+    name: release preflight native ARM64 smoke
+    needs: release_target_preflight
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-target-preflight-aarch64-musl
+          path: .
+      - name: smoke staged ARM64 release archive
+        run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke
