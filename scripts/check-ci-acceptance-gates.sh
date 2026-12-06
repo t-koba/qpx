@@ -154,6 +154,17 @@ def block(body, header):
                                len(line) - len(line.lstrip()) > indent, lines))
 
 
+def matrix_entry(matrix, target):
+    lines = matrix.splitlines()
+    start = next((i for i, line in enumerate(lines)
+                  if line.strip() == f"- target: {target}"), None)
+    if start is None:
+        return ""
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip().startswith("- target: ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
 def steps_in_order(job, *required):
     steps = iter(job.split("\n      - ")[1:])
     return all(any(fields <= set(map(str.strip, step.splitlines())) and
@@ -164,12 +175,28 @@ def steps_in_order(job, *required):
 
 jobs = block(release, "jobs:")
 build = block(jobs, "  build:")
+smoke_arm64 = block(jobs, "  smoke_arm64:")
 publish = block(jobs, "  publish:")
 matrix = block(build, "      matrix:")
 targets = [line.strip().removeprefix("- target: ") for line in matrix.splitlines()
            if line.strip().startswith("- target: ")]
 require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
         "build must include all five release targets exactly once")
+arm64_build = matrix_entry(matrix, "aarch64-unknown-linux-musl")
+require({"os: ubuntu-latest", "use_cross: true", "smoke: false"}
+        <= {line.strip() for line in arm64_build.splitlines()},
+        "aarch64 musl Cross build must run on x64 without attempting native smoke")
+require("name: smoke ARM64 archive" in smoke_arm64
+        and "needs: build" in smoke_arm64
+        and "runs-on: ubuntu-24.04-arm" in smoke_arm64
+        and steps_in_order(
+            smoke_arm64,
+            {"uses: actions/checkout@v5"},
+            {"uses: actions/setup-python@v6", 'python-version: "3.12"'},
+            {"uses: actions/download-artifact@v8", "name: release-assets-aarch64-unknown-linux-musl",
+             "path: ."},
+            {"run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke"}),
+        "native ARM64 job must smoke the exact staged release archive")
 require("permissions: {}" in release.splitlines()
         and block(build, "    permissions:").rstrip() == "      contents: read\n      checks: read"
         and "softprops/action-gh-release@" not in build and "actions/attest" not in build,
@@ -185,7 +212,7 @@ require(not any(line.startswith(("    if:", "    continue-on-error:")) for line 
              "path: |", "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}",
              "if-no-files-found: error", "retention-days: 7"}),
         "build must verify and stage each archive and sidecar")
-require({"    needs: build", "    if: startsWith(github.ref, 'refs/tags/')"} <= set(publish.splitlines())
+require({"    needs: [build, smoke_arm64]", "    if: startsWith(github.ref, 'refs/tags/')"} <= set(publish.splitlines())
         and not any(line.startswith(("    strategy:", "    continue-on-error:"))
                     for line in publish.splitlines())
         and block(publish, "    permissions:").rstrip() ==
@@ -1064,9 +1091,11 @@ require .github/workflows/release.yml 'dtolnay/rust-toolchain@1.97'
 require .github/workflows/release.yml 'tool: cargo-about'
 require .github/workflows/release.yml 'cross build --workspace --release --locked --target ${{ matrix.target }}'
 require .github/workflows/release.yml 'cargo build --workspace --release --locked --target ${{ matrix.target }}'
-require .github/workflows/release.yml 'os: ubuntu-24.04-arm'
-require .github/workflows/release.yml 'uses: docker/setup-qemu-action@v4'
-require .github/workflows/release.yml 'platforms: linux/amd64'
+require .github/workflows/release.yml 'runs-on: ubuntu-24.04-arm'
+require .github/workflows/release.yml 'smoke_arm64:'
+require .github/workflows/release.yml 'name: release-assets-aarch64-unknown-linux-musl'
+require .github/workflows/release.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
+require .github/workflows/release.yml 'needs: [build, smoke_arm64]'
 require .github/workflows/ci.yml 'release_target_preflight_only:'
 require .github/workflows/ci.yml 'Archive preflight only (not release gate)'
 require .github/workflows/ci.yml 'description: Run only archive preflight; this does not run the HTTP RFC release gate.'
@@ -1081,9 +1110,11 @@ require .github/workflows/ci.yml '      - release_target_preflight'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke'
-require .github/workflows/ci.yml 'os: ubuntu-24.04-arm'
-require .github/workflows/ci.yml 'uses: docker/setup-qemu-action@v4'
-require .github/workflows/ci.yml 'platforms: linux/amd64'
+require .github/workflows/ci.yml 'runs-on: ubuntu-24.04-arm'
+require .github/workflows/ci.yml 'release_target_preflight_arm64_smoke:'
+require .github/workflows/ci.yml 'release-target-preflight-aarch64-musl'
+require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
+require .github/workflows/ci.yml '      - release_target_preflight_arm64_smoke'
 require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'shell: bash'
 require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'CARGO_TARGET_DIR: target/alternate-features-preflight'
 require_step_value .github/workflows/ci.yml 'build alternate qpxd feature variant (no warnings)' 'QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap'

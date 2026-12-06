@@ -3477,13 +3477,42 @@ fn matrix_entry_matches(workflow: &str, target: &str, fields: &[&str]) -> bool {
         .all(|field| lines[start..end].iter().any(|line| line.trim() == *field))
 }
 
-fn arm64_qemu_setup_precedes_build(workflow: &str, build: &str) -> bool {
-    let normalized = workflow.split_whitespace().collect::<Vec<_>>().join(" ");
-    let setup = "if: matrix.target == 'aarch64-unknown-linux-musl' uses: docker/setup-qemu-action@v4 with: platforms: linux/amd64";
-    matches!(
-        (normalized.find(setup), normalized.find(build)),
-        (Some(setup), Some(build)) if setup < build
-    )
+fn workflow_job_block(workflow: &str, job_id: &str) -> Option<String> {
+    let lines: Vec<_> = workflow.lines().collect();
+    let (jobs_index, jobs_indent) = lines.iter().enumerate().find_map(|(index, line)| {
+        (line.trim() == "jobs:").then(|| {
+            (
+                index,
+                line.chars()
+                    .take_while(|character| *character == ' ')
+                    .count(),
+            )
+        })
+    })?;
+    let job_indent = jobs_indent + 2;
+    let header = format!("{job_id}:");
+    let start = (jobs_index + 1..lines.len()).find(|index| {
+        let line = lines[*index];
+        line.chars()
+            .take_while(|character| *character == ' ')
+            .count()
+            == job_indent
+            && line.trim() == header
+    })?;
+    let end = (start + 1..lines.len())
+        .find(|index| {
+            let line = lines[*index];
+            if line.trim().is_empty() {
+                return false;
+            }
+            let indent = line
+                .chars()
+                .take_while(|character| *character == ' ')
+                .count();
+            indent < job_indent || (indent == job_indent && line.trim().ends_with(':'))
+        })
+        .unwrap_or(lines.len());
+    Some(lines[start..end].join("\n"))
 }
 
 fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
@@ -3523,7 +3552,9 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     let mut saw_preflight = false;
     let mut preflight_is_gated = false;
     let mut release_gate_name_is_scoped = false;
-    let mut gate_needs = [false; 4];
+    let mut gate_needs = [false; 5];
+    let mut saw_arm64_smoke = false;
+    let mut arm64_smoke_is_gated = false;
 
     for line in &lines[jobs_index + 1..] {
         let indent = line
@@ -3540,6 +3571,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         if indent == job_indent && content.ends_with(':') {
             let job = content.trim_end_matches(':').to_string();
             saw_preflight |= job == "release_target_preflight";
+            saw_arm64_smoke |= job == "release_target_preflight_arm64_smoke";
             jobs.push((job, false));
             continue;
         }
@@ -3560,6 +3592,11 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
             {
                 preflight_is_gated = true;
             }
+            if job == "release_target_preflight_arm64_smoke"
+                && condition.contains("inputs.release_target_preflight_only")
+            {
+                arm64_smoke_is_gated = true;
+            }
             *guarded |= condition.contains("github.event_name != 'workflow_dispatch'")
                 && condition.contains("inputs.release_target_preflight_only != true");
         }
@@ -3569,6 +3606,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
                 "- perf_audit_proxy" => gate_needs[1] = true,
                 "- perf_audit_protocol" => gate_needs[2] = true,
                 "- release_target_preflight" => gate_needs[3] = true,
+                "- release_target_preflight_arm64_smoke" => gate_needs[4] = true,
                 _ => {}
             }
         }
@@ -3577,8 +3615,11 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     if !saw_preflight {
         violations.push("ci.yml is missing release_target_preflight".to_string());
     }
+    if !saw_arm64_smoke {
+        violations.push("ci.yml is missing the native ARM64 archive smoke job".to_string());
+    }
     for (job, guarded) in jobs {
-        if job == "release_target_preflight" {
+        if job == "release_target_preflight" || job == "release_target_preflight_arm64_smoke" {
             continue;
         }
         if !guarded {
@@ -3592,6 +3633,42 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
             "ci.yml release_target_preflight must run when preflight-only is selected".to_string(),
         );
     }
+    if arm64_smoke_is_gated {
+        violations
+            .push("ci.yml native ARM64 smoke must run when preflight-only is selected".to_string());
+    }
+    let preflight = workflow_job_block(ci, "release_target_preflight").unwrap_or_default();
+    let arm64_smoke =
+        workflow_job_block(ci, "release_target_preflight_arm64_smoke").unwrap_or_default();
+    let download_index = arm64_smoke.find("actions/download-artifact@v8");
+    let verify_index = arm64_smoke
+        .find("python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke");
+    let smoke_ordered = matches!((download_index, verify_index), (Some(download), Some(verify)) if download < verify);
+    if !matrix_entry_matches(
+        &preflight,
+        "aarch64-unknown-linux-musl",
+        &["os: ubuntu-latest", "use_cross: true", "smoke: false"],
+    ) || !preflight.contains("if: matrix.target == 'aarch64-unknown-linux-musl'")
+        || !preflight.contains("name: release-target-preflight-aarch64-musl")
+        || !preflight.contains("${{ env.ASSET }}")
+        || !preflight.contains("${{ env.ASSET_SHA256 }}")
+        || !arm64_smoke.contains("needs: release_target_preflight")
+        || !arm64_smoke.contains("runs-on: ubuntu-24.04-arm")
+        || !arm64_smoke.contains("actions/checkout@v5")
+        || !arm64_smoke.contains("actions/setup-python@v6")
+        || !arm64_smoke.contains("python-version: \"3.12\"")
+        || !arm64_smoke.contains("actions/download-artifact@v8")
+        || !arm64_smoke.contains("name: release-target-preflight-aarch64-musl")
+        || !arm64_smoke.contains(
+            "python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke",
+        )
+        || !smoke_ordered
+    {
+        violations.push(
+            "ci.yml must build the ARM64 archive on x64 and smoke the staged bytes on ubuntu-24.04-arm"
+                .to_string(),
+        );
+    }
     if !release_gate_name_is_scoped {
         violations.push(
             "ci.yml scoped preflight must use a check name distinct from the release gate"
@@ -3600,7 +3677,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     }
     if !gate_needs.into_iter().all(|dependency| dependency) {
         violations.push(
-            "ci.yml HTTP RFC gate must require all performance audits and release preflight"
+            "ci.yml HTTP RFC gate must require all performance audits and both archive preflight jobs"
                 .to_string(),
         );
     }
@@ -3641,12 +3718,14 @@ fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
 fn release_workflow_violations(release: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let jobs = release_block(release, "jobs:").unwrap_or_default();
-    let (Some(build), Some(publish)) = (
+    let (Some(build), Some(smoke_arm64), Some(publish)) = (
         release_block(jobs, "  build:"),
+        release_block(jobs, "  smoke_arm64:"),
         release_block(jobs, "  publish:"),
     ) else {
         return vec![
-            "release.yml must have a matrix build and an aggregate publish job".to_string(),
+            "release.yml must have a matrix build, native ARM64 smoke, and aggregate publish job"
+                .to_string(),
         ];
     };
     if !["workflow_dispatch:", "tags:", "v*"]
@@ -3686,21 +3765,42 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     {
         violations.push("release.yml build must stage all five release targets".to_string());
     }
-    if !arm64_qemu_setup_precedes_build(
-        build,
-        "cross build --workspace --release --locked --target ${{ matrix.target }}",
-    ) {
-        violations.push(
-            "release.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
-        );
-    }
     if !matrix_entry_matches(
         matrix,
         "aarch64-unknown-linux-musl",
-        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
+        &["os: ubuntu-latest", "use_cross: true", "smoke: false"],
     ) {
         violations.push(
-            "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string(),
+            "release.yml aarch64 musl Cross build must run on the x64 runner without smoke"
+                .to_string(),
+        );
+    }
+    if !smoke_arm64.contains("name: smoke ARM64 archive")
+        || !smoke_arm64.contains("needs: build")
+        || !smoke_arm64.contains("runs-on: ubuntu-24.04-arm")
+        || !smoke_arm64.contains("actions/download-artifact@v8")
+        || !smoke_arm64.contains("name: release-assets-aarch64-unknown-linux-musl")
+        || !smoke_arm64.contains(
+            "python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke",
+        )
+        || !release_steps_in_order(
+            smoke_arm64,
+            &[
+                &["uses: actions/checkout@v5"],
+                &["uses: actions/setup-python@v6", "python-version: \"3.12\""],
+                &[
+                    "uses: actions/download-artifact@v8",
+                    "name: release-assets-aarch64-unknown-linux-musl",
+                    "path: .",
+                ],
+                &[
+                    "run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke",
+                ],
+            ],
+        )
+    {
+        violations.push(
+            "release.yml must smoke the exact staged ARM64 archive on ubuntu-24.04-arm".to_string(),
         );
     }
     if !release.lines().any(|line| line == "permissions: {}")
@@ -3739,7 +3839,9 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
         violations
             .push("release.yml build must verify and stage each archive and sidecar".to_string());
     }
-    if !publish.lines().any(|line| line == "    needs: build")
+    if !publish
+        .lines()
+        .any(|line| line == "    needs: [build, smoke_arm64]")
         || !publish
             .lines()
             .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
@@ -3878,24 +3980,6 @@ fn ci_acceptance_violations(
             ));
             break;
         }
-    }
-    if !arm64_qemu_setup_precedes_build(
-        ci,
-        "bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}",
-    ) {
-        violations.push(
-            "ci.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
-        );
-    }
-    if !matrix_entry_matches(
-        ci,
-        "aarch64-unknown-linux-musl",
-        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
-    ) {
-        violations.push(
-            "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm"
-                .to_string(),
-        );
     }
     if ci.lines().any(|line| line == "  perf_smoke:") {
         violations.push(
@@ -6484,17 +6568,35 @@ mod tests {
                 matrix:
                   include:
                     - target: aarch64-unknown-linux-musl
-                      os: ubuntu-24.04-arm
+                      os: ubuntu-latest
                       use_cross: true
-                      smoke: true
+                      smoke: false
                 steps:
-                  - name: Enable amd64 emulation for Cross on ARM64
-                    if: matrix.target == 'aarch64-unknown-linux-musl'
-                    uses: docker/setup-qemu-action@v4
-                    with:
-                      platforms: linux/amd64
                   bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
+                  python ./scripts/release_archive.py verify "${{ matrix.target }}"
                   python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+                  - name: Stage ARM64 archive for native smoke
+                    if: matrix.target == 'aarch64-unknown-linux-musl'
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: release-target-preflight-aarch64-musl
+                      path: |
+                        ${{ env.ASSET }}
+                        ${{ env.ASSET_SHA256 }}
+              release_target_preflight_arm64_smoke:
+                needs: release_target_preflight
+                runs-on: ubuntu-24.04-arm
+                steps:
+                  - uses: actions/checkout@v5
+                  - uses: actions/setup-python@v6
+                    with:
+                      python-version: "3.12"
+                  - uses: actions/download-artifact@v8
+                    with:
+                      name: release-target-preflight-aarch64-musl
+                      path: .
+                  - name: smoke staged ARM64 release archive
+                    run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke
               runner_minutes:
                 if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
               http_rfc_compliance:
@@ -6505,6 +6607,7 @@ mod tests {
                   - perf_audit_proxy
                   - perf_audit_protocol
                   - release_target_preflight
+                  - release_target_preflight_arm64_smoke
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
@@ -6609,10 +6712,12 @@ mod tests {
             ]
         "#;
         let public_api = "check_crate qpx-core\ncheck_crate qpx-auth\ncheck_crate qpx-h3\ncheck_crate qpx-acme\ncheck_crate qpx-observability";
-        assert!(
-            ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api)
-                .is_empty()
-        );
+        let violations =
+            ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api);
+        assert!(violations.is_empty(), "{violations:#?}");
+        let actual_ci = include_str!("../../.github/workflows/ci.yml");
+        let actual_violations = ci_preflight_dispatch_violations(actual_ci);
+        assert!(actual_violations.is_empty(), "{actual_violations:#?}");
         let unguarded_ci = ci.replacen(
             "if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true",
             "if: true",
@@ -6633,6 +6738,14 @@ mod tests {
                     .to_string()
             )
         );
+        let missing_native_smoke = ci.replace(
+            "release_target_preflight_arm64_smoke:",
+            "missing_native_smoke:",
+        );
+        assert!(
+            ci_preflight_dispatch_violations(&missing_native_smoke)
+                .contains(&"ci.yml is missing the native ARM64 archive smoke job".to_string())
+        );
         let colliding_ci_name = ci.replace(
             "name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}",
             "name: HTTP RFC compliance release gate",
@@ -6643,7 +6756,11 @@ mod tests {
                     .to_string()
             )
         );
-        let wrong_ci_runner = ci.replace("os: ubuntu-24.04-arm", "os: ubuntu-latest");
+        let wrong_ci_runner = ci.replace(
+            "os: ubuntu-latest\n                      use_cross: true\n                      smoke: false",
+            "os: ubuntu-24.04-arm\n                      use_cross: true\n                      smoke: true",
+        );
+        assert_ne!(wrong_ci_runner, ci);
         assert!(
             ci_acceptance_violations(
                 &wrong_ci_runner,
@@ -6655,7 +6772,7 @@ mod tests {
                 public_api,
             )
             .contains(
-                &"ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm"
+                &"ci.yml must build the ARM64 archive on x64 and smoke the staged bytes on ubuntu-24.04-arm"
                     .to_string()
             )
         );
@@ -6673,12 +6790,10 @@ mod tests {
                 "ci.yml workflow_dispatch must expose release_target_preflight_only as an opt-in boolean defaulting to false",
                 "ci.yml is missing its jobs section",
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
-                "ci.yml must register linux/amd64 binfmt before the ARM64 Cross build",
-                "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
-                "release.yml must have a matrix build and an aggregate publish job",
+                "release.yml must have a matrix build, native ARM64 smoke, and aggregate publish job",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",
             ]
@@ -6696,9 +6811,9 @@ mod tests {
                 "all five release targets",
             ),
             (
-                "smoke: true",
-                "smoke: false",
-                "smoke on native ubuntu-24.04-arm",
+                "- target: aarch64-unknown-linux-musl\n            os: ubuntu-latest\n            use_cross: true\n            smoke: false",
+                "- target: aarch64-unknown-linux-musl\n            os: ubuntu-24.04-arm\n            use_cross: true\n            smoke: true",
+                "aarch64 musl Cross build must run on the x64 runner",
             ),
             (
                 "${{ env.ASSET_SHA256 }}",
@@ -6716,7 +6831,11 @@ mod tests {
                 "uses: actions/attest@v4",
                 "must not publish or attest",
             ),
-            ("needs: build", "needs: []", "require successful builds"),
+            (
+                "    needs: [build, smoke_arm64]",
+                "    needs: build",
+                "require successful builds",
+            ),
             (
                 "    if: startsWith(github.ref, 'refs/tags/')\n    runs-on:",
                 "    if: always() && startsWith(github.ref, 'refs/tags/')\n    runs-on:",
@@ -6756,21 +6875,21 @@ mod tests {
             );
         }
 
-        let qemu = release
-            .find("      - name: Enable amd64 emulation for Cross on ARM64\n")
-            .unwrap();
-        let build = release.find("      - name: Build\n").unwrap();
-        let setup_python = release.find("      - uses: actions/setup-python@").unwrap();
-        let wrong_order = [
-            &release[..qemu],
-            &release[build..setup_python],
-            &release[qemu..build],
-            &release[setup_python..],
-        ]
-        .concat();
+        let wrong_smoke_runner = release.replace(
+            "    runs-on: ubuntu-24.04-arm\n    steps:",
+            "    runs-on: ubuntu-latest\n    steps:",
+        );
         assert!(
-            release_workflow_violations(&wrong_order).contains(
-                &"release.yml must register linux/amd64 binfmt before the ARM64 Cross build"
+            release_workflow_violations(&wrong_smoke_runner).contains(
+                &"release.yml must smoke the exact staged ARM64 archive on ubuntu-24.04-arm"
+                    .to_string()
+            )
+        );
+        let publisher_without_smoke =
+            release.replace("    needs: [build, smoke_arm64]", "    needs: build");
+        assert!(
+            release_workflow_violations(&publisher_without_smoke).contains(
+                &"release.yml publish must be tag-only, require successful builds, and have minimal write permissions"
                     .to_string()
             )
         );

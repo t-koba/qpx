@@ -781,9 +781,9 @@ jobs:
             use_cross: true
             smoke: true
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04-arm
+            os: ubuntu-latest
             use_cross: true
-            smoke: true
+            smoke: false
           - target: aarch64-apple-darwin
             os: macos-15
             use_cross: false
@@ -819,12 +819,6 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cross
-      - name: Enable amd64 emulation for Cross on ARM64
-        if: matrix.target == 'aarch64-unknown-linux-musl'
-        uses: docker/setup-qemu-action@v4
-        with:
-          platforms: linux/amd64
-
       - name: build release targets (no warnings)
         env:
           CROSS_IMAGE_PULL_ATTEMPTS: "3"
@@ -851,6 +845,16 @@ jobs:
           else
             python ./scripts/release_archive.py verify "${{ matrix.target }}"
           fi
+      - name: Stage ARM64 archive for native smoke
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-target-preflight-aarch64-musl
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET_SHA256 }}
+          if-no-files-found: error
+          retention-days: 7
       - name: build alternate qpxd feature variant (no warnings)
         if: matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
         env:
@@ -859,6 +863,22 @@ jobs:
           RUSTFLAGS: "-D warnings"
         shell: bash
         run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"
+
+  release_target_preflight_arm64_smoke:
+    name: release preflight native ARM64 smoke
+    needs: release_target_preflight
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-target-preflight-aarch64-musl
+          path: .
+      - name: smoke staged ARM64 release archive
+        run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke
 
   clippy_feature_matrix:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
@@ -1066,6 +1086,7 @@ jobs:
       - config_samples
       - build_test
       - release_target_preflight
+      - release_target_preflight_arm64_smoke
       - clippy_feature_matrix
     runs-on: ubuntu-latest
     steps:
