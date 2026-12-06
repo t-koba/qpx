@@ -1050,7 +1050,7 @@ jobs:
           if-no-files-found: ignore
 
   http_rfc_compliance:
-    name: HTTP RFC compliance release gate
+    name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}
     if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
     needs:
       - audit

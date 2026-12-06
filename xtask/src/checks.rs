@@ -3522,6 +3522,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     let mut jobs = Vec::<(String, bool)>::new();
     let mut saw_preflight = false;
     let mut preflight_is_gated = false;
+    let mut release_gate_name_is_scoped = false;
     let mut gate_needs = [false; 4];
 
     for line in &lines[jobs_index + 1..] {
@@ -3545,6 +3546,13 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         let Some((job, guarded)) = jobs.last_mut() else {
             continue;
         };
+        if indent == job_indent + 2
+            && job == "http_rfc_compliance"
+            && content
+                == "name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}"
+        {
+            release_gate_name_is_scoped = true;
+        }
         if indent == job_indent + 2 && content.starts_with("if:") {
             let condition = &content[3..];
             if job == "release_target_preflight"
@@ -3582,6 +3590,12 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     if preflight_is_gated {
         violations.push(
             "ci.yml release_target_preflight must run when preflight-only is selected".to_string(),
+        );
+    }
+    if !release_gate_name_is_scoped {
+        violations.push(
+            "ci.yml scoped preflight must use a check name distinct from the release gate"
+                .to_string(),
         );
     }
     if !gate_needs.into_iter().all(|dependency| dependency) {
@@ -3647,6 +3661,8 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "python-version: \"3.12\"",
             "merge-base --is-ancestor",
             "HTTP RFC compliance release gate",
+            "check_name='HTTP RFC compliance release gate'",
+            "select(.name == \"HTTP RFC compliance release gate\")",
         ]
         .iter()
         .all(|required| build.contains(required))
@@ -6482,6 +6498,7 @@ mod tests {
               runner_minutes:
                 if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
               http_rfc_compliance:
+                name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}
                 if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
                 needs:
                   - perf_audit_qpx
@@ -6613,6 +6630,16 @@ mod tests {
             )
             .contains(
                 &"ci.yml job fmt must skip when release-target-preflight-only is selected"
+                    .to_string()
+            )
+        );
+        let colliding_ci_name = ci.replace(
+            "name: ${{ inputs.release_target_preflight_only == true && 'Archive preflight only (not release gate)' || 'HTTP RFC compliance release gate' }}",
+            "name: HTTP RFC compliance release gate",
+        );
+        assert!(
+            ci_preflight_dispatch_violations(&colliding_ci_name).contains(
+                &"ci.yml scoped preflight must use a check name distinct from the release gate"
                     .to_string()
             )
         );
