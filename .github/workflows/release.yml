@@ -26,18 +26,23 @@ jobs:
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             use_cross: true
+            smoke: false
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
+            os: ubuntu-24.04-arm
             use_cross: true
+            smoke: true
           - target: aarch64-apple-darwin
             os: macos-15
             use_cross: false
+            smoke: false
           - target: x86_64-apple-darwin
             os: macos-26-intel
             use_cross: false
+            smoke: false
           - target: x86_64-pc-windows-msvc
             os: windows-2022
             use_cross: false
+            smoke: false
 
     steps:
       - uses: actions/checkout@v5
@@ -108,7 +113,14 @@ jobs:
 
       - name: Verify packaged release
         shell: bash
-        run: python ./scripts/release_archive.py verify "${{ matrix.target }}"
+        env:
+          RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}
+        run: |
+          if [ "$RELEASE_ARCHIVE_SMOKE" = "true" ]; then
+            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+          else
+            python ./scripts/release_archive.py verify "${{ matrix.target }}"
+          fi
 
       - name: Attest archive provenance
         if: startsWith(github.ref, 'refs/tags/')

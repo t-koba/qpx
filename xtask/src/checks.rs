@@ -3456,6 +3456,27 @@ fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn matrix_entry_matches(workflow: &str, target: &str, fields: &[&str]) -> bool {
+    let target_line = format!("- target: {target}");
+    let lines: Vec<_> = workflow.lines().collect();
+    let entries: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| (line.trim_start() == target_line).then_some(index))
+        .collect();
+    if entries.len() != 1 {
+        return false;
+    }
+    let start = entries[0];
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with("- target: "))
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    fields
+        .iter()
+        .all(|field| lines[start..end].iter().any(|line| line.trim() == *field))
+}
+
 fn ci_acceptance_violations(
     ci: &str,
     security: &str,
@@ -3479,6 +3500,7 @@ fn ci_acceptance_violations(
         "cargo clippy -p \"${pkg}\" --locked --all-targets --no-default-features --features \"${features}\" -- -D warnings",
         "cargo audit",
         "cargo deny check",
+        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
         "bash ./scripts/e2e-control-plane.sh",
         "bash ./scripts/e2e-control-plane-soak.sh",
         "bash ./scripts/e2e-config-samples.sh",
@@ -3551,6 +3573,16 @@ fn ci_acceptance_violations(
             break;
         }
     }
+    if !matrix_entry_matches(
+        ci,
+        "aarch64-unknown-linux-musl",
+        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
+    ) {
+        violations.push(
+            "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm"
+                .to_string(),
+        );
+    }
     if ci.lines().any(|line| line == "  perf_smoke:") {
         violations.push(
             "ci.yml must not contain a separate perf_smoke job (covered by perf_audit_qpx)"
@@ -3613,6 +3645,8 @@ fn ci_acceptance_violations(
         "python-version: \"3.12\"",
         "python ./scripts/release_archive.py package \"${{ matrix.target }}\"",
         "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
+        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
+        "RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}",
         "softprops/action-gh-release@v3",
         "id-token: write",
         "attestations: write",
@@ -3626,6 +3660,15 @@ fn ci_acceptance_violations(
                 .push("release.yml missing release build, package, or publish gate".to_string());
             break;
         }
+    }
+    if !matrix_entry_matches(
+        release,
+        "aarch64-unknown-linux-musl",
+        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
+    ) {
+        violations.push(
+            "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string(),
+        );
     }
     if !about.contains("\"MIT-0\"") {
         violations.push("about.toml missing MIT-0 license allowance".to_string());
@@ -6147,6 +6190,14 @@ mod tests {
     #[test]
     fn ci_acceptance_gate_rejects_missing_required_workflow_commands() {
         let ci = r#"
+            release_target_preflight:
+              matrix:
+                include:
+                  - target: aarch64-unknown-linux-musl
+                    os: ubuntu-24.04-arm
+                    use_cross: true
+                    smoke: true
+            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
@@ -6244,6 +6295,13 @@ mod tests {
         let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
         let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure\ncargo xtask budget";
         let release = r#"
+            build:
+              matrix:
+                include:
+                  - target: aarch64-unknown-linux-musl
+                    os: ubuntu-24.04-arm
+                    use_cross: true
+                    smoke: true
             workflow_dispatch:
             tags:
             v*
@@ -6255,6 +6313,8 @@ mod tests {
             python-version: "3.12"
             python ./scripts/release_archive.py package "${{ matrix.target }}"
             python ./scripts/release_archive.py verify "${{ matrix.target }}"
+            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+            RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}
             softprops/action-gh-release@v3
             id-token: write
             attestations: write
@@ -6274,6 +6334,37 @@ mod tests {
             ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api)
                 .is_empty()
         );
+        let wrong_ci_runner = ci.replace("os: ubuntu-24.04-arm", "os: ubuntu-latest");
+        assert!(
+            ci_acceptance_violations(
+                &wrong_ci_runner,
+                security,
+                codeql,
+                structure,
+                release,
+                about,
+                public_api,
+            )
+            .contains(
+                &"ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm"
+                    .to_string()
+            )
+        );
+        let wrong_release_smoke = release.replace("smoke: true", "smoke: false");
+        assert!(
+            ci_acceptance_violations(
+                ci,
+                security,
+                codeql,
+                structure,
+                &wrong_release_smoke,
+                about,
+                public_api,
+            )
+            .contains(
+                &"release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string()
+            )
+        );
 
         assert_eq!(
             ci_acceptance_violations(
@@ -6287,10 +6378,12 @@ mod tests {
             ),
             [
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
+                "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
                 "release.yml missing release build, package, or publish gate",
+                "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",
             ]

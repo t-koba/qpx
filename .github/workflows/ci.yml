@@ -756,9 +756,9 @@ jobs:
             use_cross: true
             smoke: true
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
+            os: ubuntu-24.04-arm
             use_cross: true
-            smoke: false
+            smoke: true
           - target: aarch64-apple-darwin
             os: macos-15
             use_cross: false
