@@ -213,7 +213,10 @@ their checksums and contents, validates the bundled first-run profile with
 runners. Linux `aarch64` musl is cross-built on x86_64, then the exact staged
 archive is smoke-tested on native ARM64. This establishes archive health only;
 it does not run the HTTP RFC release gate, publish or attest artifacts, or make
-a build eligible for release.
+a build eligible for release. Tag releases build each target archive once, then
+run native first-run smokes against all five exact staged archives (four
+target-native runners plus the existing Linux ARM64 smoke) before the single
+tag-only publisher verifies the complete set, attests, and publishes.
 
 Release binaries are published for:
 

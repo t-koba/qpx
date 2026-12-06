@@ -160,8 +160,41 @@ jobs:
       - name: Verify staged ARM64 archive
         run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke
 
+  smoke_tagged_archives:
+    if: startsWith(github.ref, 'refs/tags/')
+    name: smoke tagged archive (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets-${{ matrix.target }}
+          path: .
+
+      - name: Verify staged tagged archive
+        shell: bash
+        run: python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+
   publish:
-    needs: [build, smoke_arm64]
+    needs: [build, smoke_arm64, smoke_tagged_archives]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

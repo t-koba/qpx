@@ -187,9 +187,11 @@ jobs = block(release, "jobs:")
 preflight_caller = block(jobs, "  preflight:")
 build = block(jobs, "  build:")
 smoke_arm64 = block(jobs, "  smoke_arm64:")
+smoke_tagged = block(jobs, "  smoke_tagged_archives:")
 publish = block(jobs, "  publish:")
-require(sorted(job_headers(jobs)) == sorted(["  preflight:", "  build:", "  smoke_arm64:", "  publish:"]),
-        "release must only run the manual preflight caller, the tag-only build, the tag-only ARM64 smoke, and the tag-only publisher")
+require(sorted(job_headers(jobs)) == sorted(["  preflight:", "  build:", "  smoke_arm64:",
+                                              "  smoke_tagged_archives:", "  publish:"]),
+        "release must only run the manual preflight caller, tag-only build, archive smokes, and publisher")
 require("    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')" in preflight_caller.splitlines()
         and "    uses: ./.github/workflows/release-preflight.yml" in preflight_caller.splitlines()
         and any('toolchain:' in line and '1.97' in line for line in preflight_caller.splitlines())
@@ -197,8 +199,9 @@ require("    if: github.event_name == 'workflow_dispatch' && !startsWith(github.
         and "      contents: read" in preflight_caller.splitlines(),
         "manual release dispatch must call the reusable preflight with Rust 1.97")
 require("    if: startsWith(github.ref, 'refs/tags/')" in build.splitlines()
-        and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_arm64.splitlines(),
-        "release build and ARM64 smoke must be tag-only so manual dispatches do not duplicate builds")
+        and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_arm64.splitlines()
+        and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_tagged.splitlines(),
+        "release build and archive smokes must be tag-only so manual dispatches do not duplicate builds")
 matrix = block(build, "      matrix:")
 targets = matrix_targets(matrix)
 require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
@@ -218,6 +221,35 @@ require("name: smoke ARM64 archive" in smoke_arm64
              "path: ."},
             {"run: python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke"}),
         "native ARM64 job must smoke the exact staged release archive")
+smoke_matrix = block(smoke_tagged, "      matrix:")
+smoke_include = block(smoke_matrix, "        include:")
+smoke_targets = matrix_targets(smoke_include)
+expected_native_runners = {
+    "x86_64-unknown-linux-musl": "ubuntu-latest",
+    "aarch64-apple-darwin": "macos-15",
+    "x86_64-apple-darwin": "macos-15-intel",
+    "x86_64-pc-windows-msvc": "windows-2022",
+}
+require(len(smoke_targets) == 4 and set(smoke_targets) == set(expected_native_runners)
+        and smoke_matrix.rstrip() == ("        include:\n" + smoke_include).rstrip()
+        and "    needs: build" in smoke_tagged.splitlines()
+        and "    runs-on: ${{ matrix.os }}" in smoke_tagged.splitlines(),
+        "tagged native smoke matrix must cover exactly the four non-ARM64 archives")
+for target, runner in expected_native_runners.items():
+    entry = matrix_entry(smoke_include, target)
+    require({line.strip() for line in entry.splitlines() if line.strip()}
+            == {f"- target: {target}", f"os: {runner}"},
+            f"tagged archive {target} must run on its native runner")
+require("name: smoke tagged archive (${{ matrix.target }})" in smoke_tagged
+        and steps_in_order(
+            smoke_tagged,
+            {"uses: actions/checkout@v5"},
+            {"uses: actions/setup-python@v6", 'python-version: "3.12"'},
+            {"uses: actions/download-artifact@v8", "name: release-assets-${{ matrix.target }}",
+             "path: ."},
+            {"run: python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke"})
+        and "cargo build" not in smoke_tagged,
+        "tagged native smoke must verify each exact staged archive without rebuilding")
 require("permissions: {}" in release.splitlines()
         and block(build, "    permissions:").rstrip() == "      contents: read\n      checks: read"
         and "softprops/action-gh-release@" not in build and "actions/attest" not in build,
@@ -232,7 +264,8 @@ require(steps_in_order(
              "path: |", "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}",
              "if-no-files-found: error", "retention-days: 7"}),
         "build must verify and stage each archive and sidecar")
-require({"    needs: [build, smoke_arm64]", "    if: startsWith(github.ref, 'refs/tags/')"} <= set(publish.splitlines())
+require({"    needs: [build, smoke_arm64, smoke_tagged_archives]",
+         "    if: startsWith(github.ref, 'refs/tags/')"} <= set(publish.splitlines())
         and not any(line.startswith(("    strategy:", "    continue-on-error:"))
                     for line in publish.splitlines())
         and block(publish, "    permissions:").rstrip() ==
@@ -1226,7 +1259,9 @@ require .github/workflows/release.yml 'runs-on: ubuntu-24.04-arm'
 require .github/workflows/release.yml 'smoke_arm64:'
 require .github/workflows/release.yml 'name: release-assets-aarch64-unknown-linux-musl'
 require .github/workflows/release.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
-require .github/workflows/release.yml 'needs: [build, smoke_arm64]'
+require .github/workflows/release.yml 'smoke_tagged_archives:'
+require .github/workflows/release.yml 'name: release-assets-${{ matrix.target }}'
+require .github/workflows/release.yml 'needs: [build, smoke_arm64, smoke_tagged_archives]'
 require .github/workflows/ci.yml 'Archive preflight only (not release gate)'
 require .github/workflows/ci.yml 'description: Run only archive preflight; this does not run the HTTP RFC release gate.'
 require .github/workflows/ci.yml '      - perf_audit_qpx'

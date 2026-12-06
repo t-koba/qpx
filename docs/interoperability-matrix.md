@@ -101,5 +101,8 @@ For tag-triggered releases, `.github/workflows/release.yml` waits for the
 before building and packaging artifacts for the target matrix.
 `.github/workflows/ci.yml` produces that gate by requiring its configured
 test, performance-audit, and release-preflight jobs. The release workflow
-does not run the performance lanes or a `benchmark_gate` job. Its tag-only
-publisher verifies the complete staged asset set before attesting and publishing.
+does not run the performance lanes or a `benchmark_gate` job. After packaging,
+it downloads each exact staged tag artifact and runs the first-run proxy smoke on
+its native runner (including the separate Linux ARM64 runner). The tag-only
+publisher waits for all five smokes, verifies the complete staged asset set,
+then attests and publishes it once.
