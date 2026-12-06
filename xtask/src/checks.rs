@@ -3477,6 +3477,15 @@ fn matrix_entry_matches(workflow: &str, target: &str, fields: &[&str]) -> bool {
         .all(|field| lines[start..end].iter().any(|line| line.trim() == *field))
 }
 
+fn arm64_qemu_setup_precedes_build(workflow: &str, build: &str) -> bool {
+    let normalized = workflow.split_whitespace().collect::<Vec<_>>().join(" ");
+    let setup = "if: matrix.target == 'aarch64-unknown-linux-musl' uses: docker/setup-qemu-action@v4 with: platforms: linux/amd64";
+    matches!(
+        (normalized.find(setup), normalized.find(build)),
+        (Some(setup), Some(build)) if setup < build
+    )
+}
+
 fn ci_acceptance_violations(
     ci: &str,
     security: &str,
@@ -3573,6 +3582,14 @@ fn ci_acceptance_violations(
             break;
         }
     }
+    if !arm64_qemu_setup_precedes_build(
+        ci,
+        "bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}",
+    ) {
+        violations.push(
+            "ci.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
+        );
+    }
     if !matrix_entry_matches(
         ci,
         "aarch64-unknown-linux-musl",
@@ -3660,6 +3677,14 @@ fn ci_acceptance_violations(
                 .push("release.yml missing release build, package, or publish gate".to_string());
             break;
         }
+    }
+    if !arm64_qemu_setup_precedes_build(
+        release,
+        "cross build --workspace --release --locked --target ${{ matrix.target }}",
+    ) {
+        violations.push(
+            "release.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
+        );
     }
     if !matrix_entry_matches(
         release,
@@ -6197,6 +6222,12 @@ mod tests {
                     os: ubuntu-24.04-arm
                     use_cross: true
                     smoke: true
+            - name: Enable amd64 emulation for Cross on ARM64
+              if: matrix.target == 'aarch64-unknown-linux-musl'
+              uses: docker/setup-qemu-action@v4
+              with:
+                platforms: linux/amd64
+            bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
             python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
@@ -6307,6 +6338,10 @@ mod tests {
             v*
             dtolnay/rust-toolchain@1.97
             tool: cargo-about
+            if: matrix.target == 'aarch64-unknown-linux-musl'
+            uses: docker/setup-qemu-action@v4
+            with:
+              platforms: linux/amd64
             cross build --workspace --release --locked --target ${{ matrix.target }}
             cargo build --workspace --release --locked --target ${{ matrix.target }}
             actions/setup-python@v6
@@ -6350,6 +6385,30 @@ mod tests {
                     .to_string()
             )
         );
+        let wrong_release_order = release
+            .replace(
+                "if: matrix.target == 'aarch64-unknown-linux-musl'\n            uses: docker/setup-qemu-action@v4\n            with:\n              platforms: linux/amd64\n            ",
+                "",
+            )
+            .replace(
+                "cross build --workspace --release --locked --target ${{ matrix.target }}",
+                "cross build --workspace --release --locked --target ${{ matrix.target }}\n            if: matrix.target == 'aarch64-unknown-linux-musl'\n            uses: docker/setup-qemu-action@v4\n            with:\n              platforms: linux/amd64",
+            );
+        assert!(
+            ci_acceptance_violations(
+                ci,
+                security,
+                codeql,
+                structure,
+                &wrong_release_order,
+                about,
+                public_api,
+            )
+            .contains(
+                &"release.yml must register linux/amd64 binfmt before the ARM64 Cross build"
+                    .to_string()
+            )
+        );
         let wrong_release_smoke = release.replace("smoke: true", "smoke: false");
         assert!(
             ci_acceptance_violations(
@@ -6378,11 +6437,13 @@ mod tests {
             ),
             [
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
+                "ci.yml must register linux/amd64 binfmt before the ARM64 Cross build",
                 "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
                 "release.yml missing release build, package, or publish gate",
+                "release.yml must register linux/amd64 binfmt before the ARM64 Cross build",
                 "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",

@@ -794,6 +794,12 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cross
+      - name: Enable amd64 emulation for Cross on ARM64
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: linux/amd64
+
       - name: build release targets (no warnings)
         env:
           CROSS_IMAGE_PULL_ATTEMPTS: "3"
