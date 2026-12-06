@@ -744,7 +744,7 @@ jobs:
           - name: macos-aarch64
             os: macos-15
           - name: macos-x86_64
-            os: macos-26-intel
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 
@@ -789,7 +789,7 @@ jobs:
             use_cross: false
             smoke: true
           - target: x86_64-apple-darwin
-            os: macos-26-intel
+            os: macos-15-intel
             use_cross: false
             smoke: true
           - target: x86_64-pc-windows-msvc
