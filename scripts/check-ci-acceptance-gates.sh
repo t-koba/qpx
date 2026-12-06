@@ -993,6 +993,16 @@ require .github/workflows/release.yml 'RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }
 require .github/workflows/release.yml 'os: ubuntu-24.04-arm'
 require .github/workflows/release.yml 'uses: docker/setup-qemu-action@v4'
 require .github/workflows/release.yml 'platforms: linux/amd64'
+require .github/workflows/ci.yml 'release_target_preflight_only:'
+require .github/workflows/ci.yml 'description: Run only archive preflight; this does not run the HTTP RFC release gate.'
+require .github/workflows/ci.yml 'type: boolean'
+require .github/workflows/ci.yml 'default: false'
+require .github/workflows/ci.yml "github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true"
+require .github/workflows/ci.yml "if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)"
+require .github/workflows/ci.yml '      - perf_audit_qpx'
+require .github/workflows/ci.yml '      - perf_audit_proxy'
+require .github/workflows/ci.yml '      - perf_audit_protocol'
+require .github/workflows/ci.yml '      - release_target_preflight'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
 require .github/workflows/ci.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke'

@@ -9,6 +9,12 @@ on:
       - "v*"
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_target_preflight_only:
+        description: Run only archive preflight; this does not run the HTTP RFC release gate.
+        type: boolean
+        required: false
+        default: false
   release:
     types: [published]
 
@@ -22,6 +28,7 @@ env:
 
 jobs:
   fmt:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: fmt
     runs-on: ubuntu-latest
     steps:
@@ -42,6 +49,7 @@ jobs:
           python -B ./scripts/test-release-archive.py
 
   msrv:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: msrv
     runs-on: ubuntu-latest
     steps:
@@ -56,6 +64,7 @@ jobs:
         run: cargo check --workspace --locked
 
   typos:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: typos
     runs-on: ubuntu-latest
     steps:
@@ -63,6 +72,7 @@ jobs:
       - uses: crate-ci/typos@v1.43.5
 
   sensitive_artifacts:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: sensitive artifacts
     runs-on: ubuntu-latest
     steps:
@@ -71,6 +81,7 @@ jobs:
         run: bash ./scripts/check-sensitive-artifacts.sh
 
   doc:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: doc
     runs-on: ubuntu-latest
     steps:
@@ -82,6 +93,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
 
   public_api:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: public-api
     runs-on: ubuntu-latest
     steps:
@@ -98,6 +110,7 @@ jobs:
         run: bash ./scripts/check-public-api.sh
 
   machete:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: unused-dependencies
     runs-on: ubuntu-latest
     steps:
@@ -109,6 +122,7 @@ jobs:
         run: cargo machete
 
   coverage:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: coverage
     runs-on: ubuntu-latest
     steps:
@@ -124,6 +138,7 @@ jobs:
         run: cargo llvm-cov --workspace --locked --fail-under-lines 20
 
   e2e_tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: e2e tests
     runs-on: ubuntu-latest
     steps:
@@ -158,6 +173,7 @@ jobs:
         run: bash ./scripts/e2e-acme-pebble.sh
 
   e2e_control_plane_windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: control-plane e2e (windows)
     runs-on: windows-2022
     steps:
@@ -177,6 +193,7 @@ jobs:
         run: cargo test -p qpxd --features http3-backend-qpx --lib connect_ip --locked -- --test-threads=1
 
   provider_neutral_matrix:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: provider-neutral matrix (qid, Keycloak, Cerbos)
     runs-on: ubuntu-latest
     steps:
@@ -205,6 +222,7 @@ jobs:
           QPXD_BIN: ${{ github.workspace }}/target/debug/qpxd
         run: bash ./scripts/e2e-provider-matrix.sh
   webdav_external_compliance:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: WebDAV litmus and CalDAV tester
     runs-on: ubuntu-latest
     steps:
@@ -247,6 +265,7 @@ jobs:
           bash ./scripts/e2e-webdav-compliance.sh
 
   http_rfc_all_features:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: HTTP RFC workspace all-features
     runs-on: ubuntu-latest
     steps:
@@ -270,6 +289,7 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   external_h3_interop:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: external H3 (${{ matrix.backend }}, ${{ matrix.client }})
     runs-on: ubuntu-latest
     strategy:
@@ -368,6 +388,7 @@ jobs:
   # allocation profile + its budget). Independent qpx-only measurements form
   # the third job.
   perf_audit_qpx:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: perf audit (qpx-only)
     runs-on: ubuntu-latest
     steps:
@@ -505,6 +526,7 @@ jobs:
           if-no-files-found: ignore
 
   perf_audit_proxy:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: perf audit (proxy comparison)
     runs-on: ubuntu-latest
     env:
@@ -602,6 +624,7 @@ jobs:
           if-no-files-found: ignore
 
   perf_audit_protocol:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: perf audit (protocol comparison)
     runs-on: ubuntu-latest
     env:
@@ -687,6 +710,7 @@ jobs:
           if-no-files-found: ignore
 
   config_samples:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: config samples
     runs-on: ubuntu-latest
     steps:
@@ -706,6 +730,7 @@ jobs:
         run: bash ./scripts/audit-config-behavior.sh
 
   build_test:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: build/test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -836,6 +861,7 @@ jobs:
         run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"
 
   clippy_feature_matrix:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: clippy (feature matrix, ubuntu)
     runs-on: ubuntu-latest
     steps:
@@ -970,6 +996,7 @@ jobs:
           done
 
   audit:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: dependency policy
     runs-on: ubuntu-latest
     steps:
@@ -985,7 +1012,7 @@ jobs:
 
   runner_minutes:
     name: CI runner minutes
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
     needs:
       - build_test
       - perf_audit_proxy
@@ -1024,7 +1051,7 @@ jobs:
 
   http_rfc_compliance:
     name: HTTP RFC compliance release gate
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
     needs:
       - audit
       - e2e_tests

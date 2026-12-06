@@ -3486,6 +3486,113 @@ fn arm64_qemu_setup_precedes_build(workflow: &str, build: &str) -> bool {
     )
 }
 
+fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let triggers = ci.split("permissions:").next().unwrap_or(ci);
+    let dispatch = triggers.split("workflow_dispatch:").nth(1).unwrap_or("");
+    if ![
+        "release_target_preflight_only:",
+        "description: Run only archive preflight; this does not run the HTTP RFC release gate.",
+        "type: boolean",
+        "default: false",
+    ]
+    .iter()
+    .all(|required| dispatch.contains(required))
+    {
+        violations.push(
+            "ci.yml workflow_dispatch must expose release_target_preflight_only as an opt-in boolean defaulting to false".to_string(),
+        );
+    }
+
+    let lines: Vec<_> = ci.lines().collect();
+    let Some((jobs_index, jobs_indent)) = lines.iter().enumerate().find_map(|(index, line)| {
+        (line.trim() == "jobs:").then(|| {
+            (
+                index,
+                line.chars()
+                    .take_while(|character| *character == ' ')
+                    .count(),
+            )
+        })
+    }) else {
+        violations.push("ci.yml is missing its jobs section".to_string());
+        return violations;
+    };
+    let job_indent = jobs_indent + 2;
+    let mut jobs = Vec::<(String, bool)>::new();
+    let mut saw_preflight = false;
+    let mut preflight_is_gated = false;
+    let mut gate_needs = [false; 4];
+
+    for line in &lines[jobs_index + 1..] {
+        let indent = line
+            .chars()
+            .take_while(|character| *character == ' ')
+            .count();
+        let content = line.trim();
+        if content.is_empty() {
+            continue;
+        }
+        if indent <= jobs_indent {
+            break;
+        }
+        if indent == job_indent && content.ends_with(':') {
+            let job = content.trim_end_matches(':').to_string();
+            saw_preflight |= job == "release_target_preflight";
+            jobs.push((job, false));
+            continue;
+        }
+        let Some((job, guarded)) = jobs.last_mut() else {
+            continue;
+        };
+        if indent == job_indent + 2 && content.starts_with("if:") {
+            let condition = &content[3..];
+            if job == "release_target_preflight"
+                && condition.contains("inputs.release_target_preflight_only")
+            {
+                preflight_is_gated = true;
+            }
+            *guarded |= condition.contains("github.event_name != 'workflow_dispatch'")
+                && condition.contains("inputs.release_target_preflight_only != true");
+        }
+        if job == "http_rfc_compliance" {
+            match content {
+                "- perf_audit_qpx" => gate_needs[0] = true,
+                "- perf_audit_proxy" => gate_needs[1] = true,
+                "- perf_audit_protocol" => gate_needs[2] = true,
+                "- release_target_preflight" => gate_needs[3] = true,
+                _ => {}
+            }
+        }
+    }
+
+    if !saw_preflight {
+        violations.push("ci.yml is missing release_target_preflight".to_string());
+    }
+    for (job, guarded) in jobs {
+        if job == "release_target_preflight" {
+            continue;
+        }
+        if !guarded {
+            violations.push(format!(
+                "ci.yml job {job} must skip when release-target-preflight-only is selected"
+            ));
+        }
+    }
+    if preflight_is_gated {
+        violations.push(
+            "ci.yml release_target_preflight must run when preflight-only is selected".to_string(),
+        );
+    }
+    if !gate_needs.into_iter().all(|dependency| dependency) {
+        violations.push(
+            "ci.yml HTTP RFC gate must require all performance audits and release preflight"
+                .to_string(),
+        );
+    }
+    violations
+}
+
 fn ci_acceptance_violations(
     ci: &str,
     security: &str,
@@ -3495,7 +3602,7 @@ fn ci_acceptance_violations(
     about: &str,
     public_api: &str,
 ) -> Vec<String> {
-    let mut violations = Vec::new();
+    let mut violations = ci_preflight_dispatch_violations(ci);
     for required in [
         "dtolnay/rust-toolchain@1.97",
         "cargo fmt --all -- --check",
@@ -6215,20 +6322,42 @@ mod tests {
     #[test]
     fn ci_acceptance_gate_rejects_missing_required_workflow_commands() {
         let ci = r#"
-            release_target_preflight:
-              matrix:
-                include:
-                  - target: aarch64-unknown-linux-musl
-                    os: ubuntu-24.04-arm
-                    use_cross: true
-                    smoke: true
-            - name: Enable amd64 emulation for Cross on ARM64
-              if: matrix.target == 'aarch64-unknown-linux-musl'
-              uses: docker/setup-qemu-action@v4
-              with:
-                platforms: linux/amd64
-            bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
-            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+            on:
+              workflow_dispatch:
+                inputs:
+                  release_target_preflight_only:
+                    description: Run only archive preflight; this does not run the HTTP RFC release gate.
+                    type: boolean
+                    required: false
+                    default: false
+            jobs:
+              fmt:
+                if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+                runs-on: ubuntu-latest
+              release_target_preflight:
+                matrix:
+                  include:
+                    - target: aarch64-unknown-linux-musl
+                      os: ubuntu-24.04-arm
+                      use_cross: true
+                      smoke: true
+                steps:
+                  - name: Enable amd64 emulation for Cross on ARM64
+                    if: matrix.target == 'aarch64-unknown-linux-musl'
+                    uses: docker/setup-qemu-action@v4
+                    with:
+                      platforms: linux/amd64
+                  bash ./scripts/cross-build-with-retries.sh --workspace --release --locked --target ${{ matrix.target }}
+                  python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
+              runner_minutes:
+                if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
+              http_rfc_compliance:
+                if: always() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true)
+                needs:
+                  - perf_audit_qpx
+                  - perf_audit_proxy
+                  - perf_audit_protocol
+                  - release_target_preflight
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
@@ -6369,6 +6498,26 @@ mod tests {
             ci_acceptance_violations(ci, security, codeql, structure, release, about, public_api)
                 .is_empty()
         );
+        let unguarded_ci = ci.replacen(
+            "if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true",
+            "if: true",
+            1,
+        );
+        assert!(
+            ci_acceptance_violations(
+                &unguarded_ci,
+                security,
+                codeql,
+                structure,
+                release,
+                about,
+                public_api
+            )
+            .contains(
+                &"ci.yml job fmt must skip when release-target-preflight-only is selected"
+                    .to_string()
+            )
+        );
         let wrong_ci_runner = ci.replace("os: ubuntu-24.04-arm", "os: ubuntu-latest");
         assert!(
             ci_acceptance_violations(
@@ -6436,6 +6585,8 @@ mod tests {
                 "check_crate qpx-core",
             ),
             [
+                "ci.yml workflow_dispatch must expose release_target_preflight_only as an opt-in boolean defaulting to false",
+                "ci.yml is missing its jobs section",
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
                 "ci.yml must register linux/amd64 binfmt before the ARM64 Cross build",
                 "ci.yml aarch64 musl preflight must build and smoke on native ubuntu-24.04-arm",
