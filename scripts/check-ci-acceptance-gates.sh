@@ -126,6 +126,84 @@ if not math.isfinite(number) or number > maximum:
 PY
 }
 
+check_release_publication() {
+  python3 -B - "$1" <<'PY'
+import sys
+from itertools import takewhile
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
+from release_archive import RELEASE_TARGETS
+
+path = Path(sys.argv[1])
+release = path.read_text(encoding="utf-8")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"{path}: {message}")
+
+
+def block(body, header):
+    # Inspect the checked-in workflow's block YAML style, not arbitrary YAML.
+    lines = iter(body.splitlines())
+    if header not in lines:
+        return ""
+    indent = len(header) - len(header.lstrip())
+    return "\n".join(takewhile(lambda line: not line.strip() or
+                               len(line) - len(line.lstrip()) > indent, lines))
+
+
+def steps_in_order(job, *required):
+    steps = iter(job.split("\n      - ")[1:])
+    return all(any(fields <= set(map(str.strip, step.splitlines())) and
+                   not any(line.startswith(("        if:", "        continue-on-error:"))
+                           for line in step.splitlines())
+                   for step in steps) for fields in required)
+
+
+jobs = block(release, "jobs:")
+build = block(jobs, "  build:")
+publish = block(jobs, "  publish:")
+matrix = block(build, "      matrix:")
+targets = [line.strip().removeprefix("- target: ") for line in matrix.splitlines()
+           if line.strip().startswith("- target: ")]
+require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
+        "build must include all five release targets exactly once")
+require("permissions: {}" in release.splitlines()
+        and block(build, "    permissions:").rstrip() == "      contents: read\n      checks: read"
+        and "softprops/action-gh-release@" not in build and "actions/attest" not in build,
+        "build must be read-only and must not publish or attest")
+require(not any(line.startswith(("    if:", "    continue-on-error:")) for line in build.splitlines())
+        and steps_in_order(
+            build,
+            {'run: python ./scripts/release_archive.py package "${{ matrix.target }}"'},
+            {'RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}',
+             'python ./scripts/release_archive.py verify "${{ matrix.target }}"',
+             'python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke'},
+            {"uses: actions/upload-artifact@v7", "name: release-assets-${{ matrix.target }}",
+             "path: |", "${{ env.ASSET }}", "${{ env.ASSET_SHA256 }}",
+             "if-no-files-found: error", "retention-days: 7"}),
+        "build must verify and stage each archive and sidecar")
+require({"    needs: build", "    if: startsWith(github.ref, 'refs/tags/')"} <= set(publish.splitlines())
+        and not any(line.startswith(("    strategy:", "    continue-on-error:"))
+                    for line in publish.splitlines())
+        and block(publish, "    permissions:").rstrip() ==
+        "      contents: write\n      id-token: write\n      attestations: write",
+        "publish must be tag-only, require successful builds, and have minimal write permissions")
+require(release.count("softprops/action-gh-release@") == release.count("actions/attest") == 1
+        and steps_in_order(
+            publish,
+            {"uses: actions/download-artifact@v8", "pattern: release-assets-*",
+             "path: release-assets", "merge-multiple: true"},
+            {"run: python ./scripts/release_archive.py verify-set release-assets"},
+            {"uses: actions/attest-build-provenance@v4.1.1", "subject-path: release-assets/qpx-*"},
+            {"uses: softprops/action-gh-release@v3", "files: release-assets/qpx-*",
+             "fail_on_unmatched_files: true"}),
+        "publish must verify the merged assets before attesting and publishing them once")
+PY
+}
+
 require scripts/check-http2-performance.sh 'perf-audit-policy.py'
 require scripts/check-origin-cache-performance.sh 'perf-audit-policy.py'
 require scripts/compare-proxy-baseline.sh 'perf-audit-policy.py'
@@ -986,10 +1064,6 @@ require .github/workflows/release.yml 'dtolnay/rust-toolchain@1.97'
 require .github/workflows/release.yml 'tool: cargo-about'
 require .github/workflows/release.yml 'cross build --workspace --release --locked --target ${{ matrix.target }}'
 require .github/workflows/release.yml 'cargo build --workspace --release --locked --target ${{ matrix.target }}'
-require .github/workflows/release.yml 'python ./scripts/release_archive.py package "${{ matrix.target }}"'
-require .github/workflows/release.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}"'
-require .github/workflows/release.yml 'python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke'
-require .github/workflows/release.yml 'RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}'
 require .github/workflows/release.yml 'os: ubuntu-24.04-arm'
 require .github/workflows/release.yml 'uses: docker/setup-qemu-action@v4'
 require .github/workflows/release.yml 'platforms: linux/amd64'
@@ -1021,16 +1095,9 @@ require .github/workflows/release.yml 'fetch-depth: 0'
 require .github/workflows/release.yml 'refs/remotes/origin/main'
 require .github/workflows/release.yml 'Require RFC release gate success for this commit'
 require .github/workflows/release.yml 'HTTP RFC compliance release gate'
-require .github/workflows/release.yml 'checks: read'
 require .github/workflows/release.yml '--method GET'
-require .github/workflows/release.yml 'softprops/action-gh-release@v3'
-require .github/workflows/release.yml 'id-token: write'
-require .github/workflows/release.yml 'attestations: write'
-require .github/workflows/release.yml 'actions/attest-build-provenance@v4.1.1'
-require .github/workflows/release.yml 'subject-path: ${{ env.ASSET }}'
 require scripts/release_archive.py 'ASSET_SHA256='
-require .github/workflows/release.yml 'files: |'
-require .github/workflows/release.yml '${{ env.ASSET_SHA256 }}'
+check_release_publication .github/workflows/release.yml
 require about.toml '"MIT-0"'
 require .github/workflows/security-qa.yml 'RUSTFLAGS: -Zsanitizer=address'
 require .github/workflows/security-qa.yml 'cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpx-core --lib shm_ring --no-default-features --features ipc-support -- --nocapture'

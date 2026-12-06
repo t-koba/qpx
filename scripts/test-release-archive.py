@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import re
 import tarfile
 import tempfile
 import unittest
@@ -96,6 +97,34 @@ class ReleaseArchiveTest(unittest.TestCase):
             stream.write(b"corruption")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             release_archive.verify(self.repo, LINUX)
+
+    def test_verify_set_requires_every_expected_archive_and_sidecar(self):
+        staging = self.repo / "release-assets"
+        staging.mkdir()
+        for target in release_archive.RELEASE_TARGETS:
+            asset = release_archive.asset_path(staging, target)
+            body = target.encode("ascii")
+            asset.write_bytes(body)
+            checksum = hashlib.sha256(body).hexdigest()
+            (staging / (asset.name + ".sha256")).write_bytes(
+                f"{checksum}  {asset.name}\n".encode("ascii")
+            )
+        release_archive.verify_set(staging)
+
+        archive = staging / f"qpx-{WINDOWS}.zip"
+        sidecar = staging / (archive.name + ".sha256")
+        for missing, replacement in ((archive, "qpx-other.zip"),
+                                     (sidecar, "qpx-other.zip.sha256")):
+            with self.subTest(missing=missing.name):
+                extra = missing.rename(staging / replacement)
+                error = rf"missing: {re.escape(missing.name)}; unexpected: {re.escape(extra.name)}"
+                with self.assertRaisesRegex(ValueError, error):
+                    release_archive.verify_set(staging)
+                extra.rename(missing)
+
+        archive.write_bytes(b"corruption")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            release_archive.verify_set(staging)
 
     def test_layout_rejects_archive_missing_sample_even_with_valid_checksum(self):
         asset, sidecar = self.package(WINDOWS, ".exe", "zip")

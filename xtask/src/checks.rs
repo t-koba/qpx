@@ -3593,6 +3593,180 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     violations
 }
 
+// Scope the release contract to the checked-in workflow's block YAML style.
+fn release_block<'a>(body: &'a str, header: &str) -> Option<&'a str> {
+    let marker = format!("{header}\n");
+    let contents = body.strip_prefix(&marker).or_else(|| {
+        body.split_once(&format!("\n{marker}"))
+            .map(|(_, rest)| rest)
+    })?;
+    let indent = header.len() - header.trim_start().len();
+    let len = contents
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty() || line.len() - line.trim_start().len() > indent)
+        .map(str::len)
+        .sum();
+    Some(&contents[..len])
+}
+
+fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
+    let mut steps = job.split("\n      - ").skip(1);
+    required.iter().all(|fields| {
+        steps.any(|step| {
+            fields
+                .iter()
+                .all(|field| step.lines().any(|line| line.trim() == *field))
+                && !step.lines().any(|line| {
+                    line.starts_with("        if:")
+                        || line.starts_with("        continue-on-error:")
+                })
+        })
+    })
+}
+
+fn release_workflow_violations(release: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let jobs = release_block(release, "jobs:").unwrap_or_default();
+    let (Some(build), Some(publish)) = (
+        release_block(jobs, "  build:"),
+        release_block(jobs, "  publish:"),
+    ) else {
+        return vec![
+            "release.yml must have a matrix build and an aggregate publish job".to_string(),
+        ];
+    };
+    if !["workflow_dispatch:", "tags:", "v*"]
+        .iter()
+        .all(|required| release.contains(required))
+        || ![
+            "dtolnay/rust-toolchain@1.97",
+            "tool: cargo-about",
+            "cross build --workspace --release --locked --target ${{ matrix.target }}",
+            "cargo build --workspace --release --locked --target ${{ matrix.target }}",
+            "actions/setup-python@v6",
+            "python-version: \"3.12\"",
+            "merge-base --is-ancestor",
+            "HTTP RFC compliance release gate",
+        ]
+        .iter()
+        .all(|required| build.contains(required))
+    {
+        violations.push("release.yml missing release trigger, build, or RFC gate".to_string());
+    }
+    let matrix = release_block(build, "      matrix:").unwrap_or_default();
+    let mut targets: Vec<_> = matrix
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- target: "))
+        .collect();
+    targets.sort_unstable();
+    if targets
+        != [
+            "aarch64-apple-darwin",
+            "aarch64-unknown-linux-musl",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-musl",
+        ]
+    {
+        violations.push("release.yml build must stage all five release targets".to_string());
+    }
+    if !arm64_qemu_setup_precedes_build(
+        build,
+        "cross build --workspace --release --locked --target ${{ matrix.target }}",
+    ) {
+        violations.push(
+            "release.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
+        );
+    }
+    if !matrix_entry_matches(
+        matrix,
+        "aarch64-unknown-linux-musl",
+        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
+    ) {
+        violations.push(
+            "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string(),
+        );
+    }
+    if !release.lines().any(|line| line == "permissions: {}")
+        || release_block(build, "    permissions:").map(str::trim_end)
+            != Some("      contents: read\n      checks: read")
+        || build.contains("softprops/action-gh-release@")
+        || build.contains("actions/attest")
+    {
+        violations
+            .push("release.yml build must be read-only and must not publish or attest".to_string());
+    }
+    if build
+        .lines()
+        .any(|line| line.starts_with("    if:") || line.starts_with("    continue-on-error:"))
+        || !release_steps_in_order(
+            build,
+            &[
+                &["run: python ./scripts/release_archive.py package \"${{ matrix.target }}\""],
+                &[
+                    "RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}",
+                    "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
+                    "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
+                ],
+                &[
+                    "uses: actions/upload-artifact@v7",
+                    "name: release-assets-${{ matrix.target }}",
+                    "path: |",
+                    "${{ env.ASSET }}",
+                    "${{ env.ASSET_SHA256 }}",
+                    "if-no-files-found: error",
+                    "retention-days: 7",
+                ],
+            ],
+        )
+    {
+        violations
+            .push("release.yml build must verify and stage each archive and sidecar".to_string());
+    }
+    if !publish.lines().any(|line| line == "    needs: build")
+        || !publish
+            .lines()
+            .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
+        || publish.lines().any(|line| {
+            line.starts_with("    strategy:") || line.starts_with("    continue-on-error:")
+        })
+        || release_block(publish, "    permissions:").map(str::trim_end)
+            != Some("      contents: write\n      id-token: write\n      attestations: write")
+    {
+        violations.push("release.yml publish must be tag-only, require successful builds, and have minimal write permissions".to_string());
+    }
+    if release.matches("softprops/action-gh-release@").count() != 1
+        || release.matches("actions/attest").count() != 1
+        || !release_steps_in_order(
+            publish,
+            &[
+                &[
+                    "uses: actions/download-artifact@v8",
+                    "pattern: release-assets-*",
+                    "path: release-assets",
+                    "merge-multiple: true",
+                ],
+                &["run: python ./scripts/release_archive.py verify-set release-assets"],
+                &[
+                    "uses: actions/attest-build-provenance@v4.1.1",
+                    "subject-path: release-assets/qpx-*",
+                ],
+                &[
+                    "uses: softprops/action-gh-release@v3",
+                    "files: release-assets/qpx-*",
+                    "fail_on_unmatched_files: true",
+                ],
+            ],
+        )
+    {
+        violations.push(
+            "release.yml must verify the merged assets before attesting and publishing them once"
+                .to_string(),
+        );
+    }
+    violations
+}
+
 fn ci_acceptance_violations(
     ci: &str,
     security: &str,
@@ -3757,51 +3931,7 @@ fn ci_acceptance_violations(
             break;
         }
     }
-    for required in [
-        "workflow_dispatch:",
-        "tags:",
-        "v*",
-        "dtolnay/rust-toolchain@1.97",
-        "tool: cargo-about",
-        "cross build --workspace --release --locked --target ${{ matrix.target }}",
-        "cargo build --workspace --release --locked --target ${{ matrix.target }}",
-        "actions/setup-python@v6",
-        "python-version: \"3.12\"",
-        "python ./scripts/release_archive.py package \"${{ matrix.target }}\"",
-        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
-        "python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
-        "RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}",
-        "softprops/action-gh-release@v3",
-        "id-token: write",
-        "attestations: write",
-        "actions/attest-build-provenance@v4.1.1",
-        "subject-path: ${{ env.ASSET }}",
-        "files: |",
-        "${{ env.ASSET_SHA256 }}",
-    ] {
-        if !release.contains(required) {
-            violations
-                .push("release.yml missing release build, package, or publish gate".to_string());
-            break;
-        }
-    }
-    if !arm64_qemu_setup_precedes_build(
-        release,
-        "cross build --workspace --release --locked --target ${{ matrix.target }}",
-    ) {
-        violations.push(
-            "release.yml must register linux/amd64 binfmt before the ARM64 Cross build".to_string(),
-        );
-    }
-    if !matrix_entry_matches(
-        release,
-        "aarch64-unknown-linux-musl",
-        &["os: ubuntu-24.04-arm", "use_cross: true", "smoke: true"],
-    ) {
-        violations.push(
-            "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string(),
-        );
-    }
+    violations.extend(release_workflow_violations(release));
     if !about.contains("\"MIT-0\"") {
         violations.push("about.toml missing MIT-0 license allowance".to_string());
     }
@@ -6454,39 +6584,7 @@ mod tests {
         "#;
         let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
         let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure\ncargo xtask budget";
-        let release = r#"
-            build:
-              matrix:
-                include:
-                  - target: aarch64-unknown-linux-musl
-                    os: ubuntu-24.04-arm
-                    use_cross: true
-                    smoke: true
-            workflow_dispatch:
-            tags:
-            v*
-            dtolnay/rust-toolchain@1.97
-            tool: cargo-about
-            if: matrix.target == 'aarch64-unknown-linux-musl'
-            uses: docker/setup-qemu-action@v4
-            with:
-              platforms: linux/amd64
-            cross build --workspace --release --locked --target ${{ matrix.target }}
-            cargo build --workspace --release --locked --target ${{ matrix.target }}
-            actions/setup-python@v6
-            python-version: "3.12"
-            python ./scripts/release_archive.py package "${{ matrix.target }}"
-            python ./scripts/release_archive.py verify "${{ matrix.target }}"
-            python ./scripts/release_archive.py verify "${{ matrix.target }}" --smoke
-            RELEASE_ARCHIVE_SMOKE: ${{ matrix.smoke }}
-            softprops/action-gh-release@v3
-            id-token: write
-            attestations: write
-            actions/attest-build-provenance@v4.1.1
-            subject-path: ${{ env.ASSET }}
-            files: |
-            ${{ env.ASSET_SHA256 }}
-        "#;
+        let release = include_str!("../../.github/workflows/release.yml");
         let about = r#"
             accepted = [
                 "MIT",
@@ -6534,46 +6632,6 @@ mod tests {
                     .to_string()
             )
         );
-        let wrong_release_order = release
-            .replace(
-                "if: matrix.target == 'aarch64-unknown-linux-musl'\n            uses: docker/setup-qemu-action@v4\n            with:\n              platforms: linux/amd64\n            ",
-                "",
-            )
-            .replace(
-                "cross build --workspace --release --locked --target ${{ matrix.target }}",
-                "cross build --workspace --release --locked --target ${{ matrix.target }}\n            if: matrix.target == 'aarch64-unknown-linux-musl'\n            uses: docker/setup-qemu-action@v4\n            with:\n              platforms: linux/amd64",
-            );
-        assert!(
-            ci_acceptance_violations(
-                ci,
-                security,
-                codeql,
-                structure,
-                &wrong_release_order,
-                about,
-                public_api,
-            )
-            .contains(
-                &"release.yml must register linux/amd64 binfmt before the ARM64 Cross build"
-                    .to_string()
-            )
-        );
-        let wrong_release_smoke = release.replace("smoke: true", "smoke: false");
-        assert!(
-            ci_acceptance_violations(
-                ci,
-                security,
-                codeql,
-                structure,
-                &wrong_release_smoke,
-                about,
-                public_api,
-            )
-            .contains(
-                &"release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm".to_string()
-            )
-        );
-
         assert_eq!(
             ci_acceptance_violations(
                 "cargo fmt --all -- --check",
@@ -6593,12 +6651,101 @@ mod tests {
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
-                "release.yml missing release build, package, or publish gate",
-                "release.yml must register linux/amd64 binfmt before the ARM64 Cross build",
-                "release.yml aarch64 musl build must smoke on native ubuntu-24.04-arm",
+                "release.yml must have a matrix build and an aggregate publish job",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",
             ]
+        );
+    }
+
+    #[test]
+    fn release_workflow_requires_complete_staging_before_a_single_tag_publish() {
+        let release = include_str!("../../.github/workflows/release.yml");
+        assert_eq!(release_workflow_violations(release), Vec::<String>::new());
+        for (original, replacement, expected) in [
+            (
+                "- target: x86_64-apple-darwin",
+                "- target: extra",
+                "all five release targets",
+            ),
+            (
+                "smoke: true",
+                "smoke: false",
+                "smoke on native ubuntu-24.04-arm",
+            ),
+            (
+                "${{ env.ASSET_SHA256 }}",
+                "other.txt",
+                "stage each archive and sidecar",
+            ),
+            ("checks: read", "checks: write", "build must be read-only"),
+            (
+                "permissions: {}",
+                "permissions: write-all",
+                "build must be read-only",
+            ),
+            (
+                "uses: actions/upload-artifact@v7",
+                "uses: actions/attest@v4",
+                "must not publish or attest",
+            ),
+            ("needs: build", "needs: []", "require successful builds"),
+            (
+                "    if: startsWith(github.ref, 'refs/tags/')\n    runs-on:",
+                "    if: always() && startsWith(github.ref, 'refs/tags/')\n    runs-on:",
+                "publish must be tag-only",
+            ),
+            (
+                "merge-multiple: true",
+                "merge-multiple: false",
+                "verify the merged assets",
+            ),
+            (
+                "run: python ./scripts/release_archive.py verify-set release-assets",
+                "run: 'true'",
+                "verify the merged assets",
+            ),
+            (
+                "tool: cargo-about",
+                "uses: softprops/action-gh-release@v3",
+                "must not publish or attest",
+            ),
+            (
+                "          fail_on_unmatched_files: true",
+                "          fail_on_unmatched_files: true\n      - uses: softprops/action-gh-release@v3",
+                "publishing them once",
+            ),
+        ] {
+            assert!(
+                release.contains(original),
+                "stale test mutation: {original}"
+            );
+            let violations = release_workflow_violations(&release.replace(original, replacement));
+            assert!(
+                violations
+                    .iter()
+                    .any(|violation| violation.contains(expected)),
+                "{replacement}: expected {expected:?}, got {violations:?}",
+            );
+        }
+
+        let qemu = release
+            .find("      - name: Enable amd64 emulation for Cross on ARM64\n")
+            .unwrap();
+        let build = release.find("      - name: Build\n").unwrap();
+        let setup_python = release.find("      - uses: actions/setup-python@").unwrap();
+        let wrong_order = [
+            &release[..qemu],
+            &release[build..setup_python],
+            &release[qemu..build],
+            &release[setup_python..],
+        ]
+        .concat();
+        assert!(
+            release_workflow_violations(&wrong_order).contains(
+                &"release.yml must register linux/amd64 binfmt before the ARM64 Cross build"
+                    .to_string()
+            )
         );
     }
 

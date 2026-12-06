@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package existing Cargo release binaries and verify the resulting asset."""
+"""Package Cargo release binaries and verify individual or staged release assets."""
 
 import argparse
 import hashlib
@@ -20,6 +20,14 @@ from time import monotonic, sleep
 DOCS = ("README.md", "LICENSE")
 NOTICES = "THIRDPARTY.md"
 SAMPLE = "config/usecases/01-getting-started/forward-minimal.yaml"
+# The publisher expects every matrix target, not just the artifacts it received.
+RELEASE_TARGETS = (
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+)
 
 
 def release_binaries(target):
@@ -32,10 +40,20 @@ def asset_path(repo, target):
     return repo / f"qpx-{target}.{extension}"
 
 
+def checksum_path(asset):
+    return asset.with_name(asset.name + ".sha256")
+
+
 def checksum_line(asset):
     with asset.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-    return f"{checksum}  {asset.name}\n"
+    return f"{checksum}  {asset.name}\n".encode("ascii")
+
+
+def verify_checksum(asset):
+    sidecar = checksum_path(asset)
+    if sidecar.read_bytes() != checksum_line(asset):
+        raise ValueError(f"checksum mismatch: {sidecar.name}")
 
 
 def package(repo, target):
@@ -62,8 +80,8 @@ def package(repo, target):
         archive_format = "zip" if asset.suffix == ".zip" else "gztar"
         shutil.make_archive(str(repo / root), archive_format, staging, root)
 
-    sidecar = asset.with_suffix(asset.suffix + ".sha256")
-    sidecar.write_bytes(checksum_line(asset).encode("ascii"))
+    sidecar = checksum_path(asset)
+    sidecar.write_bytes(checksum_line(asset))
     if github_env := os.environ.get("GITHUB_ENV"):
         with open(github_env, "a", encoding="utf-8", newline="\n") as env:
             env.write(f"ASSET={asset.name}\nASSET_SHA256={sidecar.name}\n")
@@ -168,9 +186,7 @@ def smoke_test(directory, target):
 
 def verify(repo, target, smoke=False):
     asset = asset_path(repo, target)
-    sidecar = asset.with_suffix(asset.suffix + ".sha256")
-    if sidecar.read_text(encoding="ascii") != checksum_line(asset):
-        raise ValueError(f"checksum mismatch: {sidecar.name}")
+    verify_checksum(asset)
     with (zipfile.ZipFile(asset) if asset.suffix == ".zip" else tarfile.open(asset, "r:gz")) as archive:
         verify_layout(archive, repo, target)
         print(f"Verified checksum and layout of {asset.name}")
@@ -180,6 +196,26 @@ def verify(repo, target, smoke=False):
                 smoke_test(Path(extraction) / f"qpx-{target}", target)
 
 
+def verify_set(directory):
+    assets = [asset_path(directory, target) for target in RELEASE_TARGETS]
+    expected = set(assets) | {checksum_path(asset) for asset in assets}
+    entries = set(directory.iterdir())
+    missing = expected - entries
+    unexpected = entries - expected
+    non_files = {path for path in expected & entries if path.is_symlink() or not path.is_file()}
+    if missing or unexpected or non_files:
+        details = "; ".join(
+            f"{label}: {', '.join(sorted(path.name for path in paths))}"
+            for label, paths in (("missing", missing), ("unexpected", unexpected),
+                                 ("not regular files", non_files))
+            if paths
+        )
+        raise ValueError(f"invalid release asset set: {details}")
+    for asset in assets:
+        verify_checksum(asset)
+    print(f"Verified {len(assets)} release archives and their SHA-256 sidecars")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -187,9 +223,12 @@ def main():
     preflight = commands.add_parser("verify")
     preflight.add_argument("target")
     preflight.add_argument("--smoke", action="store_true", help="run the archive on a native host")
+    commands.add_parser("verify-set").add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "package":
         package(Path.cwd(), args.target)
+    elif args.command == "verify-set":
+        verify_set(args.directory)
     else:
         verify(Path.cwd(), args.target, args.smoke)
 

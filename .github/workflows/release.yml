@@ -1,9 +1,5 @@
 name: release
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
-  checks: read
+permissions: {}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -19,6 +15,9 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      checks: read
     strategy:
       fail-fast: false
       matrix:
@@ -128,18 +127,50 @@ jobs:
             python ./scripts/release_archive.py verify "${{ matrix.target }}"
           fi
 
-      - name: Attest archive provenance
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Stage verified release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-${{ matrix.target }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET_SHA256 }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download staged release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify complete release asset set
+        run: python ./scripts/release_archive.py verify-set release-assets
+
+      - name: Attest release assets
         uses: actions/attest-build-provenance@v4.1.1
         with:
-          subject-path: ${{ env.ASSET }}
+          subject-path: release-assets/qpx-*
 
       - name: Release
         uses: softprops/action-gh-release@v3
-        if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: |
-            ${{ env.ASSET }}
-            ${{ env.ASSET_SHA256 }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: release-assets/qpx-*
+          fail_on_unmatched_files: true
