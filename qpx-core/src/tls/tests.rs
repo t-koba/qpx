@@ -3,6 +3,17 @@ use rustls::CertificateCompressionAlgorithm;
 use rustls::compress::{CertCompressor, CertDecompressor};
 
 #[test]
+fn qpx_default_rustls_provider_prefers_hybrid_post_quantum_key_exchange() {
+    crate::tls::init_rustls_crypto_provider().expect("crypto provider");
+    let provider = rustls::crypto::CryptoProvider::get_default().expect("default provider");
+    assert_eq!(
+        provider.kx_groups.first().map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768),
+        "the default TLS profile should prefer hybrid X25519+ML-KEM-768"
+    );
+}
+
+#[test]
 fn mitm_resolver_prewarm_populates_certificate_cache() {
     crate::tls::init_rustls_crypto_provider().expect("crypto provider");
     let dir = tempfile::tempdir().expect("tempdir");

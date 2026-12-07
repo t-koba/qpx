@@ -122,7 +122,9 @@ profile. The full sample index is [`config/README.md`](config/README.md).
 `auth-digest`, and `auth-ldap`.
 
 - `tls-rustls` is the default TLS backend and is required by HTTP/3, MITM, and
-  ACME.
+  ACME. Its AWS-LC provider prefers the hybrid X25519+ML-KEM-768 key-exchange
+  group when a peer offers it; classical groups remain available for compatible
+  fallback. This does not make certificate authentication post-quantum.
 - `tls-native` uses `native-tls` / `tokio-native-tls`; HTTP/3 and MITM are not
   available with this backend.
 - `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,

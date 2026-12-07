@@ -10,6 +10,7 @@
 
 - Added exact partial-response caching, origin-declared `No-Vary-Search` matching, opt-in RFC 9875 Cache Groups, and configurable cache writeback concurrency; improved cache revalidation and range metadata handling.
 - Added configurable reverse-proxy retry budgets, Brotli TLS certificate compression, and nonpersistent FastCGI mode in `qpxf`. ACME DNS challenge hooks now have bounded execution and output.
+- The default Rustls/AWS-LC provider now prefers hybrid X25519+ML-KEM-768 key exchange when the peer offers it, while retaining classical fallback groups; certificate authentication remains as configured.
 
 ## Security maintenance
 
