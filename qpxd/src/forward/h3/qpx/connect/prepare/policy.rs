@@ -27,13 +27,13 @@ use super::super::super::response::{
 #[cfg(feature = "auth-basic")]
 fn connect_tcp_auth_headers(
     request_headers: &qpx_core::http_message::Headers,
-) -> qpx_core::http_message::Headers {
+) -> Result<qpx_core::http_message::Headers> {
     use qpx_core::http_message::OrdinaryHeaderName;
 
     let authorization = OrdinaryHeaderName::try_from(http::header::AUTHORIZATION)
-        .expect("Authorization is an ordinary field");
+        .map_err(|_| anyhow!("CONNECT-TCP Authorization header name is not ordinary"))?;
     let proxy_authorization = OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION)
-        .expect("Proxy-Authorization is an ordinary field");
+        .map_err(|_| anyhow!("CONNECT-TCP Proxy-Authorization header name is not ordinary"))?;
     let mut auth_headers = request_headers.clone();
     auth_headers.remove(&proxy_authorization);
     if request_headers.get_all(&authorization).count() == 1
@@ -41,7 +41,7 @@ fn connect_tcp_auth_headers(
     {
         auth_headers.insert(proxy_authorization, value.clone());
     }
-    auth_headers
+    Ok(auth_headers)
 }
 
 pub(super) async fn evaluate_connect_policy(
@@ -65,9 +65,11 @@ pub(super) async fn evaluate_connect_policy(
         identity: &context.identity,
     });
     #[cfg(feature = "auth-basic")]
-    let mapped_connect_tcp_auth_headers = context
-        .is_connect_tcp
-        .then(|| connect_tcp_auth_headers(&context.sanitized_headers));
+    let mapped_connect_tcp_auth_headers = if context.is_connect_tcp {
+        Some(connect_tcp_auth_headers(&context.sanitized_headers)?)
+    } else {
+        None
+    };
     #[cfg(feature = "auth-basic")]
     let auth_headers = mapped_connect_tcp_auth_headers
         .as_ref()
@@ -436,7 +438,7 @@ mod tests {
             HeaderValue::from_static("Basic ignored"),
         );
 
-        let mapped = connect_tcp_auth_headers(&headers);
+        let mapped = connect_tcp_auth_headers(&headers).unwrap();
         assert_eq!(
             mapped.get(&proxy_authorization),
             Some(&HeaderValue::from_static("Basic dXNlcjpwYXNz"))
@@ -460,7 +462,7 @@ mod tests {
             HeaderValue::from_static("Basic ignored"),
         );
 
-        let mapped = connect_tcp_auth_headers(&headers);
+        let mapped = connect_tcp_auth_headers(&headers).unwrap();
         assert!(mapped.get(&proxy_authorization).is_none());
     }
 }
