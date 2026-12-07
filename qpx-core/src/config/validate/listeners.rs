@@ -411,6 +411,9 @@ pub(super) fn validate_ingress_edge_configs(
                     }
                 }
             }
+            if let Some(connect_tcp) = http3.connect_tcp.as_ref() {
+                validate_connect_tcp_config(edge, connect_tcp)?;
+            }
             if let Some(connect_ip) = http3.connect_ip.as_ref() {
                 if !connect_ip.uri_template.is_ascii()
                     || !connect_ip.uri_template.starts_with("https://")
@@ -478,6 +481,140 @@ pub(super) fn validate_ingress_edge_configs(
                     ));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_connect_tcp_config(
+    edge: &super::super::types::IngressEdgeConfig,
+    connect_tcp: &super::super::types::ConnectTcpConfig,
+) -> anyhow::Result<()> {
+    use anyhow::anyhow;
+    for cidr in &connect_tcp.allowed_destination_cidrs {
+        cidr.parse::<cidr::IpCidr>().map_err(|error| {
+            anyhow!(
+                "edge {} http3.connect_tcp.allowed_destination_cidrs entry {} is invalid: {}",
+                edge.name,
+                cidr,
+                error
+            )
+        })?;
+    }
+    if connect_tcp.idle_timeout_secs == 0 {
+        return Err(anyhow!(
+            "edge {} http3.connect_tcp.idle_timeout_secs must be >= 1",
+            edge.name
+        ));
+    }
+    if let Some(uri_template) = connect_tcp.uri_template.as_deref() {
+        let template = uri_template.trim();
+        if template.is_empty() {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template must not be empty",
+                edge.name
+            ));
+        }
+        if !template.is_ascii() {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template must be ASCII",
+                edge.name
+            ));
+        }
+        let is_https = template
+            .get(..8)
+            .map(|p| p.eq_ignore_ascii_case("https://"))
+            .unwrap_or(false);
+        if !(template.starts_with('/') || is_https) {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template must start with '/' or 'https://'",
+                edge.name
+            ));
+        }
+        if is_https {
+            let rest = &template[8..];
+            let Some(slash) = rest.find('/') else {
+                return Err(anyhow!(
+                    "edge {} http3.connect_tcp.uri_template absolute form must include a path",
+                    edge.name
+                ));
+            };
+            let authority = &rest[..slash];
+            if authority.is_empty() {
+                return Err(anyhow!(
+                    "edge {} http3.connect_tcp.uri_template authority must not be empty",
+                    edge.name
+                ));
+            }
+            if authority.contains('{') || authority.contains('}') {
+                return Err(anyhow!(
+                    "edge {} http3.connect_tcp.uri_template must not contain variables in authority",
+                    edge.name
+                ));
+            }
+        }
+        if !template.contains("target_host") || !template.contains("target_port") {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template must contain target_host and target_port",
+                edge.name
+            ));
+        }
+        let mut depth = 0u32;
+        for ch in template.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    if depth > 1 {
+                        return Err(anyhow!(
+                            "edge {} http3.connect_tcp.uri_template must not contain nested braces",
+                            edge.name
+                        ));
+                    }
+                }
+                '}' => {
+                    if depth == 0 {
+                        return Err(anyhow!(
+                            "edge {} http3.connect_tcp.uri_template has unmatched '}}'",
+                            edge.name
+                        ));
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template has unmatched '{{'",
+                edge.name
+            ));
+        }
+        let path_query = if is_https {
+            let rest = &template[8..];
+            let slash = rest.find('/').ok_or_else(|| {
+                anyhow!(
+                    "edge {} http3.connect_tcp.uri_template absolute form must include a path",
+                    edge.name
+                )
+            })?;
+            &rest[slash..]
+        } else {
+            template
+        };
+        let parsed = UriTemplate::parse(path_query).map_err(|err| {
+            anyhow!(
+                "edge {} http3.connect_tcp.uri_template is invalid: {}",
+                edge.name,
+                err
+            )
+        })?;
+        if !parsed.has_recoverable_variable("target_host")
+            || !parsed.has_recoverable_variable("target_port")
+        {
+            return Err(anyhow!(
+                "edge {} http3.connect_tcp.uri_template must include recoverable target_host and target_port variables",
+                edge.name
+            ));
         }
     }
     Ok(())

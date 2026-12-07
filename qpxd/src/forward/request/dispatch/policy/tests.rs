@@ -66,6 +66,30 @@ async fn auth_policy_challenge_constructor_parity() {
     }
 }
 
+#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+#[tokio::test]
+async fn connect_tcp_auth_challenge_uses_401_and_www_authenticate() {
+    let response = crate::forward::request::http_auth_required(
+        challenge(&["Basic realm=\"edge\"", "Digest realm=\"edge\""]),
+        "payload",
+    )
+    .into_http_for_library();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response
+            .headers()
+            .get_all(http::header::WWW_AUTHENTICATE)
+            .iter()
+            .count(),
+        2
+    );
+    assert!(
+        !response
+            .headers()
+            .contains_key(http::header::PROXY_AUTHENTICATE)
+    );
+}
+
 #[tokio::test]
 async fn auth_policy_finalization_and_owner_error_handoff_parity() {
     let mut config = serde_yaml::from_str::<qpx_core::config::Config>("edges: []").unwrap();

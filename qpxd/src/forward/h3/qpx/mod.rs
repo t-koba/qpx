@@ -1,4 +1,4 @@
-use super::{resolve_connect_udp, server_tls::build_forward_tls_config};
+use super::{resolve_connect_tcp, resolve_connect_udp, server_tls::build_forward_tls_config};
 use crate::http3::qpx_listener::serve_qpx_h3_endpoint;
 use crate::http3::quinn_socket::{QuinnEndpointSocket, build_server_endpoint};
 use crate::runtime::Runtime;
@@ -56,6 +56,7 @@ pub(crate) async fn run_http3_listener(
         .unwrap_or(&listener.listen)
         .parse()?;
     let connect_udp = resolve_connect_udp(http3_cfg.connect_udp);
+    let connect_tcp = resolve_connect_tcp(http3_cfg.connect_tcp);
     let connect_ip = http3_cfg.connect_ip.unwrap_or(ConnectIpConfig {
         enabled: false,
         uri_template: "https://invalid/.well-known/masque/ip/{target}/{ipproto}/".to_owned(),
@@ -77,6 +78,7 @@ pub(crate) async fn run_http3_listener(
         runtime,
         listener_name: Arc::<str>::from(listener.name.as_str()),
         connect_udp,
+        connect_tcp,
         connect_ip,
     };
     let connection_semaphore = handler.runtime.state().connection_semaphore.clone();
@@ -85,6 +87,7 @@ pub(crate) async fn run_http3_listener(
         listener = %listener.name,
         addr = %listen_addr,
         connect_udp = handler.connect_udp.enabled,
+        connect_tcp = handler.connect_tcp.enabled,
         connect_ip = handler.connect_ip.enabled,
         "forward HTTP/3 listener starting (qpx-h3)"
     );

@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    FRAME_DATA, FRAME_HEADERS, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_REQUEST_CANCELLED,
-    validate_message_stream_frame,
+    FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
+    H3_REQUEST_CANCELLED, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -372,6 +372,12 @@ impl RequestStream {
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
         abort_bidi_stream(&mut self.send, &mut self.recv, H3_MESSAGE_ERROR);
+        self.closed = true;
+    }
+
+    /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
+    pub fn abort_connect_stream(&mut self) {
+        abort_bidi_stream(&mut self.send, &mut self.recv, H3_CONNECT_ERROR);
         self.closed = true;
     }
 

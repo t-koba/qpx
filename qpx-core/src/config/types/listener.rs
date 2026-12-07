@@ -87,6 +87,8 @@ pub struct Http3IngressEdgeConfig {
     #[serde(default)]
     pub connect_udp: Option<ConnectUdpConfig>,
     #[serde(default)]
+    pub connect_tcp: Option<ConnectTcpConfig>,
+    #[serde(default)]
     pub connect_ip: Option<ConnectIpConfig>,
 }
 
@@ -127,6 +129,20 @@ pub struct ConnectUdpConfig {
     #[serde(default)]
     pub uri_template: Option<String>,
     /// Optional resolved-IP allowlist for direct HTTP/3 CONNECT-UDP egress.
+    /// An empty list leaves direct destinations unrestricted by CIDR.
+    #[serde(default)]
+    pub allowed_destination_cidrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ConnectTcpConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_connect_udp_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    #[serde(default)]
+    pub uri_template: Option<String>,
+    /// Optional resolved-IP allowlist for direct HTTP/3 CONNECT-TCP egress.
     /// An empty list leaves direct destinations unrestricted by CIDR.
     #[serde(default)]
     pub allowed_destination_cidrs: Vec<String>,

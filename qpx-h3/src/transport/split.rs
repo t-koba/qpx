@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    FRAME_DATA, FRAME_HEADERS, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_REQUEST_CANCELLED,
-    validate_message_stream_frame,
+    FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
+    H3_REQUEST_CANCELLED, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -46,6 +46,17 @@ impl RequestSendStream {
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
         if let Ok(code) = quinn::VarInt::from_u64(H3_MESSAGE_ERROR) {
+            let _ = self.send.reset(code);
+        }
+    }
+
+    /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
+    ///
+    /// Used for CONNECT-TCP capsule violations and abrupt TCP/HTTP-stream
+    /// closure, which the draft maps to `H3_CONNECT_ERROR` rather than
+    /// `H3_MESSAGE_ERROR`.
+    pub fn abort_connect_stream(&mut self) {
+        if let Ok(code) = quinn::VarInt::from_u64(H3_CONNECT_ERROR) {
             let _ = self.send.reset(code);
         }
     }
@@ -208,6 +219,12 @@ impl RequestRecvStream {
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
         stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
+        self.closed = true;
+    }
+
+    /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
+    pub fn abort_connect_stream(&mut self) {
+        stop_recv_stream(&mut self.recv, H3_CONNECT_ERROR);
         self.closed = true;
     }
 

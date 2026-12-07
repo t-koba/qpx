@@ -36,6 +36,26 @@ RPC lanes:
 - Connect unary/streaming
 - gRPC-Web unary/streaming
 
+## HTTP/3 CONNECT-TCP (draft-18)
+
+The opt-in CONNECT-TCP relay is an implementation of the capsule-based HTTP/3
+path described by `draft-ietf-httpbis-connect-tcp-18`, an Internet-Draft rather
+than an RFC. It is available only in builds with `http3-backend-qpx`; the
+`http3-backend-h3` parser rejects `:protocol=connect-tcp`, and configuration
+validation refuses to enable the feature without the qpx backend. The
+implementation uses `DATA` (`0x08`) and `FINAL_DATA` (`0x09`) capsules and
+supports HTTP/3 only. HTTP/1.1 Upgrade, HTTP/2 extended CONNECT, and browser or
+external-client interoperability are not established. The feature is disabled
+by default under `http3.connect_tcp.enabled`; built-in local authentication
+uses `Authorization` with `401` and `WWW-Authenticate`, not proxy-auth headers
+or `407` (draft-18, Section 3.4.2). See the README for the config example and
+URI target forms.
+
+The repository qpx-backend end-to-end test verifies an HTTP/3 TCP echo, request
+DATA/FINAL_DATA, response capsules, and both TCP half-closes. This is local
+repository evidence, not a hosted native smoke or external interoperability
+result; the latter remain unverified.
+
 ## Legacy WebTransport
 
 The retained `qpx-h3` relay is legacy draft-05 only. It sends and parses the

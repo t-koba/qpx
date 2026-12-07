@@ -9,6 +9,7 @@ use qpx_http::protocol::semantics::request_capsule_protocol_enabled;
 pub(in crate::forward) enum H3ConnectProtocol {
     Plain,
     ConnectUdp,
+    ConnectTcp,
     Extended,
 }
 
@@ -31,6 +32,9 @@ pub(super) fn validate_h3_connect_head(
     let protocol = if allow_extended_connect {
         match req_head.extensions().get::<::h3::ext::Protocol>().copied() {
             Some(::h3::ext::Protocol::CONNECT_UDP) => H3ConnectProtocol::ConnectUdp,
+            Some(other) if other.as_str().eq_ignore_ascii_case("connect-tcp") => {
+                H3ConnectProtocol::ConnectTcp
+            }
             Some(_) => H3ConnectProtocol::Extended,
             None => return Err(anyhow!("extended CONNECT protocol required")),
         }
@@ -38,6 +42,17 @@ pub(super) fn validate_h3_connect_head(
         H3ConnectProtocol::Plain
     };
     validate_h3_connect_pseudo_headers(req_head, headers, authority_host, authority_port, protocol)
+}
+
+#[cfg(feature = "http3")]
+pub(in crate::forward) fn validate_connect_tcp_capsule_protocol(
+    headers: &qpx_core::http_message::Headers,
+) -> Result<()> {
+    let name = qpx_core::http_message::OrdinaryHeaderName::try_from("capsule-protocol")?;
+    if headers.contains_key(&name) && !request_capsule_protocol_enabled(headers) {
+        return Err(anyhow!("invalid Capsule-Protocol for CONNECT-TCP"));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "http3")]
@@ -66,6 +81,14 @@ pub(in crate::forward) fn validate_h3_connect_pseudo_headers(
             if !request_capsule_protocol_enabled(headers) {
                 return Err(anyhow!("CONNECT-UDP requires Capsule-Protocol: ?1"));
             }
+        }
+        H3ConnectProtocol::ConnectTcp => {
+            // draft-ietf-httpbis-connect-tcp-18 section 3: same framing shape as
+            // CONNECT-UDP, with `:protocol=connect-tcp` and DATA/FINAL_DATA capsules.
+            validate_extended_connect_target(req_head, "CONNECT-TCP")?;
+            // draft-18 §3 recommends Capsule-Protocol: ?1 but does not
+            // require it. If supplied, it must be a single valid true item.
+            validate_connect_tcp_capsule_protocol(headers)?;
         }
         H3ConnectProtocol::Extended => {
             validate_extended_connect_target(req_head, "extended CONNECT")?;
@@ -473,6 +496,42 @@ mod tests {
                 "proxy.example",
                 443,
                 H3ConnectProtocol::ConnectUdp,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "http3")]
+    #[test]
+    fn connect_tcp_capsule_protocol_is_optional_but_validated_when_present() {
+        let request = |capsule: Option<&'static str>| {
+            let mut builder = ::http::Request::builder()
+                .method(::http::Method::CONNECT)
+                .uri("https://proxy.example/.well-known/masque/tcp/example.com/443/");
+            if let Some(value) = capsule {
+                builder = builder.header("capsule-protocol", value);
+            }
+            qpx_core::http_message::Request::from_http(builder.body(()).expect("request"))
+        };
+        for capsule in [None, Some("?1")] {
+            let req = request(capsule);
+            validate_h3_connect_pseudo_headers(
+                &req,
+                req.headers(),
+                "proxy.example",
+                443,
+                H3ConnectProtocol::ConnectTcp,
+            )
+            .expect("optional or valid Capsule-Protocol");
+        }
+        let req = request(Some("?0"));
+        assert!(
+            validate_h3_connect_pseudo_headers(
+                &req,
+                req.headers(),
+                "proxy.example",
+                443,
+                H3ConnectProtocol::ConnectTcp,
             )
             .is_err()
         );

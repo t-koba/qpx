@@ -160,6 +160,17 @@ fn validate_ingress_edge_capabilities(
                 "{edge_context} http3.connect_ip.enabled requires qpxd feature http3-backend-qpx"
             ));
         }
+        if edge
+            .http3
+            .as_ref()
+            .and_then(|http3| http3.connect_tcp.as_ref())
+            .is_some_and(|connect_tcp| connect_tcp.enabled)
+            && !caps.http3_backend_qpx
+        {
+            violations.push(format!(
+                "{edge_context} http3.connect_tcp.enabled requires qpxd feature http3-backend-qpx"
+            ));
+        }
         if matches!(edge.mode, IngressEdgeMode::Forward) && !caps.mitm {
             violations.push(format!(
                 "{edge_context} http3.enabled currently requires qpxd feature mitm for generated forward HTTP/3 TLS certificates"
@@ -461,6 +472,29 @@ edges:
 "#,
             caps,
             "forward edge forward-h3 http3.enabled requires qpxd feature http3",
+        );
+    }
+
+    #[test]
+    fn rejects_connect_tcp_when_backend_cannot_parse_protocol_tokens() {
+        let mut caps = caps_all();
+        caps.http3_backend_qpx = false;
+        assert_rejected(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp:
+      enabled: true
+"#,
+            caps,
+            "forward edge forward-h3 http3.connect_tcp.enabled requires qpxd feature http3-backend-qpx",
         );
     }
 

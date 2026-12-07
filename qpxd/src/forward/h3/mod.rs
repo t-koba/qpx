@@ -1,3 +1,5 @@
+#[cfg(feature = "http3-backend-qpx")]
+use qpx_core::config::ConnectTcpConfig;
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
 use qpx_core::config::ConnectUdpConfig;
 
@@ -61,6 +63,16 @@ pub(super) fn resolve_connect_udp(config: Option<ConnectUdpConfig>) -> ConnectUd
         enabled: false,
         idle_timeout_secs: 30,
         max_capsule_buffer_bytes: 256 * 1024,
+        uri_template: None,
+        allowed_destination_cidrs: Vec::new(),
+    })
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+pub(super) fn resolve_connect_tcp(config: Option<ConnectTcpConfig>) -> ConnectTcpConfig {
+    config.unwrap_or(ConnectTcpConfig {
+        enabled: false,
+        idle_timeout_secs: 120,
         uri_template: None,
         allowed_destination_cidrs: Vec::new(),
     })

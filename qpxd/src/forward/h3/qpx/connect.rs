@@ -30,6 +30,7 @@ use tokio::time::{Duration, timeout};
 use tracing::warn;
 
 mod prepare;
+mod tcp;
 mod udp;
 
 use self::prepare::{PrepareQpxConnectInput, PreparedQpxConnect, prepare_qpx_connect_request};
@@ -41,6 +42,7 @@ pub(super) async fn handle_qpx_connect_stream(
     protocol: qpx_h3::Protocol,
     datagrams: Option<qpx_h3::StreamDatagrams>,
 ) -> Result<()> {
+    let is_connect_tcp = matches!(&protocol, qpx_h3::Protocol::Other(name) if crate::forward::h3::connect::tcp::is_connect_tcp_protocol_token(name));
     let prepared = match prepare_qpx_connect_request(PrepareQpxConnectInput {
         req_head: &req_head,
         req_stream: &mut req_stream,
@@ -48,6 +50,7 @@ pub(super) async fn handle_qpx_connect_stream(
         conn: &conn,
         protocol: Some(&protocol),
         connect_udp_cfg: Some(&handler.connect_udp),
+        connect_tcp_cfg: Some(&handler.connect_tcp),
         connect_ip_cfg: Some(&handler.connect_ip),
     })
     .await?
@@ -56,6 +59,10 @@ pub(super) async fn handle_qpx_connect_stream(
         None => return Ok(()),
     };
 
+    if is_connect_tcp {
+        // Dedicated direct-TCP path; never chained upstream as generic extended CONNECT.
+        return tcp::run_connect_tcp_relay(handler, prepared, req_stream, conn).await;
+    }
     match protocol {
         qpx_h3::Protocol::ConnectUdp => {
             udp::run_connect_udp_relay(handler, prepared, req_stream, conn, datagrams).await
@@ -115,6 +122,7 @@ pub(super) async fn handle_qpx_traditional_connect_stream(
         conn: &conn,
         protocol: None,
         connect_udp_cfg: None,
+        connect_tcp_cfg: None,
         connect_ip_cfg: None,
     })
     .await?

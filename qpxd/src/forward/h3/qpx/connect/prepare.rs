@@ -1,6 +1,9 @@
 use super::super::super::connect::parse::{
     default_connect_port_for_scheme, parse_connect_authority_with_default,
-    parse_connect_udp_target, validate_connect_udp_scheme,
+    parse_connect_udp_target, validate_connect_tcp_capsule_protocol, validate_connect_udp_scheme,
+};
+use super::super::super::connect::tcp::{
+    is_connect_tcp_protocol_token, parse_connect_tcp_target, validate_connect_tcp_scheme,
 };
 use super::super::connect_upstream::validate_qpx_connect_head;
 use super::super::response::{send_qpx_response_stream, send_qpx_static_response};
@@ -14,7 +17,7 @@ use crate::policy_context::{
 use crate::rate_limit::RateLimitContext;
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
-use qpx_core::config::{ActionConfig, ConnectIpConfig, ConnectUdpConfig};
+use qpx_core::config::{ActionConfig, ConnectIpConfig, ConnectTcpConfig, ConnectUdpConfig};
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::protocol::semantics::request_capsule_protocol_enabled;
 use qpx_observability::access_log::RequestLogContext;
@@ -50,6 +53,7 @@ pub(super) struct PrepareQpxConnectInput<'a> {
     pub(super) conn: &'a qpx_h3::ConnectionInfo,
     pub(super) protocol: Option<&'a qpx_h3::Protocol>,
     pub(super) connect_udp_cfg: Option<&'a ConnectUdpConfig>,
+    pub(super) connect_tcp_cfg: Option<&'a ConnectTcpConfig>,
     pub(super) connect_ip_cfg: Option<&'a ConnectIpConfig>,
 }
 
@@ -70,6 +74,8 @@ struct ValidatedQpxConnectTarget {
 }
 
 pub(super) struct ConnectPolicyContext {
+    #[cfg(feature = "auth-basic")]
+    pub(super) is_connect_tcp: bool,
     pub(super) req_authority: String,
     pub(super) host: String,
     pub(super) port: u16,
@@ -146,6 +152,7 @@ async fn validate_connect_request(
     let handler = input.handler;
     let protocol = input.protocol;
     let connect_udp_cfg = input.connect_udp_cfg;
+    let connect_tcp_cfg = input.connect_tcp_cfg;
     let connect_ip_cfg = input.connect_ip_cfg;
     let state = handler.runtime.state();
     let proxy_name = state.plan.identity.proxy_name.as_ref();
@@ -154,9 +161,20 @@ async fn validate_connect_request(
         None,
     );
     let is_connect_udp = protocol == Some(&qpx_h3::Protocol::ConnectUdp);
+    let is_connect_tcp = matches!(protocol, Some(qpx_h3::Protocol::Other(name)) if is_connect_tcp_protocol_token(name));
     let is_connect_ip = protocol == Some(&qpx_h3::Protocol::ConnectIp);
     let is_extended_connect = protocol.is_some();
 
+    if is_connect_tcp && !connect_tcp_cfg.is_some_and(|cfg| cfg.enabled) {
+        return reject_qpx_connect(
+            req_stream,
+            StatusCode::NOT_IMPLEMENTED,
+            b"CONNECT-TCP is disabled",
+            proxy_name,
+            response_send_timeout,
+        )
+        .await;
+    }
     if is_connect_udp && !connect_udp_cfg.is_some_and(|cfg| cfg.enabled) {
         return reject_qpx_connect(
             req_stream,
@@ -186,12 +204,23 @@ async fn validate_connect_request(
         )
         .await;
     }
+    if is_connect_tcp && validate_connect_tcp_capsule_protocol(req_head.headers()).is_err() {
+        return reject_bad_qpx_connect(
+            req_stream,
+            b"invalid Capsule-Protocol for CONNECT-TCP",
+            proxy_name,
+            response_send_timeout,
+        )
+        .await;
+    }
 
     let req_authority = match req_head.uri().authority().map(|a| a.as_str().to_string()) {
         Some(authority) => authority,
         None => {
             let message = if is_connect_udp {
                 b"missing CONNECT-UDP authority".as_slice()
+            } else if is_connect_tcp {
+                b"missing CONNECT-TCP authority".as_slice()
             } else {
                 b"missing CONNECT authority".as_slice()
             };
@@ -204,9 +233,11 @@ async fn validate_connect_request(
         req_head,
         req_stream,
         connect_udp_cfg,
+        connect_tcp_cfg,
         connect_ip_cfg,
         req_authority: req_authority.as_str(),
         is_connect_udp,
+        is_connect_tcp,
         is_connect_ip,
         is_extended_connect,
         proxy_name,
@@ -228,6 +259,8 @@ async fn validate_connect_request(
     ) {
         let message = if is_connect_udp {
             b"bad CONNECT-UDP request".as_slice()
+        } else if is_connect_tcp {
+            b"bad CONNECT-TCP request".as_slice()
         } else {
             b"bad CONNECT request".as_slice()
         };
@@ -283,9 +316,11 @@ struct ResolveQpxConnectTargetInput<'a> {
     req_head: &'a qpx_core::http_message::Request<()>,
     req_stream: &'a mut qpx_h3::RequestStream,
     connect_udp_cfg: Option<&'a ConnectUdpConfig>,
+    connect_tcp_cfg: Option<&'a ConnectTcpConfig>,
     connect_ip_cfg: Option<&'a ConnectIpConfig>,
     req_authority: &'a str,
     is_connect_udp: bool,
+    is_connect_tcp: bool,
     is_connect_ip: bool,
     is_extended_connect: bool,
     proxy_name: &'a str,
@@ -299,14 +334,27 @@ async fn resolve_qpx_connect_target(
         req_head,
         req_stream,
         connect_udp_cfg,
+        connect_tcp_cfg,
         connect_ip_cfg,
         req_authority,
         is_connect_udp,
+        is_connect_tcp,
         is_connect_ip,
         is_extended_connect,
         proxy_name,
         response_send_timeout,
     } = input;
+    if is_connect_tcp {
+        return resolve_qpx_connect_tcp_target(
+            req_head,
+            req_stream,
+            connect_tcp_cfg,
+            req_authority,
+            proxy_name,
+            response_send_timeout,
+        )
+        .await;
+    }
     if is_connect_udp {
         return resolve_qpx_connect_udp_target(
             req_head,
@@ -509,6 +557,79 @@ async fn resolve_qpx_connect_udp_target(
     }))
 }
 
+async fn resolve_qpx_connect_tcp_target(
+    req_head: &qpx_core::http_message::Request<()>,
+    req_stream: &mut qpx_h3::RequestStream,
+    connect_tcp_cfg: Option<&ConnectTcpConfig>,
+    req_authority: &str,
+    proxy_name: &str,
+    response_send_timeout: Duration,
+) -> Result<Option<ValidatedQpxConnectTarget>> {
+    let uri_template = connect_tcp_cfg.and_then(|cfg| cfg.uri_template.as_deref());
+    let (host, port) = match parse_connect_tcp_target(req_head.uri(), uri_template) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return reject_bad_qpx_connect(
+                req_stream,
+                b"invalid CONNECT-TCP target",
+                proxy_name,
+                response_send_timeout,
+            )
+            .await;
+        }
+    };
+    let scheme = match validate_connect_tcp_scheme(req_head.uri(), uri_template) {
+        Ok(scheme) => scheme,
+        Err(_) => {
+            let message = if req_head.uri().scheme_str().is_some() {
+                b"invalid CONNECT-TCP :scheme".as_slice()
+            } else {
+                b"missing CONNECT-TCP :scheme".as_slice()
+            };
+            return reject_bad_qpx_connect(req_stream, message, proxy_name, response_send_timeout)
+                .await;
+        }
+    };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return reject_bad_qpx_connect(
+            req_stream,
+            b"invalid CONNECT-TCP :scheme",
+            proxy_name,
+            response_send_timeout,
+        )
+        .await;
+    }
+    let (authority_host, authority_port) =
+        match parse_connect_authority_with_default(req_authority, Some(443)) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return reject_bad_qpx_connect(
+                    req_stream,
+                    b"invalid CONNECT-TCP authority",
+                    proxy_name,
+                    response_send_timeout,
+                )
+                .await;
+            }
+        };
+    let Some(path) = req_head.uri().path_and_query().map(|pq| pq.as_str()) else {
+        return reject_bad_qpx_connect(
+            req_stream,
+            b"missing CONNECT-TCP :path",
+            proxy_name,
+            response_send_timeout,
+        )
+        .await;
+    };
+    Ok(Some(ValidatedQpxConnectTarget {
+        host,
+        port,
+        authority_host_for_validation: authority_host,
+        authority_port_for_validation: authority_port,
+        auth_uri: format!("{scheme}://{req_authority}{path}"),
+    }))
+}
+
 async fn build_connect_policy_context(
     input: &PrepareQpxConnectInput<'_>,
     validated: ValidatedQpxConnect,
@@ -519,6 +640,7 @@ async fn build_connect_policy_context(
     let protocol = input.protocol;
     let state = handler.runtime.state();
     let is_connect_udp = protocol == Some(&qpx_h3::Protocol::ConnectUdp);
+    let is_connect_tcp = matches!(protocol, Some(qpx_h3::Protocol::Other(name)) if is_connect_tcp_protocol_token(name));
     let is_connect_ip = protocol == Some(&qpx_h3::Protocol::ConnectIp);
     let ValidatedQpxConnect {
         req_authority,
@@ -560,7 +682,7 @@ async fn build_connect_policy_context(
             host: Some(host.as_str()),
             ip: host.parse().ok(),
             sni: Some(host.as_str()),
-            scheme: if is_connect_udp || is_connect_ip {
+            scheme: if is_connect_udp || is_connect_tcp || is_connect_ip {
                 req_head.uri().scheme_str()
             } else {
                 Some("https")
@@ -576,6 +698,8 @@ async fn build_connect_policy_context(
         .path_and_query()
         .map(|pq| pq.as_str().to_string());
     Ok(ConnectPolicyContext {
+        #[cfg(feature = "auth-basic")]
+        is_connect_tcp,
         req_authority,
         host,
         port,

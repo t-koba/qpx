@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+use base64::Engine;
 use bytes::Buf;
 
 // When both features are enabled, qpxd selects the qpx-h3 listener.
@@ -339,6 +341,326 @@ runtime:
 
     driver.abort();
     let _ = driver.await;
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h3_qpx_connect_tcp_streams_data_and_both_fin_signals() -> Result<()> {
+    let dir = temp_dir("qpxd-forward-qpx-connect-tcp-e2e")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    let cfg = dir.join("forward-connect-tcp.yaml");
+    let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let target_port = target.local_addr()?.port();
+    let target_task = tokio::spawn(async move {
+        let (mut socket, _) = target.accept().await?;
+        let mut payload = Vec::new();
+        socket.read_to_end(&mut payload).await?;
+        socket.write_all(b"reply:").await?;
+        socket.write_all(&payload).await?;
+        socket.shutdown().await?;
+        Ok::<_, anyhow::Error>(payload)
+    });
+    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &cfg,
+        dir.join("forward-connect-tcp.log"),
+        |tcp_port, udp_port| {
+            let state_dir_yaml = yaml_quote_path(&state_dir);
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+    connect_tcp:
+      enabled: true
+      idle_timeout_secs: 3
+      allowed_destination_cidrs: [127.0.0.1/32]
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+                state_dir_yaml = state_dir_yaml
+            )
+        },
+    )?;
+
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        Duration::from_secs(5),
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await??;
+    let request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri(format!(
+            "https://localhost:{udp_port}/.well-known/masque/tcp/127.0.0.1/{target_port}/"
+        ))
+        // draft-18 says Capsule-Protocol is recommended, not required.
+        .body(())?;
+    let mut stream = qpx_h3::open_extended_connect_stream(
+        endpoint,
+        connection,
+        request,
+        Some(qpx_h3::Protocol::Other("connect-tcp".to_string())),
+        qpx_h3::Settings {
+            enable_extended_connect: true,
+            enable_datagram: true,
+            read_timeout: Duration::from_secs(5),
+            ..Default::default()
+        },
+        Duration::from_secs(5),
+    )
+    .await?;
+    assert_eq!(stream.response.status(), http::StatusCode::OK);
+    assert_eq!(
+        stream.response.headers().get("capsule-protocol"),
+        Some(&http::HeaderValue::from_static("?1"))
+    );
+
+    let encode_capsule = |capsule_type: u8, payload: &[u8]| {
+        assert!(
+            payload.len() < 64,
+            "test capsule uses one-byte QUIC varints"
+        );
+        let mut capsule = Vec::with_capacity(2 + payload.len());
+        capsule.extend_from_slice(&[capsule_type, payload.len() as u8]);
+        capsule.extend_from_slice(payload);
+        Bytes::from(capsule)
+    };
+    stream
+        .request_stream
+        .send_data(encode_capsule(0x08, b"up"))
+        .await?;
+    stream
+        .request_stream
+        .send_data(encode_capsule(0x09, b"stream"))
+        .await?;
+    stream.request_stream.finish().await?;
+
+    let response_capsules = timeout(Duration::from_secs(5), async {
+        let mut raw = Vec::new();
+        while let Some(chunk) = stream.request_stream.recv_data().await? {
+            raw.extend_from_slice(chunk.as_ref());
+        }
+        Ok::<_, anyhow::Error>(raw)
+    })
+    .await
+    .context("timed out waiting for CONNECT-TCP response capsules")??;
+    let mut offset = 0usize;
+    let mut response_data = Vec::new();
+    let mut final_data_count = 0usize;
+    while offset < response_capsules.len() {
+        if response_capsules.len() - offset < 2 {
+            anyhow::bail!("truncated test CONNECT-TCP capsule header");
+        }
+        let capsule_type = response_capsules[offset];
+        let length = response_capsules[offset + 1] as usize;
+        offset += 2;
+        if response_capsules.len() - offset < length {
+            anyhow::bail!("truncated test CONNECT-TCP capsule payload");
+        }
+        match capsule_type {
+            0x08 => response_data.extend_from_slice(&response_capsules[offset..offset + length]),
+            0x09 => {
+                final_data_count += 1;
+                assert_eq!(length, 0, "the target EOF has no final payload");
+            }
+            other => anyhow::bail!("unexpected response capsule type {other}"),
+        }
+        offset += length;
+    }
+    assert_eq!(response_data, b"reply:upstream");
+    assert_eq!(final_data_count, 1, "server TCP FIN maps to FINAL_DATA");
+
+    let target_result = timeout(Duration::from_secs(5), target_task)
+        .await
+        .context("target TCP exchange timed out")??;
+    assert_eq!(target_result?, b"upstream");
+    shutdown_qpx_extended_stream(stream).await?;
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm",
+    feature = "auth-basic"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h3_qpx_connect_tcp_uses_http_authentication() -> Result<()> {
+    let dir = temp_dir("qpxd-forward-qpx-connect-tcp-auth-e2e")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    let cfg = dir.join("forward-connect-tcp-auth.yaml");
+    let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let target_port = target.local_addr()?.port();
+    let target_task = tokio::spawn(async move {
+        let (mut socket, _) = target.accept().await?;
+        let mut payload = Vec::new();
+        socket.read_to_end(&mut payload).await?;
+        socket.shutdown().await?;
+        Ok::<_, anyhow::Error>(payload)
+    });
+    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &cfg,
+        dir.join("forward-connect-tcp-auth.log"),
+        |tcp_port, udp_port| {
+            let state_dir_yaml = yaml_quote_path(&state_dir);
+            format!(
+                r#"security:
+  auth:
+    users:
+    - username: tester
+      password: secret
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: block
+  rules:
+  - name: connect-tcp-auth
+    match:
+      method: [CONNECT]
+    auth:
+      require: [local]
+    action:
+      type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+    connect_tcp:
+      enabled: true
+      allowed_destination_cidrs: [127.0.0.1/32]
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+                state_dir_yaml = state_dir_yaml
+            )
+        },
+    )?;
+
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let deadline = Duration::from_secs(5);
+    let connection = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await??;
+    let session = timeout(
+        deadline,
+        qpx_h3::ClientSession::new(
+            endpoint,
+            connection,
+            qpx_h3::Settings {
+                enable_extended_connect: true,
+                enable_datagram: true,
+                read_timeout: deadline,
+                ..Default::default()
+            },
+            deadline,
+        ),
+    )
+    .await??;
+    let target_uri =
+        format!("https://localhost:{udp_port}/.well-known/masque/tcp/127.0.0.1/{target_port}/");
+
+    let mut request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri(target_uri.clone())
+        .header(
+            http::header::PROXY_AUTHORIZATION,
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("tester:secret")
+            ),
+        )
+        .body(())?;
+    let mut denied = session
+        .open_extended_connect_stream(
+            request,
+            Some(qpx_h3::Protocol::Other("connect-tcp".to_string())),
+            deadline,
+        )
+        .await?;
+    assert_eq!(denied.response.status(), http::StatusCode::UNAUTHORIZED);
+    assert!(
+        denied
+            .response
+            .headers()
+            .contains_key(http::header::WWW_AUTHENTICATE)
+    );
+    assert!(
+        !denied
+            .response
+            .headers()
+            .contains_key(http::header::PROXY_AUTHENTICATE)
+    );
+    denied.request_stream.finish().await?;
+    while denied.request_stream.recv_data().await?.is_some() {}
+    drop(denied);
+
+    let authorization = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("tester:secret")
+    );
+    request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri(target_uri)
+        .header(http::header::AUTHORIZATION, authorization)
+        .body(())?;
+    let mut authorized = session
+        .open_extended_connect_stream(
+            request,
+            Some(qpx_h3::Protocol::Other("connect-tcp".to_string())),
+            deadline,
+        )
+        .await?;
+    assert_eq!(authorized.response.status(), http::StatusCode::OK);
+    authorized
+        .request_stream
+        .send_data(Bytes::from_static(&[0x09, 0x00]))
+        .await?;
+    authorized.request_stream.finish().await?;
+    let response = timeout(deadline, async {
+        let mut data = Vec::new();
+        while let Some(chunk) = authorized.request_stream.recv_data().await? {
+            data.extend_from_slice(chunk.as_ref());
+        }
+        Ok::<_, anyhow::Error>(data)
+    })
+    .await
+    .context("timed out waiting for authenticated CONNECT-TCP closure")??;
+    assert_eq!(response, [0x09, 0x00]);
+
+    let target_payload = timeout(deadline, target_task)
+        .await
+        .context("authenticated TCP target did not close")??;
+    assert!(target_payload?.is_empty());
+    shutdown_qpx_extended_stream(authorized).await?;
     Ok(())
 }
 

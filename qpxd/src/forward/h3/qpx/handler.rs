@@ -7,7 +7,7 @@ use crate::http3::response_options::H3ResponseSendOptions;
 use crate::runtime::{ResolvedStreamingLimits, Runtime};
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
-use qpx_core::config::{ConnectIpConfig, ConnectUdpConfig};
+use qpx_core::config::{ConnectIpConfig, ConnectTcpConfig, ConnectUdpConfig};
 use qpx_core::http_message::{OrdinaryHeaderName, Request, Response as OwnerResponse};
 use qpx_http::body::Body;
 use qpx_http::protocol::semantics::request_capsule_protocol_enabled;
@@ -20,6 +20,7 @@ pub(crate) struct ForwardQpxHandler {
     pub(crate) runtime: Runtime,
     pub(crate) listener_name: Arc<str>,
     pub(crate) connect_udp: ConnectUdpConfig,
+    pub(crate) connect_tcp: ConnectTcpConfig,
     pub(crate) connect_ip: ConnectIpConfig,
 }
 
@@ -592,6 +593,7 @@ mod tests {
             runtime: Runtime::new(config).expect("runtime"),
             listener_name: Arc::from("forward"),
             connect_udp: serde_yaml::from_str("{}").expect("CONNECT-UDP config"),
+            connect_tcp: serde_yaml::from_str("{}").expect("CONNECT-TCP config"),
             connect_ip: serde_yaml::from_str(
                 "uri_template: 'https://proxy.test/ip/{target}/{ipproto}/'",
             )
@@ -641,6 +643,7 @@ edges:
             runtime: Runtime::new(config).expect("runtime"),
             listener_name: Arc::from("forward"),
             connect_udp: serde_yaml::from_str("{}").expect("CONNECT-UDP config"),
+            connect_tcp: serde_yaml::from_str("{}").expect("CONNECT-TCP config"),
             connect_ip: serde_yaml::from_str(
                 "uri_template: 'https://proxy.test/ip/{target}/{ipproto}/'",
             )

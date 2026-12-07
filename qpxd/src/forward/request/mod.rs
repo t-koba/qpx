@@ -82,9 +82,37 @@ pub(crate) fn proxy_auth_required(
     chal: crate::runtime::auth::AuthChallenge,
     message: &str,
 ) -> OwnerResponse<Body> {
+    auth_required(
+        chal,
+        message,
+        StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+        http::header::PROXY_AUTHENTICATE,
+    )
+}
+
+#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+pub(crate) fn http_auth_required(
+    chal: crate::runtime::auth::AuthChallenge,
+    message: &str,
+) -> OwnerResponse<Body> {
+    auth_required(
+        chal,
+        message,
+        StatusCode::UNAUTHORIZED,
+        http::header::WWW_AUTHENTICATE,
+    )
+}
+
+#[cfg(feature = "auth-basic")]
+fn auth_required(
+    chal: crate::runtime::auth::AuthChallenge,
+    message: &str,
+    status: StatusCode,
+    header: http::header::HeaderName,
+) -> OwnerResponse<Body> {
     let mut response = OwnerResponse::new(Body::from(message.to_owned()));
-    *response.status_mut() = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
-    let Ok(name) = OrdinaryHeaderName::try_from(http::header::PROXY_AUTHENTICATE) else {
+    *response.status_mut() = status;
+    let Ok(name) = OrdinaryHeaderName::try_from(header) else {
         return OwnerResponse::new(Body::empty());
     };
     for header in chal.header_values {

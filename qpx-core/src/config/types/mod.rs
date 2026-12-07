@@ -48,8 +48,9 @@ pub use self::http::{
     SubrequestPhase, SubrequestResponseMode, UntrustedForwardedChainPolicy,
 };
 pub use self::listener::{
-    ConnectIpConfig, ConnectUdpConfig, FtpConfig, Http3IngressEdgeConfig, IngressEdgeConfig,
-    IngressEdgeMode, OriginalDstConfig, OriginalDstSource, TlsInspectionConfig, XdpConfig,
+    ConnectIpConfig, ConnectTcpConfig, ConnectUdpConfig, FtpConfig, Http3IngressEdgeConfig,
+    IngressEdgeConfig, IngressEdgeMode, OriginalDstConfig, OriginalDstSource, TlsInspectionConfig,
+    XdpConfig,
 };
 pub use self::observability::{
     AccessLogConfig, AcmeConfig, AcmeDnsHookConfig, AuditIncludeField, AuditLogConfig,

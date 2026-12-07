@@ -7,7 +7,7 @@ use crate::forward::h3::connect::finalize_h3_connect_auth_response;
 use crate::forward::h3::connect::{H3ConnectRuleContextInput, build_h3_connect_rule_context};
 use crate::forward::policy::{ForwardPolicyDecision, evaluate_forward_policy};
 #[cfg(feature = "auth-basic")]
-use crate::forward::request::proxy_auth_required;
+use crate::forward::request::{http_auth_required, proxy_auth_required};
 use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response as blocked;
 #[cfg(feature = "auth-basic")]
@@ -23,6 +23,26 @@ use tracing::warn;
 use super::super::super::response::{
     H3ConnectAuditContext, send_qpx_policy_response, send_qpx_static_response,
 };
+
+#[cfg(feature = "auth-basic")]
+fn connect_tcp_auth_headers(
+    request_headers: &qpx_core::http_message::Headers,
+) -> qpx_core::http_message::Headers {
+    use qpx_core::http_message::OrdinaryHeaderName;
+
+    let authorization = OrdinaryHeaderName::try_from(http::header::AUTHORIZATION)
+        .expect("Authorization is an ordinary field");
+    let proxy_authorization = OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION)
+        .expect("Proxy-Authorization is an ordinary field");
+    let mut auth_headers = request_headers.clone();
+    auth_headers.remove(&proxy_authorization);
+    if request_headers.get_all(&authorization).count() == 1
+        && let Some(value) = request_headers.get(&authorization)
+    {
+        auth_headers.insert(proxy_authorization, value.clone());
+    }
+    auth_headers
+}
 
 pub(super) async fn evaluate_connect_policy(
     input: &mut PrepareQpxConnectInput<'_>,
@@ -44,11 +64,21 @@ pub(super) async fn evaluate_connect_policy(
         headers: &context.sanitized_headers,
         identity: &context.identity,
     });
+    #[cfg(feature = "auth-basic")]
+    let mapped_connect_tcp_auth_headers = context
+        .is_connect_tcp
+        .then(|| connect_tcp_auth_headers(&context.sanitized_headers));
+    #[cfg(feature = "auth-basic")]
+    let auth_headers = mapped_connect_tcp_auth_headers
+        .as_ref()
+        .unwrap_or(&context.sanitized_headers);
+    #[cfg(not(feature = "auth-basic"))]
+    let auth_headers = &context.sanitized_headers;
     let (action, matched_rule) = match evaluate_forward_policy(
         &handler.runtime,
         handler.listener_name.as_ref(),
         ctx,
-        &context.sanitized_headers,
+        auth_headers,
         "CONNECT",
         context.auth_uri.as_str(),
     )
@@ -68,7 +98,11 @@ pub(super) async fn evaluate_connect_policy(
             let log_context = context.identity.to_log_context(None, None, None);
             let response = finalize_h3_connect_auth_response(
                 proxy_name,
-                proxy_auth_required(challenge, state.messages.proxy_auth_required.as_str()),
+                if context.is_connect_tcp {
+                    http_auth_required(challenge, state.messages.proxy_auth_required.as_str())
+                } else {
+                    proxy_auth_required(challenge, state.messages.proxy_auth_required.as_str())
+                },
             );
             send_qpx_policy_response(
                 req_stream,
@@ -379,4 +413,54 @@ async fn send_connect_local_action(input: SendConnectLocalActionInput<'_>) -> Re
     )
     .await?;
     Ok(true)
+}
+
+#[cfg(all(test, feature = "auth-basic"))]
+mod tests {
+    use super::connect_tcp_auth_headers;
+    use http::HeaderValue;
+    use qpx_core::http_message::{Headers, OrdinaryHeaderName};
+
+    #[test]
+    fn connect_tcp_uses_authorization_and_ignores_proxy_authorization() {
+        let authorization = OrdinaryHeaderName::try_from(http::header::AUTHORIZATION).unwrap();
+        let proxy_authorization =
+            OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION).unwrap();
+        let mut headers = Headers::new();
+        headers.insert(
+            authorization.clone(),
+            HeaderValue::from_static("Basic dXNlcjpwYXNz"),
+        );
+        headers.insert(
+            proxy_authorization.clone(),
+            HeaderValue::from_static("Basic ignored"),
+        );
+
+        let mapped = connect_tcp_auth_headers(&headers);
+        assert_eq!(
+            mapped.get(&proxy_authorization),
+            Some(&HeaderValue::from_static("Basic dXNlcjpwYXNz"))
+        );
+        assert_eq!(
+            headers.get(&authorization),
+            Some(&HeaderValue::from_static("Basic dXNlcjpwYXNz"))
+        );
+    }
+
+    #[test]
+    fn connect_tcp_does_not_select_ambiguous_authorization_fields() {
+        let authorization = OrdinaryHeaderName::try_from(http::header::AUTHORIZATION).unwrap();
+        let proxy_authorization =
+            OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION).unwrap();
+        let mut headers = Headers::new();
+        headers.append(authorization.clone(), HeaderValue::from_static("Basic one"));
+        headers.append(authorization, HeaderValue::from_static("Basic two"));
+        headers.insert(
+            proxy_authorization.clone(),
+            HeaderValue::from_static("Basic ignored"),
+        );
+
+        let mapped = connect_tcp_auth_headers(&headers);
+        assert!(mapped.get(&proxy_authorization).is_none());
+    }
 }

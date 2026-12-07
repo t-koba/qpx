@@ -23,9 +23,12 @@ qpx runs continuous performance regression tests. These CI results are used to d
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
   HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the standard
-  `http3-backend-h3` build uses `h3` 0.0.8, which rejects
-  `:protocol=websocket`. HTTP/3 also supports CONNECT-UDP / MASQUE and generic
-  non-WebTransport extended CONNECT.
+  `http3-backend-h3` build uses `h3` 0.0.8, which rejects unknown
+  `:protocol` tokens. HTTP/3 also supports CONNECT-UDP / MASQUE and generic
+  non-WebTransport extended CONNECT. Opt-in CONNECT-TCP is available only with
+  `http3-backend-qpx`; it follows the HTTP/3 capsule framing in
+  `draft-ietf-httpbis-connect-tcp-18` and is not an RFC feature or evidence of
+  browser/client interoperability.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
@@ -46,6 +49,37 @@ qpx runs continuous performance regression tests. These CI results are used to d
   `qpxr`, and client streaming by `qpxc`.
 - **ACME**: HTTP-01 certificate issuance/renewal for reverse TLS termination
   when `qpxd` is built with `acme` and `tls-rustls`.
+
+### HTTP/3 CONNECT-TCP (Internet-Draft)
+
+CONNECT-TCP is disabled by default and is available only when qpx is built with
+`http3-backend-qpx`. The default `http3-backend-h3` parser rejects the
+`connect-tcp` protocol token before dispatch; qpx therefore rejects a config
+enabling this feature unless the qpx backend is built. Enable it on a forward
+edge with:
+
+```yaml
+http3:
+  enabled: true
+  listen: 127.0.0.1:18443
+  connect_tcp:
+    enabled: true
+    idle_timeout_secs: 120
+    # Optional direct-egress CIDR restriction; empty means unrestricted by CIDR.
+    allowed_destination_cidrs: []
+```
+
+The implementation tracks HTTP/3 `DATA` (`0x08`) and `FINAL_DATA` (`0x09`)
+capsules from `draft-ietf-httpbis-connect-tcp-18` (an Internet-Draft, not an
+RFC). It supports HTTP/3 only: it does not implement HTTP/1.1 Upgrade or HTTP/2
+extended CONNECT, and no browser or external-client interoperability has been
+established. The default URI template is
+`/.well-known/masque/tcp/{target_host}/{target_port}/`; custom
+`uri_template` values may provide another template. Without a custom template,
+qpx also preserves its existing `target_host`/`target_port` and `h`/`p` query
+target forms. Built-in local authentication uses `Authorization` and a `401`
+`WWW-Authenticate` challenge, as specified for CONNECT-TCP; `Proxy-Authorization`
+and `407` are not used ([draft-18, Section 3.4.2](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-connect-tcp-18#section-3.4.2)). See the [interoperability matrix](docs/interoperability-matrix.md#http3-connect-tcp-draft-18).
 
 ## Quick Start
 
@@ -95,7 +129,8 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   CONNECT, CONNECT-UDP / MASQUE, upstream HTTP/3 proxying, and non-WebTransport
   extended CONNECT.
 - `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
-  HTTP/3 use cases. Its retained WebTransport relay is legacy draft-05 only.
+  HTTP/3 use cases, including opt-in CONNECT-TCP draft-18 capsule framing. Its
+  retained WebTransport relay is legacy draft-05 only.
   Current-draft settings, `RESET_STREAM_AT` final-size handling, and the
   required flow-control capsules are not implemented; browser interoperability
   is not established. See the

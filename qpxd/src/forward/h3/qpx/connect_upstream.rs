@@ -39,6 +39,11 @@ pub(super) fn validate_qpx_connect_head(
         .map_err(|err| anyhow!("invalid CONNECT request headers: {}", err))?;
     let protocol = match protocol {
         Some(qpx_h3::Protocol::ConnectUdp) => H3ConnectProtocol::ConnectUdp,
+        Some(qpx_h3::Protocol::Other(name))
+            if super::super::connect::tcp::is_connect_tcp_protocol_token(name) =>
+        {
+            H3ConnectProtocol::ConnectTcp
+        }
         Some(_) => H3ConnectProtocol::Extended,
         None => H3ConnectProtocol::Plain,
     };
