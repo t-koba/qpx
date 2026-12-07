@@ -384,6 +384,27 @@ pub(super) fn infer_response_streaming(
 mod tests {
     use super::is_grpc_web_text_content_type;
 
+    fn raw_value_nesting_payload(layers: usize) -> String {
+        let mut nested = "1".to_string();
+        for _ in 0..layers {
+            let text = format!("{}{}{}", "[".repeat(120), nested, "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        nested
+    }
+
+    #[test]
+    fn connect_status_json_rejects_raw_value_nesting_bypass_payload() {
+        let body = bytes::Bytes::from(raw_value_nesting_payload(2));
+        assert!(serde_json::from_slice::<serde_json::Value>(body.as_ref()).is_err());
+        assert_eq!(
+            super::extract_connect_status_and_message(Some(&body)),
+            (None, None)
+        );
+    }
+
     #[test]
     fn owned_request_protocol_preserves_first_field_priority_and_connect_fallback() {
         use http::HeaderValue;
