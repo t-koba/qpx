@@ -185,23 +185,51 @@ def steps_in_order(job, *required):
 
 jobs = block(release, "jobs:")
 preflight_caller = block(jobs, "  preflight:")
+tag_preconditions = block(jobs, "  tag_preconditions:")
 build = block(jobs, "  build:")
 smoke_arm64 = block(jobs, "  smoke_arm64:")
 smoke_tagged = block(jobs, "  smoke_tagged_archives:")
 publish = block(jobs, "  publish:")
-require(sorted(job_headers(jobs)) == sorted(["  preflight:", "  build:", "  smoke_arm64:",
-                                              "  smoke_tagged_archives:", "  publish:"]),
-        "release must only run the manual preflight caller, tag-only build, archive smokes, and publisher")
+require(sorted(job_headers(jobs)) == sorted(["  preflight:", "  tag_preconditions:", "  build:",
+                                              "  smoke_arm64:", "  smoke_tagged_archives:",
+                                              "  publish:"]),
+        "release must only run manual preflight, one tag gate, target builds, archive smokes, and publisher")
 require("    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')" in preflight_caller.splitlines()
         and "    uses: ./.github/workflows/release-preflight.yml" in preflight_caller.splitlines()
         and any('toolchain:' in line and '1.97' in line for line in preflight_caller.splitlines())
         and "    permissions:" in preflight_caller.splitlines()
         and "      contents: read" in preflight_caller.splitlines(),
         "manual release dispatch must call the reusable preflight with Rust 1.97")
-require("    if: startsWith(github.ref, 'refs/tags/')" in build.splitlines()
+require("    if: startsWith(github.ref, 'refs/tags/')" in tag_preconditions.splitlines()
+        and "    if: startsWith(github.ref, 'refs/tags/')" in build.splitlines()
         and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_arm64.splitlines()
         and "    if: startsWith(github.ref, 'refs/tags/')" in smoke_tagged.splitlines(),
-        "release build and archive smokes must be tag-only so manual dispatches do not duplicate builds")
+        "tag preconditions, builds, and archive smokes must be tag-only")
+require("    runs-on: ubuntu-latest" in tag_preconditions.splitlines()
+        and block(tag_preconditions, "    permissions:").rstrip() ==
+        "      contents: read\n      checks: read"
+        and "fetch-depth: 0" in tag_preconditions
+        and steps_in_order(
+            tag_preconditions,
+            {"uses: actions/checkout@v5", "fetch-depth: 0"},
+            {"name: Verify release provenance on main", "shell: bash"},
+            {"name: Require RFC release gate success for this commit", "shell: bash",
+             "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}"})
+        and "git fetch origin main:refs/remotes/origin/main --no-tags" in tag_preconditions
+        and "git merge-base --is-ancestor HEAD origin/main" in tag_preconditions
+        and "check_name='HTTP RFC compliance release gate'" in tag_preconditions
+        and 'select(.name == "HTTP RFC compliance release gate")' in tag_preconditions
+        and "completed/success" in tag_preconditions and "completed/*" in tag_preconditions
+        and "fetch-failed/pending" in tag_preconditions
+        and "evidence missing/timed out" in tag_preconditions
+        and "seq 1 90" in tag_preconditions and "sleep 60" in tag_preconditions,
+        "one Linux tag-preconditions job must preserve exact ancestry and RFC polling")
+require("    needs: tag_preconditions" in build.splitlines()
+        and "fetch-depth: 0" not in build
+        and "checks: read" not in build
+        and "Verify release provenance on main" not in build
+        and "Require RFC release gate success for this commit" not in build,
+        "all target builds must depend on the shared gate and not repeat it or fetch full history")
 matrix = block(build, "      matrix:")
 targets = matrix_targets(matrix)
 require(len(targets) == 5 and sorted(targets) == sorted(RELEASE_TARGETS),
@@ -251,7 +279,7 @@ require("name: smoke tagged archive (${{ matrix.target }})" in smoke_tagged
         and "cargo build" not in smoke_tagged,
         "tagged native smoke must verify each exact staged archive without rebuilding")
 require("permissions: {}" in release.splitlines()
-        and block(build, "    permissions:").rstrip() == "      contents: read\n      checks: read"
+        and block(build, "    permissions:").rstrip() == "      contents: read"
         and "softprops/action-gh-release@" not in build and "actions/attest" not in build,
         "build must be read-only and must not publish or attest")
 require(steps_in_order(
@@ -1259,6 +1287,8 @@ require .github/workflows/release.yml 'runs-on: ubuntu-24.04-arm'
 require .github/workflows/release.yml 'smoke_arm64:'
 require .github/workflows/release.yml 'name: release-assets-aarch64-unknown-linux-musl'
 require .github/workflows/release.yml 'python ./scripts/release_archive.py verify aarch64-unknown-linux-musl --smoke'
+require .github/workflows/release.yml 'tag_preconditions:'
+require .github/workflows/release.yml 'needs: tag_preconditions'
 require .github/workflows/release.yml 'smoke_tagged_archives:'
 require .github/workflows/release.yml 'name: release-assets-${{ matrix.target }}'
 require .github/workflows/release.yml 'needs: [build, smoke_arm64, smoke_tagged_archives]'

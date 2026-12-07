@@ -3701,14 +3701,24 @@ fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
 fn release_workflow_violations(release: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let jobs = release_block(release, "jobs:").unwrap_or_default();
-    let (Some(caller), Some(build), Some(smoke_arm64), Some(publish)) = (
+    let (
+        Some(caller),
+        Some(tag_preconditions),
+        Some(build),
+        Some(smoke_arm64),
+        Some(smoke_tagged),
+        Some(publish),
+    ) = (
         release_block(jobs, "  preflight:"),
+        release_block(jobs, "  tag_preconditions:"),
         release_block(jobs, "  build:"),
         release_block(jobs, "  smoke_arm64:"),
+        release_block(jobs, "  smoke_tagged_archives:"),
         release_block(jobs, "  publish:"),
-    ) else {
+    )
+    else {
         return vec![
-            "release.yml must have a matrix build, native ARM64 smoke, and aggregate publish job"
+            "release.yml must have a shared tag gate, matrix build, native archive smokes, and publisher"
                 .to_string(),
         ];
     };
@@ -3725,15 +3735,68 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
                 .to_string(),
         );
     }
-    if !build
-        .lines()
-        .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
-        || !smoke_arm64
-            .lines()
-            .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
+    let tag_condition = "    if: startsWith(github.ref, 'refs/tags/')";
+    if !tag_preconditions.lines().any(|line| line == tag_condition)
+        || !build.lines().any(|line| line == tag_condition)
+        || !smoke_arm64.lines().any(|line| line == tag_condition)
+        || !smoke_tagged.lines().any(|line| line == tag_condition)
     {
         violations.push(
-            "release.yml build and ARM64 smoke must be tag-only so manual dispatches do not duplicate builds"
+            "release.yml tag preconditions, builds, and archive smokes must be tag-only"
+                .to_string(),
+        );
+    }
+    let tag_gate_permissions =
+        release_block(tag_preconditions, "    permissions:").map(str::trim_end);
+    if !tag_preconditions.contains("runs-on: ubuntu-latest")
+        || tag_gate_permissions != Some("      contents: read\n      checks: read")
+        || !release_steps_in_order(
+            tag_preconditions,
+            &[
+                &["uses: actions/checkout@v5", "fetch-depth: 0"],
+                &["name: Verify release provenance on main", "shell: bash"],
+                &[
+                    "name: Require RFC release gate success for this commit",
+                    "shell: bash",
+                    "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+                ],
+            ],
+        )
+        || ![
+            "git fetch origin main:refs/remotes/origin/main --no-tags",
+            "git merge-base --is-ancestor HEAD origin/main",
+            "HTTP RFC compliance release gate",
+            "check_name='HTTP RFC compliance release gate'",
+            "select(.name == \"HTTP RFC compliance release gate\")",
+            "completed/success",
+            "completed/*",
+            "fetch-failed/pending",
+            "completed/*) echo",
+            "exit 1 ;;",
+            "seq 1 90",
+            "sleep 60",
+            "evidence missing/timed out",
+        ]
+        .iter()
+        .all(|required| tag_preconditions.contains(required))
+        || tag_preconditions.contains("cargo build")
+        || tag_preconditions.contains("actions/attest")
+    {
+        violations.push(
+            "release.yml tag gate must run with minimal read permissions and preserve the ancestry/RFC checks once before builds"
+                .to_string(),
+        );
+    }
+    if !build
+        .lines()
+        .any(|line| line == "    needs: tag_preconditions")
+        || build.contains("fetch-depth: 0")
+        || build.contains("checks: read")
+        || build.contains("Verify release provenance on main")
+        || build.contains("Require RFC release gate success for this commit")
+    {
+        violations.push(
+            "release.yml target builds must depend on the shared gate without repeating it or fetching full history"
                 .to_string(),
         );
     }
@@ -3747,15 +3810,11 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "cargo build --workspace --release --locked --target ${{ matrix.target }}",
             "actions/setup-python@v6",
             "python-version: \"3.12\"",
-            "merge-base --is-ancestor",
-            "HTTP RFC compliance release gate",
-            "check_name='HTTP RFC compliance release gate'",
-            "select(.name == \"HTTP RFC compliance release gate\")",
         ]
         .iter()
         .all(|required| build.contains(required))
     {
-        violations.push("release.yml missing release trigger, build, or RFC gate".to_string());
+        violations.push("release.yml missing release trigger or build configuration".to_string());
     }
     let matrix = release_block(build, "      matrix:").unwrap_or_default();
     let mut targets: Vec<_> = matrix
@@ -3812,9 +3871,67 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "release.yml must smoke the exact staged ARM64 archive on ubuntu-24.04-arm".to_string(),
         );
     }
+    let tagged_smoke_matrix = release_block(smoke_tagged, "      matrix:").unwrap_or_default();
+    let mut tagged_targets: Vec<_> = tagged_smoke_matrix
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- target: "))
+        .collect();
+    tagged_targets.sort_unstable();
+    if tagged_targets
+        != [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-musl",
+        ]
+        || !smoke_tagged.contains("name: smoke tagged archive (${{ matrix.target }})")
+        || !smoke_tagged.contains("needs: build")
+        || !smoke_tagged.contains("runs-on: ${{ matrix.os }}")
+        || !matrix_entry_matches(
+            tagged_smoke_matrix,
+            "x86_64-unknown-linux-musl",
+            &["os: ubuntu-latest"],
+        )
+        || !matrix_entry_matches(
+            tagged_smoke_matrix,
+            "aarch64-apple-darwin",
+            &["os: macos-15"],
+        )
+        || !matrix_entry_matches(
+            tagged_smoke_matrix,
+            "x86_64-apple-darwin",
+            &["os: macos-15-intel"],
+        )
+        || !matrix_entry_matches(
+            tagged_smoke_matrix,
+            "x86_64-pc-windows-msvc",
+            &["os: windows-2022"],
+        )
+        || !release_steps_in_order(
+            smoke_tagged,
+            &[
+                &["uses: actions/checkout@v5"],
+                &["uses: actions/setup-python@v6", "python-version: \"3.12\""],
+                &[
+                    "uses: actions/download-artifact@v8",
+                    "name: release-assets-${{ matrix.target }}",
+                    "path: .",
+                ],
+                &[
+                    "run: python ./scripts/release_archive.py verify \"${{ matrix.target }}\" --smoke",
+                ],
+            ],
+        )
+        || smoke_tagged.contains("cargo build")
+    {
+        violations.push(
+            "release.yml must smoke the four exact staged non-ARM64 archives on native runners"
+                .to_string(),
+        );
+    }
     if !release.lines().any(|line| line == "permissions: {}")
         || release_block(build, "    permissions:").map(str::trim_end)
-            != Some("      contents: read\n      checks: read")
+            != Some("      contents: read")
         || build.contains("softprops/action-gh-release@")
         || build.contains("actions/attest")
     {
@@ -3823,8 +3940,7 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     }
     if build.lines().any(|line| {
         line.starts_with("    continue-on-error:")
-            || (line.starts_with("    if:")
-                && line != "    if: startsWith(github.ref, 'refs/tags/')")
+            || (line.starts_with("    if:") && line != tag_condition)
     }) || !release_steps_in_order(
         build,
         &[
@@ -3850,10 +3966,8 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     }
     if !publish
         .lines()
-        .any(|line| line == "    needs: [build, smoke_arm64]")
-        || !publish
-            .lines()
-            .any(|line| line == "    if: startsWith(github.ref, 'refs/tags/')")
+        .any(|line| line == "    needs: [build, smoke_arm64, smoke_tagged_archives]")
+        || !publish.lines().any(|line| line == tag_condition)
         || publish.lines().any(|line| {
             line.starts_with("    strategy:") || line.starts_with("    continue-on-error:")
         })
@@ -6885,7 +6999,7 @@ mod tests {
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
                 "structure.yml must run acceptance, structure, and budget gates together",
-                "release.yml must have a matrix build, native ARM64 smoke, and aggregate publish job",
+                "release.yml must have a shared tag gate, matrix build, native archive smokes, and publisher",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",
             ]
@@ -6912,7 +7026,11 @@ mod tests {
                 "other.txt",
                 "stage each archive and sidecar",
             ),
-            ("checks: read", "checks: write", "build must be read-only"),
+            (
+                "checks: read",
+                "checks: write",
+                "tag gate must run with minimal read permissions",
+            ),
             (
                 "permissions: {}",
                 "permissions: write-all",
@@ -6924,7 +7042,7 @@ mod tests {
                 "must not publish or attest",
             ),
             (
-                "    needs: [build, smoke_arm64]",
+                "    needs: [build, smoke_arm64, smoke_tagged_archives]",
                 "    needs: build",
                 "require successful builds",
             ),
@@ -6977,8 +7095,21 @@ mod tests {
                     .to_string()
             )
         );
-        let publisher_without_smoke =
-            release.replace("    needs: [build, smoke_arm64]", "    needs: build");
+        let build_without_shared_gate = release.replace(
+            "    needs: tag_preconditions\n",
+            "    needs: unrelated_job\n",
+        );
+        assert!(release_workflow_violations(&build_without_shared_gate).contains(
+            &"release.yml target builds must depend on the shared gate without repeating it or fetching full history".to_string()
+        ));
+        let changed_gate_timeout = release.replace("seq 1 90", "seq 1 89");
+        assert!(release_workflow_violations(&changed_gate_timeout).contains(
+            &"release.yml tag gate must run with minimal read permissions and preserve the ancestry/RFC checks once before builds".to_string()
+        ));
+        let publisher_without_smoke = release.replace(
+            "    needs: [build, smoke_arm64, smoke_tagged_archives]",
+            "    needs: build",
+        );
         assert!(
             release_workflow_violations(&publisher_without_smoke).contains(
                 &"release.yml publish must be tag-only, require successful builds, and have minimal write permissions"
