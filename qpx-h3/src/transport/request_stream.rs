@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
-    H3_REQUEST_CANCELLED, validate_message_stream_frame,
+    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
+    H3_MESSAGE_ERROR, H3_REQUEST_CANCELLED, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -12,6 +12,16 @@ use super::{
     RequestRecvStream, RequestSendStream, RequestStreamConfig, ResponseSendState,
     abort_bidi_stream, declared_response_body_length, stop_recv_stream,
 };
+
+/// Server-only parameters for [`RequestStream::new_server_response`].
+///
+/// Bundled to keep the constructor argument count small.
+#[derive(Debug, Clone)]
+pub(crate) struct ServerResponseParams {
+    pub(crate) request_method: http::Method,
+    pub(crate) declared_request_body_bytes: Option<u64>,
+    pub(crate) priority_guard: ActivePriorityGuard,
+}
 
 /// Combined HTTP/3 request stream.
 pub struct RequestStream {
@@ -36,6 +46,7 @@ pub struct RequestStream {
     pending_trailers: Option<http::HeaderMap>,
     closed: bool,
     response_state: Option<ResponseSendState>,
+    _active_priority_guard: ActivePriorityGuard,
 }
 
 impl RequestStream {
@@ -70,6 +81,7 @@ impl RequestStream {
             pending_trailers: None,
             closed: false,
             response_state: None,
+            _active_priority_guard: ActivePriorityGuard::default(),
         }
     }
 
@@ -79,8 +91,7 @@ impl RequestStream {
         connection: quinn::Connection,
         qpack: QpackConnection,
         config: RequestStreamConfig,
-        request_method: http::Method,
-        declared_request_body_bytes: Option<u64>,
+        params: ServerResponseParams,
     ) -> Self {
         let stream_id = send.id().into();
         Self {
@@ -94,7 +105,7 @@ impl RequestStream {
             max_non_data_frame_payload_bytes: config.max_non_data_frame_payload_bytes,
             max_field_section_bytes: config.max_field_section_bytes,
             max_request_body_bytes: config.max_request_body_bytes,
-            declared_request_body_bytes,
+            declared_request_body_bytes: params.declared_request_body_bytes,
             received_request_body_bytes: 0,
             receives_response_body: false,
             response_head_received: false,
@@ -108,10 +119,11 @@ impl RequestStream {
                 response_started: false,
                 final_sent: false,
                 body_allowed: true,
-                head_request: request_method == http::Method::HEAD,
+                head_request: params.request_method == http::Method::HEAD,
                 declared_content_length: None,
                 sent_body_bytes: 0,
             }),
+            _active_priority_guard: params.priority_guard,
         }
     }
 
@@ -267,6 +279,7 @@ impl RequestStream {
                 send: self.send,
                 stream_id: self.stream_id,
                 response_state: self.response_state,
+                _active_priority_guard: self._active_priority_guard.clone(),
             },
             RequestRecvStream {
                 recv: self.recv,
@@ -287,6 +300,7 @@ impl RequestStream {
                 pending_data_frame_bytes: self.pending_data_frame_bytes,
                 pending_trailers: self.pending_trailers,
                 closed: self.closed,
+                _active_priority_guard: self._active_priority_guard,
             },
         )
     }

@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
-    H3_REQUEST_CANCELLED, validate_message_stream_frame,
+    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
+    H3_MESSAGE_ERROR, H3_REQUEST_CANCELLED, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -15,6 +15,7 @@ pub struct RequestSendStream {
     pub(super) send: quinn::SendStream,
     pub(super) stream_id: u64,
     pub(super) response_state: Option<ResponseSendState>,
+    pub(super) _active_priority_guard: ActivePriorityGuard,
 }
 
 impl RequestSendStream {
@@ -83,6 +84,7 @@ pub struct RequestRecvStream {
     pub(super) pending_data_frame_bytes: usize,
     pub(super) pending_trailers: Option<http::HeaderMap>,
     pub(super) closed: bool,
+    pub(super) _active_priority_guard: ActivePriorityGuard,
 }
 
 impl RequestRecvStream {

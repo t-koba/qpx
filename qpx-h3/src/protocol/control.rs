@@ -18,7 +18,7 @@ use super::{
 };
 
 pub(crate) const MAX_BUFFERED_PRIORITY_UPDATES: usize = 1024;
-const MAX_TRACKED_PRIORITY_REQUESTS: usize = 4096;
+pub(crate) const MAX_TRACKED_PRIORITY_REQUESTS: usize = 4096;
 
 /// HTTP/3 priority state for a request stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,32 @@ impl PriorityUpdates {
             .latest_priority_for_request(self.stream_id)
             .await
             .unwrap_or_default()
+    }
+}
+
+/// RAII pin keeping a started request stream exempt from priority-history eviction.
+///
+/// Created atomically with priority registration by
+/// [`PeerControlState::register_server_request`] while holding the
+/// control-state lock, then owned by the server [`crate::transport::RequestStream`]
+/// (including its split halves). Dropping the last clone unpins the stream so
+/// its history can be evicted by later requests. Client streams hold an empty
+/// guard.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ActivePriorityGuard {
+    _inner: Option<std::sync::Arc<ActivePriorityPin>>,
+}
+
+#[derive(Debug)]
+struct ActivePriorityPin {
+    active: std::sync::Arc<std::sync::Mutex<HashSet<u64>>>,
+    stream_id: u64,
+}
+
+impl Drop for ActivePriorityPin {
+    fn drop(&mut self) {
+        let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+        active.remove(&self.stream_id);
     }
 }
 
@@ -104,6 +130,7 @@ struct PeerControlInner {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PeerControlState {
     inner: Arc<Mutex<PeerControlInner>>,
+    active: std::sync::Arc<std::sync::Mutex<HashSet<u64>>>,
     notify: Arc<Notify>,
 }
 
@@ -179,19 +206,36 @@ impl PeerControlState {
         self.inner.lock().await.goaway_id
     }
 
-    pub(crate) async fn priority_for_request(
+    /// Registers a server request stream and pins its priority history atomically.
+    ///
+    /// Holds the control-state lock across priority registration, history
+    /// eviction, and active-pin installation, so no interleaving registration
+    /// can evict this stream between classification and pinning. Returns the
+    /// resolved priority and its RAII guard; dropping the guard (via the owning
+    /// server `RequestStream` on every exit path) unpins the history.
+    pub(crate) async fn register_server_request(
         &self,
         stream_id: u64,
         header_priority: Option<StreamPriority>,
-    ) -> StreamPriority {
+    ) -> (StreamPriority, ActivePriorityGuard) {
         let mut priority = header_priority.unwrap_or_default();
         let mut inner = self.inner.lock().await;
-        track_started_request_stream(&mut inner, stream_id);
+        {
+            let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+            active.insert(stream_id);
+            track_started_request_stream(&mut inner, stream_id, &active);
+        }
         if let Some(update) = inner.request_priorities.remove(&stream_id) {
             priority = update;
         }
         inner.started_request_priorities.insert(stream_id, priority);
-        priority
+        let guard = ActivePriorityGuard {
+            _inner: Some(Arc::new(ActivePriorityPin {
+                active: Arc::clone(&self.active),
+                stream_id,
+            })),
+        };
+        (priority, guard)
     }
 
     pub(crate) async fn latest_priority_for_request(
@@ -426,17 +470,34 @@ impl PeerControlState {
     }
 }
 
-fn track_started_request_stream(inner: &mut PeerControlInner, stream_id: u64) {
+fn track_started_request_stream(
+    inner: &mut PeerControlInner,
+    stream_id: u64,
+    active: &HashSet<u64>,
+) {
     if inner.started_request_streams.insert(stream_id) {
         inner.started_request_stream_queue.push_back(stream_id);
     }
+    // Evict oldest inactive history first. Active streams (those with a live
+    // server `RequestStream` guard) are skipped so a retained observer keeps
+    // receiving updates. The stream just registered is never a victim of its
+    // own registration. The scan is bounded: if every tracked id is active
+    // (or is the just-registered one) there is nothing evictable and tracking
+    // temporarily exceeds the cap.
     while inner.started_request_streams.len() > MAX_TRACKED_PRIORITY_REQUESTS {
-        let Some(oldest) = inner.started_request_stream_queue.pop_front() else {
+        let Some(pos) = inner
+            .started_request_stream_queue
+            .iter()
+            .position(|id| *id != stream_id && !active.contains(id))
+        else {
             break;
         };
-        inner.started_request_streams.remove(&oldest);
-        inner.started_request_priorities.remove(&oldest);
-        inner.request_priorities.remove(&oldest);
+        let Some(id) = inner.started_request_stream_queue.remove(pos) else {
+            break;
+        };
+        inner.started_request_streams.remove(&id);
+        inner.started_request_priorities.remove(&id);
+        inner.request_priorities.remove(&id);
     }
 }
 

@@ -8,12 +8,14 @@ mod control;
 mod settings;
 
 pub(crate) use control::{
-    ConnectionClose, PeerControlState, close_quic_connection, control_frame_payload_is_known,
-    discard_uni_stream, parse_priority_fields, reject_wt_stream, validate_message_stream_frame,
+    ActivePriorityGuard, ConnectionClose, PeerControlState, close_quic_connection,
+    control_frame_payload_is_known, discard_uni_stream, parse_priority_fields, reject_wt_stream,
+    validate_message_stream_frame,
 };
 #[cfg(test)]
 pub(crate) use control::{
-    MAX_BUFFERED_PRIORITY_UPDATES, parse_priority, validate_control_stream_frame,
+    MAX_BUFFERED_PRIORITY_UPDATES, MAX_TRACKED_PRIORITY_REQUESTS, parse_priority,
+    validate_control_stream_frame,
 };
 pub use control::{PriorityUpdates, StreamPriority};
 #[cfg(test)]

@@ -16,6 +16,7 @@ mod tests;
 pub(crate) use datagram::DatagramDispatch;
 pub use datagram::StreamDatagrams;
 pub use request_stream::RequestStream;
+pub(crate) use request_stream::ServerResponseParams;
 pub use split::{RequestRecvStream, RequestSendStream};
 pub use streams::{BidiStream, OpenStreams, StreamRecv, StreamSend, UniRecvStream, UniSendStream};
 

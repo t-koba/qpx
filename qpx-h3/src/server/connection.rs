@@ -17,7 +17,9 @@ use crate::protocol::{
     parse_priority_fields, read_frame_header, read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::QpackConnection;
-use crate::transport::{BidiStream, DatagramDispatch, OpenStreams, RequestStream, UniRecvStream};
+use crate::transport::{
+    BidiStream, DatagramDispatch, OpenStreams, RequestStream, ServerResponseParams, UniRecvStream,
+};
 use anyhow::anyhow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -404,9 +406,12 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
             return Ok(());
         }
     };
-    let priority = ctx
+    // Register priority and install its active pin atomically while holding the
+    // control-state lock. The guard is owned locally until moved into the server
+    // `RequestStream`, so every early exit below unpins automatically.
+    let (priority, priority_guard) = ctx
         .control
-        .priority_for_request(stream_id, parse_priority_fields(decoded.request.headers()))
+        .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()))
         .await;
     decoded.request.extensions_mut().insert(priority);
 
@@ -492,8 +497,11 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
                     ctx.connection.clone(),
                     ctx.qpack.clone(),
                     stream_config,
-                    request_method,
-                    declared_content_length,
+                    ServerResponseParams {
+                        request_method,
+                        declared_request_body_bytes: declared_content_length,
+                        priority_guard,
+                    },
                 ),
                 ctx.conn_info.clone(),
                 WebTransportSession {
@@ -546,8 +554,11 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
                     ctx.connection.clone(),
                     ctx.qpack.clone(),
                     stream_config,
-                    request_method,
-                    declared_content_length,
+                    ServerResponseParams {
+                        request_method,
+                        declared_request_body_bytes: declared_content_length,
+                        priority_guard,
+                    },
                 ),
                 ctx.conn_info,
                 protocol,
@@ -575,8 +586,11 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         ctx.connection.clone(),
         ctx.qpack.clone(),
         stream_config,
-        request_method,
-        declared_content_length,
+        ServerResponseParams {
+            request_method,
+            declared_request_body_bytes: declared_content_length,
+            priority_guard,
+        },
     );
     handler
         .handle_request(request, ctx.conn_info, stream)
