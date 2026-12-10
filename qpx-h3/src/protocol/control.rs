@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -54,7 +54,6 @@ impl PriorityUpdates {
     pub async fn latest(&self) -> StreamPriority {
         self.control
             .latest_priority_for_request(self.stream_id)
-            .await
             .unwrap_or_default()
     }
 }
@@ -63,10 +62,9 @@ impl PriorityUpdates {
 ///
 /// Created atomically with priority registration by
 /// [`PeerControlState::register_server_request`] while holding the
-/// control-state lock, then owned by the server [`crate::transport::RequestStream`]
-/// (including its split halves). Dropping the last clone unpins the stream so
-/// its history can be evicted by later requests. Client streams hold an empty
-/// guard.
+/// priority-state lock, then owned by the server [`crate::transport::RequestStream`]
+/// (including its split halves). Dropping the last clone unpins the stream and
+/// trims overflow synchronously. Client streams hold an empty guard.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ActivePriorityGuard {
     _inner: Option<std::sync::Arc<ActivePriorityPin>>,
@@ -74,14 +72,17 @@ pub(crate) struct ActivePriorityGuard {
 
 #[derive(Debug)]
 struct ActivePriorityPin {
-    active: std::sync::Arc<std::sync::Mutex<HashSet<u64>>>,
+    priorities: std::sync::Arc<std::sync::Mutex<PriorityState>>,
     stream_id: u64,
 }
 
 impl Drop for ActivePriorityPin {
     fn drop(&mut self) {
-        let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        active.remove(&self.stream_id);
+        let mut state = self
+            .priorities
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        state.release(self.stream_id);
     }
 }
 
@@ -112,6 +113,67 @@ pub(crate) fn close_quic_connection(conn: &quinn::Connection, close: &Connection
     }
 }
 
+/// Priority bookkeeping sidecar, protected by a short-held sync mutex.
+///
+/// `buffered` holds pre-start `PRIORITY_UPDATE` targets (capped at
+/// [`MAX_BUFFERED_PRIORITY_UPDATES`]). `tracked` holds started request
+/// priorities (capped at [`MAX_TRACKED_PRIORITY_REQUESTS`] plus temporary
+/// active overflow). `active` holds request IDs with a live server guard;
+/// `inactive` holds tracked IDs without a live guard, ordered by the
+/// monotonically increasing HTTP/3 stream ID so the oldest history is evicted
+/// first.
+#[derive(Debug, Default)]
+struct PriorityState {
+    buffered: HashMap<u64, StreamPriority>,
+    tracked: HashMap<u64, StreamPriority>,
+    active: HashSet<u64>,
+    inactive: BTreeSet<u64>,
+}
+
+impl PriorityState {
+    fn register_server_request(
+        &mut self,
+        stream_id: u64,
+        header_priority: Option<StreamPriority>,
+    ) -> StreamPriority {
+        let mut priority = header_priority.unwrap_or_default();
+        if let Some(update) = self.buffered.remove(&stream_id) {
+            priority = update;
+        }
+        self.active.insert(stream_id);
+        self.inactive.remove(&stream_id);
+        self.tracked.insert(stream_id, priority);
+        self.trim_excess();
+        priority
+    }
+
+    fn latest(&self, stream_id: u64) -> Option<StreamPriority> {
+        self.tracked.get(&stream_id).copied()
+    }
+
+    fn release(&mut self, stream_id: u64) {
+        if self.active.remove(&stream_id) && self.tracked.contains_key(&stream_id) {
+            self.inactive.insert(stream_id);
+        }
+        self.trim_excess();
+        if self.active.is_empty() {
+            self.active.shrink_to(0);
+            self.tracked.shrink_to(MAX_TRACKED_PRIORITY_REQUESTS);
+        }
+    }
+
+    fn trim_excess(&mut self) {
+        while self.tracked.len() > MAX_TRACKED_PRIORITY_REQUESTS {
+            let Some(oldest) = self.inactive.first().copied() else {
+                break;
+            };
+            self.inactive.remove(&oldest);
+            self.tracked.remove(&oldest);
+            self.buffered.remove(&oldest);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct PeerControlInner {
     control_stream_seen: bool,
@@ -121,16 +183,12 @@ struct PeerControlInner {
     max_push_id: Option<u64>,
     goaway_id: Option<u64>,
     settings: Option<PeerSettings>,
-    request_priorities: HashMap<u64, StreamPriority>,
-    started_request_streams: HashSet<u64>,
-    started_request_priorities: HashMap<u64, StreamPriority>,
-    started_request_stream_queue: VecDeque<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PeerControlState {
     inner: Arc<Mutex<PeerControlInner>>,
-    active: std::sync::Arc<std::sync::Mutex<HashSet<u64>>>,
+    priorities: std::sync::Arc<std::sync::Mutex<PriorityState>>,
     notify: Arc<Notify>,
 }
 
@@ -208,55 +266,54 @@ impl PeerControlState {
 
     /// Registers a server request stream and pins its priority history atomically.
     ///
-    /// Holds the control-state lock across priority registration, history
-    /// eviction, and active-pin installation, so no interleaving registration
-    /// can evict this stream between classification and pinning. Returns the
-    /// resolved priority and its RAII guard; dropping the guard (via the owning
-    /// server `RequestStream` on every exit path) unpins the history.
-    pub(crate) async fn register_server_request(
+    /// Holds the short-held priority-state lock across buffered-update
+    /// consumption, priority registration, active-pin installation, and history
+    /// eviction, so no interleaving registration can evict this stream between
+    /// classification and pinning. Returns the resolved priority and its RAII
+    /// guard; dropping the guard (via the owning server `RequestStream` on
+    /// every exit path) unpins the history and trims overflow synchronously.
+    pub(crate) fn register_server_request(
         &self,
         stream_id: u64,
         header_priority: Option<StreamPriority>,
     ) -> (StreamPriority, ActivePriorityGuard) {
-        let mut priority = header_priority.unwrap_or_default();
-        let mut inner = self.inner.lock().await;
-        {
-            let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-            active.insert(stream_id);
-            track_started_request_stream(&mut inner, stream_id, &active);
-        }
-        if let Some(update) = inner.request_priorities.remove(&stream_id) {
-            priority = update;
-        }
-        inner.started_request_priorities.insert(stream_id, priority);
+        let mut state = self
+            .priorities
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let priority = state.register_server_request(stream_id, header_priority);
         let guard = ActivePriorityGuard {
             _inner: Some(Arc::new(ActivePriorityPin {
-                active: Arc::clone(&self.active),
+                priorities: Arc::clone(&self.priorities),
                 stream_id,
             })),
         };
         (priority, guard)
     }
 
-    pub(crate) async fn latest_priority_for_request(
-        &self,
-        stream_id: u64,
-    ) -> Option<StreamPriority> {
-        self.inner
+    pub(crate) fn latest_priority_for_request(&self, stream_id: u64) -> Option<StreamPriority> {
+        self.priorities
             .lock()
-            .await
-            .started_request_priorities
-            .get(&stream_id)
-            .copied()
+            .unwrap_or_else(|err| err.into_inner())
+            .latest(stream_id)
     }
 
     #[cfg(test)]
-    pub(crate) async fn has_started_request_without_buffered_priority(
-        &self,
-        stream_id: u64,
-    ) -> bool {
-        let inner = self.inner.lock().await;
-        inner.request_priorities.is_empty() && inner.started_request_streams.contains(&stream_id)
+    pub(crate) fn has_started_request_without_buffered_priority(&self, stream_id: u64) -> bool {
+        let state = self
+            .priorities
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        state.buffered.is_empty() && state.tracked.contains_key(&stream_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_priority_count(&self) -> usize {
+        self.priorities
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .tracked
+            .len()
     }
 
     pub(crate) async fn handle_control_frame(
@@ -287,7 +344,6 @@ impl PeerControlState {
                     priority,
                     endpoint_is_client,
                 )
-                .await
             }
             FRAME_PRIORITY_UPDATE_PUSH => {
                 let (_push_id, _priority) = parse_priority_update_payload(payload)?;
@@ -297,7 +353,6 @@ impl PeerControlState {
                     _priority,
                     endpoint_is_client,
                 )
-                .await
             }
             _ => Ok(()),
         }
@@ -346,7 +401,6 @@ impl PeerControlState {
                 let (element_id, priority) =
                     read_priority_update_control_payload(reader, &mut remaining).await?;
                 self.apply_priority_update(frame_ty, element_id, priority, endpoint_is_client)
-                    .await
             }
             _ => Ok(()),
         }
@@ -412,7 +466,7 @@ impl PeerControlState {
         Ok(())
     }
 
-    async fn apply_priority_update(
+    fn apply_priority_update(
         &self,
         frame_ty: u64,
         element_id: u64,
@@ -435,22 +489,25 @@ impl PeerControlState {
                         ),
                     ));
                 }
-                let mut inner = self.inner.lock().await;
-                if inner.started_request_streams.contains(&element_id) {
-                    inner
-                        .started_request_priorities
-                        .insert(element_id, priority);
+                let mut state = self
+                    .priorities
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    state.tracked.entry(element_id)
+                {
+                    entry.insert(priority);
                     return Ok(());
                 }
-                if !inner.request_priorities.contains_key(&element_id)
-                    && inner.request_priorities.len() >= MAX_BUFFERED_PRIORITY_UPDATES
+                if !state.buffered.contains_key(&element_id)
+                    && state.buffered.len() >= MAX_BUFFERED_PRIORITY_UPDATES
                 {
                     return Err(ConnectionClose::new(
                         H3_EXCESSIVE_LOAD,
                         "too many buffered PRIORITY_UPDATE request targets",
                     ));
                 }
-                inner.request_priorities.insert(element_id, priority);
+                state.buffered.insert(element_id, priority);
                 Ok(())
             }
             FRAME_PRIORITY_UPDATE_PUSH => {
@@ -467,37 +524,6 @@ impl PeerControlState {
             }
             _ => Ok(()),
         }
-    }
-}
-
-fn track_started_request_stream(
-    inner: &mut PeerControlInner,
-    stream_id: u64,
-    active: &HashSet<u64>,
-) {
-    if inner.started_request_streams.insert(stream_id) {
-        inner.started_request_stream_queue.push_back(stream_id);
-    }
-    // Evict oldest inactive history first. Active streams (those with a live
-    // server `RequestStream` guard) are skipped so a retained observer keeps
-    // receiving updates. The stream just registered is never a victim of its
-    // own registration. The scan is bounded: if every tracked id is active
-    // (or is the just-registered one) there is nothing evictable and tracking
-    // temporarily exceeds the cap.
-    while inner.started_request_streams.len() > MAX_TRACKED_PRIORITY_REQUESTS {
-        let Some(pos) = inner
-            .started_request_stream_queue
-            .iter()
-            .position(|id| *id != stream_id && !active.contains(id))
-        else {
-            break;
-        };
-        let Some(id) = inner.started_request_stream_queue.remove(pos) else {
-            break;
-        };
-        inner.started_request_streams.remove(&id);
-        inner.started_request_priorities.remove(&id);
-        inner.request_priorities.remove(&id);
     }
 }
 

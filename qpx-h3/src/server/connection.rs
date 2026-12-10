@@ -407,12 +407,12 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         }
     };
     // Register priority and install its active pin atomically while holding the
-    // control-state lock. The guard is owned locally until moved into the server
-    // `RequestStream`, so every early exit below unpins automatically.
+    // short-held priority-state lock. The guard is owned locally until moved
+    // into the server `RequestStream`, so every early exit below unpins and
+    // trims overflow automatically.
     let (priority, priority_guard) = ctx
         .control
-        .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()))
-        .await;
+        .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()));
     decoded.request.extensions_mut().insert(priority);
 
     let protocol = decoded.protocol.as_deref().map(parse_protocol);

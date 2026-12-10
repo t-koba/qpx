@@ -216,9 +216,7 @@ async fn control_state_applies_request_priority_update_once() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state
-        .register_server_request(4, Some(parse_priority("u=7")))
-        .await;
+    let (priority, _guard) = state.register_server_request(4, Some(parse_priority("u=7")));
     assert_eq!(
         priority,
         StreamPriority {
@@ -226,9 +224,9 @@ async fn control_state_applies_request_priority_update_once() {
             incremental: true
         }
     );
-    assert!(state.has_started_request_without_buffered_priority(4).await);
+    assert!(state.has_started_request_without_buffered_priority(4));
     assert_eq!(
-        state.latest_priority_for_request(4).await,
+        state.latest_priority_for_request(4),
         Some(StreamPriority {
             urgency: 0,
             incremental: true
@@ -239,9 +237,7 @@ async fn control_state_applies_request_priority_update_once() {
 #[tokio::test]
 async fn control_state_applies_priority_updates_after_request_start_without_buffering() {
     let state = PeerControlState::default();
-    let (priority, _guard) = state
-        .register_server_request(4, Some(parse_priority("u=7")))
-        .await;
+    let (priority, _guard) = state.register_server_request(4, Some(parse_priority("u=7")));
     assert_eq!(
         priority,
         StreamPriority {
@@ -258,9 +254,9 @@ async fn control_state_applies_priority_updates_after_request_start_without_buff
         .await
         .unwrap();
 
-    assert!(state.has_started_request_without_buffered_priority(4).await);
+    assert!(state.has_started_request_without_buffered_priority(4));
     assert_eq!(
-        state.latest_priority_for_request(4).await,
+        state.latest_priority_for_request(4),
         Some(StreamPriority {
             urgency: 0,
             incremental: true
@@ -287,7 +283,7 @@ async fn control_state_reads_known_payloads_without_frame_buffer() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state.register_server_request(4, None).await;
+    let (priority, _guard) = state.register_server_request(4, None);
     assert_eq!(
         priority,
         StreamPriority {
@@ -316,7 +312,7 @@ async fn control_state_reader_ignores_integer_incremental() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state.register_server_request(4, None).await;
+    let (priority, _guard) = state.register_server_request(4, None);
     assert_eq!(
         priority,
         StreamPriority {
@@ -411,11 +407,11 @@ async fn wt_stream_control_headers_reject_type_without_reading_a_length() {
 async fn active_guard_keeps_retained_observer_after_many_starts() {
     let state = PeerControlState::default();
     let retained: u64 = 0;
-    let (_, _guard) = state.register_server_request(retained, None).await;
+    let (_, _guard) = state.register_server_request(retained, None);
     let observer = PriorityUpdates::new(state.clone(), retained);
 
     for idx in 1..=(MAX_TRACKED_PRIORITY_REQUESTS as u64 + 16) {
-        state.register_server_request(idx * 4, None).await;
+        state.register_server_request(idx * 4, None);
     }
 
     let mut payload = Vec::new();
@@ -434,7 +430,7 @@ async fn active_guard_keeps_retained_observer_after_many_starts() {
         }
     );
     assert_eq!(
-        state.latest_priority_for_request(retained).await,
+        state.latest_priority_for_request(retained),
         Some(StreamPriority {
             urgency: 0,
             incremental: true
@@ -447,42 +443,44 @@ async fn released_guard_allows_old_entry_eviction() {
     let state = PeerControlState::default();
     let retained: u64 = 0;
     {
-        let (_, _guard) = state.register_server_request(retained, None).await;
+        let (_, _guard) = state.register_server_request(retained, None);
         // Guard live here; drop at scope end to unpin.
     }
 
     for idx in 1..=(MAX_TRACKED_PRIORITY_REQUESTS as u64 + 16) {
-        state.register_server_request(idx * 4, None).await;
+        state.register_server_request(idx * 4, None);
     }
 
-    assert_eq!(state.latest_priority_for_request(retained).await, None);
+    assert_eq!(state.latest_priority_for_request(retained), None);
 }
 
 #[tokio::test]
 async fn all_active_history_never_loops_and_stays_pinned() {
     let state = PeerControlState::default();
-    let mut guards = Vec::with_capacity(MAX_TRACKED_PRIORITY_REQUESTS);
-    for idx in 0..MAX_TRACKED_PRIORITY_REQUESTS as u64 {
+    let over = MAX_TRACKED_PRIORITY_REQUESTS as u64 + 16;
+    let mut guards = Vec::with_capacity(over as usize);
+    for idx in 0..over {
         let stream_id = idx * 4;
-        let (_, guard) = state.register_server_request(stream_id, None).await;
+        let (_, guard) = state.register_server_request(stream_id, None);
         guards.push(guard);
     }
 
-    // Every tracked id is active; one more start must return promptly without
-    // evicting any pinned history (tracking temporarily exceeds the cap).
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        state.register_server_request(MAX_TRACKED_PRIORITY_REQUESTS as u64 * 4, None),
-    )
-    .await
-    .expect("eviction scan must stay bounded when all tracked ids are active");
-
-    for idx in 0..MAX_TRACKED_PRIORITY_REQUESTS as u64 {
+    // Every tracked id is active; tracking temporarily exceeds the cap without
+    // evicting any pinned history.
+    assert_eq!(state.tracked_priority_count(), over as usize);
+    for idx in 0..over {
         assert!(
-            state.latest_priority_for_request(idx * 4).await.is_some(),
+            state.latest_priority_for_request(idx * 4).is_some(),
             "pinned history for stream {} must survive",
             idx * 4
         );
     }
+
+    // Dropping all guards without another request trims overflow synchronously
+    // until exactly the cap remains.
     drop(guards);
+    assert_eq!(
+        state.tracked_priority_count(),
+        MAX_TRACKED_PRIORITY_REQUESTS
+    );
 }
