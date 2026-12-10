@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn connect_status_json_rejects_raw_value_nesting_bypass_payload() {
-        let body = bytes::Bytes::from(raw_value_nesting_payload(2));
+        let body = bytes::Bytes::from(raw_value_nesting_payload(400));
         assert!(serde_json::from_slice::<serde_json::Value>(body.as_ref()).is_err());
         assert_eq!(
             super::extract_connect_status_and_message(Some(&body)),
