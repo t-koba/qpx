@@ -1,5 +1,3 @@
-# Highlights since v0.5.1
-
 ## HTTP and proxying
 
 - Added opt-in HTTP/3 CONNECT-TCP through the `http3-backend-qpx` backend, using `draft-ietf-httpbis-connect-tcp-18` (an Internet-Draft) `DATA` and `FINAL_DATA` capsules and preserving TCP half-closes. Built-in local authentication uses `Authorization` with `401` and `WWW-Authenticate`. CONNECT-TCP is HTTP/3-only and unavailable on the default `http3-backend-h3` backend; HTTP/1.1 and HTTP/2 are not supported.
