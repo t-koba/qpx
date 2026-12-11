@@ -73,7 +73,9 @@ check_crate() {
 # CachePolicyConfig exposes `enable_partial_responses` (default false) for opt-in exact-match 206 partial caching.
 # ConnectUdpConfig exposes `allowed_destination_cidrs` for opt-in direct HTTP/3
 # CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
-check_crate qpx-core f5ae674de822b7773134e236e5304f90f462e0c6a48c45dac7523742c90c0547
+# IngressEdgeConfig exposes one root `connect_tcp` policy for H2/H3, and
+# Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
+check_crate qpx-core 1395d9607da465c0c3e565c9b68a05ca0bcb5f5f4b2359ebeae8806c5358c312
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
