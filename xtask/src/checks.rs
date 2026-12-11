@@ -7217,8 +7217,11 @@ mod tests {
         "#;
         let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
         let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure\ncargo xtask budget";
-        let release = include_str!("../../.github/workflows/release.yml");
-        let preflight = include_str!("../../.github/workflows/release-preflight.yml");
+        let release =
+            normalize_workflow_line_endings(include_str!("../../.github/workflows/release.yml"));
+        let preflight = normalize_workflow_line_endings(include_str!(
+            "../../.github/workflows/release-preflight.yml"
+        ));
         let about = r#"
             accepted = [
                 "MIT",
@@ -7227,11 +7230,12 @@ mod tests {
         "#;
         let public_api = "check_crate qpx-core\ncheck_crate qpx-auth\ncheck_crate qpx-h3\ncheck_crate qpx-acme\ncheck_crate qpx-observability";
         let violations = ci_acceptance_violations(
-            ci, security, codeql, structure, release, preflight, about, public_api,
+            ci, security, codeql, structure, &release, &preflight, about, public_api,
         );
         assert!(violations.is_empty(), "{violations:#?}");
-        let actual_ci = include_str!("../../.github/workflows/ci.yml");
-        let actual_violations = ci_preflight_dispatch_violations(actual_ci);
+        let actual_ci =
+            normalize_workflow_line_endings(include_str!("../../.github/workflows/ci.yml"));
+        let actual_violations = ci_preflight_dispatch_violations(&actual_ci);
         assert!(actual_violations.is_empty(), "{actual_violations:#?}");
         let unguarded_ci = ci.replacen(
             "if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true",
@@ -7244,8 +7248,8 @@ mod tests {
                 security,
                 codeql,
                 structure,
-                release,
-                preflight,
+                &release,
+                &preflight,
                 about,
                 public_api
             )
@@ -7285,7 +7289,7 @@ mod tests {
                 security,
                 codeql,
                 structure,
-                release,
+                &release,
                 &wrong_preflight_runner,
                 about,
                 public_api,
@@ -7326,8 +7330,9 @@ mod tests {
 
     #[test]
     fn release_workflow_requires_complete_staging_before_a_single_tag_publish() {
-        let release = include_str!("../../.github/workflows/release.yml");
-        assert_eq!(release_workflow_violations(release), Vec::<String>::new());
+        let release =
+            normalize_workflow_line_endings(include_str!("../../.github/workflows/release.yml"));
+        assert_eq!(release_workflow_violations(&release), Vec::<String>::new());
         for (original, replacement, expected) in [
             (
                 "- target: x86_64-apple-darwin",
@@ -7498,9 +7503,11 @@ mod tests {
 
     #[test]
     fn preflight_workflow_preserves_shell_only_contracts() {
-        let preflight = include_str!("../../.github/workflows/release-preflight.yml");
+        let preflight = normalize_workflow_line_endings(include_str!(
+            "../../.github/workflows/release-preflight.yml"
+        ));
         assert_eq!(
-            preflight_workflow_violations(preflight),
+            preflight_workflow_violations(&preflight),
             Vec::<String>::new()
         );
         for (original, replacement, expected) in [
@@ -7635,8 +7642,8 @@ mod tests {
 
     #[test]
     fn ci_preflight_dispatch_requires_unique_unconditional_reusable_preflight() {
-        let ci = include_str!("../../.github/workflows/ci.yml");
-        assert_eq!(ci_preflight_dispatch_violations(ci), Vec::<String>::new());
+        let ci = normalize_workflow_line_endings(include_str!("../../.github/workflows/ci.yml"));
+        assert_eq!(ci_preflight_dispatch_violations(&ci), Vec::<String>::new());
         let with_extra_preflight_input = ci.replace(
             "  release_target_preflight:\n    uses: ./.github/workflows/release-preflight.yml",
             "  release_target_preflight:\n    uses: ./.github/workflows/release-preflight.yml\n    with:\n      extra: true",
