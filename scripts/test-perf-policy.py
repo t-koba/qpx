@@ -1563,6 +1563,150 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
         finally:
             lua.lua_close(state)
 
+    def test_streaming_warmed_smaps_helper_sums_categories_and_omits_paths(self):
+        import streaming_smaps as smaps
+        exe = "/opt/qpxd-test/bin/qpxd"
+        fixture = (
+            "55a1b2c00000-55a1b2c01000 r--p 00000000 08:01 11 " + exe + "\n"
+            "Rss:                  10 kB\n"
+            "Private_Clean:         6 kB\n"
+            "Private_Dirty:         2 kB\n"
+            "Shared_Clean:          1 kB\n"
+            "Shared_Dirty:          0 kB\n"
+            "Anonymous:             1 kB\n"
+            "55a1b2c01000-55a1b2c02000 rw-p 00000000 08:01 12 " + exe + " (deleted)\n"
+            "Rss:                   4 kB\n"
+            "Private_Clean:         1 kB\n"
+            "Private_Dirty:         3 kB\n"
+            "Shared_Clean:          0 kB\n"
+            "Shared_Dirty:          0 kB\n"
+            "Anonymous:             3 kB\n"
+            "7f0000000000-7f0000001000 r--p 00000000 08:01 13 /usr/lib/libother.so\n"
+            "Rss:                  20 kB\n"
+            "Private_Clean:        10 kB\n"
+            "Private_Dirty:         0 kB\n"
+            "Shared_Clean:          8 kB\n"
+            "Shared_Dirty:          2 kB\n"
+            "Anonymous:             0 kB\n"
+            "7f0000001000-7f0000002000 rw-p 00000000 00:00 0 [heap]\n"
+            "Rss:                   5 kB\n"
+            "Private_Clean:         0 kB\n"
+            "Private_Dirty:         5 kB\n"
+            "Shared_Clean:          0 kB\n"
+            "Shared_Dirty:          0 kB\n"
+            "Anonymous:             5 kB\n"
+        )
+        summary = smaps.summarize_smaps(fixture, exe)
+        qpxd = summary["categories"]["qpxd_executable"]
+        self.assertEqual(qpxd["mappings"], 2)
+        self.assertEqual(qpxd["rss_kb"], 14)
+        self.assertEqual(qpxd["private_clean_kb"], 7)
+        self.assertEqual(qpxd["private_dirty_kb"], 5)
+        self.assertEqual(qpxd["anonymous_kb"], 4)
+        other = summary["categories"]["other_file_backed"]
+        self.assertEqual((other["mappings"], other["rss_kb"]), (1, 20))
+        anon = summary["categories"]["anonymous_special"]
+        self.assertEqual((anon["mappings"], anon["rss_kb"]), (1, 5))
+        self.assertEqual(summary["totals"]["rss_kb"], 39)
+        self.assertEqual(summary["totals"]["mappings"], 4)
+        self.assertEqual(smaps.categorize("memfd:qpxd-jit", exe), "other_file_backed")
+        self.assertEqual(smaps.categorize("memfd:qpxd-jit (deleted)", exe), "other_file_backed")
+        self.assertEqual(smaps.categorize(exe, exe + " (deleted)"), "qpxd_executable")
+        self.assertEqual(
+            smaps.categorize(exe + " (deleted)", exe + " (deleted)"), "qpxd_executable"
+        )
+        deleted_exe_summary = smaps.summarize_smaps(fixture, exe + " (deleted)")
+        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["mappings"], 2)
+        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["rss_kb"], 14)
+        smaps_file = self.directory / "smaps.fixture"
+        smaps_file.write_text(fixture)
+        out_path = self.directory / "warmed-smaps.json"
+        process = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/lib/streaming_smaps.py"),
+             "99999", str(out_path),
+             "--smaps-file", str(smaps_file), "--exe-target", exe],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        text = out_path.read_text()
+        record = json.loads(text)
+        self.assertEqual(record["schema"], "streaming-warmed-smaps-v1")
+        self.assertEqual(record["totals"]["rss_kb"], 39)
+        for leaked in (exe, "/usr/lib/libother.so", "[heap]", "(deleted)"):
+            self.assertNotIn(leaked, text)
+        self.assertNotIn("/opt/", text)
+
+    def test_streaming_warmed_smaps_opt_in_scope_and_capture(self):
+        functions = "\n".join(
+            shell_function("perf-audit-streaming-compare.sh", name)
+            for name in ("warmed_smaps_enabled", "require_warmed_smaps_scope",
+                         "warm_qpxd_pair_fast", "capture_warmed_smaps")
+        )
+        cases = (
+            ({}, 0),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "0"}, 0),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "1", "PAIR_ONLY_MODE": "slow",
+              "REQUESTED_SAMPLE_ATTEMPTS": "1", "FAST_TRANSFERS": "1"}, 0),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "1", "PAIR_ONLY_MODE": "fast",
+              "REQUESTED_SAMPLE_ATTEMPTS": "1", "FAST_TRANSFERS": "1"}, 1),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "1", "PAIR_ONLY_MODE": "slow",
+              "REQUESTED_SAMPLE_ATTEMPTS": "2", "FAST_TRANSFERS": "1"}, 1),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "1", "PAIR_ONLY_MODE": "slow",
+              "REQUESTED_SAMPLE_ATTEMPTS": "1", "FAST_TRANSFERS": "8"}, 1),
+            ({"QPX_STREAMING_COMPARE_WARMED_SMAPS": "1", "PAIR_ONLY_MODE": "",
+              "REQUESTED_SAMPLE_ATTEMPTS": "1", "FAST_TRANSFERS": "1"}, 1),
+        )
+        for index, (env, expected) in enumerate(cases):
+            with self.subTest(index=index, env=env):
+                exports = "\n".join(
+                    f"{key}={shlex.quote(value)}; export {key}" for key, value in env.items()
+                )
+                script = ("set -euo pipefail\nPAIR_ONLY_MODE=${PAIR_ONLY_MODE:-}\n"
+                          "REQUESTED_SAMPLE_ATTEMPTS=${REQUESTED_SAMPLE_ATTEMPTS:-1}\n"
+                          "FAST_TRANSFERS=${FAST_TRANSFERS:-8}\n" + functions
+                          + "\nrequire_warmed_smaps_scope\n")
+                if exports:
+                    script = "set -euo pipefail\n" + exports + "\nPAIR_ONLY_MODE=${PAIR_ONLY_MODE:-}\n" \
+                        "REQUESTED_SAMPLE_ATTEMPTS=${REQUESTED_SAMPLE_ATTEMPTS:-1}\n" \
+                        "FAST_TRANSFERS=${FAST_TRANSFERS:-8}\n" + functions + "\nrequire_warmed_smaps_scope\n"
+                process = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                self.assertEqual(process.returncode, expected, process.stderr)
+        directory = self.directory / "warmed-capture"
+        directory.mkdir()
+        smaps_file = directory / "smaps.fixture"
+        smaps_file.write_text(
+            "55a1-55a2 r--p 00000000 08:01 11 /opt/qpxd-test/bin/qpxd\n"
+            "Rss:                  10 kB\n"
+            "Private_Clean:         6 kB\n"
+            "Private_Dirty:         2 kB\n"
+            "Shared_Clean:          1 kB\n"
+            "Shared_Dirty:          0 kB\n"
+            "Anonymous:             1 kB\n"
+        )
+        script = (
+            "set -euo pipefail\n" + functions
+            + f"\nROOT_DIR={shlex.quote(str(ROOT))}\nLOG_DIR={shlex.quote(str(directory))}\n"
+            + "QPX_PORT=18381 PREVIOUS_PORT=18385\n"
+            + "run_client() { echo \"$@\" >>\"$LOG_DIR/warm-calls.log\"; echo '{}'; }\n"
+            + "QPXD_PID=$$\n"
+            + "python3() { command python3 \"$@\" --smaps-file "
+            + shlex.quote(str(smaps_file)) + " --exe-target /opt/qpxd-test/bin/qpxd; }\n"
+            + "export -f python3 2>/dev/null || true\n"
+            + "warm_qpxd_pair_fast\n"
+            + "capture_warmed_smaps\n"
+        )
+        process = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        calls = (directory / "warm-calls.log").read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("fast", calls[0])
+        self.assertIn("fast", calls[1])
+        text = (directory / "streaming.qpxd.warmed-smaps.json").read_text()
+        record = json.loads(text)
+        self.assertEqual(record["categories"]["qpxd_executable"]["rss_kb"], 10)
+        self.assertEqual(record["totals"]["rss_kb"], 10)
+        self.assertNotIn("/opt/", text)
+
     def test_h2_shared_config_omits_unexpressible_runtime_key(self):
         prelude = '''
 QPXD_TLS_FORMAT=pem QPX_PORT=1234 BACKEND_PORT=1235

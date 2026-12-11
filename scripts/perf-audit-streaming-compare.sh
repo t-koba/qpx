@@ -31,6 +31,44 @@ case "$PAIR_ONLY_MODE" in
   ''|fast|slow) ;;
   *) echo "invalid pair-only read mode: $PAIR_ONLY_MODE" >&2; exit 1 ;;
 esac
+# Opt-in warmed-baseline smaps diagnostic: disabled unless explicitly set to
+# 1. Accepted only for pair-only slow mode with one attempt and one fast
+# transfer; with the option unset the audit path below is unchanged.
+case "${QPX_STREAMING_COMPARE_WARMED_SMAPS:-}" in
+  ''|0) ;;
+  1) ;;
+  *) echo "invalid warmed smaps option: $QPX_STREAMING_COMPARE_WARMED_SMAPS" >&2; exit 1 ;;
+esac
+warmed_smaps_enabled() {
+  [ "${QPX_STREAMING_COMPARE_WARMED_SMAPS:-}" = "1" ]
+}
+
+require_warmed_smaps_scope() {
+  if ! warmed_smaps_enabled; then
+    return 0
+  fi
+  if [ "$PAIR_ONLY_MODE" != "slow" ]; then
+    echo "warmed smaps requires pair-only slow mode" >&2
+    exit 1
+  fi
+  if [ "${REQUESTED_SAMPLE_ATTEMPTS:-${SAMPLE_ATTEMPTS:-}}" != "1" ]; then
+    echo "warmed smaps requires one sample attempt" >&2
+    exit 1
+  fi
+  if [ "$FAST_TRANSFERS" != "1" ]; then
+    echo "warmed smaps requires one fast transfer" >&2
+    exit 1
+  fi
+}
+
+warm_qpxd_pair_fast() {
+  run_client "qpxd" "$QPX_PORT" "fast" "0" >"$LOG_DIR/warmed-fast-qpxd.json"
+  run_client "qpxd-previous" "$PREVIOUS_PORT" "fast" "0" >"$LOG_DIR/warmed-fast-qpxd-previous.json"
+}
+
+capture_warmed_smaps() {
+  python3 "$ROOT_DIR/scripts/lib/streaming_smaps.py" "$QPXD_PID" "$LOG_DIR/streaming.qpxd.warmed-smaps.json"
+}
 CURRENT_SOURCE_SHA="${GITHUB_SHA:-$(git -C "$ROOT_DIR" rev-parse HEAD)}"
 
 TMP_DIR="$(make_temp_dir qpx-streaming-compare)"
@@ -862,6 +900,8 @@ if [ ! -x "$QPXD_BIN" ]; then
   exit 1
 fi
 
+require_warmed_smaps_scope
+
 : >"$OUT_JSON"
 start_streaming_backend
 start_qpxd
@@ -897,6 +937,10 @@ run_streaming_proxy_by_index() {
   esac
 }
 
+if warmed_smaps_enabled; then
+  warm_qpxd_pair_fast
+  capture_warmed_smaps
+fi
 for read_mode in ${PAIR_ONLY_MODE:-fast slow}; do
   round=1
   while [ "$round" -le "$REQUESTED_SAMPLE_ATTEMPTS" ]; do
