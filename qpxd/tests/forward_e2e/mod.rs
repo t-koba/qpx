@@ -254,6 +254,7 @@ impl QpxH3NonWebSocketTunnelEchoHandler {
         }
     }
 
+    #[cfg(feature = "auth-basic")]
     fn for_target(authority: &str) -> Self {
         Self {
             expected_authority: Some(authority.to_string()),
