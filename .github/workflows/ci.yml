@@ -575,6 +575,22 @@ jobs:
           (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)
           echo "QPX_PREVIOUS_SOURCE_SHA=$pin" >> "$GITHUB_ENV"
           echo "QPX_PREVIOUS_BIN=$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" >> "$GITHUB_ENV"
+      - name: record current qpxd ELF section sizes
+        continue-on-error: true
+        run: |
+          mkdir -p target/perf
+          out=target/perf/qpxd-elf-sections.jsonl
+          if ! command -v size >/dev/null 2>&1; then
+            printf '{"schema":"qpxd-elf-section-size-v1","status":"unavailable","reason":"size command not found"}\n' >"$out"
+            exit 0
+          fi
+          binary=target/release/qpxd
+          binary_sha=$(sha256sum "$binary" | awk '{print $1}')
+          size -A "$binary" | awk -v sha="$binary_sha" -v features="default,http3-backend-qpx" '
+            NF == 3 && $2 ~ /^[0-9]+$/ {
+              printf "{\"schema\":\"qpxd-elf-section-size-v1\",\"binary_sha256\":\"%s\",\"features\":\"%s\",\"section\":\"%s\",\"size_bytes\":%s}\n", sha, features, $1, $2
+            }
+          ' >"$out"
       - name: external proxy comparison bench
         id: external_proxy_comparison_bench
         continue-on-error: true
