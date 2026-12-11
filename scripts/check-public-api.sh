@@ -77,6 +77,8 @@ check_crate() {
 # Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
 check_crate qpx-core 1395d9607da465c0c3e565c9b68a05ca0bcb5f5f4b2359ebeae8806c5358c312
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
-check_crate qpx-h3 24b3e088e981e7d045d04b3a6fa8461fda1f78d10443de0796ac7ac3adc23b8b
+# qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
+# violations and abrupt tunnel closure use H3_CONNECT_ERROR.
+check_crate qpx-h3 585cf99b500a316ce0c054dcf938b874026552767ffae6833537cb679728fd3b
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97
