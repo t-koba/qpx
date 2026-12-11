@@ -510,6 +510,21 @@ Baseline generation records measured ratios only. The independent
 rewritten by baseline generation; it must not be weakened merely to accept a
 failing run.
 
+### qpxd text symbol size diagnostic (symbol failures non-gating, restore blocks measurement)
+
+The release binary is stripped (`strip = "symbols"`), so symbol sizes
+come from `scripts/qpxd-symbol-size.py` as
+`target/perf/qpxd-text-symbols.jsonl`: the 128 largest nonzero text
+symbols from `nm -S --size-sort --radix=d -C` (names only, never paths).
+The script saves `target/release/qpxd`, relinks with
+`cargo rustc --release --locked -p qpxd --features http3-backend-qpx
+--bin qpxd -- -C strip=none` under `RUSTFLAGS=-D warnings`, then
+restores the saved binary in `finally` and verifies its SHA.
+`SIGINT`/`SIGTERM` handlers raise so `finally` always runs.
+Relink/report failures write a sanitized `unavailable` row and exit 0
+after restore; only a restore mismatch exits nonzero, which blocks the
+later benchmark (no `continue-on-error`).
+
 ## Long streaming gate
 
 `scripts/perf-audit-streaming-compare.sh` transfers a 100 MiB response through
