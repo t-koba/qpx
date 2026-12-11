@@ -24,7 +24,8 @@ FORBIDDEN_SCENARIOS = ("CONNECT and WebTransport", "H3 streaming", "reverse H3")
 
 
 class RunMatrixTests(unittest.TestCase):
-    def run_reporter(self, backends="h3 qpx_h3", arg="all"):
+    def run_reporter(self, backends="h3 qpx_h3", arg="all", qlog_dir=None,
+                     stub_qlog_once=False):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -32,13 +33,29 @@ class RunMatrixTests(unittest.TestCase):
         bindir.mkdir()
         trace = root / "cargo-trace.txt"
         trace.write_text("", encoding="utf-8")
+        if stub_qlog_once:
+            stub_text = (
+                '#!/bin/sh\n'
+                'printf \'%s QPX_QLOG_DIR=%s\\n\' "$*" "$QPX_QLOG_DIR" >>"$CARGO_TRACE"\n'
+                'case "$*" in\n'
+                '  *h3_streaming_e2e*)\n'
+                '    case "$*" in *http3-backend-h3*)\n'
+                '      if [ -n "$QPX_QLOG_DIR" ]; then\n'
+                '        printf \'{"qlog_version":"0.3"}\' >"$QPX_QLOG_DIR/only-this-row.sqlog"\n'
+                '        : >"$QPX_QLOG_DIR/empty.sqlog"\n'
+                '      fi;;\n'
+                '    esac;;\n'
+                'esac\n'
+                "exit 0\n"
+            )
+        else:
+            stub_text = (
+                '#!/bin/sh\n'
+                'printf \'%s QPX_QLOG_DIR=%s\\n\' "$*" "$QPX_QLOG_DIR" >>"$CARGO_TRACE"\n'
+                "exit 0\n"
+            )
         stub = bindir / "cargo"
-        stub.write_text(
-            '#!/bin/sh\n'
-            'printf \'%s\\n\' "$*" >>"$CARGO_TRACE"\n'
-            "exit 0\n",
-            encoding="utf-8",
-        )
+        stub.write_text(stub_text, encoding="utf-8")
         stub.chmod(0o755)
         out_json = root / "matrix.json"
         env = dict(os.environ)
@@ -47,6 +64,9 @@ class RunMatrixTests(unittest.TestCase):
         env["QPX_H3_INTEROP_BACKENDS"] = backends
         env["QPX_H3_INTEROP_JSON"] = str(out_json)
         env["QPX_H3_INTEROP_OUT_DIR"] = str(root / "out")
+        env.pop("QPX_QLOG_DIR", None)
+        if qlog_dir is not None:
+            env["QPX_QLOG_DIR"] = str(qlog_dir)
         proc = subprocess.run(
             ["bash", str(RUN), arg],
             cwd=str(HERE),
@@ -61,6 +81,11 @@ class RunMatrixTests(unittest.TestCase):
         rows = json.loads(out_json.read_text(encoding="utf-8"))
         calls = trace.read_text(encoding="utf-8").splitlines()
         return rows, calls
+
+    @staticmethod
+    def _qlog_env(call):
+        marker = " QPX_QLOG_DIR="
+        return call.split(marker, 1)[1] if marker in call else ""
 
     def test_all_rows_use_only_suite_labels(self):
         rows, _ = self.run_reporter()
@@ -108,6 +133,122 @@ class RunMatrixTests(unittest.TestCase):
         qpx_calls = [c for c in calls if "http3-backend-qpx" in c]
         self.assertEqual(len(h3_calls), 3)
         self.assertEqual(len(qpx_calls), 3)
+
+    def test_qlog_opt_out_reports_nothing_and_no_feature(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        other_base = Path(temp.name) / "other-base"
+        other_base.mkdir()
+        (other_base / "stale.sqlog").write_text("stale", encoding="utf-8")
+        rows, calls = self.run_reporter()
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            self.assertEqual(row.get("qlog_available"), "no", row)
+            self.assertEqual(row.get("qlog_paths"), [], row)
+        for call in calls:
+            self.assertNotIn("http3-qlog", call)
+            self.assertEqual(self._qlog_env(call), "")
+        # Seeded caller files are untouched and never reported.
+        self.assertTrue((other_base / "stale.sqlog").is_file())
+        self.assertEqual(
+            (other_base / "stale.sqlog").read_text(encoding="utf-8"), "stale"
+        )
+        # No absolute local paths leak into rows or commands.
+        blob = json.dumps(rows)
+        self.assertNotIn(str(other_base), blob)
+        self.assertNotIn("QPX_QLOG_DIR", blob)
+        for row in rows:
+            command = row.get("command_or_test", "")
+            self.assertNotIn("QPX_QLOG_DIR", command)
+            self.assertNotIn(str(other_base), command)
+            self.assertNotIn(temp.name, command)
+
+    def test_qlog_opt_in_reports_only_run_local_trace(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name) / "qlog-base"
+        base.mkdir()
+        (base / "stale.sqlog").write_text("stale-top-level", encoding="utf-8")
+        (base / "keep.sqlog").write_text("keep-top-level", encoding="utf-8")
+        # Legacy deterministic location that must never be removed or reused.
+        legacy = base / "h3_h3_streaming_e2e_suite"
+        legacy.mkdir()
+        (legacy / "victim.sqlog").write_text("victim", encoding="utf-8")
+        rows, calls = self.run_reporter(qlog_dir=base, stub_qlog_once=True)
+        self.assertEqual(len(rows), 6)
+        # qlog feature is enabled only in opt-in mode.
+        for call in calls:
+            self.assertIn("http3-qlog", call)
+        # Each cargo invocation gets its own fresh unique subdirectory.
+        run_dirs = [self._qlog_env(c) for c in calls]
+        self.assertTrue(all(d for d in run_dirs), run_dirs)
+        self.assertEqual(len(set(run_dirs)), 6)
+        for d in run_dirs:
+            self.assertTrue(
+                d == str(base) or d.startswith(str(base) + "/"),
+                f"run-local dir escapes base: {d}",
+            )
+            self.assertNotEqual(d, str(base))
+            # mktemp -d run.XXXXXX directly under the canonical base.
+            self.assertEqual(str(Path(d).parent), str(base), d)
+            self.assertTrue(Path(d).name.startswith("run."), d)
+        # Seeded caller files are neither deleted nor reported.
+        for seeded in (
+            base / "stale.sqlog",
+            base / "keep.sqlog",
+            legacy / "victim.sqlog",
+        ):
+            self.assertTrue(seeded.is_file(), str(seeded))
+        self.assertEqual(
+            (base / "stale.sqlog").read_text(encoding="utf-8"), "stale-top-level"
+        )
+        self.assertEqual(
+            (base / "keep.sqlog").read_text(encoding="utf-8"), "keep-top-level"
+        )
+        self.assertEqual(
+            (legacy / "victim.sqlog").read_text(encoding="utf-8"), "victim"
+        )
+        yes_rows = [r for r in rows if r.get("qlog_available") == "yes"]
+        self.assertEqual(len(yes_rows), 1, rows)
+        row = yes_rows[0]
+        self.assertEqual(row["backend"], "h3")
+        self.assertEqual(row["scenario"], "h3_streaming_e2e suite")
+        paths = row.get("qlog_paths")
+        self.assertIsInstance(paths, list)
+        self.assertEqual(len(paths), 1)
+        rel = paths[0]
+        self.assertTrue(rel.endswith("only-this-row.sqlog"), rel)
+        self.assertNotIn("stale", rel)
+        self.assertNotIn("keep", rel)
+        self.assertNotIn("victim", rel)
+        self.assertNotIn("empty", rel)
+        self.assertIn("/", rel)
+        self.assertFalse(rel.startswith("/"))
+        self.assertNotIn("..", rel)
+        self.assertNotIn(str(base), rel)
+        traced = base / rel
+        self.assertTrue(traced.is_file(), rel)
+        self.assertGreater(traced.stat().st_size, 0)
+        # The empty stub file in the same run dir is correctly ignored.
+        self.assertTrue((traced.parent / "empty.sqlog").is_file())
+        # The stub trace is attributed only to its run.
+        for other in (r for r in rows if r is not row):
+            self.assertEqual(other.get("qlog_available"), "no", other)
+            self.assertEqual(other.get("qlog_paths"), [], other)
+            for p in other.get("qlog_paths", []):
+                self.assertNotIn("stale", p)
+        # Rows and commands contain no absolute temp paths.
+        blob = json.dumps(rows)
+        self.assertNotIn(str(base), blob)
+        self.assertNotIn(temp.name, blob)
+        for r in rows:
+            command = r.get("command_or_test", "")
+            self.assertNotIn(str(base), command, r)
+            self.assertNotIn(temp.name, command, r)
+            self.assertNotIn("QPX_QLOG_DIR", command, r)
+            for p in r.get("qlog_paths", []):
+                self.assertNotIn(str(base), p)
+                self.assertFalse(p.startswith("/"))
 
 
 if __name__ == "__main__":

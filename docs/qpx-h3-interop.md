@@ -78,8 +78,50 @@ field is `pass_fail`.
 
 Use `scripts/h3-interop/run.sh` to write `target/interop/qpx-h3-matrix.json`
 locally (`QPX_H3_INTEROP_JSON` overrides the output path). The qpx-only perf
-audit sets `QPX_H3_INTEROP_JSON` to `target/perf/qpx-h3-interop-matrix.json`
-and publishes it in artifact `qpx-perf-audit-jsonl-qpx`.
+audit sets `QPX_H3_INTEROP_JSON` to `target/perf/qpx-h3-interop-matrix.json`,
+sets `QPX_QLOG_DIR` to `target/perf/qlog`, and publishes the matrix JSON plus
+the `target/perf/qlog/**` subtree in artifact `qpx-perf-audit-jsonl-qpx`.
+Performance benchmark steps (`perf_smoke`, `advanced_transport_perf`,
+criterion) never enable qlog.
 Set `QPX_H3_INTEROP_BACKENDS` to `h3`, `qpx_h3`, or both to select backend
-rows. If `QPX_QLOG_DIR` is set, qlog paths are recorded when the underlying run
-produces them.
+rows.
+
+### Repository-suite qlog capture (opt-in)
+
+Without `QPX_QLOG_DIR`, the generated matrix reports `qlog_available` as
+`"no"` and `qlog_paths` as `[]`; no preexisting files are reported. The
+qpx-only CI matrix opts in for its repository-suite run, while local runs
+remain opt-in. Proxy-side QUIC qlog is recorded only when both opt-ins are
+present:
+
+- the `qpxd` build enables the `http3-qlog` cargo feature (which enables
+  `quinn/qlog` and implies the HTTP/3 dependency, and is never in `default`),
+  and
+- the caller sets a nonempty `QPX_QLOG_DIR` base directory.
+
+`run.sh` implements this by creating a fresh unique `mktemp -d` subdirectory
+(`run.XXXXXX`) under the canonical base for every backend/scenario
+invocation, never removing or overwriting caller files. That new directory is
+passed as an environment assignment (`QPX_QLOG_DIR=...`) to that row's cargo
+invocation (with `,http3-qlog` appended to the feature list), never
+interpolated into `command_or_test`; only nonempty `*.sqlog` files created
+inside that new directory are reported. `qlog_paths` holds those paths
+relative to the configured base (never absolute, e.g.
+`run.XXXXXX/qpx-h3-*.sqlog`), and `qlog_available` is `"yes"` iff at least one
+such nonempty file exists. Files seeded at the base top level (or from other
+rows) are never attributed to a row, and empty files are ignored.
+
+What the harness captures is proxy-side only: each `qpxd` server QUIC
+transport attaches one uniquely named (`create_new`) `.sqlog` file through
+Quinn's `QlogConfig` when the feature and directory are present. If Quinn
+stream initialization fails after creating the file, `qpxd` removes that
+empty/partial file best-effort so it is not reported. Qlog open or write
+failures only warn with path-free messages; proxy traffic behavior is
+unchanged.
+It does not capture client-side qlogs from repository test clients or the
+external clients (aioquic, curl, ngtcp2, quiche, Chromium), raw packet
+captures (for example pcap), or Chromium netlogs. Those require separate
+manual tooling (such as client qlog flags, `tcpdump`, or Chromium netlog);
+their files are never reflected in generated `qlog_paths`. Investigate
+failures with manual traces as needed, but do not confuse manual artifacts
+with matrix reporting.

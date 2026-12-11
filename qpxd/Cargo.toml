@@ -43,6 +43,9 @@ tls-native = [
 http3 = ["dep:quinn", "qpx-http/http3"]
 http3-backend-h3 = ["http3", "tls-rustls", "dep:quinn", "dep:h3", "dep:h3-quinn", "dep:h3-datagram", "qpx-http/http3-backend-h3"]
 http3-backend-qpx = ["http3", "tls-rustls", "dep:quinn", "dep:qpx-h3", "qpx-http/http3-backend-qpx"]
+# Opt-in proxy-side QUIC qlog capture. Enables quinn/qlog and implies the
+# HTTP/3 dependency; never enabled by default and never required for traffic.
+http3-qlog = ["http3", "quinn/qlog"]
 
 # TLS MITM inspection requires rustls.
 mitm = ["tls-rustls"]

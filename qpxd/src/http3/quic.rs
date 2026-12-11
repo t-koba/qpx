@@ -118,6 +118,81 @@ fn configure_h3_server_tls(mut tls: quinn::rustls::ServerConfig) -> quinn::rustl
     tls
 }
 
+#[cfg(feature = "http3-qlog")]
+static H3_QLOG_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Opt-in proxy-side QUIC qlog directory. Only read when the `http3-qlog`
+/// cargo feature is enabled; empty or unset means no capture.
+#[cfg(feature = "http3-qlog")]
+fn h3_qlog_dir() -> Option<String> {
+    match std::env::var("QPX_QLOG_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => Some(dir),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "http3-qlog")]
+fn create_h3_qlog_file(dir: &str) -> Result<(std::fs::File, std::path::PathBuf)> {
+    // Never include absolute local paths in errors: callers log only this
+    // sanitized message, so runner JSON and warnings stay path-free.
+    std::fs::create_dir_all(dir).map_err(|e| anyhow!("failed to create qlog directory: {e}"))?;
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for _ in 0..100 {
+        let seq = H3_QLOG_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("qpx-h3-{pid}-{nanos}-{seq}.sqlog");
+        let path = std::path::Path::new(dir).join(&name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(anyhow!("failed to create qlog file: {e}"));
+            }
+        }
+    }
+    Err(anyhow!("failed to allocate unique qlog filename"))
+}
+
+/// Attach opt-in server-side qlog capture to the QUIC transport. Failures only
+/// warn and never alter proxy traffic behavior. Warning text never includes
+/// local paths so logs stay free of absolute runner directories.
+#[cfg(feature = "http3-qlog")]
+fn apply_h3_server_qlog(transport: &mut quinn::TransportConfig) {
+    let Some(dir) = h3_qlog_dir() else {
+        return;
+    };
+    let (file, path) = match create_h3_qlog_file(&dir) {
+        Ok(created) => created,
+        Err(e) => {
+            tracing::warn!(error = %e, "HTTP/3 qlog capture disabled");
+            return;
+        }
+    };
+    let mut config = quinn::QlogConfig::default();
+    config
+        .writer(Box::new(file))
+        .title(Some("qpx h3 server".to_string()));
+    match config.into_stream() {
+        Some(stream) => {
+            transport.qlog_stream(Some(stream));
+        }
+        None => {
+            // Quinn initialization failed after the file was created: remove
+            // the empty/partial file best-effort so the harness does not
+            // report it as a successful trace.
+            let _ = std::fs::remove_file(&path);
+            tracing::warn!("HTTP/3 qlog capture disabled: failed to initialize qlog stream");
+        }
+    }
+}
+
 pub(crate) fn build_h3_server_config_from_tls(
     tls: quinn::rustls::ServerConfig,
     limits: &H3ChannelLimits,
@@ -130,15 +205,19 @@ pub(crate) fn build_h3_server_config_from_tls(
     let quic_crypto = QuicServerConfig::try_from(tls)
         .map_err(|_| anyhow!("failed to build QUIC server crypto"))?;
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
-    let transport = Arc::get_mut(&mut server_config.transport)
-        .ok_or_else(|| anyhow!("failed to configure QUIC transport"))?;
-    transport.max_concurrent_bidi_streams(
-        h3_bidi_stream_limit(limits.max_h3_streams_per_connection).into(),
-    );
-    transport.max_concurrent_uni_streams(max_uni_streams.into());
-    transport.stream_receive_window(stream_receive);
-    transport.receive_window(connection_receive);
-    transport.send_window(send);
+    {
+        let transport = Arc::get_mut(&mut server_config.transport)
+            .ok_or_else(|| anyhow!("failed to configure QUIC transport"))?;
+        transport.max_concurrent_bidi_streams(
+            h3_bidi_stream_limit(limits.max_h3_streams_per_connection).into(),
+        );
+        transport.max_concurrent_uni_streams(max_uni_streams.into());
+        transport.stream_receive_window(stream_receive);
+        transport.receive_window(connection_receive);
+        transport.send_window(send);
+        #[cfg(feature = "http3-qlog")]
+        apply_h3_server_qlog(transport);
+    }
     // Quinn enables client address migration by default; the configured value preserves the product's chosen posture.
     server_config.migration(limits.allow_connection_migration);
     Ok(server_config)

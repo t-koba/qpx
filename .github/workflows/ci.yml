@@ -459,6 +459,7 @@ jobs:
         continue-on-error: true
         env:
           QPX_H3_INTEROP_JSON: ${{ github.workspace }}/target/perf/qpx-h3-interop-matrix.json
+          QPX_QLOG_DIR: ${{ github.workspace }}/target/perf/qlog
         run: scripts/h3-interop/run.sh all
       - name: callgrind hot path profile
         id: callgrind_hot_path_profile
@@ -506,6 +507,7 @@ jobs:
           path: |
             target/perf/*.jsonl
             target/perf/*.json
+            target/perf/qlog/**
             target/perf/allocations/**
             target/perf/profiles/**
           if-no-files-found: ignore

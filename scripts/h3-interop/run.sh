@@ -12,30 +12,94 @@ TMP_ROWS="$(mktemp "${TMPDIR:-/tmp}/qpx-h3-rows.XXXXXX")"
 trap 'rm -f "$TMP_ROWS"' EXIT
 KNOWN_LIMITATION="aggregate repository suite pass; feature-gated tests vary by backend; not protocol-specific or external-interoperability evidence"
 
+# Opt-in qlog capture: when the caller sets a nonempty QPX_QLOG_DIR, each
+# backend/scenario row gets a fresh unique mktemp -d subdirectory
+# (run.XXXXXX) under the canonical base. The directory is passed as an
+# environment assignment to that row's cargo invocation with the http3-qlog
+# feature enabled; only nonempty *.sqlog files created inside that new
+# directory are reported (relative to the base, never absolute). Caller files
+# are never removed or overwritten. Unset/empty means no qlog and no scan.
+QLOG_BASE="${QPX_QLOG_DIR:-}"
+QLOG_BASE_ABS=""
+QLOG_FEATURE_SUFFIX=""
+if [ -n "$QLOG_BASE" ]; then
+  mkdir -p "$QLOG_BASE"
+  QLOG_BASE_ABS="$(cd "$QLOG_BASE" && pwd -P)"
+  QLOG_FEATURE_SUFFIX=",http3-qlog"
+fi
+
 json_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g'
 }
 
 record_pass() {
-  local backend="$1" scenario="$2" command="$3"
-  printf '{"backend":"%s","scenario":"%s","peer_client":"repository contract","pass_fail":"pass","qlog_available":"no","known_limitation":"%s","tested_commit":"%s","tested_at":"%s","command_or_test":"%s"}\n' \
+  local backend="$1" scenario="$2" command="$3" qlog_available="$4" qlog_paths_json="$5"
+  printf '{"backend":"%s","scenario":"%s","peer_client":"repository contract","pass_fail":"pass","qlog_available":"%s","qlog_paths":%s,"known_limitation":"%s","tested_commit":"%s","tested_at":"%s","command_or_test":"%s"}\n' \
     "$(json_escape "$backend")" "$(json_escape "$scenario")" \
+    "$(json_escape "$qlog_available")" "$qlog_paths_json" \
     "$(json_escape "$KNOWN_LIMITATION")" \
     "$(json_escape "$COMMIT")" "$(json_escape "$TESTED_AT")" \
     "$(json_escape "$command")" >>"$TMP_ROWS"
 }
 
+collect_qlog_paths_json() {
+  local run_dir="$1" base_abs="$2"
+  if [ -z "$run_dir" ] || [ ! -d "$run_dir" ]; then
+    printf '[]'
+    return 0
+  fi
+  local found=0
+  local json="[]"
+  local first=1
+  local f rel esc
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rel="${f#$base_abs/}"
+    esc="$(json_escape "$rel")"
+    if [ "$first" -eq 1 ]; then
+      json="[\"$esc\""
+      first=0
+    else
+      json="$json,\"$esc\""
+    fi
+    found=1
+  done < <(find "$run_dir" -type f -name '*.sqlog' -size +0c 2>/dev/null | LC_ALL=C sort)
+  if [ "$found" -eq 1 ]; then
+    json="$json]"
+  fi
+  printf '%s' "$json"
+}
+
 run_contract() {
   local backend="$1" scenario="$2" command="$3"
   echo "[h3-interop] $backend: $scenario"
-  (cd "$ROOT_DIR" && bash -euo pipefail -c "$command")
-  record_pass "$backend" "$scenario" "$command"
+  local run_qlog_dir=""
+  if [ -n "$QLOG_BASE_ABS" ]; then
+    # Fresh unique subdirectory per invocation; never removes caller files.
+    run_qlog_dir="$(mktemp -d "$QLOG_BASE_ABS/run.XXXXXX")"
+  fi
+  if [ -n "$run_qlog_dir" ]; then
+    # Pass the directory as an environment assignment, never interpolated
+    # into the command string, so command_or_test stays path-free.
+    (cd "$ROOT_DIR" && QPX_QLOG_DIR="$run_qlog_dir" bash -euo pipefail -c "$command")
+  else
+    (cd "$ROOT_DIR" && bash -euo pipefail -c "$command")
+  fi
+  local qlog_available="no"
+  local qlog_paths_json="[]"
+  if [ -n "$run_qlog_dir" ]; then
+    qlog_paths_json="$(collect_qlog_paths_json "$run_qlog_dir" "$QLOG_BASE_ABS")"
+    if [ "$qlog_paths_json" != "[]" ]; then
+      qlog_available="yes"
+    fi
+  fi
+  record_pass "$backend" "$scenario" "$command" "$qlog_available" "$qlog_paths_json"
 }
 
 for backend in $BACKENDS; do
   case "$backend" in
-    h3) features="http3-backend-h3,tls-rustls,mitm" ;;
-    qpx_h3) features="http3-backend-qpx,tls-rustls,mitm" ;;
+    h3) features="http3-backend-h3,tls-rustls,mitm$QLOG_FEATURE_SUFFIX" ;;
+    qpx_h3) features="http3-backend-qpx,tls-rustls,mitm$QLOG_FEATURE_SUFFIX" ;;
     *) echo "unknown backend: $backend" >&2; exit 2 ;;
   esac
   case "$REQUESTED" in
