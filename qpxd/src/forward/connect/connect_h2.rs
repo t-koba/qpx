@@ -650,6 +650,7 @@ async fn handle_h2_connect_tcp(
     };
     crate::http::policy::rule_context::apply_identity(&mut ctx, &identity);
     destination.apply_to_rule_context(&mut ctx);
+    #[cfg(feature = "auth-basic")]
     macro_rules! tcp_access_response {
         ($base:expr, $outcome:expr) => {{
             let mut response = finalize_response_for_request(
