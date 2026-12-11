@@ -670,7 +670,7 @@ runtime:
     feature = "mitm"
 ))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-pub(super) async fn forward_h3_qpx_extended_connect_smoke() -> Result<()> {
+pub(super) async fn forward_h3_qpx_extended_connect_websocket_smoke() -> Result<()> {
     let (upstream_addr, upstream_client_config, upstream_task) =
         start_qpx_h3_server(QpxH3ExtendedEchoHandler).await?;
     let dir = temp_dir("qpxd-forward-qpx-extended-connect-e2e")?;
@@ -1375,4 +1375,207 @@ runtime:
     driver.abort();
     let _ = driver.await;
     Ok(())
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+async fn assert_qpx_test_tunnel_echo(
+    handler: QpxH3NonWebSocketTunnelEchoHandler,
+    dir_name: &str,
+    cfg_name: &str,
+    log_name: &str,
+    render_yaml: impl Fn(u16, u16, &str, u16) -> String,
+    build_request: impl FnOnce(u16) -> Result<http::Request<()>>,
+    expected_echo: &'static [u8],
+) -> Result<()> {
+    let (upstream_addr, upstream_client_config, upstream_task) =
+        start_qpx_h3_server(handler).await?;
+    let upstream_port = upstream_addr.port();
+    let dir = temp_dir(dir_name)?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    let cfg = dir.join(cfg_name);
+    let (_tcp_port, udp_port, _qpxd) =
+        spawn_qpxd_on_random_tcp_udp_ports(&cfg, dir.join(log_name), |tcp_port, udp_port| {
+            render_yaml(
+                tcp_port,
+                udp_port,
+                &yaml_quote_path(&state_dir),
+                upstream_port,
+            )
+        })?;
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        Duration::from_secs(5),
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await??;
+    let request = build_request(upstream_port)?;
+    let mut stream = qpx_h3::open_extended_connect_stream(
+        endpoint,
+        connection,
+        request,
+        Some(qpx_h3::Protocol::Other("qpx-test-tunnel".to_string())),
+        qpx_h3::Settings {
+            enable_extended_connect: true,
+            enable_datagram: true,
+            read_timeout: Duration::from_secs(5),
+            ..Default::default()
+        },
+        Duration::from_secs(5),
+    )
+    .await?;
+    assert_eq!(stream.response.status(), http::StatusCode::OK);
+
+    stream
+        .request_stream
+        .send_data(Bytes::copy_from_slice(expected_echo))
+        .await?;
+    let echoed = timeout(Duration::from_secs(5), stream.request_stream.recv_data())
+        .await
+        .map_err(|_| anyhow!("timed out waiting for tunnel echo"))??
+        .ok_or_else(|| anyhow!("missing tunnel echo"))?;
+    assert_eq!(echoed, Bytes::copy_from_slice(expected_echo));
+
+    shutdown_qpx_extended_stream(stream).await?;
+    drop(upstream_client_config);
+    upstream_task.abort();
+    let _ = upstream_task.await;
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h3_qpx_non_websocket_extended_connect_direct() -> Result<()> {
+    assert_qpx_test_tunnel_echo(
+        QpxH3NonWebSocketTunnelEchoHandler::for_direct(),
+        "qpxd-forward-qpx-non-websocket-direct-e2e",
+        "forward-qpx-non-websocket-direct.yaml",
+        "forward-qpx-non-websocket-direct.log",
+        |tcp_port, udp_port, state_dir_yaml, _upstream_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: block
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules:
+  - name: direct-loopback
+    match:
+      method:
+      - CONNECT
+      host:
+      - 127.0.0.1
+    action:
+      type: direct
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+            )
+        },
+        |upstream_port| {
+            Ok(http::Request::builder()
+                .method(http::Method::CONNECT)
+                .uri(format!("https://127.0.0.1:{upstream_port}/qpx-test-tunnel"))
+                .body(())?)
+        },
+        b"direct-tunnel-ping",
+    )
+    .await
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm",
+    feature = "auth-basic"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_h3_qpx_non_websocket_extended_connect_chained() -> Result<()> {
+    const TARGET_AUTHORITY: &str = "tunnel.capsule.corp.example";
+    assert_qpx_test_tunnel_echo(
+        QpxH3NonWebSocketTunnelEchoHandler::for_target(TARGET_AUTHORITY),
+        "qpxd-forward-qpx-non-websocket-chained-e2e",
+        "forward-qpx-non-websocket-chained.yaml",
+        "forward-qpx-non-websocket-chained.log",
+        |tcp_port, udp_port, state_dir_yaml, upstream_port| {
+            format!(
+                r#"security:
+  auth:
+    users:
+    - username: tester
+      password: secret
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: block
+  rules:
+  - name: chain-capsule-protocols
+    match:
+      src_ip:
+      - 127.0.0.1/32
+      - "::1/128"
+      method:
+      - CONNECT
+      host:
+      - "*.capsule.corp.example"
+      headers:
+      - name: capsule-protocol
+        value: "?1"
+    auth:
+      require:
+      - local
+    action:
+      type: proxy
+      upstream: https://127.0.0.1:{upstream_port}
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+            )
+        },
+        |_upstream_port| {
+            let authorization = format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("tester:secret")
+            );
+            Ok(http::Request::builder()
+                .method(http::Method::CONNECT)
+                .uri(format!("https://{TARGET_AUTHORITY}/qpx-test-tunnel"))
+                .header("capsule-protocol", "?1")
+                .header(http::header::PROXY_AUTHORIZATION, authorization)
+                .body(())?)
+        },
+        b"chained-tunnel-ping",
+    )
+    .await
 }

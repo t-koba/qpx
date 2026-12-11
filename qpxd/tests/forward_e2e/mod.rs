@@ -235,6 +235,38 @@ async fn wait_for_file(path: &Path) -> Result<()> {
     feature = "tls-rustls",
     feature = "mitm"
 ))]
+#[derive(Clone)]
+struct QpxH3NonWebSocketTunnelEchoHandler {
+    expected_authority: Option<String>,
+    expected_path: String,
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+impl QpxH3NonWebSocketTunnelEchoHandler {
+    fn for_direct() -> Self {
+        Self {
+            expected_authority: None,
+            expected_path: "/qpx-test-tunnel".to_string(),
+        }
+    }
+
+    fn for_target(authority: &str) -> Self {
+        Self {
+            expected_authority: Some(authority.to_string()),
+            expected_path: "/qpx-test-tunnel".to_string(),
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
 #[derive(Clone, Default)]
 struct QpxH3ExtendedEchoHandler;
 
@@ -299,6 +331,87 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
             .expect("checked above")
             .sender
             .send_unprefixed_datagram_with_scratch(payload, &mut scratch)?;
+        req_stream.finish().await
+    }
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+impl qpx_h3::RequestHandler for QpxH3NonWebSocketTunnelEchoHandler {
+    fn settings(&self) -> qpx_h3::Settings {
+        qpx_h3::Settings {
+            enable_extended_connect: true,
+            enable_datagram: true,
+            read_timeout: Duration::from_secs(5),
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: qpx_h3::Request,
+        _conn: qpx_h3::ConnectionInfo,
+        _stream: qpx_h3::RequestStream,
+    ) -> std::result::Result<(), qpx_h3::H3Error> {
+        Err(anyhow!("unexpected buffered request").into())
+    }
+
+    async fn handle_connect_stream(
+        &self,
+        req_head: qpx_core::http_message::Request<()>,
+        mut req_stream: qpx_h3::RequestStream,
+        conn: qpx_h3::ConnectionInfo,
+        protocol: qpx_h3::Protocol,
+        _datagrams: Option<qpx_h3::StreamDatagrams>,
+    ) -> std::result::Result<(), qpx_h3::H3Error> {
+        match protocol {
+            qpx_h3::Protocol::Other(name) if name == "qpx-test-tunnel" => {}
+            other => return Err(anyhow!("unexpected protocol: {other:?}").into()),
+        }
+        let uri = req_head.uri();
+        let scheme = uri.scheme_str().unwrap_or("");
+        if scheme != "https" {
+            return Err(anyhow!("unexpected extended CONNECT scheme: {scheme}").into());
+        }
+        let authority = uri.authority().map(|value| value.as_str()).unwrap_or("");
+        if authority.is_empty() {
+            return Err(anyhow!("extended CONNECT authority missing").into());
+        }
+        if uri.path() != self.expected_path.as_str() {
+            return Err(anyhow!(
+                "unexpected extended CONNECT path: {} (expected {})",
+                uri.path(),
+                self.expected_path.as_str()
+            )
+            .into());
+        }
+        if let Some(expected) = self.expected_authority.as_deref() {
+            if authority != expected {
+                return Err(anyhow!(
+                    "unexpected extended CONNECT authority: {authority} (expected {expected})"
+                )
+                .into());
+            }
+        } else {
+            let expected = format!("127.0.0.1:{}", conn.dst_port);
+            if authority != expected {
+                return Err(anyhow!(
+                    "unexpected direct extended CONNECT authority: {authority} (expected {expected})"
+                )
+                .into());
+            }
+        }
+        req_stream
+            .send_response_head(&ok_qpx_response_head(false))
+            .await?;
+        let chunk = timeout(Duration::from_secs(5), req_stream.recv_data())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for tunnel request data"))??
+            .ok_or_else(|| anyhow!("missing tunnel request data"))?;
+        req_stream.send_data(chunk).await?;
         req_stream.finish().await
     }
 }
