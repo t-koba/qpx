@@ -160,22 +160,55 @@ fn validate_ingress_edge_capabilities(
                 "{edge_context} http3.connect_ip.enabled requires qpxd feature http3-backend-qpx"
             ));
         }
-        if edge
+        // Shared policy lives solely in root `connect_tcp`: an absent
+        // `http3.connect_tcp_enabled` is automatic (H2 CONNECT-TCP plus
+        // ordinary HTTP/3 on either backend; H3 CONNECT-TCP only on the qpx
+        // backend), `Some(false)` disables only H3 CONNECT-TCP, and
+        // `Some(true)` explicitly requests H3 CONNECT-TCP and fails closed
+        // unless `http3.enabled`, root `connect_tcp.enabled`, and the qpx
+        // backend are all present.
+        let h3_connect_tcp_flag = edge
             .http3
             .as_ref()
-            .and_then(|http3| http3.connect_tcp.as_ref())
-            .is_some_and(|connect_tcp| connect_tcp.enabled)
-            && !caps.http3_backend_qpx
-        {
-            violations.push(format!(
-                "{edge_context} http3.connect_tcp.enabled requires qpxd feature http3-backend-qpx"
-            ));
+            .and_then(|http3| http3.connect_tcp_enabled);
+        if h3_connect_tcp_flag == Some(true) {
+            let root_enabled = edge
+                .connect_tcp
+                .as_ref()
+                .is_some_and(|connect_tcp| connect_tcp.enabled);
+            if !root_enabled {
+                violations.push(format!(
+                    "{edge_context} http3.connect_tcp_enabled requires connect_tcp.enabled"
+                ));
+            }
+            if !caps.http3_backend_qpx {
+                violations.push(format!(
+                    "{edge_context} HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx"
+                ));
+            }
         }
         if matches!(edge.mode, IngressEdgeMode::Forward) && !caps.mitm {
             violations.push(format!(
                 "{edge_context} http3.enabled currently requires qpxd feature mitm for generated forward HTTP/3 TLS certificates"
             ));
         }
+    }
+    // Fail closed when H3 CONNECT-TCP is explicitly requested without an
+    // enabled HTTP/3 listener (the guard above only runs when enabled).
+    if edge
+        .http3
+        .as_ref()
+        .and_then(|http3| http3.connect_tcp_enabled)
+        == Some(true)
+        && !edge
+            .http3
+            .as_ref()
+            .map(|http3| http3.enabled)
+            .unwrap_or(false)
+    {
+        violations.push(format!(
+            "{edge_context} http3.connect_tcp_enabled requires http3.enabled"
+        ));
     }
 }
 
@@ -341,6 +374,28 @@ edges:
     }
 
     #[test]
+    fn h2_connect_tcp_does_not_require_an_http3_backend() {
+        let mut caps = caps_all();
+        caps.http3 = false;
+        caps.http3_backend_h3 = false;
+        caps.http3_backend_qpx = false;
+        let config = load_config(
+            r#"
+edges:
+- kind: forward
+  name: h2-only
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+"#,
+        );
+        validate_build_capabilities(&config, &caps)
+            .expect("H2 CONNECT-TCP is transport independent");
+    }
+
+    #[test]
     fn rejects_tls_inspection_without_mitm() {
         let mut caps = caps_all();
         caps.mitm = false;
@@ -476,9 +531,82 @@ edges:
     }
 
     #[test]
-    fn rejects_connect_tcp_when_backend_cannot_parse_protocol_tokens() {
+    fn mixed_h2_connect_tcp_with_plain_http3_needs_no_h3_backend() {
+        // Auditor finding: root `connect_tcp` (H2) alongside ordinary HTTP/3
+        // must be accepted on the default `http3-backend-h3` build when no
+        // explicit H3 CONNECT-TCP is requested.
         let mut caps = caps_all();
         caps.http3_backend_qpx = false;
+        let config = load_config(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+"#,
+        );
+        validate_build_capabilities(&config, &caps)
+            .expect("automatic H3 CONNECT-TCP must not reject H2 CONNECT-TCP");
+    }
+
+    #[test]
+    fn explicit_false_disables_only_h3_connect_tcp() {
+        let mut caps = caps_all();
+        caps.http3_backend_qpx = false;
+        let config = load_config(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp_enabled: false
+"#,
+        );
+        validate_build_capabilities(&config, &caps)
+            .expect("explicit false disables only H3 CONNECT-TCP");
+    }
+
+    #[test]
+    fn rejects_explicit_h3_connect_tcp_without_qpx_backend() {
+        let mut caps = caps_all();
+        caps.http3_backend_qpx = false;
+        assert_rejected(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp_enabled: true
+"#,
+            caps,
+            "forward edge forward-h3 HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx",
+        );
+    }
+
+    #[test]
+    fn rejects_explicit_h3_connect_tcp_without_root_policy() {
+        let caps = caps_all();
         assert_rejected(
             r#"
 edges:
@@ -490,12 +618,56 @@ edges:
   http3:
     enabled: true
     listen: 127.0.0.1:8443
-    connect_tcp:
-      enabled: true
+    connect_tcp_enabled: true
 "#,
             caps,
-            "forward edge forward-h3 http3.connect_tcp.enabled requires qpxd feature http3-backend-qpx",
+            "forward edge forward-h3 http3.connect_tcp_enabled requires connect_tcp.enabled",
         );
+    }
+
+    #[test]
+    fn rejects_explicit_h3_connect_tcp_without_http3() {
+        let caps = caps_all();
+        assert_rejected(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: false
+    connect_tcp_enabled: true
+"#,
+            caps,
+            "forward edge forward-h3 http3.connect_tcp_enabled requires http3.enabled",
+        );
+    }
+
+    #[test]
+    fn accepts_explicit_h3_connect_tcp_on_qpx_backend() {
+        let caps = caps_all();
+        let config = load_config(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp_enabled: true
+"#,
+        );
+        validate_build_capabilities(&config, &caps)
+            .expect("explicit H3 CONNECT-TCP is supported on the qpx backend");
     }
 
     #[test]

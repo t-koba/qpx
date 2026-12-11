@@ -410,6 +410,7 @@ mod tests {
                 streaming_requirement: None,
                 upstream_proxy: None,
                 http3: None,
+                connect_tcp: None,
                 ftp: Default::default(),
                 xdp: None,
                 cache: None,

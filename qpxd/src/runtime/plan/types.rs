@@ -324,6 +324,10 @@ pub struct CompiledListenerSettings {
     pub ftp: FtpConfig,
     pub tls_inspection: Option<CompiledTlsInspectionSettings>,
     pub requires_upstream_cert_preview: bool,
+    /// Shared CONNECT-TCP policy compiled from root `connect_tcp`.
+    /// HTTP/3 transport selection lives separately in
+    /// `http3.connect_tcp_enabled`; policy is not duplicated per transport.
+    pub connect_tcp: qpx_core::config::ConnectTcpConfig,
 }
 
 #[derive(Clone)]

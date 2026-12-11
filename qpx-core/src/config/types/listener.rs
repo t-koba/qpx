@@ -24,6 +24,8 @@ pub struct IngressEdgeConfig {
     #[serde(default)]
     pub http3: Option<Http3IngressEdgeConfig>,
     #[serde(default)]
+    pub connect_tcp: Option<ConnectTcpConfig>,
+    #[serde(default)]
     pub ftp: FtpConfig,
     #[serde(default)]
     pub xdp: Option<XdpConfig>,
@@ -79,6 +81,7 @@ pub struct TlsInspectionConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Http3IngressEdgeConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -87,9 +90,16 @@ pub struct Http3IngressEdgeConfig {
     #[serde(default)]
     pub connect_udp: Option<ConnectUdpConfig>,
     #[serde(default)]
-    pub connect_tcp: Option<ConnectTcpConfig>,
-    #[serde(default)]
     pub connect_ip: Option<ConnectIpConfig>,
+    /// Optional explicit HTTP/3 CONNECT-TCP opt-in/out. `None` (absent) is
+    /// automatic: the qpx H3 backend serves H3 CONNECT-TCP from the shared
+    /// root `connect_tcp` policy, while the standard h3 backend serves H2
+    /// CONNECT-TCP plus ordinary HTTP/3 but not H3 CONNECT-TCP. `Some(false)`
+    /// disables only H3 CONNECT-TCP; `Some(true)` explicitly requests H3
+    /// CONNECT-TCP and requires `http3.enabled`, root `connect_tcp.enabled`,
+    /// and the `http3-backend-qpx` build.
+    #[serde(default)]
+    pub connect_tcp_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -135,6 +145,7 @@ pub struct ConnectUdpConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ConnectTcpConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -142,7 +153,8 @@ pub struct ConnectTcpConfig {
     pub idle_timeout_secs: u64,
     #[serde(default)]
     pub uri_template: Option<String>,
-    /// Optional resolved-IP allowlist for direct HTTP/3 CONNECT-TCP egress.
+    /// Optional resolved-IP allowlist for direct CONNECT-TCP egress over
+    /// HTTP/2 extended CONNECT and, when selected and supported, HTTP/3.
     /// An empty list leaves direct destinations unrestricted by CIDR.
     #[serde(default)]
     pub allowed_destination_cidrs: Vec<String>,

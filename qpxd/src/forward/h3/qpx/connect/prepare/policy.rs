@@ -28,20 +28,7 @@ use super::super::super::response::{
 fn connect_tcp_auth_headers(
     request_headers: &qpx_core::http_message::Headers,
 ) -> Result<qpx_core::http_message::Headers> {
-    use qpx_core::http_message::OrdinaryHeaderName;
-
-    let authorization = OrdinaryHeaderName::try_from(http::header::AUTHORIZATION)
-        .map_err(|_| anyhow!("CONNECT-TCP Authorization header name is not ordinary"))?;
-    let proxy_authorization = OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION)
-        .map_err(|_| anyhow!("CONNECT-TCP Proxy-Authorization header name is not ordinary"))?;
-    let mut auth_headers = request_headers.clone();
-    auth_headers.remove(&proxy_authorization);
-    if request_headers.get_all(&authorization).count() == 1
-        && let Some(value) = request_headers.get(&authorization)
-    {
-        auth_headers.insert(proxy_authorization, value.clone());
-    }
-    Ok(auth_headers)
+    crate::forward::connect::tcp::connect_tcp_auth_headers(request_headers)
 }
 
 pub(super) async fn evaluate_connect_policy(

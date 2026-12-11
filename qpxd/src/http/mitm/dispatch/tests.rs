@@ -61,6 +61,7 @@ fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config 
             streaming_requirement: None,
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: Default::default(),
             xdp: None,
             cache: None,

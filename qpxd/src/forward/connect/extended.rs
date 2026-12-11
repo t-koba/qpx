@@ -558,6 +558,183 @@ fn abort_downstream(sender: &mut Option<qpx_http::body::Sender>) {
     }
 }
 
+/// Relay an inbound HTTP/2 CONNECT-TCP stream against a TCP socket.
+///
+/// Downstream DATA carries draft-18 capsules decoded incrementally with bounded
+/// memory (`ConnectTcpReceiveDecoder` buffers at most 16 header bytes and never
+/// a whole payload). `FINAL_DATA` shuts the TCP write half; TCP EOF is forwarded
+/// downstream as empty `FINAL_DATA` with a clean end. Malformed or truncated
+/// capsule data, abrupt TCP closure, idle timeouts and quota overruns abort the
+/// response body with a CONNECT-TCP protocol error, which the H2 codec maps to
+/// `CONNECT_ERROR` (never clean FIN). A clean downstream FIN requires prior
+/// `FINAL_DATA`, per draft-18 §4.
+pub(super) fn spawn_h2_connect_tcp_relay(
+    mut downstream_body: Body,
+    tcp: crate::upstream::connect::TunnelIo,
+    tunnel_idle_timeout: Duration,
+    rate_limit_ctx: crate::rate_limit::RateLimitContext,
+    request_limits: crate::rate_limit::AppliedRateLimits,
+    concurrency_permits: crate::rate_limit::ConcurrencyPermits,
+) -> Body {
+    use super::tcp::{
+        ConnectTcpReceiveDecoder, encode_connect_tcp_data, encode_connect_tcp_final_data,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn apply_bandwidth(
+        ctx: &crate::rate_limit::RateLimitContext,
+        limits: &crate::rate_limit::AppliedRateLimits,
+        bytes: usize,
+    ) -> Result<()> {
+        let delay = limits
+            .reserve_bytes(ctx, bytes as u64)
+            .map_err(|_| anyhow!("CONNECT-TCP bandwidth quota exceeded"))?;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(())
+    }
+
+    async fn with_idle_deadline<T>(
+        deadline: tokio::time::Instant,
+        operation: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::time::timeout_at(deadline, operation)
+            .await
+            .map_err(|_| anyhow!("CONNECT-TCP idle timeout"))?
+    }
+
+    fn abort_with_connect_error(sender: &mut Option<qpx_http::body::Sender>) {
+        if let Some(mut sender) = sender.take() {
+            sender.abort_with(qpx_http::body::BodyError::connect_protocol_error());
+        }
+    }
+
+    let (sender, body) = Body::channel_with_capacity(16);
+    tokio::spawn(async move {
+        // Keep the configured connection slot until this relayed stream ends.
+        let _concurrency_permits = concurrency_permits;
+        let mut sender = Some(sender);
+        let (mut tcp_read, mut tcp_write) = tokio::io::split(tcp);
+        let mut decoder = ConnectTcpReceiveDecoder::new();
+        let mut client_eof = false;
+        let mut server_eof = false;
+        let mut tcp_write_closed = false;
+        let mut tcp_buf = vec![0u8; 16 * 1024];
+        let mut idle_deadline = crate::runtime::tokio_deadline_after(tunnel_idle_timeout);
+        loop {
+            if client_eof && server_eof {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(idle_deadline) => {
+                    warn!("HTTP/2 CONNECT-TCP idle timeout");
+                    abort_with_connect_error(&mut sender);
+                    return;
+                }
+                next = downstream_body.data(), if !client_eof => {
+                    match next {
+                        Some(Ok(chunk)) => {
+                            let feed = match decoder.feed(chunk) {
+                                Ok(feed) => feed,
+                                Err(err) => {
+                                    warn!(error = ?err, "HTTP/2 CONNECT-TCP downstream capsule error");
+                                    abort_with_connect_error(&mut sender);
+                                    return;
+                                }
+                            };
+                            let result = with_idle_deadline(idle_deadline, async {
+                                for data in feed.writes {
+                                    apply_bandwidth(&rate_limit_ctx, &request_limits, data.len())
+                                        .await?;
+                                    tcp_write.write_all(data.as_ref()).await?;
+                                }
+                                if feed.fin_completed && !tcp_write_closed {
+                                    tcp_write.shutdown().await?;
+                                }
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await;
+                            if let Err(err) = result {
+                                warn!(error = ?err, "HTTP/2 CONNECT-TCP downstream relay failed");
+                                abort_with_connect_error(&mut sender);
+                                return;
+                            }
+                            if feed.fin_completed {
+                                tcp_write_closed = true;
+                            }
+                            idle_deadline =
+                                crate::runtime::tokio_deadline_after(tunnel_idle_timeout);
+                        }
+                        Some(Err(err)) => {
+                            // The downstream peer is gone; just close TCP.
+                            warn!(error = ?err, "HTTP/2 CONNECT-TCP downstream body failed");
+                            return;
+                        }
+                        None => {
+                            // Clean downstream FIN requires FINAL_DATA (draft-18 §4).
+                            if let Err(err) = decoder.check_eof() {
+                                warn!(error = ?err, "HTTP/2 CONNECT-TCP downstream ended without FINAL_DATA");
+                                abort_with_connect_error(&mut sender);
+                                return;
+                            }
+                            client_eof = true;
+                            idle_deadline =
+                                crate::runtime::tokio_deadline_after(tunnel_idle_timeout);
+                        }
+                    }
+                }
+                read = tcp_read.read(&mut tcp_buf), if !server_eof => {
+                    match read {
+                        Ok(0) => {
+                            // TCP EOF maps to FINAL_DATA with a clean downstream end.
+                            let result = with_idle_deadline(idle_deadline, async {
+                                if let Some(sender) = sender.as_mut() {
+                                    let fin = encode_connect_tcp_final_data(&[])?;
+                                    sender.send_data(fin).await?;
+                                }
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await;
+                            if result.is_err() {
+                                return;
+                            }
+                            server_eof = true;
+                            sender.take();
+                            idle_deadline =
+                                crate::runtime::tokio_deadline_after(tunnel_idle_timeout);
+                        }
+                        Ok(n) => {
+                            let result = with_idle_deadline(idle_deadline, async {
+                                apply_bandwidth(&rate_limit_ctx, &request_limits, n).await?;
+                                let data = encode_connect_tcp_data(&tcp_buf[..n])?;
+                                if let Some(sender) = sender.as_mut() {
+                                    sender.send_data(data).await?;
+                                }
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await;
+                            if result.is_err() {
+                                return;
+                            }
+                            idle_deadline =
+                                crate::runtime::tokio_deadline_after(tunnel_idle_timeout);
+                        }
+                        Err(err) => {
+                            // Abrupt TCP closure maps to CONNECT_ERROR, never clean FIN.
+                            warn!(error = ?err, "HTTP/2 CONNECT-TCP upstream read failed");
+                            abort_with_connect_error(&mut sender);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

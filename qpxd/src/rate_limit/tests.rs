@@ -70,6 +70,7 @@ fn collect_profile_rejects_unknown_profile_name() {
         streaming_requirement: None,
         upstream_proxy: None,
         http3: None,
+        connect_tcp: None,
         ftp: Default::default(),
         xdp: None,
         cache: None,

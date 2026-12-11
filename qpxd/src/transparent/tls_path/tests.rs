@@ -62,6 +62,7 @@ fn tls_runtime(rules: Vec<RuleConfig>) -> Runtime {
             streaming_requirement: None,
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: qpx_core::config::FtpConfig::default(),
             xdp: None,
             cache: None,

@@ -20,6 +20,7 @@ fn hot_reload_allows_rule_updates_without_topology_change() {
             streaming_requirement: Some(StreamingRequirement::Preferred),
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: Default::default(),
             xdp: None,
             cache: None,
@@ -69,6 +70,7 @@ fn hot_reload_requires_server_restart_for_listener_topology_change() {
             streaming_requirement: Some(StreamingRequirement::Preferred),
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: Default::default(),
             xdp: None,
             cache: None,
@@ -87,6 +89,108 @@ fn hot_reload_requires_server_restart_for_listener_topology_change() {
     ensure_hot_reload_compatible(&old, &new)
         .expect("listener topology change should be reload-safe with server restart");
     assert!(requires_server_restart(&old, &new));
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+fn h3_connect_tcp_config() -> Config {
+    qpx_core::config::load_config_value(
+        serde_yaml::from_str(
+            r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+"#,
+        )
+        .expect("yaml"),
+        "hot reload CONNECT-TCP transport test",
+    )
+    .expect("config")
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+#[test]
+fn hot_reload_restarts_when_h3_connect_tcp_transport_switch_changes() {
+    let automatic = h3_connect_tcp_config();
+    assert!(!requires_server_restart(&automatic, &automatic));
+
+    let mut disabled = automatic.clone();
+    ingress_mut(&mut disabled, 0)
+        .http3
+        .as_mut()
+        .expect("HTTP/3 config")
+        .connect_tcp_enabled = Some(false);
+    ensure_hot_reload_compatible(&automatic, &disabled)
+        .expect("transport switch is reload-safe with listener restart");
+    assert!(requires_server_restart(&automatic, &disabled));
+    assert!(requires_server_restart(&disabled, &automatic));
+
+    let mut explicitly_enabled = automatic.clone();
+    ingress_mut(&mut explicitly_enabled, 0)
+        .http3
+        .as_mut()
+        .expect("HTTP/3 config")
+        .connect_tcp_enabled = Some(true);
+    assert!(!requires_server_restart(&automatic, &explicitly_enabled));
+}
+
+#[cfg(feature = "http3-backend-qpx")]
+#[test]
+fn hot_reload_tracks_only_effective_h3_connect_tcp_policy() {
+    let original = h3_connect_tcp_config();
+    let mut active_policy_changed = original.clone();
+    ingress_mut(&mut active_policy_changed, 0)
+        .connect_tcp
+        .as_mut()
+        .expect("shared CONNECT-TCP policy")
+        .idle_timeout_secs += 1;
+    ensure_hot_reload_compatible(&original, &active_policy_changed)
+        .expect("active shared policy change is reload-safe with listener restart");
+    assert!(requires_server_restart(&original, &active_policy_changed));
+    assert!(requires_server_restart(&active_policy_changed, &original));
+
+    let mut explicitly_disabled = original.clone();
+    ingress_mut(&mut explicitly_disabled, 0)
+        .http3
+        .as_mut()
+        .expect("HTTP/3 config")
+        .connect_tcp_enabled = Some(false);
+    let mut ignored_policy_changed = explicitly_disabled.clone();
+    ingress_mut(&mut ignored_policy_changed, 0)
+        .connect_tcp
+        .as_mut()
+        .expect("shared CONNECT-TCP policy")
+        .idle_timeout_secs += 1;
+    ensure_hot_reload_compatible(&explicitly_disabled, &ignored_policy_changed)
+        .expect("H2-only policy update remains in-place when H3 CONNECT-TCP is disabled");
+    assert!(!requires_server_restart(
+        &explicitly_disabled,
+        &ignored_policy_changed
+    ));
+
+    let mut root_disabled = original.clone();
+    ingress_mut(&mut root_disabled, 0)
+        .connect_tcp
+        .as_mut()
+        .expect("shared CONNECT-TCP policy")
+        .enabled = false;
+    let mut ignored_disabled_policy_changed = root_disabled.clone();
+    ingress_mut(&mut ignored_disabled_policy_changed, 0)
+        .connect_tcp
+        .as_mut()
+        .expect("shared CONNECT-TCP policy")
+        .idle_timeout_secs += 1;
+    assert!(!requires_server_restart(
+        &root_disabled,
+        &ignored_disabled_policy_changed
+    ));
 }
 
 #[test]

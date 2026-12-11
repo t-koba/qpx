@@ -1,0 +1,65 @@
+# CONNECT-TCP (draft-ietf-httpbis-connect-tcp-18, an Internet-Draft).
+#
+# The single root `connect_tcp` setting below holds the shared CONNECT-TCP
+# policy for both ingress transports: HTTP/2 extended CONNECT
+# (`:protocol=connect-tcp`) on the TCP listener and, on `http3-backend-qpx`
+# builds, HTTP/3 extended CONNECT on the QUIC listener. The optional
+# `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport:
+# absent (default) is automatic — H2 CONNECT-TCP plus ordinary HTTP/3 on
+# either backend, with H3 CONNECT-TCP served on the qpx backend from the
+# root policy; `false` disables only H3 CONNECT-TCP while H2 keeps serving;
+# `true` explicitly requests H3 CONNECT-TCP and requires `http3.enabled`,
+# root `connect_tcp.enabled`, and a `http3-backend-qpx` build. The removed
+# `http3.connect_tcp` object form stays rejected.
+#
+# For CONNECT-TCP, `:authority` names this proxy; the destination comes from
+# the URI-template path and `:scheme` (default template
+# `/.well-known/masque/tcp/{target_host}/{target_port}/`, plus the
+# `target_host`/`target_port` and `h`/`p` query forms without a custom
+# template). Built-in local authentication uses `Authorization` with `401`
+# and `WWW-Authenticate`, never `Proxy-Authorization`/`407`.
+state_dir: "${QPX_STATE_DIR:-~/.local/share/qpx}"
+security:
+  auth:
+    users:
+    - username: tester
+      password: change-me
+edges:
+- kind: forward
+  name: forward-connect-tcp
+  listen: "${QPX_FORWARD_LISTEN:-127.0.0.1:8080}"
+  default_action:
+    type: block
+  rules:
+  - name: connect-tcp-require-auth
+    match:
+      method:
+      - CONNECT
+      src_ip:
+      - 127.0.0.1/32
+      - "::1/128"
+    auth:
+      require:
+      - local
+    action:
+      type: direct
+  connect_tcp:
+    enabled: true
+    idle_timeout_secs: 120
+    # Optional direct-egress CIDR restriction; empty means unrestricted by CIDR.
+    # With a nonempty list, qpx dials the first resolved address matching a
+    # CIDR and returns 403 when none matches. Chained egress (action `proxy`
+    # with an `upstream`) resolves at the upstream instead.
+    allowed_destination_cidrs:
+    - 127.0.0.1/32
+    - "::1/128"
+  http3:
+    enabled: true
+    listen: "${QPX_FORWARD_H3_LISTEN:-127.0.0.1:8443}"
+    # Optional H3 CONNECT-TCP transport switch; absent is automatic (default).
+    # Set `false` to serve H2 CONNECT-TCP only, or `true` to explicitly
+    # require H3 CONNECT-TCP (needs an `http3-backend-qpx` build).
+    # connect_tcp_enabled: false
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false

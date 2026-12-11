@@ -46,7 +46,7 @@ edges:
 HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not select the backend.
 
 - `http3-backend-h3` is the default upstream-`h3` backend. Use it for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, upstream HTTP/3 chaining, and non-WebTransport extended CONNECT.
-- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended CONNECT, and reverse terminate. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
+- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended CONNECT, reverse terminate, and HTTP/3 CONNECT-TCP capsule framing. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
 - Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
 ## Security defaults (important)
@@ -66,7 +66,13 @@ whose IP matches a CIDR, without resolving the target again. If no resolved
 address matches, qpx returns `403 Forbidden` before opening the tunnel. This
 does not replace the edge's routing and access policy. It does not apply to
 chained CONNECT-UDP (the upstream proxy resolves the destination), CONNECT-IP,
-or TCP CONNECT.
+or classic TCP CONNECT. The separate `connect_tcp.allowed_destination_cidrs`
+list applies the same first-matching-address rule to direct CONNECT-TCP egress
+over HTTP/2 extended CONNECT and, on `http3-backend-qpx` builds, HTTP/3. The
+optional `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport:
+absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
+`true` explicitly requests it (requiring `http3.enabled`, root
+`connect_tcp.enabled`, and the qpx backend).
 
 ## Use-case index
 

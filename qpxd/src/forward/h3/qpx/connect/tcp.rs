@@ -1,6 +1,7 @@
 //! HTTP/3 CONNECT-TCP relay for the `qpx-h3` backend.
 //!
-//! Draft: `draft-ietf-httpbis-connect-tcp-18` (HTTP/3 only). DATA (0x08)
+//! Draft: `draft-ietf-httpbis-connect-tcp-18` (this relay is the HTTP/3 path;
+//! HTTP/2 ingress relays through `crate::forward::connect`). DATA (0x08)
 //! carries stream bytes, FINAL_DATA (0x09) carries final bytes and maps to
 //! TCP FIN. Duplicate FINAL_DATA, DATA after FINAL_DATA, and truncated
 //! capsules reset the stream.

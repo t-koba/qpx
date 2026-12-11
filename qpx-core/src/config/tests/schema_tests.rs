@@ -10,6 +10,84 @@ fn canonical_schema_accepts_null_for_optional_root_state_dir() {
 }
 
 #[test]
+fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let valid = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:8080",
+            "default_action": {"type": "direct"},
+            "http3": {
+                "enabled": true,
+                "listen": "127.0.0.1:8443",
+                "connect_udp": {"enabled": true}
+            },
+            "connect_tcp": {"enabled": true}
+        }]
+    });
+    assert!(validator.is_valid(&valid), "schema rejected {valid}");
+    assert!(serde_json::from_value::<crate::config::Config>(valid).is_ok());
+
+    let removed_h3_field = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:8080",
+            "default_action": {"type": "direct"},
+            "http3": {
+                "enabled": true,
+                "listen": "127.0.0.1:8443",
+                "connect_tcp": {"enabled": true}
+            }
+        }]
+    });
+    assert!(!validator.is_valid(&removed_h3_field));
+    assert!(serde_json::from_value::<crate::config::Config>(removed_h3_field).is_err());
+
+    for flag in [true, false] {
+        let explicit = serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:8080",
+                "default_action": {"type": "direct"},
+                "connect_tcp": {"enabled": true},
+                "http3": {
+                    "enabled": true,
+                    "listen": "127.0.0.1:8443",
+                    "connect_tcp_enabled": flag
+                }
+            }]
+        });
+        assert!(validator.is_valid(&explicit), "schema rejected {explicit}");
+        let loaded = serde_json::from_value::<crate::config::Config>(explicit).expect("config");
+        let crate::config::EdgeConfig::Forward(edge) = &loaded.edges[0] else {
+            panic!("forward edge");
+        };
+        assert_eq!(
+            edge.http3
+                .as_ref()
+                .and_then(|http3| http3.connect_tcp_enabled),
+            Some(flag)
+        );
+    }
+
+    let unknown_connect_tcp_field = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:8080",
+            "default_action": {"type": "direct"},
+            "connect_tcp": {"enabled": true, "typo": true}
+        }]
+    });
+    assert!(!validator.is_valid(&unknown_connect_tcp_field));
+    assert!(serde_json::from_value::<crate::config::Config>(unknown_connect_tcp_field).is_err());
+}
+
+#[test]
 fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");

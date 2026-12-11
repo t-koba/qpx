@@ -19,17 +19,34 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BodyError {
     message: std::sync::Arc<str>,
+    connect_protocol: bool,
 }
 
 impl BodyError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: std::sync::Arc::<str>::from(message.into()),
+            connect_protocol: false,
         }
     }
 
     pub fn aborted() -> Self {
         Self::new("body aborted")
+    }
+
+    /// Transport reset for a malformed CONNECT-TCP capsule stream
+    /// (draft-ietf-httpbis-connect-tcp-18 §4). The HTTP/2 ingress maps this
+    /// error to `CONNECT_ERROR` instead of `CANCEL` when ending the tunnel.
+    pub fn connect_protocol_error() -> Self {
+        Self {
+            message: std::sync::Arc::<str>::from("CONNECT-TCP capsule protocol error"),
+            connect_protocol: true,
+        }
+    }
+
+    /// Whether this error must reset the tunnel with `CONNECT_ERROR`.
+    pub fn is_connect_protocol_error(&self) -> bool {
+        self.connect_protocol
     }
 }
 
@@ -753,8 +770,12 @@ impl Sender {
     }
 
     pub fn abort(&mut self) {
+        self.abort_with(BodyError::aborted());
+    }
+
+    pub fn abort_with(&mut self, error: BodyError) {
         if let Some(inner) = self.inner.take() {
-            inner.abort(BodyError::aborted());
+            inner.abort(error);
         }
     }
 

@@ -326,7 +326,14 @@ pub(crate) async fn send_h2_response_with_interim(
             return Err(err);
         }
     } {
-        let chunk = chunk?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(err) if err.is_connect_protocol_error() => {
+                send_stream.send_reset(Reason::CONNECT_ERROR);
+                return Err(err.into());
+            }
+            Err(err) => return Err(err.into()),
+        };
         sent_len = sent_len
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| anyhow!("HTTP/2 response body length overflow"))?;
@@ -377,7 +384,14 @@ pub(crate) async fn send_h2_response_with_interim(
                 return Err(err);
             }
         } {
-            let chunk = chunk?;
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(err) if err.is_connect_protocol_error() => {
+                    send_stream.send_reset(Reason::CONNECT_ERROR);
+                    return Err(err.into());
+                }
+                Err(err) => return Err(err.into()),
+            };
             if !chunk.is_empty() {
                 send_stream.send_reset(Reason::PROTOCOL_ERROR);
                 return Err(anyhow!(

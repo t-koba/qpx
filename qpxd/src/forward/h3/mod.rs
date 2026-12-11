@@ -68,8 +68,28 @@ pub(super) fn resolve_connect_udp(config: Option<ConnectUdpConfig>) -> ConnectUd
     })
 }
 
+/// Effective H3 CONNECT-TCP policy for the qpx backend. Shared policy lives
+/// solely in root `connect_tcp`; `h3_flag` (`http3.connect_tcp_enabled`)
+/// only selects the H3 transport: `None` is automatic (follow root),
+/// `Some(false)` disables only H3 CONNECT-TCP while root still serves H2,
+/// and `Some(true)` explicitly requests H3 CONNECT-TCP (prerequisites are
+/// enforced by capability validation; the resolver still fails closed when
+/// the root policy is missing or disabled).
 #[cfg(feature = "http3-backend-qpx")]
-pub(super) fn resolve_connect_tcp(config: Option<ConnectTcpConfig>) -> ConnectTcpConfig {
+pub(super) fn resolve_h3_connect_tcp(
+    config: Option<ConnectTcpConfig>,
+    h3_flag: Option<bool>,
+) -> ConnectTcpConfig {
+    if h3_flag == Some(false) {
+        let mut resolved = config.unwrap_or(ConnectTcpConfig {
+            enabled: false,
+            idle_timeout_secs: 120,
+            uri_template: None,
+            allowed_destination_cidrs: Vec::new(),
+        });
+        resolved.enabled = false;
+        return resolved;
+    }
     config.unwrap_or(ConnectTcpConfig {
         enabled: false,
         idle_timeout_secs: 120,
@@ -91,6 +111,55 @@ pub(crate) fn prepare_http3_listener_socket(
         inherited_broker,
         std::sync::Arc::new(crate::http3::quinn_socket::NoopQuinnUdpIngressFilter),
     )
+}
+
+#[cfg(all(test, feature = "http3-backend-qpx"))]
+mod resolve_h3_connect_tcp_tests {
+    use super::*;
+
+    fn enabled_root() -> Option<ConnectTcpConfig> {
+        Some(ConnectTcpConfig {
+            enabled: true,
+            idle_timeout_secs: 120,
+            uri_template: None,
+            allowed_destination_cidrs: vec!["127.0.0.1/32".to_owned()],
+        })
+    }
+
+    #[test]
+    fn absent_flag_follows_root_policy() {
+        let resolved = resolve_h3_connect_tcp(enabled_root(), None);
+        assert!(resolved.enabled);
+        assert_eq!(resolved.allowed_destination_cidrs, vec!["127.0.0.1/32"]);
+        let disabled = resolve_h3_connect_tcp(None, None);
+        assert!(!disabled.enabled);
+    }
+
+    #[test]
+    fn false_disables_only_h3_while_preserving_root_policy() {
+        let resolved = resolve_h3_connect_tcp(enabled_root(), Some(false));
+        assert!(!resolved.enabled);
+        assert_eq!(resolved.allowed_destination_cidrs, vec!["127.0.0.1/32"]);
+        assert!(!resolve_h3_connect_tcp(None, Some(false)).enabled);
+    }
+
+    #[test]
+    fn explicit_true_keeps_root_but_fails_closed_without_it() {
+        assert!(resolve_h3_connect_tcp(enabled_root(), Some(true)).enabled);
+        assert!(!resolve_h3_connect_tcp(None, Some(true)).enabled);
+        assert!(
+            !resolve_h3_connect_tcp(
+                Some(ConnectTcpConfig {
+                    enabled: false,
+                    idle_timeout_secs: 120,
+                    uri_template: None,
+                    allowed_destination_cidrs: Vec::new(),
+                }),
+                Some(true)
+            )
+            .enabled
+        );
+    }
 }
 
 #[cfg(all(test, feature = "http3"))]

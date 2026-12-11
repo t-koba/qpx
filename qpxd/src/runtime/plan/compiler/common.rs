@@ -144,6 +144,15 @@ pub(super) fn compile_ingress_edge_settings(
     Ok(CompiledListenerSettings {
         upstream_proxy: listener.upstream_proxy.as_deref().map(Arc::from),
         ftp: listener.ftp.clone(),
+        connect_tcp: listener
+            .connect_tcp
+            .clone()
+            .unwrap_or(qpx_core::config::ConnectTcpConfig {
+                enabled: false,
+                idle_timeout_secs: 120,
+                uri_template: None,
+                allowed_destination_cidrs: Vec::new(),
+            }),
         tls_inspection: listener
             .tls_inspection
             .as_ref()

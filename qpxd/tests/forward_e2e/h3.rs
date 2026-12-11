@@ -381,13 +381,13 @@ pub(super) async fn forward_h3_qpx_connect_tcp_streams_data_and_both_fin_signals
   tls_inspection:
     enabled: true
     verify_upstream: false
+  connect_tcp:
+    enabled: true
+    idle_timeout_secs: 3
+    allowed_destination_cidrs: [127.0.0.1/32]
   http3:
     enabled: true
     listen: 127.0.0.1:{udp_port}
-    connect_tcp:
-      enabled: true
-      idle_timeout_secs: 3
-      allowed_destination_cidrs: [127.0.0.1/32]
 state_dir: {state_dir_yaml}
 runtime:
   acceptor_tasks_per_listener: 1
@@ -545,12 +545,12 @@ edges:
   tls_inspection:
     enabled: true
     verify_upstream: false
+  connect_tcp:
+    enabled: true
+    allowed_destination_cidrs: [127.0.0.1/32]
   http3:
     enabled: true
     listen: 127.0.0.1:{udp_port}
-    connect_tcp:
-      enabled: true
-      allowed_destination_cidrs: [127.0.0.1/32]
 state_dir: {state_dir_yaml}
 runtime:
   acceptor_tasks_per_listener: 1

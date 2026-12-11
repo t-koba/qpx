@@ -84,6 +84,7 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
             streaming_requirement: Some(StreamingRequirement::Preferred),
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: Default::default(),
             xdp: None,
             cache: None,

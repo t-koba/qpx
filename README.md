@@ -25,10 +25,9 @@ qpx runs continuous performance regression tests. These CI results are used to d
   HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the standard
   `http3-backend-h3` build uses `h3` 0.0.8, which rejects unknown
   `:protocol` tokens. HTTP/3 also supports CONNECT-UDP / MASQUE and generic
-  non-WebTransport extended CONNECT. Opt-in CONNECT-TCP is available only with
-  `http3-backend-qpx`; it follows the HTTP/3 capsule framing in
-  `draft-ietf-httpbis-connect-tcp-18` and is not an RFC feature or evidence of
-  browser/client interoperability.
+  non-WebTransport extended CONNECT. Opt-in CONNECT-TCP is available over
+  HTTP/2 extended CONNECT and, with `http3-backend-qpx`, over HTTP/3; it
+  follows the capsule framing in `draft-ietf-httpbis-connect-tcp-18`.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
@@ -50,36 +49,36 @@ qpx runs continuous performance regression tests. These CI results are used to d
 - **ACME**: HTTP-01 certificate issuance/renewal for reverse TLS termination
   when `qpxd` is built with `acme` and `tls-rustls`.
 
-### HTTP/3 CONNECT-TCP (Internet-Draft)
+### CONNECT-TCP (draft-18)
 
-CONNECT-TCP is disabled by default and is available only when qpx is built with
-`http3-backend-qpx`. The default `http3-backend-h3` parser rejects the
-`connect-tcp` protocol token before dispatch; qpx therefore rejects a config
-enabling this feature unless the qpx backend is built. Enable it on a forward
-edge with:
+CONNECT-TCP is disabled by default. Configure it once at the forward-edge
+level with root `connect_tcp`; HTTP/2 extended CONNECT needs no HTTP/3
+section. The optional `http3.connect_tcp_enabled` flag selects only the
+HTTP/3 transport: absent (default) is automatic — HTTP/2 CONNECT-TCP plus
+ordinary HTTP/3 on either backend, with HTTP/3 CONNECT-TCP served on
+`http3-backend-qpx` builds from the shared root policy; `false` disables only
+HTTP/3 CONNECT-TCP while HTTP/2 keeps serving; `true` explicitly requests
+HTTP/3 CONNECT-TCP and requires `http3.enabled`, root `connect_tcp.enabled`,
+and an `http3-backend-qpx` build, failing closed otherwise. The removed
+`http3.connect_tcp` object form stays rejected.
 
 ```yaml
-http3:
+connect_tcp:
   enabled: true
-  listen: 127.0.0.1:18443
-  connect_tcp:
-    enabled: true
-    idle_timeout_secs: 120
-    # Optional direct-egress CIDR restriction; empty means unrestricted by CIDR.
-    allowed_destination_cidrs: []
+  idle_timeout_secs: 120
+  # Optional direct-egress CIDR restriction; empty means unrestricted by CIDR.
+  allowed_destination_cidrs: []
 ```
 
-The implementation tracks HTTP/3 `DATA` (`0x08`) and `FINAL_DATA` (`0x09`)
-capsules from `draft-ietf-httpbis-connect-tcp-18` (an Internet-Draft, not an
-RFC). It supports HTTP/3 only: it does not implement HTTP/1.1 Upgrade or HTTP/2
-extended CONNECT, and no browser or external-client interoperability has been
-established. The default URI template is
+The implementation tracks `DATA` (`0x08`) and `FINAL_DATA` (`0x09`)
+capsules from `draft-ietf-httpbis-connect-tcp-18` over HTTP/2 extended CONNECT
+and HTTP/3. The default URI template is
 `/.well-known/masque/tcp/{target_host}/{target_port}/`; custom
 `uri_template` values may provide another template. Without a custom template,
 qpx also preserves its existing `target_host`/`target_port` and `h`/`p` query
 target forms. Built-in local authentication uses `Authorization` and a `401`
 `WWW-Authenticate` challenge, as specified for CONNECT-TCP; `Proxy-Authorization`
-and `407` are not used ([draft-18, Section 3.4.2](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-connect-tcp-18#section-3.4.2)). See the [interoperability matrix](docs/interoperability-matrix.md#http3-connect-tcp-draft-18).
+and `407` are not used ([draft-18, Section 3.4.2](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-connect-tcp-18#section-3.4.2)). See the [interoperability matrix](docs/interoperability-matrix.md#connect-tcp-draft-18).
 
 ## Quick Start
 

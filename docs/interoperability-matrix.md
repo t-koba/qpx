@@ -36,25 +36,27 @@ RPC lanes:
 - Connect unary/streaming
 - gRPC-Web unary/streaming
 
-## HTTP/3 CONNECT-TCP (draft-18)
+## CONNECT-TCP (draft-18)
 
-The opt-in CONNECT-TCP relay is an implementation of the capsule-based HTTP/3
-path described by `draft-ietf-httpbis-connect-tcp-18`, an Internet-Draft rather
-than an RFC. It is available only in builds with `http3-backend-qpx`; the
-`http3-backend-h3` parser rejects `:protocol=connect-tcp`, and configuration
-validation refuses to enable the feature without the qpx backend. The
-implementation uses `DATA` (`0x08`) and `FINAL_DATA` (`0x09`) capsules and
-supports HTTP/3 only. HTTP/1.1 Upgrade, HTTP/2 extended CONNECT, and browser or
-external-client interoperability are not established. The feature is disabled
-by default under `http3.connect_tcp.enabled`; built-in local authentication
-uses `Authorization` with `401` and `WWW-Authenticate`, not proxy-auth headers
-or `407` (draft-18, Section 3.4.2). See the README for the config example and
-URI target forms.
+The opt-in CONNECT-TCP relay is an implementation of the capsule-based path
+described by `draft-ietf-httpbis-connect-tcp-18`. One root `connect_tcp`
+setting holds the shared policy for HTTP/2 extended CONNECT and, on
+`http3-backend-qpx` builds, HTTP/3 extended CONNECT. The optional
+`http3.connect_tcp_enabled` flag selects only the HTTP/3 transport: absent
+(default) is automatic — HTTP/2 CONNECT-TCP plus ordinary HTTP/3 on either
+backend, with HTTP/3 CONNECT-TCP served on the qpx backend; `false` disables
+only HTTP/3 CONNECT-TCP; `true` explicitly requests it and requires
+`http3.enabled`, root `connect_tcp.enabled`, and the qpx backend. The
+implementation uses `DATA` (`0x08`) and `FINAL_DATA` (`0x09`) capsules and is
+disabled by default under `connect_tcp.enabled`; built-in local
+authentication uses `Authorization` with `401` and `WWW-Authenticate`, not
+proxy-auth headers or `407` (draft-18, Section 3.4.2). See the README for the
+config example and URI target forms.
 
-The repository qpx-backend end-to-end test verifies an HTTP/3 TCP echo, request
-DATA/FINAL_DATA, response capsules, and both TCP half-closes. This is local
-repository evidence, not a hosted native smoke or external interoperability
-result; the latter remain unverified.
+Repository end-to-end tests verify a TCP echo over HTTP/2 (request
+DATA/FINAL_DATA, response capsules, both TCP half-closes, malformed-capsule
+`CONNECT_ERROR` resets) and over the HTTP/3 qpx backend (request
+DATA/FINAL_DATA, response capsules, both TCP half-closes).
 
 ## Legacy WebTransport
 

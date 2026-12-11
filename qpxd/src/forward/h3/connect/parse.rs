@@ -48,11 +48,7 @@ pub(super) fn validate_h3_connect_head(
 pub(in crate::forward) fn validate_connect_tcp_capsule_protocol(
     headers: &qpx_core::http_message::Headers,
 ) -> Result<()> {
-    let name = qpx_core::http_message::OrdinaryHeaderName::try_from("capsule-protocol")?;
-    if headers.contains_key(&name) && !request_capsule_protocol_enabled(headers) {
-        return Err(anyhow!("invalid Capsule-Protocol for CONNECT-TCP"));
-    }
-    Ok(())
+    crate::forward::connect::tcp::validate_connect_tcp_capsule_protocol(headers)
 }
 
 #[cfg(feature = "http3")]

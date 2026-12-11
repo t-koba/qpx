@@ -155,6 +155,7 @@ pub(crate) fn resolve_named_upstream(
 #[cfg(test)]
 mod tests {
     use crate::http::protocol::common::*;
+    use http_body_util::BodyExt as _;
 
     #[tokio::test]
     async fn connect_established_owner_preserves_finalized_output() {
@@ -371,6 +372,7 @@ mod tests {
                 streaming_requirement: None,
                 upstream_proxy: None,
                 http3: None,
+                connect_tcp: None,
                 ftp: Default::default(),
                 xdp: None,
                 cache: None,
@@ -402,6 +404,194 @@ mod tests {
             resolved.as_ref().map(|upstream| upstream.label()),
             Some("127.0.0.1:3128")
         );
+    }
+
+    async fn read_http1_request_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        use tokio::time::{Duration, timeout};
+
+        timeout(Duration::from_secs(5), async {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0_u8; 1];
+                stream
+                    .read_exact(&mut byte)
+                    .await
+                    .expect("read request head");
+                head.push(byte[0]);
+                assert!(head.len() <= 8192, "request head exceeded its bound");
+            }
+            head
+        })
+        .await
+        .expect("request head timeout")
+    }
+
+    #[tokio::test]
+    async fn shared_client_handles_100_continue_with_buffered_request_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let authority = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let head = read_http1_request_head(&mut stream).await;
+            let head = String::from_utf8(head).expect("request head is text");
+            assert!(
+                head.to_ascii_lowercase()
+                    .contains("expect: 100-continue\r\n")
+            );
+            stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await
+                .expect("write interim response");
+            let mut body = [0_u8; 4];
+            timeout(Duration::from_secs(5), stream.read_exact(&mut body))
+                .await
+                .expect("request body timeout")
+                .expect("read request body");
+            assert_eq!(&body, b"data");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone")
+                .await
+                .expect("write final response");
+        });
+
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("http://{authority}/continue"))
+            .header(http::header::EXPECT, "100-continue")
+            .header(http::header::CONTENT_LENGTH, "4")
+            .body(Body::from("data"))
+            .expect("request");
+        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
+            .await
+            .expect("shared-client request timeout")
+            .expect("shared-client request");
+        assert_eq!(response.status(), http::StatusCode::OK);
+        let body = timeout(Duration::from_secs(5), response.into_body().collect())
+            .await
+            .expect("response body timeout")
+            .expect("response body")
+            .to_bytes();
+        assert_eq!(body.as_ref(), b"done");
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server timeout")
+            .expect("server task");
+    }
+
+    #[tokio::test]
+    async fn shared_client_reports_request_body_error() {
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let authority = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.expect("accept");
+            // Keep the connection open so only the failed request body can
+            // complete the client's request future.
+            std::future::pending::<()>().await;
+        });
+
+        let (mut sender, body) = Body::channel();
+        sender.abort();
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("http://{authority}/body-error"))
+            .body(body)
+            .expect("request");
+        let result = timeout(Duration::from_secs(3), request_with_shared_client(request))
+            .await
+            .expect("request body error timeout");
+        assert!(
+            result.is_err(),
+            "failed request body must fail the client request"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_client_reports_truncated_response_body() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let authority = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let _head = read_http1_request_head(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nxy")
+                .await
+                .expect("write truncated response");
+        });
+
+        let request = http::Request::builder()
+            .uri(format!("http://{authority}/truncated"))
+            .body(Body::empty())
+            .expect("request");
+        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
+            .await
+            .expect("shared-client request timeout")
+            .expect("response head");
+        let body = timeout(Duration::from_secs(5), response.into_body().collect())
+            .await
+            .expect("response body timeout");
+        assert!(
+            body.is_err(),
+            "truncated Content-Length must fail body collection"
+        );
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server timeout")
+            .expect("server task");
+    }
+
+    #[tokio::test]
+    async fn shared_client_treats_rejected_upgrade_as_an_ordinary_response() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let authority = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let head = read_http1_request_head(&mut stream).await;
+            let head = String::from_utf8(head).expect("request head is text");
+            assert!(head.to_ascii_lowercase().contains("upgrade: websocket\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
+                .await
+                .expect("write non-upgrade response");
+        });
+
+        let request = http::Request::builder()
+            .uri(format!("http://{authority}/upgrade"))
+            .header(http::header::CONNECTION, "Upgrade")
+            .header(http::header::UPGRADE, "websocket")
+            .body(Body::empty())
+            .expect("request");
+        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
+            .await
+            .expect("shared-client request timeout")
+            .expect("response");
+        assert_eq!(response.status(), http::StatusCode::OK);
+        let body = timeout(Duration::from_secs(5), response.into_body().collect())
+            .await
+            .expect("response body timeout")
+            .expect("response body")
+            .to_bytes();
+        assert_eq!(body.as_ref(), b"no");
+        timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server timeout")
+            .expect("server task");
     }
 
     #[tokio::test]

@@ -90,7 +90,7 @@ pub(crate) fn proxy_auth_required(
     )
 }
 
-#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+#[cfg(feature = "auth-basic")]
 pub(crate) fn http_auth_required(
     chal: crate::runtime::auth::AuthChallenge,
     message: &str,

@@ -1,4 +1,4 @@
-use super::{resolve_connect_tcp, resolve_connect_udp, server_tls::build_forward_tls_config};
+use super::{resolve_connect_udp, resolve_h3_connect_tcp, server_tls::build_forward_tls_config};
 use crate::http3::qpx_listener::serve_qpx_h3_endpoint;
 use crate::http3::quinn_socket::{QuinnEndpointSocket, build_server_endpoint};
 use crate::runtime::Runtime;
@@ -56,7 +56,8 @@ pub(crate) async fn run_http3_listener(
         .unwrap_or(&listener.listen)
         .parse()?;
     let connect_udp = resolve_connect_udp(http3_cfg.connect_udp);
-    let connect_tcp = resolve_connect_tcp(http3_cfg.connect_tcp);
+    let connect_tcp =
+        resolve_h3_connect_tcp(listener.connect_tcp.clone(), http3_cfg.connect_tcp_enabled);
     let connect_ip = http3_cfg.connect_ip.unwrap_or(ConnectIpConfig {
         enabled: false,
         uri_template: "https://invalid/.well-known/masque/ip/{target}/{ipproto}/".to_owned(),

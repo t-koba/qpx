@@ -231,6 +231,8 @@ struct ForwardEdgeInputConfig {
     #[serde(default)]
     pub http3: Option<Http3IngressEdgeConfig>,
     #[serde(default)]
+    pub connect_tcp: Option<super::ConnectTcpConfig>,
+    #[serde(default)]
     pub ftp: FtpConfig,
     #[serde(default)]
     pub xdp: Option<XdpConfig>,
@@ -278,6 +280,7 @@ impl ForwardEdgeInputConfig {
             connection_filter: self.connection_filter,
             upstream_proxy: self.upstream_proxy,
             http3: self.http3,
+            connect_tcp: self.connect_tcp,
             ftp: self.ftp,
             xdp: self.xdp,
             cache: self.cache,
@@ -312,6 +315,8 @@ struct TransparentEdgeInputConfig {
     pub tls_inspection: Option<TlsInspectionConfig>,
     #[serde(default)]
     pub http3: Option<Http3IngressEdgeConfig>,
+    #[serde(default)]
+    pub connect_tcp: Option<super::ConnectTcpConfig>,
     #[serde(default)]
     pub ftp: FtpConfig,
     #[serde(default)]
@@ -360,6 +365,7 @@ impl TransparentEdgeInputConfig {
             connection_filter: self.connection_filter,
             upstream_proxy: None,
             http3: self.http3,
+            connect_tcp: self.connect_tcp,
             ftp: self.ftp,
             xdp: self.xdp,
             cache: self.cache,

@@ -436,7 +436,6 @@ impl AppliedRateLimits {
         }
     }
 
-    #[cfg(any(feature = "http3", test))]
     pub(crate) fn reserve_bytes(
         &self,
         ctx: &RateLimitContext,

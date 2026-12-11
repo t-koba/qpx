@@ -79,6 +79,7 @@ fn transparent_test_config(
             streaming_requirement: Some(StreamingRequirement::Preferred),
             upstream_proxy: None,
             http3: None,
+            connect_tcp: None,
             ftp: Default::default(),
             xdp: None,
             cache: None,

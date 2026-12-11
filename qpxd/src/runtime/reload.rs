@@ -116,22 +116,41 @@ type ReverseStartupSignature = (
     Option<qpx_core::config::ReverseTlsConfig>,
 );
 
-fn listener_http3_signature(
-    listener: &IngressEdgeConfig,
-) -> (
-    bool,
-    Option<String>,
-    Option<qpx_core::config::ConnectUdpConfig>,
-    Option<qpx_core::config::ConnectIpConfig>,
-) {
-    match listener.http3.as_ref() {
-        Some(cfg) => (
-            cfg.enabled,
-            cfg.listen.clone(),
-            cfg.connect_udp.clone(),
-            cfg.connect_ip.clone(),
-        ),
-        None => (false, None, None, None),
+#[derive(Default, PartialEq, Eq)]
+struct ListenerHttp3Signature {
+    enabled: bool,
+    listen: Option<String>,
+    connect_udp: Option<qpx_core::config::ConnectUdpConfig>,
+    connect_ip: Option<qpx_core::config::ConnectIpConfig>,
+    effective_connect_tcp_enabled: Option<bool>,
+    connect_tcp: Option<qpx_core::config::ConnectTcpConfig>,
+}
+
+fn listener_http3_signature(listener: &IngressEdgeConfig) -> ListenerHttp3Signature {
+    let Some(cfg) = listener.http3.as_ref() else {
+        return ListenerHttp3Signature::default();
+    };
+
+    let effective_connect_tcp_enabled =
+        (cfg.enabled && cfg!(feature = "http3-backend-qpx")).then(|| {
+            cfg.connect_tcp_enabled.unwrap_or_else(|| {
+                listener
+                    .connect_tcp
+                    .as_ref()
+                    .is_some_and(|connect_tcp| connect_tcp.enabled)
+            })
+        });
+    let connect_tcp = effective_connect_tcp_enabled
+        .filter(|enabled| *enabled)
+        .and_then(|_| listener.connect_tcp.clone());
+
+    ListenerHttp3Signature {
+        enabled: cfg.enabled,
+        listen: cfg.listen.clone(),
+        connect_udp: cfg.connect_udp.clone(),
+        connect_ip: cfg.connect_ip.clone(),
+        effective_connect_tcp_enabled,
+        connect_tcp,
     }
 }
 
