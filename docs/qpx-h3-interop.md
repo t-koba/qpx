@@ -63,8 +63,13 @@ backend and writes `target/interop/qpx-h3-matrix.json` with the tested commit an
 time. This opt-in matrix runner is distinct from the default external-client CI
 job. The broad `ci / HTTP RFC workspace all-features` check passed on the
 revision above, but its aggregate result is not a per-backend matrix record;
-these rows remain pending until the runner records that evidence. The table
-uses `pass/fail`; the generated JSON field is `pass_fail`.
+the full backend-suite rows remain pending until the runner records that
+evidence. The qpx non-WebSocket rows below record separate targeted local E2E
+runs, not a full per-backend matrix or external interoperability. The existing
+qpx smoke and advanced-transport performance test use `:protocol=websocket`
+and WebSocket metadata on a direct route; they do not evidence a generic token
+or the chained sample route. The table uses `pass/fail`; the generated JSON
+field is `pass_fail`.
 
 | backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -78,7 +83,9 @@ uses `pass/fail`; the generated JSON field is `pass_fail`.
 | qpx_h3 | SSE over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3-backend-qpx,tls-rustls sse` |
 | qpx_h3 | CONNECT-UDP | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,tls-rustls connect_udp` |
 | qpx_h3 | MASQUE | repository e2e | pending | no | URI-template coverage shares CONNECT-UDP path | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,tls-rustls masque` |
-| qpx_h3 | generic extended CONNECT | repository perf smoke | pending | no | exercised by the qpx advanced transport perf test, but not yet recorded in the per-backend matrix | pending | pending | `cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture --test-threads=1` |
+| qpx_h3 | WebSocket extended CONNECT (direct route) | repository e2e and perf smoke | pending | no | `:protocol=websocket` with WebSocket metadata; direct route only; no generic-token or chained-route evidence; no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,mitm forward_h3_qpx_extended_connect_websocket_smoke`; `cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture --test-threads=1` |
+| qpx_h3 | non-WebSocket extended CONNECT (direct route) | repository e2e | pass | no | local loopback qpx-h3 upstream verifies token, authority, path and echoed bytes; no external interoperability; full matrix runner not run | 3d1cca19 | 2026-12-11 | `cargo test -p qpxd --test forward_e2e --locked --offline --features http3-backend-qpx,mitm,auth-basic forward_h3_qpx_non_websocket_extended_connect -- --nocapture --test-threads=1` |
+| qpx_h3 | non-WebSocket extended CONNECT (chained route) | repository e2e | pass | no | local qpx-h3 upstream substitutes for the sample's external gateway; host, Capsule-Protocol and local-auth routing are exercised; no external interoperability; full matrix runner not run | 3d1cca19 | 2026-12-11 | `cargo test -p qpxd --test forward_e2e --locked --offline --features http3-backend-qpx,mitm,auth-basic forward_h3_qpx_non_websocket_extended_connect -- --nocapture --test-threads=1` |
 | qpx_h3 | trailers over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test reverse_h3_e2e --features http3-backend-qpx,tls-rustls trailers` |
 
 Use `scripts/h3-interop/run.sh` to write `target/interop/qpx-h3-matrix.json`.
