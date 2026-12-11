@@ -10,15 +10,17 @@ COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || printf unknow
 TESTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TMP_ROWS="$(mktemp "${TMPDIR:-/tmp}/qpx-h3-rows.XXXXXX")"
 trap 'rm -f "$TMP_ROWS"' EXIT
+KNOWN_LIMITATION="aggregate repository suite pass; feature-gated tests vary by backend; not protocol-specific or external-interoperability evidence"
 
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g'
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g'
 }
 
 record_pass() {
   local backend="$1" scenario="$2" command="$3"
-  printf '{"backend":"%s","scenario":"%s","peer_client":"repository contract","pass_fail":"pass","qlog_available":"no","known_limitation":"","tested_commit":"%s","tested_at":"%s","command_or_test":"%s"}\n' \
+  printf '{"backend":"%s","scenario":"%s","peer_client":"repository contract","pass_fail":"pass","qlog_available":"no","known_limitation":"%s","tested_commit":"%s","tested_at":"%s","command_or_test":"%s"}\n' \
     "$(json_escape "$backend")" "$(json_escape "$scenario")" \
+    "$(json_escape "$KNOWN_LIMITATION")" \
     "$(json_escape "$COMMIT")" "$(json_escape "$TESTED_AT")" \
     "$(json_escape "$command")" >>"$TMP_ROWS"
 }
@@ -38,23 +40,23 @@ for backend in $BACKENDS; do
   esac
   case "$REQUESTED" in
     all)
-      run_contract "$backend" "H3 streaming" \
+      run_contract "$backend" "h3_streaming_e2e suite" \
         "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
-      run_contract "$backend" "CONNECT and WebTransport" \
+      run_contract "$backend" "forward_e2e suite" \
         "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
-      run_contract "$backend" "reverse H3" \
+      run_contract "$backend" "reverse_h3_e2e suite" \
         "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
       ;;
     streaming)
-      run_contract "$backend" "H3 streaming" \
+      run_contract "$backend" "h3_streaming_e2e suite" \
         "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
       ;;
     connect)
-      run_contract "$backend" "CONNECT and WebTransport" \
+      run_contract "$backend" "forward_e2e suite" \
         "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
       ;;
     reverse)
-      run_contract "$backend" "reverse H3" \
+      run_contract "$backend" "reverse_h3_e2e suite" \
         "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
       ;;
     *) echo "unknown scenario: $REQUESTED" >&2; exit 2 ;;
