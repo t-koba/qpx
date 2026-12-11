@@ -25,7 +25,7 @@ FORBIDDEN_SCENARIOS = ("CONNECT and WebTransport", "H3 streaming", "reverse H3")
 
 class RunMatrixTests(unittest.TestCase):
     def run_reporter(self, backends="h3 qpx_h3", arg="all", qlog_dir=None,
-                     stub_qlog_once=False):
+                     stub_qlog_mode=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -33,15 +33,24 @@ class RunMatrixTests(unittest.TestCase):
         bindir.mkdir()
         trace = root / "cargo-trace.txt"
         trace.write_text("", encoding="utf-8")
-        if stub_qlog_once:
+        if stub_qlog_mode not in (None, "event", "header"):
+            raise ValueError(f"unknown qlog stub mode: {stub_qlog_mode}")
+        if stub_qlog_mode is not None:
+            records = r'\036{"qlog_version":"0.3","qlog_format":"JSON-SEQ","trace":{}}\n'
+            if stub_qlog_mode == "event":
+                records += r'\036{"time":1.25,"name":"transport:parameters_set","data":{}}\n'
+            qlog_writer = (
+                f"printf '%b' '{records}' "
+                '>"$QPX_QLOG_DIR/only-this-row.sqlog"\n'
+            )
             stub_text = (
                 '#!/bin/sh\n'
-                'printf \'%s QPX_QLOG_DIR=%s\\n\' "$*" "$QPX_QLOG_DIR" >>"$CARGO_TRACE"\n'
+                "printf '%s QPX_QLOG_DIR=%s\\n' \"$*\" \"$QPX_QLOG_DIR\" >>\"$CARGO_TRACE\"\n"
                 'case "$*" in\n'
                 '  *h3_streaming_e2e*)\n'
                 '    case "$*" in *http3-backend-h3*)\n'
                 '      if [ -n "$QPX_QLOG_DIR" ]; then\n'
-                '        printf \'{"qlog_version":"0.3"}\' >"$QPX_QLOG_DIR/only-this-row.sqlog"\n'
+                f'        {qlog_writer}'
                 '        : >"$QPX_QLOG_DIR/empty.sqlog"\n'
                 '      fi;;\n'
                 '    esac;;\n'
@@ -51,7 +60,7 @@ class RunMatrixTests(unittest.TestCase):
         else:
             stub_text = (
                 '#!/bin/sh\n'
-                'printf \'%s QPX_QLOG_DIR=%s\\n\' "$*" "$QPX_QLOG_DIR" >>"$CARGO_TRACE"\n'
+                "printf '%s QPX_QLOG_DIR=%s\\n' \"$*\" \"$QPX_QLOG_DIR\" >>\"$CARGO_TRACE\"\n"
                 "exit 0\n"
             )
         stub = bindir / "cargo"
@@ -163,6 +172,29 @@ class RunMatrixTests(unittest.TestCase):
             self.assertNotIn(str(other_base), command)
             self.assertNotIn(temp.name, command)
 
+    def test_header_only_no_connection_qlog_is_not_reported(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name) / "qlog-base"
+        base.mkdir()
+        rows, calls = self.run_reporter(
+            qlog_dir=base, stub_qlog_mode="header"
+        )
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            self.assertEqual(row.get("qlog_available"), "no", row)
+            self.assertEqual(row.get("qlog_paths"), [], row)
+        # A config can start the stream and write its header without opening a
+        # connection; that file is not an event trace and must not be reported.
+        header_only = Path(self._qlog_env(calls[0])) / "only-this-row.sqlog"
+        records = [
+            json.loads(record)
+            for record in header_only.read_text(encoding="utf-8").split("\x1e")
+            if record.strip()
+        ]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].get("qlog_format"), "JSON-SEQ")
+
     def test_qlog_opt_in_reports_only_run_local_trace(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -174,7 +206,7 @@ class RunMatrixTests(unittest.TestCase):
         legacy = base / "h3_h3_streaming_e2e_suite"
         legacy.mkdir()
         (legacy / "victim.sqlog").write_text("victim", encoding="utf-8")
-        rows, calls = self.run_reporter(qlog_dir=base, stub_qlog_once=True)
+        rows, calls = self.run_reporter(qlog_dir=base, stub_qlog_mode="event")
         self.assertEqual(len(rows), 6)
         # qlog feature is enabled only in opt-in mode.
         for call in calls:

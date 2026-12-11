@@ -164,11 +164,8 @@ fn create_h3_qlog_file(dir: &str) -> Result<(std::fs::File, std::path::PathBuf)>
 /// warn and never alter proxy traffic behavior. Warning text never includes
 /// local paths so logs stay free of absolute runner directories.
 #[cfg(feature = "http3-qlog")]
-fn apply_h3_server_qlog(transport: &mut quinn::TransportConfig) {
-    let Some(dir) = h3_qlog_dir() else {
-        return;
-    };
-    let (file, path) = match create_h3_qlog_file(&dir) {
+fn apply_h3_server_qlog(transport: &mut quinn::TransportConfig, dir: &str) {
+    let (file, path) = match create_h3_qlog_file(dir) {
         Ok(created) => created,
         Err(e) => {
             tracing::warn!(error = %e, "HTTP/3 qlog capture disabled");
@@ -197,6 +194,18 @@ pub(crate) fn build_h3_server_config_from_tls(
     tls: quinn::rustls::ServerConfig,
     limits: &H3ChannelLimits,
 ) -> Result<quinn::ServerConfig> {
+    #[cfg(feature = "http3-qlog")]
+    let qlog_dir = h3_qlog_dir();
+    #[cfg(not(feature = "http3-qlog"))]
+    let qlog_dir: Option<String> = None;
+    build_h3_server_config_from_tls_with_qlog_dir(tls, limits, qlog_dir.as_deref())
+}
+
+fn build_h3_server_config_from_tls_with_qlog_dir(
+    tls: quinn::rustls::ServerConfig,
+    limits: &H3ChannelLimits,
+    qlog_dir: Option<&str>,
+) -> Result<quinn::ServerConfig> {
     let (stream_receive, connection_receive, send) = h3_flow_control_windows(limits)?;
     let max_uni_streams = u32::try_from(limits.max_uni_streams)
         .map_err(|_| anyhow!("runtime.h3_max_uni_streams exceeds the QUIC API stream bound"))?;
@@ -216,7 +225,11 @@ pub(crate) fn build_h3_server_config_from_tls(
         transport.receive_window(connection_receive);
         transport.send_window(send);
         #[cfg(feature = "http3-qlog")]
-        apply_h3_server_qlog(transport);
+        if let Some(dir) = qlog_dir {
+            apply_h3_server_qlog(transport, dir);
+        }
+        #[cfg(not(feature = "http3-qlog"))]
+        let _ = qlog_dir;
     }
     // Quinn enables client address migration by default; the configured value preserves the product's chosen posture.
     server_config.migration(limits.allow_connection_migration);
@@ -298,6 +311,38 @@ mod tests {
             tls.max_early_data_size, 0,
             "QUIC server TLS config must keep RFC 8470 early data disabled"
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "http3-qlog")]
+    #[test]
+    fn h3_server_config_without_connections_writes_only_qlog_header() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config: qpx_core::config::Config = serde_yaml::from_str("edges: []")?;
+        let plan = crate::runtime::RuntimeState::compile_plan(config)?;
+        let _server = build_h3_server_config_from_tls_with_qlog_dir(
+            test_h3_server_tls_config()?,
+            &plan.limits.h3,
+            Some(dir.path().to_str().expect("temporary path is UTF-8")),
+        )?;
+
+        let paths = std::fs::read_dir(dir.path())?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(
+            paths.len(),
+            1,
+            "server configuration should create one qlog"
+        );
+        let qlog = std::fs::read_to_string(&paths[0])?;
+        let records: Vec<_> = qlog
+            .split('\u{1e}')
+            .filter(|record| !record.trim().is_empty())
+            .collect();
+        assert_eq!(records.len(), 1, "no connection means no event records");
+        let header: serde_json::Value = serde_json::from_str(records[0])?;
+        assert_eq!(header["qlog_format"], "JSON-SEQ");
+        assert!(header.get("time").is_none());
         Ok(())
     }
 

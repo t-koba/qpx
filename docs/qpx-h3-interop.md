@@ -104,12 +104,16 @@ present:
 invocation, never removing or overwriting caller files. That new directory is
 passed as an environment assignment (`QPX_QLOG_DIR=...`) to that row's cargo
 invocation (with `,http3-qlog` appended to the feature list), never
-interpolated into `command_or_test`; only nonempty `*.sqlog` files created
-inside that new directory are reported. `qlog_paths` holds those paths
-relative to the configured base (never absolute, e.g.
-`run.XXXXXX/qpx-h3-*.sqlog`), and `qlog_available` is `"yes"` iff at least one
-such nonempty file exists. Files seeded at the base top level (or from other
-rows) are never attributed to a row, and empty files are ignored.
+interpolated into `command_or_test`; only `*.sqlog` files containing a valid
+JSON-SEQ event record (numeric `time`, string `name`, and `data`) are reported.
+`qlog_paths` holds those paths relative to the configured base (never absolute,
+e.g. `run.XXXXXX/qpx-h3-*.sqlog`), and `qlog_available` is `"yes"` iff at
+least one such event record exists. Quinn writes a JSON-SEQ header when a
+server configuration is built, before any connection; header-only files are
+therefore deliberately ignored. Files seeded at the base top level (or from
+other rows) are never attributed to a row, and empty files are ignored. The
+qpx-only artifact retains the raw qlog subtree, so it may contain header-only
+files that are intentionally absent from matrix paths.
 
 What the harness captures is proxy-side only: each `qpxd` server QUIC
 transport attaches one uniquely named (`create_new`) `.sqlog` file through

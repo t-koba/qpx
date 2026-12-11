@@ -16,9 +16,9 @@ KNOWN_LIMITATION="aggregate repository suite pass; feature-gated tests vary by b
 # backend/scenario row gets a fresh unique mktemp -d subdirectory
 # (run.XXXXXX) under the canonical base. The directory is passed as an
 # environment assignment to that row's cargo invocation with the http3-qlog
-# feature enabled; only nonempty *.sqlog files created inside that new
-# directory are reported (relative to the base, never absolute). Caller files
-# are never removed or overwritten. Unset/empty means no qlog and no scan.
+# feature enabled; only *.sqlog files with a valid qlog event record are
+# reported relative to the base, never absolute. Header-only files are ignored.
+# Caller files are never removed or overwritten. Unset/empty means no scan.
 QLOG_BASE="${QPX_QLOG_DIR:-}"
 QLOG_BASE_ABS=""
 QLOG_FEATURE_SUFFIX=""
@@ -54,6 +54,11 @@ collect_qlog_paths_json() {
   local f rel esc
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    # Quinn writes a JSON-SEQ header as soon as a server config is built,
+    # before any connection events exist. Count only actual qlog event records.
+    if ! jq --seq -e 'select(type == "object" and (.time | type == "number") and (.name | type == "string") and has("data"))' "$f" >/dev/null 2>&1; then
+      continue
+    fi
     rel="${f#$base_abs/}"
     esc="$(json_escape "$rel")"
     if [ "$first" -eq 1 ]; then
