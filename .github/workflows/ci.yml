@@ -590,6 +590,19 @@ jobs:
         id: enforce_streaming_performance_objectives
         continue-on-error: true
         run: scripts/check-streaming-performance.sh target/perf/perf-audit-streaming-compare.jsonl perf/streaming-performance-objectives.json
+      - name: warmed smaps diagnostic for streaming objectives
+        id: warmed_smaps_streaming_diagnostic
+        if: steps.external_long_streaming_comparison_bench.outcome == 'success' && steps.enforce_streaming_performance_objectives.outcome == 'failure'
+        continue-on-error: true
+        env:
+          QPX_STREAMING_COMPARE_JSON: ${{ github.workspace }}/target/perf/perf-audit-streaming-compare-warmed-smaps.jsonl
+          QPX_STREAMING_COMPARE_LOG_DIR: ${{ github.workspace }}/target/perf/streaming-compare-logs/warmed-smaps
+          QPX_STREAMING_COMPARE_PAIR_ONLY_MODE: slow
+          QPX_STREAMING_COMPARE_SAMPLE_ATTEMPTS: "1"
+          QPX_STREAMING_COMPARE_MIN_VALID_SAMPLES: "1"
+          QPX_STREAMING_COMPARE_FAST_TRANSFERS: "1"
+          QPX_STREAMING_COMPARE_WARMED_SMAPS: "1"
+        run: scripts/perf-audit-streaming-compare.sh "$QPX_STREAMING_COMPARE_JSON"
       - name: fail if any perf audit evaluation failed
         if: always()
         env:
