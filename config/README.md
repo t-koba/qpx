@@ -45,8 +45,8 @@ edges:
 
 HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not select the backend.
 
-- `http3-backend-h3` is the default upstream-`h3` backend. Use it for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, upstream HTTP/3 chaining, and non-WebTransport extended CONNECT.
-- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended CONNECT, reverse terminate, and HTTP/3 CONNECT-TCP capsule framing. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
+- `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, and upstream HTTP/3 chaining. Its `h3` 0.0.8 parser accepts only tokens it recognizes, such as `connect-udp`; unknown tokens such as `websocket` are rejected before qpx's generic extended-CONNECT relay.
+- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended-CONNECT relay, reverse termination, and HTTP/3 CONNECT-TCP capsule framing. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
 - Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
 ## Security defaults (important)
@@ -121,7 +121,7 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 - `forward-http3-connect-udp.yaml`: forward HTTP/3 + CONNECT-UDP (MASQUE) sample (safe default deny). Works with either backend.
 - `forward-http3-connect-udp-local-dev-direct.yaml`: development-only allow-by-default HTTP/3 + CONNECT-UDP (loopback only). Works with either backend.
 - `forward-http3-connect-udp-uri-template.yaml`: CONNECT-UDP URI template enforcement sample. Works with either backend.
-- `forward-http3-extended-connect.yaml`: generic non-WebTransport HTTP/3 extended CONNECT sample, covering both direct relay and chained upstream proxying. Works with either backend.
+- `forward-http3-extended-connect.yaml`: generic non-WebTransport HTTP/3 extended-CONNECT sample with direct and chained routes. The YAML does not select an HTTP/3 backend; generic non-WebTransport protocol relay requires `http3-backend-qpx`, since `http3-backend-h3` rejects unrecognized `:protocol` tokens.
 - `forward-http3-webtransport.yaml`: retained internal example for the legacy draft-05 WebTransport code path in `http3-backend-qpx`; it is not a supported current-draft or browser-interoperable deployment.
 
 ### 05-caching (`config/usecases/05-caching`)

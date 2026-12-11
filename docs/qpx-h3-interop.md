@@ -72,13 +72,13 @@ uses `pass/fail`; the generated JSON field is `pass_fail`.
 | h3 | SSE over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3-backend-h3,tls-rustls sse` |
 | h3 | CONNECT-UDP | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-h3,tls-rustls connect_udp` |
 | h3 | MASQUE | repository e2e | pending | no | URI-template coverage shares CONNECT-UDP path | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-h3,tls-rustls masque` |
-| h3 | generic extended CONNECT | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-h3,tls-rustls extended` |
+| h3 | generic extended CONNECT | none | pending | no | `h3` 0.0.8 rejects unrecognized `:protocol` tokens before generic relay; no standard-backend generic H3 E2E is available | pending | pending | none until upstream token support |
 | h3 | trailers over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test reverse_h3_e2e --features http3-backend-h3,tls-rustls trailers` |
 | qpx_h3 | gRPC over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3-backend-qpx,tls-rustls grpc` |
 | qpx_h3 | SSE over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3-backend-qpx,tls-rustls sse` |
 | qpx_h3 | CONNECT-UDP | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,tls-rustls connect_udp` |
 | qpx_h3 | MASQUE | repository e2e | pending | no | URI-template coverage shares CONNECT-UDP path | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,tls-rustls masque` |
-| qpx_h3 | generic extended CONNECT | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3-backend-qpx,tls-rustls extended` |
+| qpx_h3 | generic extended CONNECT | repository perf smoke | pending | no | exercised by the qpx advanced transport perf test, but not yet recorded in the per-backend matrix | pending | pending | `cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture --test-threads=1` |
 | qpx_h3 | trailers over H3 | repository e2e | pending | no | no per-backend matrix record | pending | pending | `cargo test -p qpxd --test reverse_h3_e2e --features http3-backend-qpx,tls-rustls trailers` |
 
 Use `scripts/h3-interop/run.sh` to write `target/interop/qpx-h3-matrix.json`.

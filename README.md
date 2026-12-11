@@ -22,12 +22,13 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
-  HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the standard
-  `http3-backend-h3` build uses `h3` 0.0.8, which rejects unknown
-  `:protocol` tokens. HTTP/3 also supports CONNECT-UDP / MASQUE and generic
-  non-WebTransport extended CONNECT. Opt-in CONNECT-TCP is available over
-  HTTP/2 extended CONNECT and, with `http3-backend-qpx`, over HTTP/3; it
-  follows the capsule framing in `draft-ietf-httpbis-connect-tcp-18`.
+  HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the default
+  `http3-backend-h3` uses `h3` 0.0.8 and rejects unknown `:protocol` tokens
+  such as `websocket`. HTTP/3 CONNECT-UDP / MASQUE works with either backend;
+  generic non-WebTransport extended-CONNECT relay requires
+  `http3-backend-qpx`. Opt-in CONNECT-TCP is available over HTTP/2 extended
+  CONNECT and, with `http3-backend-qpx`, over HTTP/3; it follows the capsule
+  framing in `draft-ietf-httpbis-connect-tcp-18`.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
@@ -127,11 +128,13 @@ profile. The full sample index is [`config/README.md`](config/README.md).
 - `tls-native` uses `native-tls` / `tokio-native-tls`; HTTP/3 and MITM are not
   available with this backend.
 - `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,
-  CONNECT, CONNECT-UDP / MASQUE, upstream HTTP/3 proxying, and non-WebTransport
-  extended CONNECT.
+  classic CONNECT, CONNECT-UDP / MASQUE, and upstream HTTP/3 proxying. Its
+  `h3` 0.0.8 parser rejects unknown `:protocol` tokens such as `websocket`; it
+  does not provide generic non-WebTransport extended-CONNECT relaying.
 - `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
-  HTTP/3 use cases, including opt-in CONNECT-TCP draft-18 capsule framing. Its
-  retained WebTransport relay is legacy draft-05 only.
+  HTTP/3 use cases, including generic non-WebTransport extended-CONNECT relay
+  and opt-in CONNECT-TCP draft-18 capsule framing. Its retained WebTransport
+  relay is legacy draft-05 only.
   Current-draft settings, `RESET_STREAM_AT` final-size handling, and the
   required flow-control capsules are not implemented; browser interoperability
   is not established. See the

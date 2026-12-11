@@ -25,9 +25,15 @@ QPX product lanes:
 
 - reverse HTTP/3 terminate
 - reverse HTTP/3 passthrough
-- generic HTTP/3 extended CONNECT
+- generic HTTP/3 extended CONNECT (qpx backend)
 - CONNECT-UDP / MASQUE relay
 - forward / reverse / transparent / MITM HTTP response-stage policy
+
+Generic non-WebTransport extended-CONNECT relay is provided by
+`http3-backend-qpx`. The default `http3-backend-h3` uses upstream `h3` 0.0.8
+and rejects unrecognized `:protocol` tokens before the generic relay. A valid
+configuration sample does not establish which protocol tokens the selected
+backend can carry.
 
 RPC lanes:
 
@@ -77,7 +83,7 @@ The current throughput / p95 lanes include:
 - reverse HTTP/3 terminate
 - reverse HTTP/3 passthrough
 - CONNECT-UDP
-- generic HTTP/3 extended CONNECT
+- generic HTTP/3 extended CONNECT (qpx backend only)
 - legacy draft-05 WebTransport relay (internal performance regression only)
 - gRPC unary
 - gRPC streaming
