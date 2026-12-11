@@ -3626,7 +3626,13 @@ fn workflow_job_block(workflow: &str, job_id: &str) -> Option<String> {
     Some(lines[start..end].join("\n"))
 }
 
+fn normalize_workflow_line_endings(workflow: &str) -> String {
+    workflow.replace("\r\n", "\n")
+}
+
 fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
+    let normalized_ci = normalize_workflow_line_endings(ci);
+    let ci = normalized_ci.as_str();
     let mut violations = Vec::new();
     let triggers = ci.split("permissions:").next().unwrap_or(ci);
     let dispatch = triggers.split("workflow_dispatch:").nth(1).unwrap_or("");
@@ -3833,6 +3839,8 @@ fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
 }
 
 fn release_workflow_violations(release: &str) -> Vec<String> {
+    let normalized_release = normalize_workflow_line_endings(release);
+    let release = normalized_release.as_str();
     let mut violations = Vec::new();
     let jobs = release_block(release, "jobs:").unwrap_or_default();
     let (
@@ -4182,6 +4190,8 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
 }
 
 fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
+    let normalized_preflight = normalize_workflow_line_endings(preflight);
+    let preflight = normalized_preflight.as_str();
     let mut violations = Vec::new();
     let on = preflight.split("permissions:").next().unwrap_or(preflight);
     if !on.contains("workflow_call:") || on.contains("workflow_dispatch:") {
@@ -7609,6 +7619,18 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn workflow_gates_accept_crlf_line_endings() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        let release = include_str!("../../.github/workflows/release.yml");
+        let preflight = include_str!("../../.github/workflows/release-preflight.yml");
+        let with_crlf = |workflow: &str| workflow.replace("\r\n", "\n").replace('\n', "\r\n");
+
+        assert!(ci_preflight_dispatch_violations(&with_crlf(ci)).is_empty());
+        assert!(release_workflow_violations(&with_crlf(release)).is_empty());
+        assert!(preflight_workflow_violations(&with_crlf(preflight)).is_empty());
     }
 
     #[test]
