@@ -1,8 +1,9 @@
 # qpx-h3 Interop
 
-This matrix separates external HTTP/3 client smoke results from repository
-contract tests. A successful GET marker is not evidence of WebTransport or
-full RFC interoperability; record only the scenario that actually ran.
+This guide separates external HTTP/3 GET-smoke coverage from repository
+test suites and targeted protocol tests. A successful GET marker proves only
+that smoke scenario; it does not demonstrate WebTransport or full RFC
+interoperability.
 
 Known backend distinction:
 
@@ -15,53 +16,36 @@ record which backend was active.
 
 ## External HTTP/3 GET smoke
 
-The default CI workflow's `external_h3_interop` matrix builds one backend per
-job across `h3` and `qpx`, with five clients (2 x 5 checks total).
-`scripts/h3-interop/external-client.sh` requires each client to receive the
-expected marker from one `GET /`. The historical Chromium checks on SHA
-`47b1157` forced QUIC but did not assert the negotiated protocol: that fixture
-also served TCP on the same port,
-so those marker passes alone do not establish HTTP/3. The updated fixture
-separates TCP (`18444`) from HTTP/3 UDP (`18443`) and the smoke asserts that
-TCP to the test port is unavailable; a passing run of that updated check
-therefore establishes an H3 GET. No external check exercises extended CONNECT,
-uploads, or WebTransport. Certificate verification is client-specific:
-quiche disables it, while Chromium uses a test-certificate SPKI exception;
-these checks do not establish uniform TLS-authentication behavior. The
-non-Chromium checks below passed on published SHA
-`47b115708209e15713a1a6c1103cc02b40e36dae` on 2026-11-30; the two updated
-Chromium checks passed on published SHA
-`491e368e53306e465aa9d0f073b485efd2e1bd6a` on 2026-12-01. The command column
-names each exact CI check.
+The [`ci` workflow](../.github/workflows/ci.yml) defines the
+`external_h3_interop` matrix with one job per backend/client pair: `h3` and
+`qpx`, each with `aioquic`, `curl`, `ngtcp2`, `quiche`, and Chromium. The
+check names use the form `ci / external H3 (h3, aioquic)`, substituting the
+selected backend and client. For outcomes, inspect the run for the tested
+commit in the [CI workflow runs](https://github.com/t-koba/qpx/actions/workflows/ci.yml);
+this guide records coverage rather than dated pass/fail results.
 
-| backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| h3 | HTTP/3 GET | aioquic | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, aioquic)` |
-| h3 | HTTP/3 GET | curl | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, curl)` |
-| h3 | HTTP/3 GET | ngtcp2 | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, ngtcp2)` |
-| h3 | HTTP/3 GET | quiche | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (h3, quiche)` |
-| h3 | HTTP/3 GET | Chromium | pass | no | one GET only; no extended CONNECT or WebTransport | 491e368 | 2026-12-01 | `ci / external H3 (h3, chromium)` |
-| qpx_h3 | HTTP/3 GET | aioquic | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, aioquic)` |
-| qpx_h3 | HTTP/3 GET | curl | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, curl)` |
-| qpx_h3 | HTTP/3 GET | ngtcp2 | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, ngtcp2)` |
-| qpx_h3 | HTTP/3 GET | quiche | pass | no | one GET response marker only | 47b1157 | 2026-11-30 | `ci / external H3 (qpx, quiche)` |
-| qpx_h3 | HTTP/3 GET | Chromium | pass | no | one GET only; no extended CONNECT or WebTransport | 491e368 | 2026-12-01 | `ci / external H3 (qpx, chromium)` |
+Each job builds one backend and runs `scripts/h3-interop/external-client.sh`
+with one H3-capable client. It requests `GET /` and requires the expected
+response marker. The fixture keeps TCP on port `18444` and HTTP/3/QUIC on
+UDP port `18443`, then the smoke fails if the HTTP/3 port accepts TCP, so a marker
+cannot be explained by a TCP fallback. This is one GET only: no uploads or
+extended CONNECT are exercised. No external WebTransport scenario is
+configured, and these checks do not claim browser WebTransport or general
+external interoperability.
 
-The updated Chromium rows record only a single H3 GET; they do not exercise
-a browser WebTransport scenario, so no browser WebTransport interoperability
-is claimed:
-
-| backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| h3 | Chromium WebTransport | Chromium | pending | no | no external WebTransport scenario is configured | pending | pending | none |
-| qpx_h3 | Chromium WebTransport | Chromium | pending | no | no external WebTransport scenario is configured | pending | pending | none |
+TLS setup is client-specific: aioquic and curl are passed the generated test
+certificate; Chromium uses an SPKI exception; quiche runs with `--no-verify`;
+and the ngtcp2 invocation supplies no explicit fixture-CA argument. These
+different paths do not demonstrate uniform certificate-validation behavior.
+When investigating failures, capture qlog/packet traces where available and
+record which backend was active.
 
 ## Repository test-suite and targeted protocol coverage
 
 `scripts/h3-interop/run.sh all` runs one repository integration suite per row
 (`h3_streaming_e2e suite`, `forward_e2e suite`, `reverse_h3_e2e suite`) for each
 selected backend and writes the matrix JSON with the tested commit and time.
-The qpx-only CI perf audit (`perf audit (qpx-only)`) runs this matrix and
+The `ci / perf audit (qpx-only)` job runs this matrix and
 publishes `target/perf/qpx-h3-interop-matrix.json` in artifact
 `qpx-perf-audit-jsonl-qpx`. Each row is a suite-level result, not a protocol
 claim: the scenario names the Cargo integration suite that passed as a whole,
