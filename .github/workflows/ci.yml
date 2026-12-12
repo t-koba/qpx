@@ -578,7 +578,9 @@ jobs:
         run: |
           pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
           test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
-          cargo build -p qpxd --release --locked --features http3-backend-qpx
+          # The current build uses the production Linux startup-local layout
+          # build; the pinned previous release stays a plain reference build.
+          scripts/build-qpxd-layout.sh
           # The pinned previous release is a fixed measurement reference, not code
           # under review: build it without deny-warnings so a newer toolchain's
           # new lints (e.g. deprecated fetch_update) cannot fail the pair.
@@ -662,6 +664,7 @@ jobs:
           path: |
             target/perf/*.jsonl
             target/perf/*.json
+            target/perf/qpxd-startup-layout/**
             ${{ runner.temp }}/qpx-perf-policy/proxy/**
             target/perf/proxy-compare-logs/**
             target/perf/streaming-compare-logs/**
