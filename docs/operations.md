@@ -12,6 +12,11 @@ runtime state in place. Listener/reverse bind-shape or acceptor startup changes
 trigger an in-process restart of the listener/reverse server set rather than a
 full daemon restart.
 
+For all three inputs, `qpxd` follows atomic swaps of file and directory symlinks.
+If the new target is missing, restoring it triggers another reload. If an
+intermediate link cannot be watched, `qpxd` logs a warning and still watches
+the configured entry and resolved target.
+
 Reload is file-watch based. `qpxd` does not use `SIGHUP` as a reload signal.
 `SIGUSR2` is reserved for binary upgrade and has nginx/HAProxy-like handoff
 semantics for sockets, not configuration reload semantics.

@@ -551,7 +551,8 @@ mod config_watch {
         watcher.watch(WatchPlan::sources(&[root.join("old")]))?;
         let middle = root.join("middle");
         std::fs::create_dir(&middle)?;
-        let mut plan = WatchPlan::sources(&[root.join("missing/set")]);
+        let mut plan = WatchPlan::default();
+        plan.add(&root.join("missing/set"), true);
         plan.add(&middle.join("link"), false);
         assert!(watcher.watch(plan).is_err());
         assert!(watcher.active.contains_key(&middle));
@@ -625,11 +626,9 @@ async fn run_control_loop(
             },
             event = active_watches.watcher.recv() => {
                 event.context("config watch failed")?;
-                // Follow active set symlinks before reading: even a rejected
+                // Follow active source symlinks before reading: even a rejected
                 // target may be repaired while the reload is in progress.
-                if current.security.named_sets.iter().any(|set| set.file.is_some()) {
-                    active_watches.refresh(&current);
-                }
+                active_watches.refresh(&current);
                 if let Some(sources) = reload_handler
                     .handle_config_event(&mut current, runtime, &mut proxy)
                     .await
@@ -823,7 +822,7 @@ impl WatchPlan {
     fn sources(sources: &[PathBuf]) -> Self {
         let mut plan = Self::default();
         for source in sources {
-            plan.add(source, true);
+            plan.add_source(source.clone());
         }
         plan
     }
@@ -832,7 +831,7 @@ impl WatchPlan {
         let mut plan = Self::sources(sources);
         for set in &config.security.named_sets {
             if let Some(file) = &set.file {
-                plan.add_set(std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file)));
+                plan.add_source(std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file)));
             }
         }
         plan
@@ -846,7 +845,7 @@ impl WatchPlan {
         }
     }
 
-    fn add_set(&mut self, mut path: PathBuf) {
+    fn add_source(&mut self, mut path: PathBuf) {
         use std::path::Component;
         // A dangling directory link can leave the configured parent absent.
         // Keep the entry mandatory unless we know it cannot yet be watched.
@@ -904,7 +903,7 @@ impl WatchPlan {
                 if entries.required {
                     result = Err(err);
                 } else {
-                    warn!(directory = ?dir, error = ?err, "cannot watch intermediate named-set link");
+                    warn!(directory = ?dir, error = ?err, "cannot watch intermediate source link");
                 }
             }
         }
@@ -954,7 +953,7 @@ mod tests {
         let mut refresh = |name: &str| {
             let mut changes = Vec::new();
             let mut plan = WatchPlan::sources(&[root.join(name)]);
-            plan.add_set(link.join("set"));
+            plan.add_source(link.join("set"));
             plan.refresh(&mut active, |dir, add| {
                 changes.push((dir.to_owned(), add));
                 Ok(())
@@ -980,6 +979,50 @@ mod tests {
         Ok(())
     }
 
+    const EDGE: &str = "edges: [{kind: forward, name: test, listen: '127.0.0.1:18080', default_action: {type: direct}}]";
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn config_directory_swap_tracks_missing_target_and_repair() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        use tokio::time::{Duration, timeout};
+
+        for included in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let dir = temp.path();
+            fs::create_dir(dir.join("old"))?;
+            fs::write(dir.join("old/edge.yaml"), EDGE)?;
+            symlink("old", dir.join("current"))?;
+            let root = if included {
+                fs::write(dir.join("root.yaml"), "include: [current/edge.yaml]")?;
+                dir.join("root.yaml")
+            } else {
+                dir.join("current/edge.yaml")
+            };
+            let load = || load_configs_with_sources(std::slice::from_ref(&root));
+            let (config, sources) = load()?;
+            let mut active = ActiveWatches::new(&config, sources)?;
+            symlink("new", dir.join("staged"))?;
+            fs::rename(dir.join("staged"), dir.join("current"))?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+            active.refresh(&config);
+            assert!(load().is_err());
+
+            fs::create_dir(dir.join("new"))?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+            active.refresh(&config);
+            let repaired = dir.join("new/edge.yaml");
+            fs::write(&repaired, EDGE)?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+            let (updated, sources) = load()?;
+            active.config_sources = sources;
+            active.refresh(&updated);
+            fs::write(repaired, format!("{EDGE}\n"))?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn initial_cli_watches_match_loaded_config() -> Result<()> {
         use std::fs;
@@ -1002,11 +1045,10 @@ mod tests {
                 set
             ),
         )?;
-        let edge = "edges: [{kind: forward, name: test, listen: '127.0.0.1:18080', default_action: {type: direct}}]";
-        fs::write(&root, format!("include: [security.yaml]\n{edge}"))?;
+        fs::write(&root, format!("include: [security.yaml]\n{EDGE}"))?;
 
         let (config, sources) = load_configs_with_sources(std::slice::from_ref(&root))?;
-        fs::write(&root, edge)?;
+        fs::write(&root, EDGE)?;
         let watcher = ActiveWatches::new(&config, sources)?.watcher;
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
