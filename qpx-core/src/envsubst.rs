@@ -1,4 +1,5 @@
 use regex::Regex;
+use std::borrow::Cow;
 use std::env;
 use thiserror::Error;
 
@@ -24,7 +25,14 @@ pub enum EnvSubstError {
 /// Expands `${NAME}` and `${NAME:-default}` expressions using process env.
 /// The default form applies when `NAME` is unset or empty.
 pub fn expand_env(input: &str) -> Result<String> {
-    expand_env_with(input, |key| env::var(key).ok())
+    expand_env_cow(input).map(Cow::into_owned)
+}
+
+pub(crate) fn expand_env_cow(input: &str) -> Result<Cow<'_, str>> {
+    if !input.contains("${") {
+        return Ok(Cow::Borrowed(input));
+    }
+    expand_env_with(input, |key| env::var(key).ok()).map(Cow::Owned)
 }
 
 pub(crate) fn expand_env_with(
@@ -70,8 +78,11 @@ mod tests {
 
     #[test]
     fn passthrough_without_variables() {
-        let result = expand_env("hello world").unwrap();
-        assert_eq!(result, "hello world");
+        assert_eq!(expand_env("hello world").unwrap(), "hello world");
+        assert!(matches!(
+            expand_env_cow("$literal"),
+            Ok(Cow::Borrowed("$literal"))
+        ));
     }
 
     #[test]

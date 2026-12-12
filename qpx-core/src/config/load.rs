@@ -1,4 +1,4 @@
-use crate::envsubst::expand_env;
+use crate::envsubst::expand_env_cow;
 use anyhow::{Context, anyhow};
 use serde_yaml::{Mapping, Value};
 use std::error::Error as StdError;
@@ -134,12 +134,14 @@ fn load_value(path: &Path, stack: &mut Vec<PathBuf>, sources: &mut Vec<PathBuf>)
     }
     stack.push(canonical.clone());
 
-    let raw = fs::read_to_string(&canonical)
-        .with_context(|| format!("failed to read config: {}", canonical.display()))?;
-    let expanded = expand_env(&raw)
-        .with_context(|| format!("env expansion failed for {}", canonical.display()))?;
-    let mut value: Value = serde_yaml::from_str(&expanded)
-        .with_context(|| format!("yaml parse failed for {}", canonical.display()))?;
+    let mut value: Value = {
+        let raw = fs::read_to_string(&canonical)
+            .with_context(|| format!("failed to read config: {}", canonical.display()))?;
+        let expanded = expand_env_cow(&raw)
+            .with_context(|| format!("env expansion failed for {}", canonical.display()))?;
+        serde_yaml::from_str(&expanded)
+            .with_context(|| format!("yaml parse failed for {}", canonical.display()))?
+    };
 
     let mut merged = Value::Mapping(Mapping::new());
     if let Value::Mapping(map) = &mut value
