@@ -92,7 +92,8 @@ def summarize_smaps(text, exe_target):
     return {"categories": categories, "totals": totals, "qpxd_executable_rss_kb": rss}
 
 
-def fd_counts(directory):
+def descriptor_summary(directory):
+    matches = 0
     counts = dict.fromkeys(("stdio", "socket", "pipe", "eventpoll", "eventfd", "inotify", "other"), 0)
     anon = {"anon_inode:[eventpoll]": "eventpoll", "anon_inode:[eventfd]": "eventfd",
             "anon_inode:inotify": "inotify", "anon_inode:[inotify]": "inotify"}
@@ -108,10 +109,16 @@ def fd_counts(directory):
             kind = "socket"
         elif target.startswith("pipe:["):
             kind = "pipe"
+            try:
+                observer = os.readlink(f"/proc/self/fd/{fd}")
+            except FileNotFoundError:
+                observer = None
+            if observer == target:
+                matches += 1
         else:
             kind = anon.get(target, "other")
         counts[kind] += 1
-    return counts
+    return {"fd_counts": counts, "observer_pipe_matches": matches}
 
 
 def write_summary(pid, out_path, smaps_file=None, exe_target=None):
@@ -121,7 +128,7 @@ def write_summary(pid, out_path, smaps_file=None, exe_target=None):
     with open(source, encoding="utf-8", errors="replace") as handle:
         record = {"schema": SCHEMA, **summarize_smaps(handle.read(), exe_target)}
     if smaps_file is None:
-        record["fd_counts"] = fd_counts(f"/proc/{int(pid)}/fd")
+        record.update(descriptor_summary(f"/proc/{int(pid)}/fd"))
     with open(out_path, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
     return record

@@ -1636,21 +1636,33 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
         self.assertEqual(record["totals"]["rss_kb"], 47)
         self.assertEqual(record["qpxd_executable_rss_kb"], {"code": 8, "writable": 4, "read_only": 10})
         self.assertNotIn("fd_counts", record)
+        self.assertNotIn("observer_pipe_matches", record)
         for leaked in (exe, "/usr/lib/libother.so", "[heap]", "(deleted)"):
             self.assertNotIn(leaked, text)
         self.assertNotIn("/opt/", text)
 
         targets = ["pipe:[123]", "socket:[456]", "pipe:[789]", "anon_inode:[eventpoll]",
                    "anon_inode:[eventfd]", "anon_inode:inotify", exe, "anon_inode:private",
-                   FileNotFoundError()]
-        with patch.object(smaps.os, "listdir", return_value=[str(i) for i in range(2, 11)]), \
-                patch.object(smaps.os, "readlink", side_effect=targets + [PermissionError()]):
-            self.assertEqual(smaps.fd_counts(self.directory), {
-                "stdio": 1, "socket": 1, "pipe": 1, "eventpoll": 1,
-                "eventfd": 1, "inotify": 1, "other": 2,
+                   "pipe:[456]", "pipe:[987]"]
+        links = {str(self.directory / str(i)): target for i, target in enumerate(targets, 2)}
+        links.update({"/proc/self/fd/2": "pipe:[123]", "/proc/self/fd/4": "pipe:[789]",
+                      "/proc/self/fd/10": "pipe:[987]"})
+
+        def readlink(path):
+            if path not in links:
+                raise FileNotFoundError
+            return links[path]
+
+        with patch.object(smaps.os, "listdir", return_value=[str(i) for i in range(2, 13)]), \
+                patch.object(smaps.os, "readlink", side_effect=readlink) as link:
+            self.assertEqual(smaps.descriptor_summary(self.directory), {
+                "fd_counts": {"stdio": 1, "socket": 1, "pipe": 3, "eventpoll": 1,
+                              "eventfd": 1, "inotify": 1, "other": 2},
+                "observer_pipe_matches": 1,
             })
+            link.side_effect = PermissionError
             with self.assertRaises(PermissionError):
-                smaps.fd_counts(self.directory)
+                smaps.descriptor_summary(self.directory)
 
     def test_streaming_warmed_smaps_opt_in_scope_and_capture(self):
         functions = "\n".join(

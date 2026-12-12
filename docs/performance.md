@@ -669,8 +669,11 @@ sample attempt and one fast transfer. After warm-up, `streaming.qpxd.warmed-smap
 reports mapping totals and `qpxd_executable_rss_kb` by permission: `code` (x),
 `writable` (remaining w), `read_only` (rest). Live `fd_counts` groups descriptors
 0–2 as `stdio`, then counts `socket`, `pipe`, `eventpoll`, `eventfd`, `inotify`
-and `other`. Descriptors closed during capture are skipped; unreadable inputs
-fail capture. Synthetic `--smaps-file` summaries omit `fd_counts`. These
+and `other`. Top-level `observer_pipe_matches` counts non-stdio pipe descriptors
+with the same number and pipe identity in the separately executed observer
+from the same launcher. A match shows sharing, not how the pipe was acquired.
+Descriptors closed during capture are skipped; unreadable inputs
+fail capture. Synthetic `--smaps-file` summaries omit both descriptor fields. These
 aggregates contain no paths or identifiers and do not affect objectives.
 
 ### The paired reference build in the streaming lane
