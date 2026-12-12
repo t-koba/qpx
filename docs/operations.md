@@ -59,6 +59,19 @@ behind a parent-child QUIC broker while the child accepts new handshakes.
 This is a binary handoff path, not a config reload path. Use normal file-watch
 reload for compatible config edits.
 
+## Reverse load balancing
+
+Set `lb: power_of_two` under a reverse route’s `target` with `type: upstream`
+to balance load without sending every tie to the first configured server.
+Each selection samples two distinct candidates at random after applying the
+usual health, ramp-up and concurrency rules. The upstream with fewer in-flight
+requests wins; equal loads favor the first draw. A sole candidate wins without
+a draw. If no candidates remain or a sampled rank disappears during selection,
+the route follows its normal no-upstream path.
+
+Unlike `least_conn`, this can miss the least busy server in a larger pool.
+Use a sticky strategy instead if repeated requests must favor the same server.
+
 ## Runtime Notes
 
 <details>

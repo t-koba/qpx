@@ -56,17 +56,15 @@ pub(super) fn select_upstream_inner_at(
     let scope = selection_scope(counts);
     let effective_len = scope_len(counts, scope);
 
+    let candidates = upstreams.iter().filter(|endpoint| {
+        classify_endpoint(endpoint, policy, now_ms, gate_seed)
+            .is_some_and(|class| candidate_in_scope(class, scope))
+    });
     const FNV_OFFSET: u64 = 14695981039346656037;
     const FNV_PRIME: u64 = 1099511628211;
     let rendezvous = |seed: u64| -> Option<Arc<UpstreamEndpoint>> {
         let mut best = None;
-        for endpoint in upstreams {
-            let Some(class) = classify_endpoint(endpoint, policy, now_ms, gate_seed) else {
-                continue;
-            };
-            if !candidate_in_scope(class, scope) {
-                continue;
-            }
+        for endpoint in candidates.clone() {
             let mut hash = seed ^ FNV_OFFSET;
             for b in endpoint.target.as_bytes() {
                 hash ^= *b as u64;
@@ -96,18 +94,61 @@ pub(super) fn select_upstream_inner_at(
             let idx = (request_seed as usize) % effective_len;
             nth_candidate(upstreams, policy, now_ms, gate_seed, scope, counts, idx)
         }
-        LoadBalanceStrategy::LeastConnections => upstreams
-            .iter()
-            .filter_map(|endpoint| {
-                classify_endpoint(endpoint, policy, now_ms, gate_seed)
-                    .filter(|class| candidate_in_scope(*class, scope))
-                    .map(|_| endpoint)
-            })
+        LoadBalanceStrategy::LeastConnections => candidates
             .min_by_key(|endpoint| endpoint.inflight.load(Ordering::Relaxed))
             .cloned(),
+        LoadBalanceStrategy::PowerOfTwo => power_of_two(candidates, effective_len, uniform_rank),
         LoadBalanceStrategy::ConsistentHash => rendezvous(request_seed),
         LoadBalanceStrategy::Sticky => rendezvous(sticky_seed),
     }
+}
+
+fn uniform_rank(bound: usize) -> Option<usize> {
+    if bound == 1 {
+        return Some(0);
+    }
+    use ring::rand::{SecureRandom, SystemRandom};
+    // Reject the incomplete residue cycle so every rank is equally likely.
+    let threshold = bound.wrapping_neg() % bound;
+    let rng = SystemRandom::new();
+    loop {
+        let mut bytes = [0; size_of::<usize>()];
+        rng.fill(&mut bytes).ok()?;
+        let value = usize::from_ne_bytes(bytes);
+        if value >= threshold {
+            return Some(value % bound);
+        }
+    }
+}
+
+pub(super) fn power_of_two<'a>(
+    mut candidates: impl Iterator<Item = &'a Arc<UpstreamEndpoint>>,
+    len: usize,
+    mut draw: impl FnMut(usize) -> Option<usize>,
+) -> Option<Arc<UpstreamEndpoint>> {
+    match len {
+        0 => return None,
+        1 => return candidates.next().cloned(),
+        _ => {}
+    }
+    let first = draw(len)?;
+    // Map a uniform draw over the remaining ranks past the hole at first.
+    let other = draw(len - 1)?;
+    let second = other + usize::from(other >= first);
+    let low = candidates.nth(first.min(second))?;
+    let high = candidates.nth(first.abs_diff(second) - 1)?;
+    let (a, b) = if first < second {
+        (low, high)
+    } else {
+        (high, low)
+    };
+    Some(
+        if a.inflight.load(Ordering::Relaxed) <= b.inflight.load(Ordering::Relaxed) {
+            a.clone()
+        } else {
+            b.clone()
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug)]

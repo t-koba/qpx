@@ -55,6 +55,7 @@ enum LoadBalanceStrategy {
     RoundRobin,
     Random,
     LeastConnections,
+    PowerOfTwo,
     ConsistentHash,
     Sticky,
 }

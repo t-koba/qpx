@@ -922,6 +922,7 @@ fn selection_never_returns_rejected_endpoint_when_peer_flaps() {
         LoadBalanceStrategy::RoundRobin,
         LoadBalanceStrategy::Random,
         LoadBalanceStrategy::LeastConnections,
+        LoadBalanceStrategy::PowerOfTwo,
         LoadBalanceStrategy::ConsistentHash,
         LoadBalanceStrategy::Sticky,
     ] {
@@ -1134,4 +1135,63 @@ fn slow_start_starts_at_zero_progress_when_warmup_ends() {
         endpoint_lifecycle_state(&endpoint, &lifecycle, 2_100),
         EndpointLifecycleState::Ready
     ));
+}
+
+#[test]
+fn power_of_two_respects_route_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("qpx.yaml");
+    std::fs::write(
+        &path,
+        r#"edges:
+- kind: reverse
+  name: balanced
+  listen: 127.0.0.1:19080
+  routes:
+  - match: {host: [app.example.com]}
+    resilience: {max_upstream_concurrency: 3}
+    target:
+      type: upstream
+      lb: power_of_two
+      upstreams: [http://a.example.com, http://b.example.com, http://c.example.com]
+"#,
+    )
+    .unwrap();
+    let config = qpx_core::config::load_config(&path).unwrap();
+    let policy =
+        RoutePolicy::from_http_config(&config.reverse_edge_configs()[0].routes[0]).unwrap();
+    assert!(matches!(policy.lb, LoadBalanceStrategy::PowerOfTwo));
+    let pool =
+        ["a", "b", "c"].map(|name| Arc::new(UpstreamEndpoint::new(format!("http://{name}"))));
+    let rr = AtomicUsize::new(0);
+    let select = || select_upstream_inner(&pool, &policy, &rr, 42, 0);
+    for (endpoint, load) in pool.iter().zip([3, 2, 1]) {
+        endpoint.inflight.store(load, Ordering::Relaxed);
+    }
+    assert!(Arc::ptr_eq(&select().unwrap(), &pool[2]));
+    pool[2].inflight.store(3, Ordering::Relaxed);
+    assert!(Arc::ptr_eq(&select().unwrap(), &pool[1]));
+    pool[1].inflight.store(3, Ordering::Relaxed);
+    assert!(select().is_none());
+}
+
+#[test]
+fn power_of_two_preserves_draw_order_and_requires_both_ranks() {
+    use super::selection::power_of_two;
+    let pool =
+        ["a", "b", "c"].map(|name| Arc::new(UpstreamEndpoint::new(format!("http://{name}"))));
+    let pick = |first, other| {
+        let mut draws = [(3, first), (2, other)].into_iter();
+        power_of_two(pool.iter(), 3, |bound| {
+            let (expected, value) = draws.next().unwrap();
+            assert_eq!(bound, expected);
+            Some(value)
+        })
+        .unwrap()
+    };
+    assert!(Arc::ptr_eq(&pick(2, 0), &pool[2]));
+    pool[1].inflight.store(1, Ordering::Relaxed);
+    assert!(Arc::ptr_eq(&pick(1, 1), &pool[2]));
+    assert!(Arc::ptr_eq(&pick(1, 0), &pool[0]));
+    assert!(power_of_two(pool[..2].iter(), 3, |bound| Some(bound - 1)).is_none());
 }

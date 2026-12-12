@@ -1,5 +1,6 @@
 ## HTTP and proxying
 
+- Reverse routes can set `target.lb: power_of_two` to choose the less busy of two randomly sampled upstreams, spreading ties across the pool.
 - Added opt-in CONNECT-TCP over HTTP/2 extended CONNECT and, with `http3-backend-qpx`, HTTP/3; relays draft-18 `DATA` and `FINAL_DATA` capsules and preserves TCP half-closes. Built-in local authentication uses `Authorization` with `401` and `WWW-Authenticate`. The single root `connect_tcp` setting holds the shared policy; the optional `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport (automatic by default, `false` disables only HTTP/3 CONNECT-TCP, `true` explicitly requests it on the qpx backend).
 - Clarified that generic non-WebTransport HTTP/3 extended-CONNECT relay uses `http3-backend-qpx`; the default `h3` backend rejects unrecognized `:protocol` tokens.
 - Added opt-in proxy-side QUIC qlog capture to the H3 suite matrix; rows list only run-local traces with event records, and the qpx-only CI artifact retains the raw qlog files.

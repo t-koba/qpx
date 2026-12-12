@@ -133,9 +133,8 @@ pub(crate) fn validate_lb_config(lb: &str, context: &str) -> Result<()> {
     let lb = lb.trim().to_ascii_lowercase();
     match lb.as_str() {
         "round_robin" | "roundrobin" | "random" | "least_conn" | "least_connections"
-        | "consistent_hash" | "consistent-hash" | "sticky" | "sticky_ip" | "sticky-src-ip" => {
-            Ok(())
-        }
+        | "power_of_two" | "consistent_hash" | "consistent-hash" | "sticky" | "sticky_ip"
+        | "sticky-src-ip" => Ok(()),
         other => Err(anyhow!("{context} has unknown lb strategy: {other}")),
     }
 }

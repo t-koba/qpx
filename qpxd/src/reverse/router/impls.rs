@@ -465,6 +465,7 @@ impl RoutePolicy {
             "round_robin" | "roundrobin" => LoadBalanceStrategy::RoundRobin,
             "random" => LoadBalanceStrategy::Random,
             "least_conn" | "least_connections" => LoadBalanceStrategy::LeastConnections,
+            "power_of_two" => LoadBalanceStrategy::PowerOfTwo,
             "consistent_hash" | "consistent-hash" => LoadBalanceStrategy::ConsistentHash,
             "sticky" | "sticky_ip" | "sticky-src-ip" => LoadBalanceStrategy::Sticky,
             other => return Err(anyhow::anyhow!("unknown lb strategy: {}", other)),
