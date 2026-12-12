@@ -8,6 +8,7 @@
 #
 # Outputs (default target/perf/qpxd-startup-layout):
 #   qpxd-startup.order, qpxd-startup-layout.json, qpxd-startup-windows.txt
+# The verified binary is also published to target/release/qpxd.
 #
 # Exit codes: 0 layout improved, 3 order unchanged (distinct from failure),
 # 2 guard/unavailable (fail-closed), 1 build/profile/relink failure.
@@ -138,8 +139,21 @@ require_mode() {
   stat -c %a "$1" 2>/dev/null
 }
 
-BIN_DIR="$ROOT_DIR/target/release"
+# Resolve the real Cargo target directory (honours CARGO_TARGET_DIR and
+# config) and always pass --target explicitly, so CARGO_BUILD_TARGET or
+# build.target cannot silently redirect the build away from $BIN.
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps --locked 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" || fail_guard "cannot resolve Cargo target directory"
+[ -n "$TARGET_DIR" ] || fail_guard "cannot resolve Cargo target directory"
+BIN_DIR="$TARGET_DIR/$TARGET/release"
 BIN="$BIN_DIR/qpxd"
+PUBLISH_BIN="$ROOT_DIR/target/release/qpxd"
+
+publish_bin() {
+  if [ "$BIN" != "$PUBLISH_BIN" ]; then
+    mkdir -p "$(dirname "$PUBLISH_BIN")"
+    cp -p "$BIN" "$PUBLISH_BIN"
+  fi
+}
 
 echo "build-qpxd-layout: target=$TARGET features=default,${FEATURES_EXTRA} lld=$LLD_PATH" >&2
 
@@ -147,7 +161,7 @@ echo "build-qpxd-layout: target=$TARGET features=default,${FEATURES_EXTRA} lld=$
 build_release() {
   CARGO_PROFILE_RELEASE_STRIP=none \
     CARGO_PROFILE_RELEASE_DEBUG=1 \
-    cargo build --release --locked -p qpxd --bin qpxd --features "$FEATURES_EXTRA"
+    cargo build --release --locked --target "$TARGET" -p qpxd --bin qpxd --features "$FEATURES_EXTRA"
 }
 
 build_release || { echo "build-qpxd-layout: release build failed" >&2; exit 1; }
@@ -158,6 +172,7 @@ if ! nm -an "$BIN" 2>/dev/null | awk 'index($0, "qpxd") { found = 1 } END { exit
 fi
 BASELINE_MODE="$(require_mode "$BIN")"
 cp -p "$BIN" "$WORK/baseline" || exit 1
+publish_bin
 
 # --- General startup config for the training run. ---
 BACKEND_PORT="${QPXD_LAYOUT_BACKEND_PORT:-18580}"
@@ -295,17 +310,19 @@ if getconf GNU_LIBC_VERSION 2>/dev/null | grep -q "glibc 2.3[6-9]\|glibc 2.[4-9]
   RELR_ARG=(-C "link-arg=-Wl,-z,pack-relative-relocs")
 fi
 if ! CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=1 \
-  cargo rustc --release --locked -p qpxd --bin qpxd --features "$FEATURES_EXTRA" -- \
+  cargo rustc --release --locked --target "$TARGET" -p qpxd --bin qpxd --features "$FEATURES_EXTRA" -- \
   "-C" "link-arg=-Wl,--symbol-ordering-file=$WORK/startup.order" \
   "${RELR_ARG[@]}"; then
   echo "build-qpxd-layout: LLD relink failed" >&2
   # Restore baseline bytes before reporting failure to preserve artifact path.
   cp -p "$WORK/baseline" "$BIN"
+  publish_bin
   exit 1
 fi
 AFTER="$(layout_windows "$BIN")" || {
   echo "build-qpxd-layout: ordered window count failed" >&2
   cp -p "$WORK/baseline" "$BIN"
+  publish_bin
   exit 1
 }
 echo "startup order symbol starts: $BEFORE -> $AFTER aligned 64 KiB windows"
@@ -326,6 +343,7 @@ fi
 cp "$WORK/startup.order" "$OUT_DIR/qpxd-startup.order"
 cp "$WORK/layout.json" "$OUT_DIR/qpxd-startup-layout.json"
 printf '%s -> %s aligned 64 KiB windows\n' "$BEFORE" "$AFTER" > "$OUT_DIR/qpxd-startup-windows.txt"
+publish_bin
 
 if [ "$UNCHANGED" = 1 ]; then
   exit 3
