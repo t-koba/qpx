@@ -153,6 +153,31 @@ class DiagnosticWorkflowTest(unittest.TestCase):
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", script)
         self.assertIn("qpxd-layout-streaming-pycache.XXXXXX", script)
 
+    def test_cleanliness_filter_exempts_only_pyc_files(self):
+        # Exercise the script's exact porcelain filter: .pyc caches are
+        # exempt, but a neighboring non-bytecode file in the same cache
+        # directory, a modified tracked file, and ordinary untracked
+        # content must all survive and fail the guard.
+        script = SCRIPT.read_text(encoding="utf-8")
+        match = re.search(r"grep -Ev '([^']+)'", script)
+        self.assertIsNotNone(match)
+        sample = "\n".join([
+            "?? scripts/lib/__pycache__/streaming_pair.cpython-311.pyc",
+            "?? scripts/lib/__pycache__/notes.txt",
+            "?? scripts/__pycache__/helper.cpython-311.pyc",
+            " M scripts/lib/streaming_pair.py",
+            "?? scripts/other.txt",
+        ]) + "\n"
+        result = subprocess.run(
+            ["grep", "-Ev", match[1]],
+            input=sample, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), [
+            "?? scripts/lib/__pycache__/notes.txt",
+            " M scripts/lib/streaming_pair.py",
+            "?? scripts/other.txt",
+        ])
+
     def test_stale_bytecode_not_executed_under_isolation(self):
         # Behavioral guard: import VALUE=2 so a cache is written, restore
         # VALUE=1 with the original timestamp, and show a plain import

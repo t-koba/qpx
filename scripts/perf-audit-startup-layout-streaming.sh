@@ -111,12 +111,13 @@ if [ "$(git -C "$ROOT_DIR" rev-parse HEAD)" != "$CURRENT_SHA" ]; then
   fail_guard "GITHUB_SHA does not match this checkout"
 fi
 # Bytecode caches from earlier local test runs are generated files, not
-# source changes. Ignore only untracked __pycache__ entries; never delete
+# source changes. Ignore only untracked .pyc cache files (any other file
+# inside those directories still reports); never delete
 # them (they may hold neighbouring user files) and still refuse modified
 # tracked files or any other untracked content. Ignoring the cache files
 # is safe only because bytecode execution is isolated above.
 worktree_status="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)"
-worktree_status="$(printf '%s\n' "$worktree_status" | grep -Ev '^\?\? scripts(/lib)?/__pycache__/' || true)"
+worktree_status="$(printf '%s\n' "$worktree_status" | grep -Ev '^\?\? scripts(/lib)?/__pycache__/[^ ]*\.pyc$' || true)"
 if [ -n "$worktree_status" ]; then
   fail_guard "worktree must be clean for an exact-commit diagnostic"
 fi
