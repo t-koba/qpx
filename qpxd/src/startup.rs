@@ -4,7 +4,8 @@ use crate::server::{AdminTasks, ProxyTasks};
 use anyhow::{Context, Result};
 use qpx_core::config::{Config as ProxyConfig, load_configs, load_configs_with_sources};
 use qpx_observability::init_logging;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
@@ -252,8 +253,6 @@ pub(crate) async fn run(
 mod config_watch {
     use super::*;
     use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
-    use std::collections::HashMap;
-    use std::ffi::OsString;
     use std::os::fd::AsRawFd;
     use tokio::io::unix::AsyncFd;
 
@@ -274,13 +273,7 @@ mod config_watch {
             })
         }
 
-        pub(super) fn watch(&mut self, sources: Vec<PathBuf>) -> Result<()> {
-            let mut dirs = HashMap::<_, Vec<_>>::new();
-            for path in &sources {
-                if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
-                    dirs.entry(dir).or_default().push(name.to_owned());
-                }
-            }
+        pub(super) fn watch(&mut self, sources: WatchPlan) -> Result<()> {
             let mask = WatchMask::CREATE
                 | WatchMask::DELETE
                 | WatchMask::MOVE
@@ -289,16 +282,15 @@ mod config_watch {
                 | WatchMask::CLOSE_WRITE
                 | WatchMask::ONLYDIR;
             let mut next = HashMap::<_, HashSet<_>>::new();
-            let mut result = Ok(());
             let fd = self.fd.get_mut();
-            for (dir, names) in dirs {
+            let result = sources.install(|dir, names| {
                 // add_watch reuses an existing descriptor, even for directory
                 // aliases. Merge their basenames before retiring stale watches.
-                match fd.add_watch(dir, mask) {
-                    Ok(wd) => next.entry(wd).or_default().extend(names),
-                    Err(err) => result = Err(err.into()),
-                }
-            }
+                next.entry(fd.add_watch(dir, mask)?)
+                    .or_default()
+                    .extend(names);
+                Ok(())
+            });
             for wd in self.names.keys().filter(|wd| !next.contains_key(wd)) {
                 let _ = fd.rm_watch(wd.clone());
             }
@@ -353,15 +345,13 @@ mod config_watch {
 #[cfg(not(target_os = "linux"))]
 mod config_watch {
     use super::*;
-    use arc_swap::ArcSwap;
     use notify::Watcher;
-    use std::path::Path;
 
     pub(super) struct ConfigWatcher {
         rx: tokio::sync::mpsc::Receiver<()>,
-        watcher: notify::RecommendedWatcher,
-        pub(super) sources: Arc<ArcSwap<HashSet<PathBuf>>>,
-        directories: HashSet<PathBuf>,
+        tx: tokio::sync::mpsc::Sender<()>,
+        watcher: Option<notify::RecommendedWatcher>,
+        pub(super) sources: Arc<HashSet<PathBuf>>,
     }
 
     impl ConfigWatcher {
@@ -369,44 +359,30 @@ mod config_watch {
             self.rx.recv().await.context("config watcher stopped")
         }
 
-        pub(super) fn watch(&mut self, sources: Vec<PathBuf>) -> Result<()> {
-            let next = sources
-                .iter()
-                .filter_map(|source| source.parent().map(Path::to_path_buf))
-                .collect::<HashSet<_>>();
-            self.sources.store(Arc::new(sources.into_iter().collect()));
-
-            self.directories.retain(|dir| {
-                if next.contains(dir) {
-                    return true;
-                }
-                let _ = self.watcher.unwatch(dir);
-                false
-            });
-            let mut result = Ok(());
-            for dir in next {
-                if !self.directories.contains(&dir) {
-                    match self
-                        .watcher
-                        .watch(&dir, notify::RecursiveMode::NonRecursive)
-                    {
-                        Ok(()) => {
-                            self.directories.insert(dir);
-                        }
-                        Err(err) => result = Err(err.into()),
-                    }
-                }
-            }
-            result
+        pub(super) fn new() -> Result<Self> {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(Self {
+                rx,
+                tx,
+                watcher: None,
+                sources: Arc::default(),
+            })
         }
 
-        pub(super) fn new() -> Result<Self> {
+        pub(super) fn watch(&mut self, plan: WatchPlan) -> Result<()> {
             use notify::event::{AccessKind, AccessMode};
 
-            let (tx, rx) = tokio::sync::mpsc::channel(1);
-            let sources = Arc::new(ArcSwap::from_pointee(HashSet::new()));
-            let active_sources = sources.clone();
-            let watcher =
+            // Even an unchanged directory path can now point at another inode.
+            // Arm new watches before dropping old ones, keeping the event queue.
+            let tx = self.tx.clone();
+            self.sources = Arc::new(
+                plan.0
+                    .iter()
+                    .flat_map(|(dir, entries)| entries.names.iter().map(move |name| dir.join(name)))
+                    .collect(),
+            );
+            let sources = self.sources.clone();
+            let mut watcher =
                 notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                     let event = match res {
                         Ok(event) => event,
@@ -420,21 +396,18 @@ mod config_watch {
                         || event.kind
                             == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
                     if event.need_rescan()
-                        || (changed && {
-                            let sources = active_sources.load();
-                            event.paths.iter().any(|path| sources.contains(path))
-                        })
+                        || (changed && event.paths.iter().any(|path| sources.contains(path)))
                     {
                         // A queued notification already asks the loop to read the latest files.
                         let _ = tx.try_send(());
                     }
                 })?;
-            Ok(Self {
-                rx,
-                watcher,
-                sources,
-                directories: HashSet::new(),
-            })
+            let result = plan.install(|dir, _| {
+                watcher.watch(dir, notify::RecursiveMode::NonRecursive)?;
+                Ok(())
+            });
+            self.watcher = Some(watcher);
+            result
         }
     }
 }
@@ -449,7 +422,7 @@ struct ActiveWatches {
 impl ActiveWatches {
     fn new(config: &ProxyConfig, config_sources: Vec<PathBuf>) -> Result<Self> {
         let mut watcher = ConfigWatcher::new()?;
-        watcher.watch(watch_sources_for_config(config, config_sources.clone()))?;
+        watcher.watch(WatchPlan::new(&config_sources, config))?;
         Ok(Self {
             watcher,
             config_sources,
@@ -457,7 +430,7 @@ impl ActiveWatches {
     }
 
     fn refresh(&mut self, config: &ProxyConfig) {
-        let sources = watch_sources_for_config(config, self.config_sources.clone());
+        let sources = WatchPlan::new(&self.config_sources, config);
         if let Err(err) = self.watcher.watch(sources) {
             warn!(error = ?err, "failed to refresh config watches");
         }
@@ -690,37 +663,94 @@ pub(crate) fn validate_runtime_state(state: &crate::runtime::RuntimeState) -> Re
     Ok(())
 }
 
-fn watch_sources_for_config(config: &ProxyConfig, mut sources: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut entries = HashSet::new();
-    for set in &config.security.named_sets {
-        let Some(path) = set.file.as_deref() else {
-            continue;
-        };
-        let mut entry = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
-        let configured = entry.clone();
-        // Resolve only parents: the leaf may be missing until a later repair.
-        // Bound even a concurrently changing chain to Linux's lookup depth.
-        const MAX_LINKS: usize = 40;
-        for depth in 0..=MAX_LINKS {
-            let (Some(parent), Some(name)) = (entry.parent(), entry.file_name()) else {
-                break;
-            };
-            let Ok(parent) = parent.canonicalize() else {
-                break;
-            };
-            let leaf = parent.join(name);
-            if !entries.insert(leaf.clone()) || depth == MAX_LINKS {
-                break;
-            }
-            let Ok(target) = leaf.read_link() else {
-                break;
-            };
-            entry = parent.join(target);
+#[derive(Default)]
+struct WatchEntries {
+    required: bool,
+    names: HashSet<OsString>,
+}
+
+#[derive(Default)]
+struct WatchPlan(HashMap<PathBuf, WatchEntries>);
+
+impl WatchPlan {
+    fn sources(sources: &[PathBuf]) -> Self {
+        let mut plan = Self::default();
+        for source in sources {
+            plan.add(source, true);
         }
-        entries.insert(configured);
+        plan
     }
-    sources.extend(entries);
-    sources
+
+    fn new(sources: &[PathBuf], config: &ProxyConfig) -> Self {
+        let mut plan = Self::sources(sources);
+        for set in &config.security.named_sets {
+            if let Some(file) = &set.file {
+                plan.add_set(std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file)));
+            }
+        }
+        plan
+    }
+
+    fn add(&mut self, path: &std::path::Path, required: bool) {
+        if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+            let entries = self.0.entry(dir.to_owned()).or_default();
+            entries.required |= required;
+            entries.names.insert(name.to_owned());
+        }
+    }
+
+    fn add_set(&mut self, mut path: PathBuf) {
+        use std::path::Component;
+        self.add(&path, true);
+        // Expand links before processing `..`. Watch each link in its own
+        // parent, even when it redirects a directory rather than the leaf.
+        // Bound cycles and concurrent retargeting to Linux's lookup depth.
+        const MAX_LINKS: usize = 40;
+        'resolve: for _ in 0..=MAX_LINKS {
+            let mut resolved = PathBuf::new();
+            let mut parts = path.components();
+            while let Some(part) = parts.next() {
+                match part {
+                    Component::ParentDir => {
+                        resolved.pop();
+                    }
+                    Component::Normal(name) => {
+                        resolved.push(name);
+                        if let Ok(target) = resolved.read_link() {
+                            self.add(&resolved, false);
+                            resolved.pop();
+                            path = resolved.join(target).join(parts.as_path());
+                            continue 'resolve;
+                        }
+                    }
+                    _ => resolved.push(part),
+                }
+            }
+            // Keep the final entry even if a rejected reload found it missing.
+            self.add(&resolved, true);
+            break;
+        }
+    }
+
+    fn install(
+        self,
+        mut watch: impl FnMut(&std::path::Path, HashSet<OsString>) -> Result<()>,
+    ) -> Result<()> {
+        // Do not spend the last available watches on optional links.
+        let (required, optional): (Vec<_>, Vec<_>) =
+            self.0.into_iter().partition(|(_, e)| e.required);
+        let mut result = Ok(());
+        for (dir, entries) in required.into_iter().chain(optional) {
+            if let Err(err) = watch(&dir, entries.names) {
+                if entries.required {
+                    result = Err(err);
+                } else {
+                    warn!(directory = ?dir, error = ?err, "cannot watch intermediate named-set link");
+                }
+            }
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -757,10 +787,7 @@ mod tests {
         fs::write(&root, edge)?;
         let watcher = ActiveWatches::new(&config, sources)?.watcher;
         #[cfg(not(target_os = "linux"))]
-        assert_eq!(
-            **watcher.sources.load(),
-            HashSet::from([root, include, set])
-        );
+        assert_eq!(*watcher.sources, HashSet::from([root, include, set]));
         #[cfg(target_os = "linux")]
         {
             let mut watcher = watcher;
@@ -768,6 +795,81 @@ mod tests {
                 fs::write(path, "changed")?;
                 tokio::time::timeout(std::time::Duration::from_secs(2), watcher.recv()).await??;
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_config(entry: &std::path::Path) -> Result<ProxyConfig> {
+        serde_json::from_value(serde_json::json!({
+            "edges": [],
+            "security": {"named_sets": [{"name": "domains", "type": "domain", "file": entry}]}
+        }))
+        .map_err(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn intermediate_link_watch_is_optional_unless_also_a_config_source() -> Result<()> {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let middle = dir.join("middle");
+        let entry = dir.join("set");
+        let target = dir.join("final/set");
+        fs::create_dir(&middle)?;
+        fs::create_dir(dir.join("final"))?;
+        fs::write(&target, "example.org")?;
+        symlink("../final/set", middle.join("link"))?;
+        symlink("middle/link", &entry)?;
+        fs::set_permissions(&middle, fs::Permissions::from_mode(0o111))?;
+        assert_eq!(fs::read_to_string(&entry)?, "example.org");
+        let config = set_config(&entry)?;
+        let mut active = ActiveWatches::new(&config, vec![])?;
+        if fs::read_dir(&middle).is_err() {
+            assert!(ActiveWatches::new(&config, vec![middle.join("link")]).is_err());
+        }
+        fs::set_permissions(&middle, fs::Permissions::from_mode(0o700))?;
+        fs::write(target, "example.net")?;
+        tokio::time::timeout(std::time::Duration::from_secs(2), active.watcher.recv()).await??;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn named_set_follows_directory_link_rotations_and_missing_leaf() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        use tokio::time::{Duration, timeout};
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let entry = dir.join("set");
+        let current = dir.join("current");
+        let staged = dir.join("staged");
+        symlink("current/set", &entry)?;
+        symlink("first", &current)?;
+        fs::create_dir(dir.join("first"))?;
+        let mut old = dir.join("first/set");
+        fs::write(&old, "example.org")?;
+        let config = set_config(&entry)?;
+        let mut active = ActiveWatches::new(&config, vec![])?;
+        for generation in ["second", "third"] {
+            fs::create_dir(dir.join(generation))?;
+            symlink(generation, &staged)?;
+            fs::rename(&staged, &current)?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+            active.refresh(&config);
+            fs::write(old, "ignored")?;
+            assert!(
+                timeout(Duration::from_millis(20), active.watcher.recv())
+                    .await
+                    .is_err()
+            );
+            old = dir.join(generation).join("set");
+            fs::write(&old, "example.net")?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         }
         Ok(())
     }
@@ -788,10 +890,7 @@ mod tests {
         fs::write(&new, "example.net")?;
         symlink(&old, &entry)?;
         symlink(&new, &staged)?;
-        let config: ProxyConfig = serde_json::from_value(serde_json::json!({
-            "edges": [],
-            "security": {"named_sets": [{"name": "domains", "type": "domain", "file": entry}]}
-        }))?;
+        let config = set_config(&entry)?;
         let mut active = ActiveWatches::new(&config, vec![])?;
         fs::rename(staged, entry)?;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
@@ -820,9 +919,9 @@ mod tests {
         let current = dir.join("config");
         let file = fs::File::create(&current)?;
         let mut watcher = ConfigWatcher::new()?;
-        watcher.watch(vec![old.clone()])?;
+        watcher.watch(WatchPlan::sources(std::slice::from_ref(&old)))?;
         fs::write(old, "stale")?;
-        watcher.watch(vec![current.clone()])?;
+        watcher.watch(WatchPlan::sources(std::slice::from_ref(&current)))?;
         fs::write(dir.join("config.bak"), "unrelated")?;
         fs::read(current)?;
         assert!(
@@ -845,7 +944,7 @@ mod tests {
             .map(|i| temp.path().join(format!("{i}.yaml")))
             .collect();
         let mut watcher = ConfigWatcher::new()?;
-        watcher.watch(files.clone())?;
+        watcher.watch(WatchPlan::sources(&files))?;
         // CREATE, MODIFY and CLOSE_WRITE at 32 bytes each exceed 4096 bytes.
         for file in &files {
             std::fs::write(file, "first")?;
