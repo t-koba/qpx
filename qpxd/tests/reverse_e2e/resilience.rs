@@ -256,6 +256,7 @@ async fn reverse_retries_rejected_config_and_named_set_symlinks() -> Result<()> 
     fs::write(&invalid, "edges: [")?;
     let v2 = targets.join("v2.yaml");
     let paths = root.join("paths.txt");
+    symlink("targets", root.join("alias"))?;
     let broken = targets.join("broken.txt");
     fs::write(&broken, [0xff])?;
     fs::write(targets.join("original.txt"), "/other")?;
@@ -322,9 +323,9 @@ edges:
         Ok(())
     };
 
-    let wait_for_rejection = async |message: &'static str| {
+    let wait_for_rejection = async |start: usize, message: &'static str| {
         timeout(deadline, async {
-            while !fs::read_to_string(&log)?.contains(message) {
+            while !fs::read_to_string(&log)?[start..].contains(message) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             Ok::<_, anyhow::Error>(())
@@ -349,16 +350,24 @@ edges:
 
     assert_eq!(response_body().await?.as_ref(), b"before");
     repoint(&cfg, &invalid)?;
-    wait_for_rejection("config reload parse failed").await?;
+    wait_for_rejection(0, "config reload parse failed").await?;
     assert_eq!(response_body().await?.as_ref(), b"before");
     repoint(&cfg, &v2)?;
     wait_for_body(b"before", b"after").await?;
 
-    repoint(&paths, &broken)?;
-    wait_for_rejection("failed to read named set paths").await?;
+    repoint(&paths, Path::new("alias/broken.txt"))?;
+    wait_for_rejection(0, "failed to read named set paths").await?;
     assert_eq!(response_body().await?.as_ref(), b"after");
     fs::write(&broken, "/")?;
     wait_for_body(b"after", b"repaired").await?;
+
+    // Wait for the missing-file reload, not the earlier UTF-8 rejection.
+    let start = fs::read(&log)?.len();
+    fs::remove_file(&broken)?;
+    wait_for_rejection(start, "failed to read named set paths").await?;
+    assert_eq!(response_body().await?.as_ref(), b"repaired");
+    fs::write(&broken, "/other")?;
+    wait_for_body(b"repaired", b"after").await?;
     assert!(qpxd.child.try_wait()?.is_none());
     Ok(())
 }

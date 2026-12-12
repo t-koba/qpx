@@ -691,19 +691,35 @@ pub(crate) fn validate_runtime_state(state: &crate::runtime::RuntimeState) -> Re
 }
 
 fn watch_sources_for_config(config: &ProxyConfig, mut sources: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut entries = HashSet::new();
     for set in &config.security.named_sets {
         let Some(path) = set.file.as_deref() else {
             continue;
         };
-        // Watch replacement of the entry as well as edits through a symlink.
-        let entry = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
-        if let Ok(target) = std::fs::canonicalize(path)
-            && target != entry
-        {
-            sources.push(target);
+        let mut entry = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+        let configured = entry.clone();
+        // Resolve only parents: the leaf may be missing until a later repair.
+        // Bound even a concurrently changing chain to Linux's lookup depth.
+        const MAX_LINKS: usize = 40;
+        for depth in 0..=MAX_LINKS {
+            let (Some(parent), Some(name)) = (entry.parent(), entry.file_name()) else {
+                break;
+            };
+            let Ok(parent) = parent.canonicalize() else {
+                break;
+            };
+            let leaf = parent.join(name);
+            if !entries.insert(leaf.clone()) || depth == MAX_LINKS {
+                break;
+            }
+            let Ok(target) = leaf.read_link() else {
+                break;
+            };
+            entry = parent.join(target);
         }
-        sources.push(entry);
+        entries.insert(configured);
     }
+    sources.extend(entries);
     sources
 }
 
