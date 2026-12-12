@@ -5,7 +5,7 @@ use crate::startup::{
 };
 use anyhow::Result;
 use clap::Parser;
-use qpx_core::config::Config as ProxyConfig;
+use qpx_core::config::{Config as ProxyConfig, load_configs_with_sources};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -107,7 +107,14 @@ impl Daemon {
         config_paths: Vec<PathBuf>,
         config: ProxyConfig,
     ) -> Result<()> {
-        run(config_paths, config, self.http_module_registry.clone()).await
+        // The caller supplies the active config, but not its include paths.
+        let (_, sources) = load_configs_with_sources(&config_paths)?;
+        run(
+            config_paths,
+            (config, sources),
+            self.http_module_registry.clone(),
+        )
+        .await
     }
 }
 

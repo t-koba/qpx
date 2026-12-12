@@ -25,12 +25,12 @@ pub(crate) fn run_with_runtime(
     config_paths: Vec<PathBuf>,
     http_module_registry: Arc<crate::http::modules::HttpModuleRegistry>,
 ) -> Result<()> {
-    let config = load_configs(&config_paths)?;
+    let (config, sources) = load_configs_with_sources(&config_paths)?;
     let worker_threads = crate::tcp_bindings::net::worker_threads(&config.runtime);
     let max_blocking_threads = crate::tcp_bindings::net::max_blocking_threads(&config.runtime);
 
     let runtime = build_runtime(worker_threads, max_blocking_threads)?;
-    runtime.block_on(run(config_paths, config, http_module_registry))
+    runtime.block_on(run(config_paths, (config, sources), http_module_registry))
 }
 
 pub(crate) fn check_with_runtime(
@@ -165,7 +165,7 @@ pub(crate) fn match_config(
 
 pub(crate) async fn run(
     config_paths: Vec<PathBuf>,
-    config: ProxyConfig,
+    (config, sources): (ProxyConfig, Vec<PathBuf>),
     http_module_registry: Arc<crate::http::modules::HttpModuleRegistry>,
 ) -> Result<()> {
     let _log_guards = init_logging(
@@ -226,8 +226,8 @@ pub(crate) async fn run(
     let admin = AdminTasks::start(&config, runtime.clone(), proxy.tcp_bindings())?;
 
     let reload_handler =
-        crate::config_reload::ConfigReloadHandler::new(config_paths.clone(), http_module_registry);
-    let config_watcher = start_config_watcher(&config_paths)?;
+        crate::config_reload::ConfigReloadHandler::new(config_paths, http_module_registry);
+    let config_watcher = start_config_watcher(watch_sources_for_config(&config, sources))?;
     let mut upgrade_trigger = crate::upgrade::install_upgrade_trigger()?;
 
     info!("qpxd started");
@@ -289,7 +289,7 @@ impl ConfigWatcher {
     }
 }
 
-fn start_config_watcher(config_paths: &[PathBuf]) -> Result<ConfigWatcher> {
+fn start_config_watcher(initial_sources: Vec<PathBuf>) -> Result<ConfigWatcher> {
     use notify::event::{AccessKind, AccessMode};
 
     let (tx, rx) = tokio::sync::mpsc::channel(1);
@@ -322,8 +322,7 @@ fn start_config_watcher(config_paths: &[PathBuf]) -> Result<ConfigWatcher> {
         sources,
         directories: HashSet::new(),
     };
-    let (watch_config, sources) = load_configs_with_sources(config_paths)?;
-    config_watcher.refresh_watches(watch_sources_for_config(&watch_config, sources))?;
+    config_watcher.refresh_watches(initial_sources)?;
     Ok(config_watcher)
 }
 
