@@ -141,7 +141,7 @@ byteorder_slice = "3"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
