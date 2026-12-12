@@ -910,6 +910,25 @@ fn policy_for(lb: LoadBalanceStrategy) -> RoutePolicy {
 }
 
 #[test]
+fn round_robin_excludes_warming_peers_even_at_zero_ramp_weight() {
+    let mut policy = policy_for(LoadBalanceStrategy::RoundRobin);
+    policy.lifecycle.warmup = Some(Duration::from_millis(100));
+    policy.lifecycle.slow_start = Some(Duration::from_millis(1000));
+    let pool = ["http://a", "http://b", "http://c"]
+        .map(|target| Arc::new(UpstreamEndpoint::new(target.into())));
+    for (endpoint, start) in pool.iter().zip([1000, 1000, 1050]) {
+        endpoint.begin_recovery_window_at(&policy.lifecycle, start);
+    }
+    let counter = AtomicUsize::new(0);
+    for (now, rotation) in [(1099, [0, 1, 2, 0, 1, 2]), (1100, [0, 1, 0, 1, 0, 1])] {
+        for expected in rotation {
+            let selected = select_upstream_inner_at(&pool, &policy, &counter, 7, 7, now).unwrap();
+            assert!(Arc::ptr_eq(&selected, &pool[expected]), "at {now} ms");
+        }
+    }
+}
+
+#[test]
 fn round_robin_slow_start_scales_even_for_a_single_hot_key() {
     let mut policy = policy_for(LoadBalanceStrategy::RoundRobin);
     policy.lifecycle.slow_start = Some(Duration::from_millis(1000));
