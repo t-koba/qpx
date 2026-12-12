@@ -61,6 +61,28 @@ command -v sha256sum >/dev/null 2>&1 || fail_guard "sha256sum unavailable"
 command -v git >/dev/null 2>&1 || fail_guard "git unavailable"
 command -v mktemp >/dev/null 2>&1 || fail_guard "mktemp unavailable"
 
+# Isolate Python bytecode for every interpreter this diagnostic spawns
+# (itself and the streaming lane it invokes): a fresh empty cache prefix
+# plus no-write means a stale __pycache__ beside scripts/lib can be
+# neither read nor written, so measurement code always compiles from the
+# checked-out source. PYTHONDONTWRITEBYTECODE alone would still read a
+# timestamp+size-matching stale cache instead of the source.
+BYTECODE_CACHE_DIR="$(mktemp -d "$TEMP_ROOT/qpxd-layout-streaming-pycache.XXXXXX")" \
+  || fail_guard "cannot create isolated Python bytecode cache directory"
+case "$BYTECODE_CACHE_DIR" in
+  "$TEMP_ROOT"/qpxd-layout-streaming-pycache.*) ;;
+  *) fail_guard "isolated Python bytecode cache escaped the temporary directory" ;;
+esac
+export PYTHONPYCACHEPREFIX="$BYTECODE_CACHE_DIR"
+export PYTHONDONTWRITEBYTECODE=1
+cleanup_diagnostic_temps() {
+  rm -rf "$BYTECODE_CACHE_DIR"
+  if [ -n "${LAYOUT_CARGO_TARGET_DIR:-}" ]; then
+    rm -rf "$LAYOUT_CARGO_TARGET_DIR"
+  fi
+}
+trap cleanup_diagnostic_temps EXIT
+
 # The diagnostic measures the lane defaults; an inherited override would run
 # a different workload or sample count under the same diagnostic name.
 for var in QPX_STREAMING_COMPARE_BYTES QPX_STREAMING_COMPARE_CHUNK_BYTES \
@@ -91,7 +113,8 @@ fi
 # Bytecode caches from earlier local test runs are generated files, not
 # source changes. Ignore only untracked __pycache__ entries; never delete
 # them (they may hold neighbouring user files) and still refuse modified
-# tracked files or any other untracked content.
+# tracked files or any other untracked content. Ignoring the cache files
+# is safe only because bytecode execution is isolated above.
 worktree_status="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)"
 worktree_status="$(printf '%s\n' "$worktree_status" | grep -Ev '^\?\? scripts(/lib)?/__pycache__/' || true)"
 if [ -n "$worktree_status" ]; then
@@ -116,10 +139,6 @@ mkdir -p "$STREAMING_DIR"
 TEMP_ROOT="$(cd "$TEMP_ROOT" 2>/dev/null && pwd -P)" || fail_guard "temporary directory unavailable: $TEMP_ROOT"
 LAYOUT_CARGO_TARGET_DIR="$(mktemp -d "$TEMP_ROOT/qpxd-layout-streaming-target.XXXXXX")" \
   || fail_guard "cannot create isolated layout Cargo target directory"
-cleanup_layout_target() {
-  rm -rf "$LAYOUT_CARGO_TARGET_DIR"
-}
-trap cleanup_layout_target EXIT
 case "$LAYOUT_CARGO_TARGET_DIR" in
   "$TEMP_ROOT"/qpxd-layout-streaming-target.*) ;;
   *) fail_guard "isolated layout target escaped the temporary directory" ;;

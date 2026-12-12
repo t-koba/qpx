@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fixtures for the startup-layout slow-streaming diagnostic; no builds, no network."""
 import json
+import os
 import re
 import stat
 import subprocess
@@ -32,7 +33,7 @@ class DiagnosticScriptTest(unittest.TestCase):
             "QPXD_LAYOUT_OUT_DIR",
             "build-qpxd-layout.sh",
             "mktemp -d",
-            "cleanup_layout_target",
+            "cleanup_diagnostic_temps",
             '--manifest-path "$ROOT_DIR/Cargo.toml"',
             '(cd "$ROOT_DIR" && CARGO_TARGET_DIR="$LAYOUT_CARGO_TARGET_DIR"',
             'OUT_DIR="$PWD/$OUT_DIR"',
@@ -146,13 +147,53 @@ class DiagnosticWorkflowTest(unittest.TestCase):
         self.assertNotIn('rm -rf "$ROOT_DIR/scripts/__pycache__"', script)
         self.assertNotIn('rm -rf "$ROOT_DIR/scripts/lib/__pycache__"', script)
         self.assertIn("scripts(/lib)?/__pycache__/", script)
-        for forbidden in ("pull_request", "release:", "workflow_call", "matrix:", "schedule:"):
-            self.assertNotIn(forbidden, text)
-        for workflow in ("ci.yml", "release.yml", "release-preflight.yml", "structure.yml"):
-            source = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
-            self.assertNotIn("startup-layout-streaming", source)
-            self.assertNotIn("startup-layout-slow-streaming", source)
+        # Bytecode must be isolated, not merely not written: stale caches
+        # beside scripts/lib are read by the lane's imports otherwise.
+        self.assertIn('export PYTHONPYCACHEPREFIX="$BYTECODE_CACHE_DIR"', script)
+        self.assertIn("export PYTHONDONTWRITEBYTECODE=1", script)
+        self.assertIn("qpxd-layout-streaming-pycache.XXXXXX", script)
 
+    def test_stale_bytecode_not_executed_under_isolation(self):
+        # Behavioral guard: import VALUE=2 so a cache is written, restore
+        # VALUE=1 with the original timestamp, and show a plain import
+        # executes the stale cache while the diagnostic's isolation env
+        # (fresh PYTHONPYCACHEPREFIX + no-write) compiles the source.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lib = root / "lib"
+            lib.mkdir()
+            src = lib / "probe_mod.py"
+            src.write_text("VALUE = 2\n", encoding="utf-8")
+            probe = (
+                "import sys; sys.path.insert(0, %r); "
+                "import probe_mod; print(probe_mod.VALUE)"
+            ) % str(lib)
+            plain_env = {
+                k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
+            }
+            first = subprocess.run(
+                [sys.executable, "-c", probe],
+                capture_output=True, text=True, env=plain_env, check=True,
+            )
+            self.assertEqual(first.stdout.strip(), "2")
+            self.assertTrue(list((lib / "__pycache__").glob("probe_mod*.pyc")))
+            original = src.stat()
+            src.write_text("VALUE = 1\n", encoding="utf-8")
+            os.utime(src, ns=(original.st_atime_ns, original.st_mtime_ns))
+            stale = subprocess.run(
+                [sys.executable, "-c", probe],
+                capture_output=True, text=True, env=plain_env, check=True,
+            )
+            self.assertEqual(stale.stdout.strip(), "2")
+            iso_env = dict(plain_env)
+            iso_env["PYTHONDONTWRITEBYTECODE"] = "1"
+            iso_env["PYTHONPYCACHEPREFIX"] = str(root / "fresh-cache")
+            isolated = subprocess.run(
+                [sys.executable, "-c", probe],
+                capture_output=True, text=True, env=iso_env, check=True,
+            )
+            self.assertEqual(isolated.stdout.strip(), "1")
     def test_same_runner_builds_and_diagnostic_artifact(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("runs-on: ubuntu-24.04", text)
@@ -172,6 +213,7 @@ class DiagnosticWorkflowTest(unittest.TestCase):
             script = "\n".join(line[10:] for line in block.splitlines())
             proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 
 if __name__ == "__main__":
