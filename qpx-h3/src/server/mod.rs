@@ -1,15 +1,18 @@
 mod connection;
 mod helpers;
 mod registry;
+mod scheduler;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use connection::encode_settings;
 use connection::{
-    RequestStreamContext, consume_uni_stream, handle_request_stream, open_critical_streams,
+    AdmittedRequest, DecodeOutcome, RequestStreamContext, consume_uni_stream,
+    decode_request_for_admission, dispatch_admitted_request, open_critical_streams,
 };
 use registry::{ShardedWebTransportSessionRegistry, WebTransportSessionRegistry};
+use scheduler::AdmissionQueue;
 
 use crate::H3Result as Result;
 use crate::protocol::{PeerControlState, PriorityUpdates};
@@ -306,9 +309,46 @@ pub async fn serve_connection<H: RequestHandler>(
         }
     });
 
-    let request_semaphore = Arc::new(Semaphore::new(
-        settings.max_concurrent_streams_per_connection.max(1),
-    ));
+    let max_streams = settings.max_concurrent_streams_per_connection.max(1);
+    let request_semaphore = Arc::new(Semaphore::new(max_streams));
+    // Pending admission budget reuses the existing concurrency setting: the
+    // channel holds at most `pending_budget` decoded requests and each queued
+    // request carries its decode permit, so decoding plus queued work never
+    // exceeds `pending_budget` without a new knob or an unbounded queue. The
+    // budget is a fixed multiple of `max_streams` (matching the qpxd H3
+    // scheduler's 4x pending factor) so that more than one request can wait
+    // for a slot even when `max_streams` is 1; otherwise no reorder choice
+    // would exist.
+    let pending_budget = max_streams.saturating_mul(4).max(1);
+    let (admit_tx, admit_rx) = mpsc::channel::<QueuedAdmission>(pending_budget);
+    let decode_semaphore = Arc::new(Semaphore::new(pending_budget));
+
+    let sched_handler = handler.clone();
+    let sched_conn_info = conn_info.clone();
+    let sched_settings = settings.clone();
+    let sched_connection = connection.clone();
+    let sched_registry = session_registry.clone();
+    let sched_datagrams = datagram_dispatch.clone();
+    let sched_qpack = qpack.clone();
+    let sched_control = control_state.clone();
+    let sched_semaphore = request_semaphore.clone();
+    let scheduler_task = tokio::spawn(async move {
+        run_admission_scheduler(
+            admit_rx,
+            sched_semaphore,
+            sched_handler,
+            sched_conn_info,
+            sched_settings,
+            sched_connection,
+            sched_registry,
+            sched_datagrams,
+            sched_qpack,
+            sched_control,
+        )
+        .await;
+    });
+
+    let mut next_seq: u64 = 0;
     loop {
         let (send, recv) = match connection.accept_bi().await {
             Ok(stream) => stream,
@@ -320,34 +360,159 @@ pub async fn serve_connection<H: RequestHandler>(
             Err(err) => return Err(err.into()),
         };
 
-        let permit = match request_semaphore.clone().acquire_owned().await {
+        // Bound concurrent head decoding with the existing concurrency budget.
+        // The permit travels with the decoded request through the admission
+        // queue, so accepted-but-unprocessed streams stay bounded.
+        let decode_permit = match decode_semaphore.clone().acquire_owned().await {
             Ok(permit) => permit,
             Err(_) => break,
         };
+        let seq = next_seq;
+        next_seq = next_seq.wrapping_add(1);
+        let admit_tx = admit_tx.clone();
         let handler = handler.clone();
-        let conn_info = conn_info.clone();
-        let settings = settings.clone();
-        let request_conn = connection.clone();
-        let session_registry = session_registry.clone();
-        let datagram_dispatch = datagram_dispatch.clone();
-        let qpack = qpack.clone();
-        let control = control_state.clone();
+        let decode_ctx = RequestStreamContext {
+            conn_info: conn_info.clone(),
+            settings: settings.clone(),
+            connection: connection.clone(),
+            session_registry: session_registry.clone(),
+            datagram_dispatch: datagram_dispatch.clone(),
+            qpack: qpack.clone(),
+            control: control_state.clone(),
+        };
+        let via_owned: String = handler.via_received_by().as_ref().to_string();
+        let processing = request_semaphore.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            let ctx = RequestStreamContext {
-                conn_info,
-                settings,
-                connection: request_conn,
-                session_registry,
-                datagram_dispatch,
-                qpack,
-                control,
+            let decoded = match decode_request_for_admission(
+                send,
+                recv,
+                seq,
+                &decode_ctx,
+                &via_owned,
+                processing,
+            )
+            .await
+            {
+                Ok(DecodeOutcome::Complete) => return,
+                Ok(DecodeOutcome::Admit(admitted)) => admitted,
+                Err(err) => {
+                    warn!(error = ?err, "qpx-h3 request stream failed");
+                    return;
+                }
             };
-            if let Err(err) = handle_request_stream(send, recv, handler, ctx).await {
-                warn!(error = ?err, "qpx-h3 request stream failed");
+            let queued = QueuedAdmission {
+                admitted: *decoded,
+                _decode_permit: decode_permit,
+            };
+            // Backpressure-safe: blocks while the bounded admission queue is
+            // full, still holding the decode permit.
+            if admit_tx.send(queued).await.is_err() {
+                // Scheduler shut down; permits drop here.
             }
         });
     }
 
+    drop(admit_tx);
+    let _ = scheduler_task.await;
+
     Ok(())
+}
+
+/// Admission item carrying its decode-budget permit.
+///
+/// Holding `_decode_permit` while queued keeps decoding plus queued work
+/// within the bounded pending budget derived from
+/// `max_concurrent_streams_per_connection`.
+struct QueuedAdmission {
+    admitted: AdmittedRequest,
+    _decode_permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_admission_scheduler<H: RequestHandler>(
+    mut rx: mpsc::Receiver<QueuedAdmission>,
+    processing: Arc<Semaphore>,
+    handler: H,
+    conn_info: ConnectionInfo,
+    settings: Settings,
+    connection: quinn::Connection,
+    session_registry: WebTransportSessionRegistry,
+    datagram_dispatch: Option<Arc<DatagramDispatch>>,
+    qpack: QpackConnection,
+    control: PeerControlState,
+) {
+    let mut queue = AdmissionQueue::new();
+    let mut closed = false;
+    loop {
+        drain_admissions(&mut rx, &mut queue, &mut closed);
+        if queue.is_empty() {
+            if closed {
+                break;
+            }
+            match rx.recv().await {
+                Some(queued) => {
+                    let urgency = queued.admitted.priority.urgency;
+                    let seq = queued.admitted.seq;
+                    queue.enqueue(queued, urgency, seq);
+                }
+                None => break,
+            }
+            continue;
+        }
+
+        let permit = match processing.clone().acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => break,
+        };
+        // Requests decoded while the slot was unavailable must take part in
+        // the selection; commit to a task only once a slot is actually free.
+        drain_admissions(&mut rx, &mut queue, &mut closed);
+        let Some(queued) = queue.next_task() else {
+            drop(permit);
+            if closed {
+                break;
+            }
+            continue;
+        };
+        // Free the decode budget before dispatch so new heads can decode
+        // while this slot is busy. Queued depth stays bounded by the channel
+        // plus the decode budget, both derived from the existing setting.
+        drop(queued._decode_permit);
+        let handler = handler.clone();
+        let ctx = RequestStreamContext {
+            conn_info: conn_info.clone(),
+            settings: settings.clone(),
+            connection: connection.clone(),
+            session_registry: session_registry.clone(),
+            datagram_dispatch: datagram_dispatch.clone(),
+            qpack: qpack.clone(),
+            control: control.clone(),
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(err) = dispatch_admitted_request(handler, ctx, queued.admitted).await {
+                warn!(error = ?err, "qpx-h3 request stream failed");
+            }
+        });
+        if closed && queue.is_empty() && rx.is_empty() {
+            // Keep looping until the sender side is gone; `recv` will return
+            // `None` and exit cleanly. No extra break here so in-flight
+            // decodes blocked on `send` still get selected.
+        }
+    }
+}
+
+fn drain_admissions(
+    rx: &mut mpsc::Receiver<QueuedAdmission>,
+    queue: &mut AdmissionQueue<QueuedAdmission>,
+    closed: &mut bool,
+) {
+    while let Ok(queued) = rx.try_recv() {
+        let urgency = queued.admitted.priority.urgency;
+        let seq = queued.admitted.seq;
+        queue.enqueue(queued, urgency, seq);
+    }
+    if rx.is_closed() && rx.is_empty() {
+        *closed = true;
+    }
 }

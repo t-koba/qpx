@@ -6,24 +6,25 @@ use super::registry::{WebTransportSessionIngress, WebTransportSessionRegistry};
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings, WebTransportSession};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ConnectionClose, ControlFrameHeaderError, FRAME_HEADERS, FRAME_SETTINGS,
+    ActivePriorityGuard, ConnectionClose, ControlFrameHeaderError, FRAME_HEADERS, FRAME_SETTINGS,
     H3_CLOSED_CRITICAL_STREAM, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_ID_ERROR, H3_MESSAGE_ERROR,
     H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, H3_STREAM_CREATION_ERROR, PeerControlState,
-    PriorityUpdates, SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_ENABLE_WEBTRANSPORT,
+    PeerSettings, PriorityUpdates, SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_ENABLE_WEBTRANSPORT,
     SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE, SETTING_QPACK_MAX_BLOCKED_STREAMS,
     SETTING_QPACK_MAX_TABLE_CAPACITY, SETTING_WEBTRANSPORT_MAX_SESSIONS, STREAM_CONTROL,
     STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, STREAM_WEBTRANSPORT_BIDI,
-    STREAM_WEBTRANSPORT_UNI, decode_settings_frame_from_reader, discard_frame_payload,
-    parse_priority_fields, read_frame_header, read_frame_header_after_idle, read_varint,
+    STREAM_WEBTRANSPORT_UNI, StreamPriority, decode_settings_frame_from_reader,
+    discard_frame_payload, parse_priority_fields, read_frame_header, read_frame_header_after_idle,
+    read_varint,
 };
-use crate::qpack::QpackConnection;
+use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{
     BidiStream, DatagramDispatch, OpenStreams, RequestStream, ServerResponseParams, UniRecvStream,
 };
 use anyhow::anyhow;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -241,6 +242,7 @@ fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct RequestStreamContext {
     pub(super) conn_info: ConnectionInfo,
     pub(super) settings: Settings,
@@ -251,32 +253,81 @@ pub(super) struct RequestStreamContext {
     pub(super) control: PeerControlState,
 }
 
-pub(super) async fn handle_request_stream<H: RequestHandler>(
+/// Decoded request awaiting a processing slot.
+///
+/// Produced by [`decode_request_for_admission`] before admission and consumed
+/// by [`dispatch_admitted_request`] once the admission scheduler grants a
+/// slot. `seq` is the per-connection accept order used for FIFO within one
+/// urgency level.
+pub(super) struct AdmittedRequest {
+    pub(super) send: quinn::SendStream,
+    pub(super) recv: quinn::RecvStream,
+    pub(super) decoded: DecodedRequestHead,
+    pub(super) priority: StreamPriority,
+    pub(super) priority_guard: ActivePriorityGuard,
+    pub(super) peer_settings: PeerSettings,
+    pub(super) stream_id: u64,
+    pub(super) seq: u64,
+}
+
+/// Outcome of pre-admission decoding.
+///
+/// `Complete` means the stream was handled inline while holding a processing
+/// slot (for example, an associated WebTransport stream or an early error
+/// response). `Admit` carries a decoded request waiting for an admission
+/// decision and does not yet hold a processing slot.
+pub(super) enum DecodeOutcome {
+    Complete,
+    Admit(Box<AdmittedRequest>),
+}
+
+/// Decodes a request head far enough to learn its initial RFC 9218 urgency.
+///
+/// Valid request heads are decoded without a processing slot so the
+/// scheduler can order already-accepted requests by urgency. Inline paths
+/// acquire a slot before handling associated WebTransport streams and early
+/// errors, preserving the per-connection processing limit. Only the initial
+/// `Priority` header urgency is observed here; `PRIORITY_UPDATE` never reorders
+/// queued admissions and the `i` flag is ignored for scheduling.
+pub(super) async fn decode_request_for_admission(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
-    handler: H,
-    ctx: RequestStreamContext,
-) -> Result<()> {
-    let via_received_by = handler.via_received_by();
+    seq: u64,
+    ctx: &RequestStreamContext,
+    via_received_by: &str,
+    processing: Arc<Semaphore>,
+) -> Result<DecodeOutcome> {
+    macro_rules! ensure_processing_permit {
+        () => {
+            let _processing_permit = processing
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(anyhow::Error::from)?;
+        };
+    }
+
     let mut at_stream_start = true;
     let first_type = loop {
         let frame_type = match timeout(ctx.settings.read_timeout, read_varint(&mut recv)).await {
             Ok(result) => result?,
             Err(_) => {
+                ensure_processing_permit!();
                 send_simple_response(
                     &mut send,
                     http::StatusCode::REQUEST_TIMEOUT,
                     b"",
-                    via_received_by.as_ref(),
+                    via_received_by,
                 )
                 .await?;
                 send.finish()?;
-                return Ok(());
+                return Ok(DecodeOutcome::Complete);
             }
         };
         let Some(frame_type) = frame_type else {
+            ensure_processing_permit!();
             send.finish()?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         };
         if frame_type == FRAME_HEADERS
             || (at_stream_start
@@ -287,16 +338,18 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         }
         at_stream_start = false;
         if frame_type == crate::protocol::FRAME_DATA {
+            ensure_processing_permit!();
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_UNEXPECTED).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
         if let Err(close) = crate::protocol::validate_message_stream_frame(frame_type) {
+            ensure_processing_permit!();
             if frame_type == STREAM_WEBTRANSPORT_BIDI {
                 crate::protocol::close_quic_connection(&ctx.connection, &close);
-                return Ok(());
+                return Ok(DecodeOutcome::Complete);
             }
             abort_stream_with_code(&mut send, &mut recv, close.code).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
         let frame_len = match read_known_frame_len(
             &mut recv,
@@ -308,9 +361,10 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         {
             Ok(len) => len,
             Err(err) => {
+                ensure_processing_permit!();
                 warn!(error = ?err, "qpx-h3 rejected malformed leading request frame");
                 abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
-                return Ok(());
+                return Ok(DecodeOutcome::Complete);
             }
         };
         if !matches!(
@@ -325,22 +379,24 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
             .await,
             Ok(Ok(()))
         ) {
+            ensure_processing_permit!();
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
     };
     if first_type == STREAM_WEBTRANSPORT_BIDI && ctx.settings.enable_webtransport {
+        ensure_processing_permit!();
         let peer_settings =
             match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
                 Ok(settings) => settings,
                 Err(_) => {
                     abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
-                    return Ok(());
+                    return Ok(DecodeOutcome::Complete);
                 }
             };
         if !peer_settings.enable_webtransport {
             abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
         let session_id = timeout(ctx.settings.read_timeout, read_varint(&mut recv))
             .await
@@ -348,7 +404,7 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
             .ok_or_else(|| anyhow!("missing WebTransport session id"))?;
         if !is_client_initiated_bidi_stream_id(session_id) {
             abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
         let tx = ctx.session_registry.bidi_sender(session_id).await;
         if let Some(tx) = tx {
@@ -362,19 +418,21 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         } else {
             abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
         }
-        return Ok(());
+        return Ok(DecodeOutcome::Complete);
     }
 
     if first_type != FRAME_HEADERS {
+        ensure_processing_permit!();
         abort_stream_with_code(&mut send, &mut recv, H3_FRAME_UNEXPECTED).await?;
-        return Ok(());
+        return Ok(DecodeOutcome::Complete);
     }
     let peer_settings =
         match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
             Ok(settings) => settings,
             Err(_) => {
+                ensure_processing_permit!();
                 abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
-                return Ok(());
+                return Ok(DecodeOutcome::Complete);
             }
         };
     let first_len = match read_known_frame_len(
@@ -387,9 +445,10 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
     {
         Ok(len) => len,
         Err(err) => {
+            ensure_processing_permit!();
             warn!(error = ?err, "qpx-h3 rejected malformed first request frame");
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
     };
     let stream_id: u64 = send.id().into();
@@ -401,9 +460,10 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
     {
         Ok(decoded) => decoded,
         Err(err) => {
+            ensure_processing_permit!();
             warn!(error = ?err, "qpx-h3 failed to decode request head");
             abort_stream_with_code(&mut send, &mut recv, err.code()).await?;
-            return Ok(());
+            return Ok(DecodeOutcome::Complete);
         }
     };
     // Register priority and install its active pin atomically while holding the
@@ -414,6 +474,40 @@ pub(super) async fn handle_request_stream<H: RequestHandler>(
         .control
         .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()));
     decoded.request.extensions_mut().insert(priority);
+
+    Ok(DecodeOutcome::Admit(Box::new(AdmittedRequest {
+        send,
+        recv,
+        decoded,
+        priority,
+        priority_guard,
+        peer_settings,
+        stream_id,
+        seq,
+    })))
+}
+/// Dispatches an admitted request to the configured handler.
+///
+/// Runs with a processing permit held by the caller. `CONNECT` (including
+/// extended CONNECT) and WebTransport session handling are unchanged from the
+/// pre-scheduling path; only the wait for a processing slot is now ordered by
+/// initial urgency.
+pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
+    handler: H,
+    ctx: RequestStreamContext,
+    admitted: AdmittedRequest,
+) -> Result<()> {
+    let via_received_by = handler.via_received_by();
+    let AdmittedRequest {
+        mut send,
+        mut recv,
+        decoded,
+        priority: _,
+        priority_guard,
+        peer_settings,
+        stream_id,
+        seq: _,
+    } = admitted;
 
     let protocol = decoded.protocol.as_deref().map(parse_protocol);
     if decoded.request.method() == http::Method::CONNECT
