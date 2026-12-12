@@ -71,20 +71,31 @@ pub fn load_configs(paths: &[PathBuf]) -> Result<Config> {
 /// Loads multiple config files and returns the merged config plus source paths
 /// as in [`load_config_with_sources`].
 pub fn load_configs_with_sources(paths: &[PathBuf]) -> Result<(Config, Vec<PathBuf>)> {
+    let mut sources = Vec::new();
+    let config = load_configs_tracking_sources(paths, &mut sources)?;
+    Ok((config, sources))
+}
+
+/// Like [`load_configs_with_sources`], but replaces `sources` with paths visited
+/// even on failure, including entries that could not be resolved. This lets a
+/// watcher retry when a missing or invalid include is repaired.
+pub fn load_configs_tracking_sources(
+    paths: &[PathBuf],
+    sources: &mut Vec<PathBuf>,
+) -> Result<Config> {
+    sources.clear();
     if paths.is_empty() {
         return Err(ConfigLoadError::NoConfigFiles);
     }
 
-    let mut sources = Vec::new();
     let mut merged = Value::Mapping(Mapping::new());
     for path in paths {
         let mut stack = Vec::new();
-        let value = load_value(path, &mut stack, &mut sources)?;
+        let value = load_value(path, &mut stack, sources)?;
         merged = merge_values(merged, value);
     }
 
-    let config = load_config_value(merged, format!("merged config from {}", path_list(paths)))?;
-    Ok((config, sources))
+    load_config_value(merged, format!("merged config from {}", path_list(paths)))
 }
 
 /// Deserializes an already-expanded YAML value into a validated [`Config`].
@@ -118,19 +129,21 @@ fn path_list(paths: &[PathBuf]) -> String {
 }
 
 fn load_value(path: &Path, stack: &mut Vec<PathBuf>, sources: &mut Vec<PathBuf>) -> Result<Value> {
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("config not found: {}", path.display()))?;
-    if stack.contains(&canonical) {
-        return Err(anyhow!("config include loop detected at {}", canonical.display()).into());
-    }
+    let target = fs::canonicalize(path);
     // The canonical target tracks edits (and identifies include cycles); the
     // configured entry lets the watcher catch atomic symlink replacement.
-    if !sources.contains(&canonical) {
+    if let Ok(canonical) = &target
+        && !sources.contains(canonical)
+    {
         sources.push(canonical.clone());
     }
     let entry = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     if !sources.contains(&entry) {
         sources.push(entry);
+    }
+    let canonical = target.with_context(|| format!("config not found: {}", path.display()))?;
+    if stack.contains(&canonical) {
+        return Err(anyhow!("config include loop detected at {}", canonical.display()).into());
     }
     stack.push(canonical.clone());
 

@@ -17,6 +17,12 @@ If the new target is missing, restoring it triggers another reload. If an
 intermediate link cannot be watched, `qpxd` logs a warning and still watches
 the configured entry and resolved target.
 
+A rejected reload leaves the last good configuration active. Alongside its
+sources, `qpxd` watches config paths reached by the latest failed attempt.
+For example, if `current/root.yaml` includes `edge.yaml` and `current` switches
+to a new directory, creating or fixing `edge.yaml` there retries the reload.
+A successful reload replaces both watch lists with the new active sources.
+
 Reload is file-watch based. `qpxd` does not use `SIGHUP` as a reload signal.
 `SIGUSR2` is reserved for binary upgrade and has nginx/HAProxy-like handoff
 semantics for sockets, not configuration reload semantics.

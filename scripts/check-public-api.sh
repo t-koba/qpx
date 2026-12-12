@@ -74,7 +74,7 @@ check_crate() {
 # CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
 # IngressEdgeConfig exposes one root `connect_tcp` policy for H2/H3, and
 # Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
-check_crate qpx-core db322d5932228076e7fd3e32db94612fbb393791c569d5a6936468853f91c8de
+check_crate qpx-core 7ee5b6c976c93a24aa214134beb49ce00fcc613e3b6c105e90baa7c2335e2ce8
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

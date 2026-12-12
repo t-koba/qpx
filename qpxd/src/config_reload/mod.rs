@@ -3,7 +3,7 @@ use crate::server::{AdminTasks, ProxyTasks};
 use crate::startup::validate_runtime_state;
 use crate::{runtime, upgrade};
 use anyhow::{Context, Result};
-use qpx_core::config::{Config as ProxyConfig, load_configs_with_sources};
+use qpx_core::config::{Config as ProxyConfig, load_configs_tracking_sources};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,8 +39,9 @@ impl ConfigReloadHandler {
         current: &mut ProxyConfig,
         runtime: &mut runtime::Runtime,
         proxy: &mut ProxyTasks,
-    ) -> Option<Vec<PathBuf>> {
-        let (new_config, sources) = match load_configs_with_sources(&self.config_paths) {
+        attempted: &mut Vec<PathBuf>,
+    ) -> bool {
+        let new_config = match load_configs_tracking_sources(&self.config_paths, attempted) {
             Ok(loaded) => loaded,
             Err(err) => {
                 warn!(error = ?err, "config reload parse failed");
@@ -51,7 +52,7 @@ impl ConfigReloadHandler {
                     self.configs_display.as_str(),
                     Some(&err),
                 );
-                return None;
+                return false;
             }
         };
 
@@ -64,16 +65,15 @@ impl ConfigReloadHandler {
                 self.configs_display.as_str(),
                 Some(&err),
             );
-            return None;
+            return false;
         }
 
-        let applied = if runtime::requires_server_restart(current, &new_config) {
+        if runtime::requires_server_restart(current, &new_config) {
             self.apply_restart_reload(current, runtime, proxy, new_config)
                 .await
         } else {
             self.apply_in_place_reload(current, runtime, new_config)
-        };
-        applied.then_some(sources)
+        }
     }
 
     fn apply_in_place_reload(

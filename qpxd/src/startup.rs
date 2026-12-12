@@ -565,6 +565,7 @@ use config_watch::ConfigWatcher;
 struct ActiveWatches {
     watcher: ConfigWatcher,
     config_sources: Vec<PathBuf>,
+    attempted: Vec<PathBuf>,
 }
 
 impl ActiveWatches {
@@ -574,11 +575,22 @@ impl ActiveWatches {
         Ok(Self {
             watcher,
             config_sources,
+            attempted: Vec::new(),
         })
     }
 
+    fn finish_reload(&mut self, config: &ProxyConfig, applied: bool) {
+        if applied {
+            self.config_sources = std::mem::take(&mut self.attempted);
+        }
+        self.refresh(config);
+    }
+
     fn refresh(&mut self, config: &ProxyConfig) {
-        let sources = WatchPlan::new(&self.config_sources, config);
+        let mut sources = WatchPlan::new(&self.config_sources, config);
+        for path in &self.attempted {
+            sources.add_source(path.clone());
+        }
         if let Err(err) = self.watcher.watch(sources) {
             warn!(error = ?err, "failed to refresh config watches");
         }
@@ -629,13 +641,10 @@ async fn run_control_loop(
                 // Follow active source symlinks before reading: even a rejected
                 // target may be repaired while the reload is in progress.
                 active_watches.refresh(&current);
-                if let Some(sources) = reload_handler
-                    .handle_config_event(&mut current, runtime, &mut proxy)
-                    .await
-                {
-                    active_watches.config_sources = sources;
-                    active_watches.refresh(&current);
-                }
+                let applied = reload_handler
+                    .handle_config_event(&mut current, runtime, &mut proxy, &mut active_watches.attempted)
+                    .await;
+                active_watches.finish_reload(&current, applied);
             },
             upgrade_requested = async {
                 if let Some(trigger) = upgrade_trigger {
@@ -987,36 +996,63 @@ mod tests {
         use std::{fs, os::unix::fs::symlink};
         use tokio::time::{Duration, timeout};
 
-        for included in [false, true] {
+        use qpx_core::config::load_configs_tracking_sources;
+
+        for path in ["current/edge.yaml", "root.yaml", "current/root.yaml"] {
             let temp = tempfile::tempdir()?;
             let dir = temp.path();
             fs::create_dir(dir.join("old"))?;
             fs::write(dir.join("old/edge.yaml"), EDGE)?;
             symlink("old", dir.join("current"))?;
-            let root = if included {
-                fs::write(dir.join("root.yaml"), "include: [current/edge.yaml]")?;
-                dir.join("root.yaml")
-            } else {
-                dir.join("current/edge.yaml")
-            };
-            let load = || load_configs_with_sources(std::slice::from_ref(&root));
-            let (config, sources) = load()?;
+            let root = dir.join(path);
+            let relative = path == "current/root.yaml";
+            if relative {
+                fs::create_dir(dir.join("new"))?;
+                for generation in ["old", "new"] {
+                    fs::write(
+                        dir.join(generation).join("root.yaml"),
+                        "include: [edge.yaml]",
+                    )?;
+                }
+            } else if path == "root.yaml" {
+                fs::write(&root, "include: [current/edge.yaml]")?;
+            }
+            let paths = &[root];
+            let (config, sources) = load_configs_with_sources(paths)?;
             let mut active = ActiveWatches::new(&config, sources)?;
             symlink("new", dir.join("staged"))?;
             fs::rename(dir.join("staged"), dir.join("current"))?;
             timeout(Duration::from_secs(2), active.watcher.recv()).await??;
             active.refresh(&config);
-            assert!(load().is_err());
-
-            fs::create_dir(dir.join("new"))?;
-            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
-            active.refresh(&config);
+            let reject = |active: &mut ActiveWatches| {
+                assert!(load_configs_tracking_sources(paths, &mut active.attempted).is_err());
+                active.finish_reload(&config, false);
+            };
+            reject(&mut active);
             let repaired = dir.join("new/edge.yaml");
+            if relative {
+                // Only the failed load visited new/edge.yaml. Its creation and
+                // subsequent repairs must wake the watcher without a root edit.
+                for invalid in ["[", "edges: []"] {
+                    fs::write(&repaired, invalid)?;
+                    timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+                    reject(&mut active);
+                }
+            } else {
+                fs::create_dir(dir.join("new"))?;
+                timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+                reject(&mut active);
+            }
             fs::write(&repaired, EDGE)?;
             timeout(Duration::from_secs(2), active.watcher.recv()).await??;
-            let (updated, sources) = load()?;
-            active.config_sources = sources;
-            active.refresh(&updated);
+            let updated = load_configs_tracking_sources(paths, &mut active.attempted)?;
+            active.finish_reload(&updated, true);
+            fs::write(dir.join("old/edge.yaml"), "stale")?;
+            assert!(
+                timeout(Duration::from_millis(20), active.watcher.recv())
+                    .await
+                    .is_err()
+            );
             fs::write(repaired, format!("{EDGE}\n"))?;
             timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         }

@@ -11,7 +11,7 @@ const _: () = assert!(MAX_CACHE_WRITEBACK_CONCURRENCY == tokio::sync::Semaphore:
 
 pub use load::{
     ConfigLoadError, load_config, load_config_value, load_config_with_sources, load_configs,
-    load_configs_with_sources,
+    load_configs_tracking_sources, load_configs_with_sources,
 };
 pub use types::{
     AccessLogConfig, AcmeConfig, AcmeDnsHookConfig, ActionConfig, ActionKind,
