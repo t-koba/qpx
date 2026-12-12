@@ -1,9 +1,4 @@
-"""Sanitized per-mapping smaps summary for the warmed-baseline diagnostic.
-
-Reads one process's /proc/<pid>/smaps and emits only aggregate RSS-family
-totals per sanitized category, never raw mappings or absolute paths. The
-qpxd executable category is identified robustly via /proc/<pid>/exe.
-"""
+"""Sanitized mapping and descriptor aggregates for the warmed diagnostic."""
 
 from __future__ import annotations
 
@@ -59,6 +54,7 @@ def empty_totals():
 def summarize_smaps(text, exe_target):
     """Aggregate sanitized category totals from smaps text."""
     categories = {name: empty_totals() for name in CATEGORIES}
+    rss = dict.fromkeys(("code", "writable", "read_only"), 0)
     current = None
     for line in text.splitlines():
         if not line.strip():
@@ -68,6 +64,9 @@ def summarize_smaps(text, exe_target):
             pathname = parts[5] if len(parts) > 5 else ""
             current = categorize(pathname, exe_target)
             categories[current]["mappings"] += 1
+            if current == "qpxd_executable":
+                perms = parts[1]
+                group = "code" if "x" in perms else "writable" if "w" in perms else "read_only"
             continue
         if current is None:
             continue
@@ -79,35 +78,50 @@ def summarize_smaps(text, exe_target):
             continue
         value = rest.strip().split()
         try:
-            categories[current][WANTED[key]] += int(value[0])
+            kb = int(value[0])
         except (IndexError, ValueError):
-            raise ValueError(f"malformed smaps field: {line!r}")
+            raise ValueError("malformed smaps field") from None
+        categories[current][WANTED[key]] += kb
+        if current == "qpxd_executable" and key == "Rss":
+            rss[group] += kb
     totals = empty_totals()
     for name in CATEGORIES:
         totals["mappings"] += categories[name]["mappings"]
         for _, key in FIELDS:
             totals[key] += categories[name][key]
-    return {"categories": categories, "totals": totals}
+    return {"categories": categories, "totals": totals, "qpxd_executable_rss_kb": rss}
 
 
-def load_exe_target(pid):
-    try:
-        return os.readlink(f"/proc/{int(pid)}/exe")
-    except (OSError, ValueError) as error:
-        raise ValueError(f"cannot resolve /proc/{pid}/exe: {error}")
+def fd_counts(directory):
+    counts = dict.fromkeys(("stdio", "socket", "pipe", "eventpoll", "eventfd", "inotify", "other"), 0)
+    anon = {"anon_inode:[eventpoll]": "eventpoll", "anon_inode:[eventfd]": "eventfd",
+            "anon_inode:inotify": "inotify", "anon_inode:[inotify]": "inotify"}
+    for fd in os.listdir(directory):
+        try:
+            target = os.readlink(os.path.join(directory, fd))
+        except FileNotFoundError:
+            os.stat(directory)  # Skip a closed descriptor, not a vanished process.
+            continue
+        if fd in ("0", "1", "2"):
+            kind = "stdio"
+        elif target.startswith("socket:["):
+            kind = "socket"
+        elif target.startswith("pipe:["):
+            kind = "pipe"
+        else:
+            kind = anon.get(target, "other")
+        counts[kind] += 1
+    return counts
 
 
 def write_summary(pid, out_path, smaps_file=None, exe_target=None):
     if exe_target is None:
-        exe_target = load_exe_target(pid)
-    source = smaps_file or f"/proc/{int(pid)}/smaps"
-    try:
-        with open(source, "r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError as error:
-        raise ValueError(f"cannot read {source}: {error}")
-    summary = summarize_smaps(text, exe_target)
-    record = {"schema": SCHEMA, **summary}
+        exe_target = os.readlink(f"/proc/{int(pid)}/exe")
+    source = smaps_file if smaps_file is not None else f"/proc/{int(pid)}/smaps"
+    with open(source, encoding="utf-8", errors="replace") as handle:
+        record = {"schema": SCHEMA, **summarize_smaps(handle.read(), exe_target)}
+    if smaps_file is None:
+        record["fd_counts"] = fd_counts(f"/proc/{int(pid)}/fd")
     with open(out_path, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
     return record
@@ -134,8 +148,8 @@ def main(argv):
         return 2
     try:
         write_summary(positional[0], positional[1], smaps_file, exe_target)
-    except ValueError as error:
-        print(f"streaming_smaps.py: {error}", file=sys.stderr)
+    except (ValueError, OSError):
+        print("streaming_smaps.py: cannot capture warmed diagnostic", file=sys.stderr)
         return 1
     return 0
 

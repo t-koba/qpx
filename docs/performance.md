@@ -653,6 +653,17 @@ a stable measurement is still reported against the cap.
 against synthetic lanes so the noise model is checked without running the
 benchmark.
 
+### Linux warmed diagnostic
+
+`QPX_STREAMING_COMPARE_WARMED_SMAPS=1` requires pair-only slow mode, one
+sample attempt and one fast transfer. After warm-up, `streaming.qpxd.warmed-smaps.json`
+reports mapping totals and `qpxd_executable_rss_kb` by permission: `code` (x),
+`writable` (remaining w), `read_only` (rest). Live `fd_counts` groups descriptors
+0–2 as `stdio`, then counts `socket`, `pipe`, `eventpoll`, `eventfd`, `inotify`
+and `other`. Descriptors closed during capture are skipped; unreadable inputs
+fail capture. Synthetic `--smaps-file` summaries omit `fd_counts`. These
+aggregates contain no paths or identifiers and do not affect objectives.
+
 ### The paired reference build in the streaming lane
 
 The streaming lane also measures a reference build. When the caller exports

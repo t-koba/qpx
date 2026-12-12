@@ -1564,6 +1564,7 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
             lua.lua_close(state)
 
     def test_streaming_warmed_smaps_helper_sums_categories_and_omits_paths(self):
+        from unittest.mock import patch
         import streaming_smaps as smaps
         exe = "/opt/qpxd-test/bin/qpxd"
         fixture = (
@@ -1581,6 +1582,7 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
             "Shared_Clean:          0 kB\n"
             "Shared_Dirty:          0 kB\n"
             "Anonymous:             3 kB\n"
+            "55a1b2c02000-55a1b2c03000 r-xp 00002000 08:01 11 " + exe + "\nRss: 8 kB\n"
             "7f0000000000-7f0000001000 r--p 00000000 08:01 13 /usr/lib/libother.so\n"
             "Rss:                  20 kB\n"
             "Private_Clean:        10 kB\n"
@@ -1598,8 +1600,8 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
         )
         summary = smaps.summarize_smaps(fixture, exe)
         qpxd = summary["categories"]["qpxd_executable"]
-        self.assertEqual(qpxd["mappings"], 2)
-        self.assertEqual(qpxd["rss_kb"], 14)
+        self.assertEqual(qpxd["mappings"], 3)
+        self.assertEqual(qpxd["rss_kb"], 22)
         self.assertEqual(qpxd["private_clean_kb"], 7)
         self.assertEqual(qpxd["private_dirty_kb"], 5)
         self.assertEqual(qpxd["anonymous_kb"], 4)
@@ -1607,8 +1609,8 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
         self.assertEqual((other["mappings"], other["rss_kb"]), (1, 20))
         anon = summary["categories"]["anonymous_special"]
         self.assertEqual((anon["mappings"], anon["rss_kb"]), (1, 5))
-        self.assertEqual(summary["totals"]["rss_kb"], 39)
-        self.assertEqual(summary["totals"]["mappings"], 4)
+        self.assertEqual(summary["totals"]["rss_kb"], 47)
+        self.assertEqual(summary["totals"]["mappings"], 5)
         self.assertEqual(smaps.categorize("memfd:qpxd-jit", exe), "other_file_backed")
         self.assertEqual(smaps.categorize("memfd:qpxd-jit (deleted)", exe), "other_file_backed")
         self.assertEqual(smaps.categorize(exe, exe + " (deleted)"), "qpxd_executable")
@@ -1616,8 +1618,8 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
             smaps.categorize(exe + " (deleted)", exe + " (deleted)"), "qpxd_executable"
         )
         deleted_exe_summary = smaps.summarize_smaps(fixture, exe + " (deleted)")
-        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["mappings"], 2)
-        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["rss_kb"], 14)
+        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["mappings"], 3)
+        self.assertEqual(deleted_exe_summary["categories"]["qpxd_executable"]["rss_kb"], 22)
         smaps_file = self.directory / "smaps.fixture"
         smaps_file.write_text(fixture)
         out_path = self.directory / "warmed-smaps.json"
@@ -1631,10 +1633,24 @@ assert(not string.find(invalid_output, "BODY-SECRET", 1, true), "body omitted")
         text = out_path.read_text()
         record = json.loads(text)
         self.assertEqual(record["schema"], "streaming-warmed-smaps-v1")
-        self.assertEqual(record["totals"]["rss_kb"], 39)
+        self.assertEqual(record["totals"]["rss_kb"], 47)
+        self.assertEqual(record["qpxd_executable_rss_kb"], {"code": 8, "writable": 4, "read_only": 10})
+        self.assertNotIn("fd_counts", record)
         for leaked in (exe, "/usr/lib/libother.so", "[heap]", "(deleted)"):
             self.assertNotIn(leaked, text)
         self.assertNotIn("/opt/", text)
+
+        targets = ["pipe:[123]", "socket:[456]", "pipe:[789]", "anon_inode:[eventpoll]",
+                   "anon_inode:[eventfd]", "anon_inode:inotify", exe, "anon_inode:private",
+                   FileNotFoundError()]
+        with patch.object(smaps.os, "listdir", return_value=[str(i) for i in range(2, 11)]), \
+                patch.object(smaps.os, "readlink", side_effect=targets + [PermissionError()]):
+            self.assertEqual(smaps.fd_counts(self.directory), {
+                "stdio": 1, "socket": 1, "pipe": 1, "eventpoll": 1,
+                "eventfd": 1, "inotify": 1, "other": 2,
+            })
+            with self.assertRaises(PermissionError):
+                smaps.fd_counts(self.directory)
 
     def test_streaming_warmed_smaps_opt_in_scope_and_capture(self):
         functions = "\n".join(
