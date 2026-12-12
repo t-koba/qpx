@@ -1129,6 +1129,11 @@ mod tests {
         fs::write(new, "example.com")?;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
 
+        // A dangling configured parent must not become a mandatory watch.
+        let current = dir.join("current");
+        symlink("next", &current)?;
+        let mut direct = ActiveWatches::new(&set_config(&current.join("set"))?, vec![])?;
+
         symlink("next/set", &staged)?;
         fs::rename(&staged, &entry)?;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
@@ -1142,6 +1147,7 @@ mod tests {
                 .is_err()
         );
         fs::rename(staged, dir.join("next"))?;
+        timeout(Duration::from_secs(2), direct.watcher.recv()).await??;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         active.refresh(&config);
         fs::write(entry, "example.net")?;
