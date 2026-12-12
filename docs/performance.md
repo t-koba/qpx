@@ -263,9 +263,20 @@ instruction starts. These are executable layout estimates, not RSS or budgets;
 a failed diagnostic warns without failing the profiles. Raw startup dumps are discarded.
 
 `qpxd-startup.order` lists distinct touched linker names in existing address
-order, not execution order. CI collects it from the `callgrind` profile and
-never applies it. For a release experiment with a compiler driver using ELF
-LLD, generate a fresh list from the same unstripped build, keeping sources,
+order, not execution order. With ELF LLD and the default `target/callgrind/qpxd`,
+set `QPX_PERF_PROFILE_COMPARE_LAYOUT=1` alongside `QPX_PERF_PROFILE_STARTUP_LAYOUT=1`
+to relink with this run's order and otherwise identical build settings. Use an
+exclusive target directory: the script temporarily moves the original executable
+and restores it before sampling. Only manual CI runs on `mizu` opt in.
+
+The log compares aligned 64 KiB windows containing ordered `nm` symbol starts.
+If the count changes, two alternating baseline/ordered pairs run natively against
+the same backend. Each captures Linux smaps after the first successful HTTP/1
+`/bench` in `target/perf/qpxd-startup-{baseline,ordered}-{1,2}.json`. These
+snapshots measure residency, not latency; comparison failures only warn.
+
+For a release experiment with a compiler driver using ELF LLD, generate a fresh
+list from the same unstripped build, keeping sources,
 features, toolchain and flags fixed:
 
 ```sh

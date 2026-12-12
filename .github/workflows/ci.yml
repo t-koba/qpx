@@ -471,6 +471,7 @@ jobs:
           QPX_PERF_PROFILE_JSON: ${{ github.workspace }}/target/perf/perf-audit-profile-summary.jsonl
           QPX_PERF_PROFILE_EVENTS: ${{ github.workspace }}/target/perf/perf-audit-profile-events.jsonl
           QPX_PERF_PROFILE_STARTUP_LAYOUT: "1"
+          QPX_PERF_PROFILE_COMPARE_LAYOUT: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/mizu' && '1' || '0' }}
         run: scripts/perf-audit-profile.sh
       - name: fail if any perf audit evaluation failed
         if: always()

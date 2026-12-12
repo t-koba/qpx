@@ -14,6 +14,7 @@ PROFILE_HTTP2_WARMUP_DELAY_SECONDS="${QPX_PERF_PROFILE_HTTP2_WARMUP_DELAY_SECOND
 MIN_INSTRUCTIONS="${QPX_PERF_PROFILE_MIN_INSTRUCTIONS:-1000000}"
 DEFAULT_QPXD_BIN="$ROOT_DIR/target/callgrind/qpxd"
 QPXD_BIN="${QPXD_BIN:-$DEFAULT_QPXD_BIN}"
+BUILD_ARGS=(-p qpxd --profile callgrind --locked --bin qpxd --features http3-backend-qpx)
 BACKEND_PORT="${QPX_PERF_PROFILE_BACKEND_PORT:-18480}"
 QPX_HTTP1_PORT="${QPX_PERF_PROFILE_HTTP1_PORT:-18481}"
 QPX_HTTP2_PORT="${QPX_PERF_PROFILE_HTTP2_PORT:-18482}"
@@ -28,7 +29,8 @@ rm -rf "$PROFILE_DIR/logs"
 : >"$PROFILE_EVENTS"
 STARTUP_PREFIX="$(dirname "$PROFILE_JSON")/qpxd-startup"
 clear_startup_layout() {
-  rm -f "$STARTUP_PREFIX-layout.json" "$STARTUP_PREFIX.order"
+  rm -f "$STARTUP_PREFIX-layout.json" "$STARTUP_PREFIX.order" \
+    "$ROOT_DIR/target/perf/qpxd-startup-"{baseline,ordered}-{1,2}.json
 }
 if [ "${QPX_PERF_PROFILE_STARTUP_LAYOUT:-0}" = 1 ] && ! clear_startup_layout; then
   echo 'warning: stale startup artifacts; skipping diagnostic' >&2
@@ -476,11 +478,58 @@ startup_layout() {
   # Only the explicit dump (.1), never the exit dump or the largest part.
   nm -nS --defined-only "$QPXD_BIN" | python3 "$ROOT_DIR/scripts/lib/startup_layout.py" \
     "$raw.1" "$QPXD_BIN" "$raw.order" >"$raw.json" || return 1
-  if ! mv "$raw.json" "$STARTUP_PREFIX-layout.json" || ! mv "$raw.order" "$STARTUP_PREFIX.order"; then
+  if ! mv "$raw.json" "$STARTUP_PREFIX-layout.json" || ! cp "$raw.order" "$STARTUP_PREFIX.order"; then
     clear_startup_layout
     return 1
   fi
 }
+
+# Count aligned 64 KiB windows containing ordered symbol starts (drop four hex digits).
+layout_windows() {
+  nm --defined-only "$1" | awk '
+    NR == FNR { wanted[$1] = 1; next }
+    $2 ~ /^[tTW]$/ && $3 in wanted {
+      found[$3] = 1; windows[substr($1, 1, length($1)-4)] = 1
+    }
+    END { if (!length(found) || length(found) != length(wanted)) exit 1; print length(windows) }
+  ' "$TMP_DIR/startup.order" -
+}
+
+compare_layout() (
+  # Keep both executables on the Cargo filesystem. Rename, never overwrite a
+  # hardlinked deps artifact in place, even on a failed relink.
+  work=$(mktemp -d "${QPXD_BIN}.layout.XXXXXX") || return 1
+  pid=''
+  trap '
+    if [ -n "$pid" ]; then kill "$pid" || true; wait "$pid" || true; fi
+    if [ -f "$work/original" ]; then mv -f "$work/original" "$QPXD_BIN" || exit 1; fi
+    rm -rf "$work"
+  ' EXIT
+  mv "$QPXD_BIN" "$work/original" || return 1
+  # A run-specific path also invalidates Cargo fingerprint reuse across orders.
+  cargo rustc "${BUILD_ARGS[@]}" -- -C "link-arg=-Wl,--symbol-ordering-file=$TMP_DIR/startup.order" || return 1
+  mv "$QPXD_BIN" "$work/ordered" && mv "$work/original" "$QPXD_BIN" || return 1
+  before=$(layout_windows "$QPXD_BIN") || return 1
+  after=$(layout_windows "$work/ordered") || return 1
+  echo "startup order symbol starts: $before -> $after aligned 64 KiB windows"
+  [ "$before" != "$after" ] || return 1
+
+  for round in 1 2; do
+    for variant in baseline ordered; do
+      bin="$QPXD_BIN"
+      if [ "$variant" = ordered ]; then bin="$work/ordered"; fi
+      name="qpxd-startup-$variant-$round"
+      "$bin" run --config "$TMP_DIR/qpxd-http1.yaml" >"$LOG_DIR/$name.log" 2>&1 &
+      pid=$!
+      wait_http "$name" "$QPX_HTTP1_PORT" "$pid" "$LOG_DIR/$name.log" false
+      python3 "$ROOT_DIR/scripts/lib/streaming_smaps.py" "$pid" "$work/$name.json" || return 1
+      kill "$pid" || return 1
+      wait "$pid" || [ "$?" = 143 ] || return 1
+      pid=''
+    done
+  done
+  mv "$work"/*.json "$ROOT_DIR/target/perf/"
+)
 
 run_profile() {
   local protocol="$1"
@@ -574,7 +623,7 @@ if [ $((PROFILE_REQUESTS % PROFILE_CONCURRENCY)) -ne 0 ]; then
   exit 1
 fi
 if [ "$QPXD_BIN" = "$DEFAULT_QPXD_BIN" ]; then
-  cargo build -p qpxd --profile callgrind --locked --bin qpxd --features http3-backend-qpx
+  cargo build "${BUILD_ARGS[@]}"
 fi
 if [ ! -x "$QPXD_BIN" ]; then
   echo "missing qpxd binary: $QPXD_BIN" >&2
@@ -592,5 +641,9 @@ run_profile http2 "$QPX_HTTP2_PORT"
 run_profile cache-http1 "$QPX_CACHE_PROFILE_PORT" qpxd_cache_hit_http1
 run_profile cache-miss-http1 "$QPX_CACHE_MISS_PROFILE_PORT" qpxd_cache_miss_http1
 if [ "${QPX_PERF_PROFILE_STARTUP_LAYOUT:-0}" = 1 ]; then
-  startup_layout || echo 'warning: startup layout unavailable' >&2
+  if ! startup_layout; then
+    echo 'warning: startup layout unavailable' >&2
+  elif [ "${QPX_PERF_PROFILE_COMPARE_LAYOUT:-0}" = 1 ] && [ "$QPXD_BIN" = "$DEFAULT_QPXD_BIN" ]; then
+    compare_layout || echo 'warning: startup layout comparison unavailable' >&2
+  fi
 fi
