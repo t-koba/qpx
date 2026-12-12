@@ -253,6 +253,15 @@ exchange and connection setup from dominating what is reported as an HTTP/2
 request-path profile. The measured batch still uses the production TLS and
 HTTP/2 implementation; only the location of the profiling window changes.
 
+Linux CI sets `QPX_PERF_PROFILE_STARTUP_LAYOUT=1` for `scripts/perf-audit-profile.sh`.
+After the measured profiles, a separate Callgrind run records launch through the
+first successful HTTP/1 `/bench`. The perf audit artifact's `qpxd-startup-layout.json`
+counts aligned 4 KiB pages and 64 KiB windows containing executed qpxd instruction
+starts, in bytes, and the union of touched `nm` text symbol ranges in bytes.
+`symbolized_addresses` out of `executed_addresses` gives coverage over unique
+instruction starts. These are executable layout estimates, not RSS or budgets;
+a failed diagnostic warns without failing the profiles. Raw startup dumps are discarded.
+
 ### Matched-source comparison for the reverse HTTP/1 path
 
 The streaming lane reports one ratio per run, so comparing the ratio of one

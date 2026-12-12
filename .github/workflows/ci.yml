@@ -406,6 +406,8 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y valgrind jq nginx nghttp2-client openssl
+      - name: verify startup layout fixture
+        run: python3 scripts/test-startup-layout.py
       - name: verify H3 interop matrix report fixture
         run: python3 scripts/h3-interop/test-run-matrix.py
       - name: criterion streaming throughput bench
@@ -468,6 +470,7 @@ jobs:
           RUSTFLAGS: "-D warnings"
           QPX_PERF_PROFILE_JSON: ${{ github.workspace }}/target/perf/perf-audit-profile-summary.jsonl
           QPX_PERF_PROFILE_EVENTS: ${{ github.workspace }}/target/perf/perf-audit-profile-events.jsonl
+          QPX_PERF_PROFILE_STARTUP_LAYOUT: "1"
         run: scripts/perf-audit-profile.sh
       - name: fail if any perf audit evaluation failed
         if: always()

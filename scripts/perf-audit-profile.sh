@@ -443,6 +443,36 @@ verify_cache_hit_response() {
   return 1
 }
 
+dump_and_stop() {
+  local pid="$1"
+  callgrind_control -d "$pid" >/dev/null || return 1
+  kill -TERM "$pid" || return 1
+  local exit_status=0
+  wait "$pid" || exit_status=$?
+  if [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 143 ]; then
+    echo "profiled qpxd exited with status ${exit_status}" >&2
+    return 1
+  fi
+}
+
+startup_layout() {
+  local raw="$TMP_DIR/startup" pid
+  local report="$(dirname "$PROFILE_JSON")/qpxd-startup-layout.json"
+  rm -f "$report" || return 1
+  valgrind --tool=callgrind --dump-instr=yes --compress-pos=no --compress-strings=no \
+    --callgrind-out-file="$raw" "$QPXD_BIN" run --config "$TMP_DIR/qpxd-http1.yaml" \
+    >"$raw.log" 2>&1 &
+  pid=$!
+  PIDS+=("$pid")
+  # Isolate wait_http's fatal exit; this diagnostic is not a profile gate.
+  (wait_http startup "$QPX_HTTP1_PORT" "$pid" "$raw.log" false) || return 1
+  dump_and_stop "$pid" || return 1
+  # Only the explicit dump (.1), never the exit dump or the largest part.
+  nm -nS --defined-only "$QPXD_BIN" | python3 "$ROOT_DIR/scripts/lib/startup_layout.py" \
+    "$raw.1" "$QPXD_BIN" >"$raw.json" || return 1
+  mv "$raw.json" "$report"
+}
+
 run_profile() {
   local protocol="$1"
   local port="$2"
@@ -502,14 +532,7 @@ run_profile() {
     run_http1_load "$load_output" "$port"
     callgrind_control -i off "$pid" >/dev/null
   fi
-  callgrind_control -d "$pid" >/dev/null
-  kill -TERM "$pid"
-  local exit_status=0
-  wait "$pid" || exit_status=$?
-  if [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 143 ]; then
-    echo "profiled qpxd exited with status ${exit_status}" >&2
-    return 1
-  fi
+  dump_and_stop "$pid"
   selected_output="$(select_profile_dump "$output")"
   annotate_profile "$target" "$profile_protocol" "$selected_output"
   printf '{"bench":"callgrind_profile_load","target":%s,"requests":%s,"warmup_requests":%s,"concurrency":%s,"http1_connection_reuse":%s,"valid":true,"commit":%s}\n' \
@@ -559,3 +582,6 @@ run_profile http1 "$QPX_HTTP1_PORT"
 run_profile http2 "$QPX_HTTP2_PORT"
 run_profile cache-http1 "$QPX_CACHE_PROFILE_PORT" qpxd_cache_hit_http1
 run_profile cache-miss-http1 "$QPX_CACHE_MISS_PROFILE_PORT" qpxd_cache_miss_http1
+if [ "${QPX_PERF_PROFILE_STARTUP_LAYOUT:-0}" = 1 ]; then
+  startup_layout || echo 'warning: startup layout unavailable' >&2
+fi
