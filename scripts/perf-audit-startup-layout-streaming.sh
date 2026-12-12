@@ -89,9 +89,12 @@ if [ "$(git -C "$ROOT_DIR" rev-parse HEAD)" != "$CURRENT_SHA" ]; then
   fail_guard "GITHUB_SHA does not match this checkout"
 fi
 # Bytecode caches from earlier local test runs are generated files, not
-# source changes; remove them so the exact-commit check sees the real tree.
-rm -rf "$ROOT_DIR/scripts/__pycache__" "$ROOT_DIR/scripts/lib/__pycache__"
-if [ -n "$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)" ]; then
+# source changes. Ignore only untracked __pycache__ entries; never delete
+# them (they may hold neighbouring user files) and still refuse modified
+# tracked files or any other untracked content.
+worktree_status="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)"
+worktree_status="$(printf '%s\n' "$worktree_status" | grep -Ev '^\?\? scripts(/lib)?/__pycache__/' || true)"
+if [ -n "$worktree_status" ]; then
   fail_guard "worktree must be clean for an exact-commit diagnostic"
 fi
 

@@ -143,7 +143,9 @@ class DiagnosticWorkflowTest(unittest.TestCase):
         # the tree the diagnostic's exact-commit guard then rejects.
         self.assertIn('PYTHONDONTWRITEBYTECODE: "1"', text)
         script = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn('rm -rf "$ROOT_DIR/scripts/__pycache__"', script)
+        self.assertNotIn('rm -rf "$ROOT_DIR/scripts/__pycache__"', script)
+        self.assertNotIn('rm -rf "$ROOT_DIR/scripts/lib/__pycache__"', script)
+        self.assertIn("scripts(/lib)?/__pycache__/", script)
         for forbidden in ("pull_request", "release:", "workflow_call", "matrix:", "schedule:"):
             self.assertNotIn(forbidden, text)
         for workflow in ("ci.yml", "release.yml", "release-preflight.yml", "structure.yml"):
