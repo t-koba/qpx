@@ -39,7 +39,7 @@ def check_executable_and_guards():
         "--symbol-ordering-file",
         "--target",
         "cargo metadata",
-        "target/release/qpxd",
+        'PUBLISH_BIN="$OUT_DIR/qpxd"',
         "startup_layout.py",
         "qpxd-startup.order",
         "target/perf/qpxd-startup-layout",
@@ -80,6 +80,11 @@ def check_toolchain_helper():
     assert proc.returncode == 0, proc.stderr
 
 
+def check_publish_path_not_cargo_owned():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'PUBLISH_BIN="$ROOT_DIR/target/release/qpxd"' not in text
+
+
 def check_out_dir_override():
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "custom"
@@ -97,5 +102,6 @@ def check_out_dir_override():
 check_executable_and_guards()
 check_toolchain_helper()
 check_fail_closed_guards()
+check_publish_path_not_cargo_owned()
 check_out_dir_override()
 print("build-qpxd-layout fixtures ok")

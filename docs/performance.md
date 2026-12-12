@@ -279,8 +279,9 @@ For an opt-in Linux x86_64 glibc source build, `scripts/build-qpxd-layout.sh`
 trains the order on one general reverse-proxy configuration (launch through
 the first HTTP/1 response), relinks the same release settings with that order
 under an explicit `--target`, and fails unless the ordered symbol spread
-shrinks. It publishes the verified binary to `target/release/qpxd` and writes
-the order and layout summary to `target/perf/qpxd-startup-layout/`. The
+shrinks. It publishes the verified binary to
+`target/perf/qpxd-startup-layout/qpxd` (never onto Cargo-owned artifact
+paths) and writes the order and layout summary alongside it. The
 training binary is unstripped. Release archives and the CI performance gates
 keep the plain release build they measure today; the layout script is a
 source-build method whose streaming effect is evaluated in diagnostics, not

@@ -8,7 +8,8 @@
 #
 # Outputs (default target/perf/qpxd-startup-layout):
 #   qpxd-startup.order, qpxd-startup-layout.json, qpxd-startup-windows.txt
-# The verified binary is also published to target/release/qpxd.
+# The verified binary is also published to $OUT_DIR/qpxd, a path Cargo
+# does not own, so later ordinary builds keep their own freshness result.
 #
 # Exit codes: 0 layout improved, 3 order unchanged (distinct from failure),
 # 2 guard/unavailable (fail-closed), 1 build/profile/relink failure.
@@ -146,7 +147,10 @@ TARGET_DIR="$(cargo metadata --format-version 1 --no-deps --locked 2>/dev/null |
 [ -n "$TARGET_DIR" ] || fail_guard "cannot resolve Cargo target directory"
 BIN_DIR="$TARGET_DIR/$TARGET/release"
 BIN="$BIN_DIR/qpxd"
-PUBLISH_BIN="$ROOT_DIR/target/release/qpxd"
+# Publish outside Cargo-owned artifact paths: overwriting
+# target/release/qpxd would let Cargo freshness keep this binary
+# for a later ordinary build with the same features.
+PUBLISH_BIN="$OUT_DIR/qpxd"
 
 publish_bin() {
   if [ "$BIN" != "$PUBLISH_BIN" ]; then
