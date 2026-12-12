@@ -275,6 +275,15 @@ the same backend. Each captures Linux smaps after the first successful HTTP/1
 `/bench` in `target/perf/qpxd-startup-{baseline,ordered}-{1,2}.json`. These
 snapshots measure residency, not latency; comparison failures only warn.
 
+For a Linux x86_64 glibc build, `scripts/build-qpxd-layout.sh` trains the
+order on one general reverse-proxy configuration (launch through the first
+HTTP/1 response), relinks the same release settings with that order, and
+fails unless the ordered symbol spread shrinks. It leaves the ordered binary
+at `target/release/qpxd` and writes the order and layout summary to
+`target/perf/qpxd-startup-layout/`. The training binary is unstripped; other
+targets and musl builds keep the plain release build. Exit code 3 means the
+order did not shrink the spread and the baseline binary was restored.
+
 For a release experiment with a compiler driver using ELF LLD, generate a fresh
 list from the same unstripped build, keeping sources,
 features, toolchain and flags fixed:

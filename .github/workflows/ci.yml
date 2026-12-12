@@ -408,6 +408,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 install -y valgrind jq nginx nghttp2-client openssl
       - name: verify startup layout fixture
         run: python3 scripts/test-startup-layout.py
+      - name: verify layout build script fixtures
+        run: python3 scripts/test-build-qpxd-layout.py
       - name: verify H3 interop matrix report fixture
         run: python3 scripts/h3-interop/test-run-matrix.py
       - name: criterion streaming throughput bench
