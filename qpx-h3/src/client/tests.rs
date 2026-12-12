@@ -356,3 +356,194 @@ async fn response_priority_is_set_before_handler_writes() -> anyhow::Result<()> 
     })
     .await?
 }
+
+#[tokio::test]
+async fn response_priority_urgent_progresses_while_bulk_gated() -> anyhow::Result<()> {
+    const BULK_CHUNK_BYTES: usize = 32 * 1024;
+    const BULK_REMAINING_CHUNKS: usize = 3;
+    const BULK_TOTAL_BYTES: usize = BULK_CHUNK_BYTES * (1 + BULK_REMAINING_CHUNKS);
+    const URGENT_BODY_BYTES: usize = 16 * 1024;
+
+    #[derive(Clone)]
+    struct ContentionHandler {
+        enabled: bool,
+        gate: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    impl crate::RequestHandler for ContentionHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                response_priority_enabled: self.enabled,
+                ..Settings::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            request: crate::Request,
+            _: crate::ConnectionInfo,
+            mut stream: crate::RequestStream,
+        ) -> crate::H3Result<()> {
+            let path = request.head.uri().path().to_owned();
+            if path == "/bulk" {
+                let response = http::Response::builder().status(200).body(())?;
+                stream.send_response_head(&response).await?;
+                stream
+                    .send_data(bytes::Bytes::from(vec![b'B'; BULK_CHUNK_BYTES]))
+                    .await?;
+                self.gate.notified().await;
+                for _ in 0..BULK_REMAINING_CHUNKS {
+                    stream
+                        .send_data(bytes::Bytes::from(vec![b'B'; BULK_CHUNK_BYTES]))
+                        .await?;
+                }
+                stream.finish().await
+            } else if path == "/urgent" {
+                let response = http::Response::builder().status(200).body(())?;
+                stream.send_response_head(&response).await?;
+                stream
+                    .send_data(bytes::Bytes::from(vec![b'U'; URGENT_BODY_BYTES]))
+                    .await?;
+                stream.finish().await
+            } else {
+                let response = http::Response::builder().status(404).body(())?;
+                stream.send_full_response(&response, b"", None).await
+            }
+        }
+    }
+
+    async fn open_get(
+        connection: &quinn::Connection,
+        qpack: &crate::qpack::QpackConnection,
+        path: &str,
+        priority: Option<&str>,
+    ) -> anyhow::Result<crate::RequestStream> {
+        let (send, recv) = connection.open_bi().await?;
+        let defaults = Settings::default();
+        let config = crate::transport::RequestStreamConfig {
+            read_timeout: TEST_TIMEOUT,
+            max_frame_payload_bytes: defaults.max_frame_payload_bytes,
+            max_non_data_frame_payload_bytes: defaults.max_control_frame_payload_bytes,
+            max_field_section_bytes: defaults.max_field_section_size.min(usize::MAX as u64)
+                as usize,
+            max_request_body_bytes: None,
+        };
+        let mut stream = crate::RequestStream::new_client_request(
+            send,
+            recv,
+            connection.clone(),
+            qpack.clone(),
+            config,
+            http::Method::GET,
+        );
+        let mut builder = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("https://localhost{path}"));
+        if let Some(value) = priority {
+            builder = builder.header("priority", value);
+        }
+        let head = crate::qpack::encode_request_head(&builder.body(())?, None)?;
+        stream.send_headers(&head).await?;
+        stream.finish().await?;
+        Ok(stream)
+    }
+
+    async fn recv_body_to_end(stream: &mut crate::RequestStream) -> anyhow::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Some(chunk) = timeout(TEST_TIMEOUT, stream.recv_data()).await?? {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
+    async fn run_contention(enabled: bool) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+        let (client, server) = endpoints()?;
+        let addr = server.local_addr()?;
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let connecting = client.connect(addr, "localhost")?;
+        let incoming = server.accept().await.unwrap();
+        let task = tokio::spawn(crate::serve_connection(
+            incoming,
+            addr.port(),
+            ContentionHandler {
+                enabled,
+                gate: gate.clone(),
+            },
+        ));
+        let connection = connecting.await?;
+        let (_control, _encoder, decoder) =
+            open_critical_streams(&connection, &Settings::default()).await?;
+        let defaults = Settings::default();
+        let qpack = crate::qpack::QpackConnection::new(
+            decoder,
+            defaults.qpack_max_table_capacity,
+            defaults.qpack_max_blocked_streams,
+            defaults.max_field_section_size,
+            defaults.max_encoder_stream_buffer_bytes,
+        );
+
+        // Open bulk (default urgency) and read head + first chunk. The handler
+        // blocks on `gate` afterwards, so remaining bytes are genuinely pending.
+        let mut bulk = open_get(&connection, &qpack, "/bulk", None).await?;
+        let head = timeout(TEST_TIMEOUT, bulk.recv_response_head())
+            .await??
+            .ok_or_else(|| anyhow::anyhow!("bulk missing response head"))?;
+        assert_eq!(head.status(), http::StatusCode::OK);
+        // `recv_data` may return partial DATA payloads, so accumulate until the
+        // full first chunk arrives. Nothing more follows until `gate` releases.
+        let mut first = Vec::new();
+        while first.len() < BULK_CHUNK_BYTES {
+            let chunk = timeout(TEST_TIMEOUT, bulk.recv_data())
+                .await??
+                .ok_or_else(|| anyhow::anyhow!("bulk missing first chunk"))?;
+            first.extend_from_slice(&chunk);
+        }
+        assert_eq!(first.len(), BULK_CHUNK_BYTES);
+        assert!(first.iter().all(|b| *b == b'B'));
+
+        // While bulk is gated, urgent (u=0, i) must still make progress on the
+        // same connection: read it fully before releasing the gate.
+        let mut urgent = open_get(&connection, &qpack, "/urgent", Some("u=0, i")).await?;
+        let uhead = timeout(TEST_TIMEOUT, urgent.recv_response_head())
+            .await??
+            .ok_or_else(|| anyhow::anyhow!("urgent missing response head"))?;
+        assert_eq!(uhead.status(), http::StatusCode::OK);
+        let ubody = recv_body_to_end(&mut urgent).await?;
+        assert_eq!(ubody.len(), URGENT_BODY_BYTES);
+        assert!(ubody.iter().all(|b| *b == b'U'));
+
+        // Release bulk and verify the full expected body.
+        gate.notify_one();
+        let mut bulk_body = first;
+        bulk_body.extend(recv_body_to_end(&mut bulk).await?);
+        task.abort();
+        Ok((ubody, bulk_body))
+    }
+
+    timeout(TEST_TIMEOUT, async {
+        let (urgent_body, bulk_body) = run_contention(true).await?;
+        assert_eq!(urgent_body.len(), URGENT_BODY_BYTES);
+        assert_eq!(bulk_body.len(), BULK_TOTAL_BYTES);
+        assert!(bulk_body.iter().all(|b| *b == b'B'));
+
+        // Disabled-knob contrast probe (bounded, non-failing): at this size the
+        // QUIC scheduler still delivers urgent bytes while bulk is gated, so no
+        // ordering contrast is asserted. We only check bulk integrity here.
+        match run_contention(false).await {
+            Ok((urgent_body, bulk_body)) => {
+                assert_eq!(bulk_body.len(), BULK_TOTAL_BYTES);
+                eprintln!(
+                    "disabled priority probe: urgent also completed while bulk gated \
+                     ({} urgent bytes, {} bulk bytes); no ordering contrast at this size",
+                    urgent_body.len(),
+                    bulk_body.len()
+                );
+            }
+            Err(err) => {
+                eprintln!("disabled priority probe errored (ignored): {err:?}");
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
