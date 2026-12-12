@@ -145,6 +145,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Favor compact code for the core crate, including generated config parsers.
+[profile.release.package.qpx-core]
+opt-level = "s"
+
 [profile.callgrind]
 inherits = "release"
 debug = 1
