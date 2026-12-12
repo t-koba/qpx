@@ -317,9 +317,9 @@ pub async fn serve_connection<H: RequestHandler>(
     // request carries its decode permit, so decoding plus queued work never
     // exceeds that budget. Stream-type classification happens before this
     // semaphore; its waiting streams remain bounded by the QUIC connection's
-    // configured bidi stream limit. The budget is a fixed multiple of
-    // `max_streams` (matching the qpxd H3 scheduler's 4x pending factor) so
-    // more than one request can wait for a slot even when `max_streams` is 1.
+    // configured bidi stream limit. The budget is a fixed 4x multiple of
+    // `max_streams`, matching qpxd's admission queue and QUIC headroom so more
+    // than one request can wait for a slot even when `max_streams` is 1.
     let pending_budget = max_streams.saturating_mul(4).max(1);
     let (admit_tx, admit_rx) = mpsc::channel::<QueuedAdmission>(pending_budget);
     let decode_semaphore = Arc::new(Semaphore::new(pending_budget));

@@ -107,8 +107,21 @@ fn h3_flow_control_windows(
     ))
 }
 
+// Matches the bounded decode/admission budget in qpx-h3; the standard H3
+// scheduler and QUIC stream credit use the same pending allowance.
+const H3_PENDING_REQUEST_FACTOR: usize = 4;
+
+pub(crate) fn h3_pending_request_budget(active_requests: usize) -> usize {
+    active_requests
+        .max(1)
+        .saturating_mul(H3_PENDING_REQUEST_FACTOR)
+        .max(1)
+}
+
 fn h3_bidi_stream_limit(configured: usize) -> u32 {
-    (configured.min(u32::MAX as usize) as u32).max(1)
+    let active_requests = configured.max(1);
+    let total_streams = active_requests.saturating_add(h3_pending_request_budget(active_requests));
+    u32::try_from(total_streams).unwrap_or(u32::MAX).max(1)
 }
 
 fn configure_h3_server_tls(mut tls: quinn::rustls::ServerConfig) -> quinn::rustls::ServerConfig {
@@ -390,13 +403,12 @@ mod tests {
     }
 
     #[test]
-    fn h3_bidi_stream_limit_is_bounded_and_nonzero() {
-        assert_eq!(h3_bidi_stream_limit(0), 1);
-        assert_eq!(h3_bidi_stream_limit(17), 17);
-        assert_eq!(
-            h3_bidi_stream_limit(usize::MAX),
-            u32::try_from(usize::MAX).unwrap_or(u32::MAX)
-        );
+    fn h3_bidi_stream_credit_covers_active_and_bounded_pending_requests() {
+        assert_eq!(h3_pending_request_budget(1), 4);
+        assert_eq!(h3_bidi_stream_limit(0), 5);
+        assert_eq!(h3_bidi_stream_limit(1), 5);
+        assert_eq!(h3_bidi_stream_limit(17), 85);
+        assert_eq!(h3_bidi_stream_limit(usize::MAX), u32::MAX);
         if let Ok(over_u32) = usize::try_from(u64::from(u32::MAX) + 1) {
             assert_eq!(h3_bidi_stream_limit(over_u32), u32::MAX);
         }

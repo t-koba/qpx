@@ -3,6 +3,155 @@ use super::*;
 use base64::Engine;
 use bytes::Buf;
 
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -> Result<()> {
+    let deadline = Duration::from_secs(5);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin_addr = origin.local_addr()?;
+    let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel(2);
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_origin = release_first.clone();
+    let origin_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut stream, _) = origin.accept().await?;
+            let request =
+                common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, Duration::from_secs(5))
+                    .await?;
+            let path = String::from_utf8_lossy(&request)
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            seen_tx.send(path.clone()).await?;
+            if path == "/hold" {
+                release_origin.notified().await;
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_tcp_port, udp_port, qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-admission.yaml"),
+        dir.path().join("forward-admission.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules: []
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  max_h3_streams_per_connection: 1
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#,
+            )
+        },
+    )?;
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+    let (mut h3_conn, mut sender) = ::h3::client::builder()
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(connection))
+        .await?;
+    let driver = tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
+    });
+    let request = |path: &str| {
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("http://{origin_addr}{path}"))
+            .header(http::header::HOST, origin_addr.to_string())
+            .header(http::header::CONTENT_LENGTH, "0")
+            .body(())
+    };
+
+    let mut first = timeout(deadline, sender.send_request(request("/hold")?))
+        .await
+        .context("open the first HTTP/3 request")??;
+    first.finish().await?;
+    assert_eq!(
+        timeout(deadline, seen_rx.recv())
+            .await
+            .context("origin did not receive the first request")?
+            .ok_or_else(|| anyhow!("origin closed before the first request"))?,
+        "/hold"
+    );
+
+    let mut queued = timeout(deadline, sender.send_request(request("/queued")?))
+        .await
+        .context("open a request while the active handler slot is occupied")??;
+    queued.finish().await?;
+    release_first.notify_one();
+
+    let first_response = timeout(deadline, first.recv_response())
+        .await
+        .context("first request did not complete after release")??;
+    assert_eq!(
+        first_response.status(),
+        http::StatusCode::OK,
+        "{}",
+        qpxd.log_tail()
+    );
+    while let Some(mut chunk) = timeout(deadline, first.recv_data()).await?? {
+        let len = chunk.remaining();
+        let _ = chunk.copy_to_bytes(len);
+    }
+
+    assert_eq!(
+        timeout(deadline, seen_rx.recv())
+            .await
+            .context("queued request did not reach the origin")?
+            .ok_or_else(|| anyhow!("origin closed before the queued request"))?,
+        "/queued"
+    );
+    let queued_response = timeout(deadline, queued.recv_response())
+        .await
+        .context("queued request did not complete")??;
+    assert_eq!(
+        queued_response.status(),
+        http::StatusCode::OK,
+        "{}",
+        qpxd.log_tail()
+    );
+    while let Some(mut chunk) = timeout(deadline, queued.recv_data()).await?? {
+        let len = chunk.remaining();
+        let _ = chunk.copy_to_bytes(len);
+    }
+
+    driver.abort();
+    let _ = driver.await;
+    origin_task.await??;
+    Ok(())
+}
+
 // When both features are enabled, qpxd selects the qpx-h3 listener.
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 #[tokio::test]
@@ -904,6 +1053,7 @@ pub(super) async fn forward_h3_qpx_webtransport_individual_flow_scopes_smoke() -
       enabled: true
 state_dir: {state_dir_yaml}
 runtime:
+  max_h3_streams_per_connection: 1
   acceptor_tasks_per_listener: 1
   reuse_port: false"#,
                 state_dir_yaml = state_dir_yaml

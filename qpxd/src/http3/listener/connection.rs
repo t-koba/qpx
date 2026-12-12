@@ -128,10 +128,8 @@ async fn serve_connection<H: H3RequestHandler>(
         None
     };
 
-    let scheduler_capacity = limits
-        .max_concurrent_streams_per_connection
-        .saturating_mul(4)
-        .max(1);
+    let scheduler_capacity =
+        crate::http3::quic::h3_pending_request_budget(limits.max_concurrent_streams_per_connection);
     let (scheduler_tx, scheduler_rx) = mpsc::channel(scheduler_capacity);
     let scheduler = tokio::spawn(run_priority_scheduler(
         scheduler_rx,

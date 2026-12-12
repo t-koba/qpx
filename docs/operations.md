@@ -114,11 +114,16 @@ reload for compatible config edits.
 - `runtime.acceptor_tasks_per_listener` plus `runtime.reuse_port` enable
   multi-socket accept fan-out.
 - `runtime.tcp_backlog` controls listen queue depth.
-- `runtime.max_h3_streams_per_connection` caps concurrent HTTP/3 request
-  (bidirectional) streams and associated legacy draft-05 WebTransport sessions
-  per QUIC connection; it does not bound unidirectional streams. Values above
-  the QUIC API's u32 stream-count ceiling are clamped. Changes restart listeners
-  during configuration reload, because the cap is advertised by the QUIC transport.
+- `runtime.max_h3_streams_per_connection` caps active HTTP/3 request-processing
+  slots and legacy draft-05 WebTransport sessions per QUIC connection. To let
+  requests reach the bounded admission queue while handlers are busy, the server
+  advertises QUIC bidirectional stream credit for those slots plus the existing
+  4x pending-request budget (5x the configured value total). Pending decode and
+  queue capacity remains bounded by that budget; legacy WebTransport associated
+  streams share the QUIC credit and use bounded per-session channels. This does
+  not bound unidirectional streams. Values above the QUIC API's u32 stream-count
+  ceiling are clamped. Changes restart listeners during configuration reload,
+  because the credit is advertised by the QUIC transport.
 - `runtime.upstream_http_timeout_ms` is the default dial/request timeout for
   upstream HTTP and reverse route proxying. It also bounds the total lifetime
   of non-gRPC HTTP/3 qpx request-body relays when no route-specific timeout is
