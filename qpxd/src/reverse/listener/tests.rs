@@ -155,7 +155,7 @@ async fn reverse_connection_filter_blocks_accept_stage_before_upstream() {
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let acceptor = tokio::spawn(async move {
-        run_reverse_http_acceptor(reverse_listener, None, reverse, shutdown_rx)
+        run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
     });
@@ -357,7 +357,7 @@ async fn reverse_h1_listener_emits_early_hints() {
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        run_reverse_http_acceptor(reverse_listener, None, reverse, shutdown_rx)
+        run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
     });
@@ -429,7 +429,7 @@ async fn assert_reverse_h1_reuses_validated_requests(access_log_enabled: bool) {
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        run_reverse_http_acceptor(reverse_listener, None, reverse, shutdown_rx)
+        run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
     });
@@ -519,7 +519,7 @@ async fn reverse_h1_direct_session_retries_closed_upstream_connection() {
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        run_reverse_http_acceptor(reverse_listener, None, reverse, shutdown_rx)
+        run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
     });

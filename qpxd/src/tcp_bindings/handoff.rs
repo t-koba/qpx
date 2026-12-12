@@ -113,10 +113,11 @@ impl TcpBindings {
                     Ok(WindowsTcpGroup {
                         name: listener.name.clone(),
                         listen: listener.listen.clone(),
-                        forward_edges: sockets
-                            .iter()
-                            .map(|listener| clone_handoff(listener, "failed to clone listener"))
-                            .collect::<Result<Vec<_>>>()?,
+                        forward_edges: super::clone_std_tcp_group(
+                            sockets,
+                            "listener",
+                            &listener.name,
+                        )?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -132,12 +133,11 @@ impl TcpBindings {
                     Ok(WindowsTcpGroup {
                         name: reverse_edge.name.clone(),
                         listen: reverse_edge.listen.clone(),
-                        forward_edges: sockets
-                            .iter()
-                            .map(|listener| {
-                                clone_handoff(listener, "failed to clone reverse_edge listener")
-                            })
-                            .collect::<Result<Vec<_>>>()?,
+                        forward_edges: super::clone_std_tcp_group(
+                            sockets,
+                            "reverse_edge",
+                            &reverse_edge.name,
+                        )?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -318,18 +318,18 @@ pub(super) fn adopt_tcp_listener_windows(socket: &[u8]) -> Result<TcpListener> {
 
 #[cfg(unix)]
 fn duplicate_listeners_for_handoff(
-    forward_edges: &[TcpListener],
+    forward_edges: &[super::SharedListener],
     kept_fds: &mut Vec<std::os::fd::OwnedFd>,
 ) -> Result<Vec<i32>> {
     forward_edges
         .iter()
-        .map(|listener| duplicate_listener_for_handoff(listener, kept_fds))
+        .map(|listener| duplicate_listener_for_handoff(listener.as_ref(), kept_fds))
         .collect()
 }
 
 #[cfg(unix)]
 fn duplicate_listener_for_handoff(
-    listener: &TcpListener,
+    listener: &impl std::os::fd::AsRawFd,
     kept_fds: &mut Vec<std::os::fd::OwnedFd>,
 ) -> Result<i32> {
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -352,7 +352,7 @@ fn duplicate_listener_for_handoff(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use crate::tcp_bindings::handoff::*;
+    use crate::tcp_bindings::{PendingTcpBindings, handoff::*};
     use qpx_core::config::{
         AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config,
         IdentityConfig, IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig,
@@ -427,11 +427,41 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn acceptor_shares_bound_fd_only_within_its_generation() {
+        use std::os::fd::AsRawFd;
+
+        let config = test_config();
+        let pending = PendingTcpBindings::bind(&config).unwrap();
+        let fd = pending.listener_tcp["forward"][0].as_raw_fd();
+        let active = pending.activate().unwrap();
+        let acceptors = active.clone_listener("forward").unwrap();
+        assert_eq!(active.listener_tcp["forward"][0].as_raw_fd(), fd);
+        assert_eq!(acceptors[0].as_raw_fd(), fd);
+
+        let next = PendingTcpBindings::bind_for_hot_reload(&config, &config, &active)
+            .unwrap()
+            .activate()
+            .unwrap();
+        let replacement = next.clone_listener("forward").unwrap();
+        assert_ne!(replacement[0].as_raw_fd(), fd);
+        assert_eq!(
+            replacement[0].local_addr().unwrap(),
+            acceptors[0].local_addr().unwrap()
+        );
+    }
+
     #[test]
     fn inherited_bindings_round_trip() {
         let _guard = crate::test_env_lock().lock().expect("env lock");
         let config = test_config();
-        let bindings = TcpBindings::bind(&config).expect("bind");
+        let bindings = PendingTcpBindings::bind(&config).expect("bind");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let _entered = runtime.enter();
+        let bindings = bindings.activate().unwrap();
         let handoff = bindings.prepare_handoff(&config).expect("handoff");
         let TcpBindingHandoff {
             env_value,
@@ -443,16 +473,11 @@ mod tests {
             std::env::set_var(TcpBindings::handoff_env_key(), env_value);
         }
         std::mem::forget(kept_fds);
-        let inherited = TcpBindings::from_env(&config)
+        let inherited = PendingTcpBindings::from_env(&config)
             .expect("from env")
             .expect("bindings");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        runtime.block_on(async {
-            let forward_edges = inherited.clone_listener("forward").expect("listener clone");
-            assert_eq!(forward_edges.len(), 1);
-        });
+        let inherited = inherited.activate().unwrap();
+        let forward_edges = inherited.clone_listener("forward").expect("listener clone");
+        assert_eq!(forward_edges.len(), 1);
     }
 }

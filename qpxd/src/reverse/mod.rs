@@ -365,7 +365,7 @@ pub(crate) async fn run_tcp(
     reverse: ReverseEdgeConfig,
     reverse_rt: ReloadableReverse,
     shutdown: watch::Receiver<bool>,
-    forward_edges: Vec<tokio::net::TcpListener>,
+    forward_edges: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = reverse.listen.parse()?;
     if reverse.tls.is_some() {

@@ -14,6 +14,7 @@
 
 ## Caching, TLS, and execution
 
+- Forward, transparent and reverse TCP listeners now use one file descriptor per listening socket during normal operation, including with `reuse_port`.
 - TCP TLS configuration now selects the installed rustls provider explicitly, falling back to AWS-LC and retaining safe protocol defaults. QUIC uses AWS-LC explicitly with TLS 1.3.
 - Release builds now combine Rust’s minimum-size optimization (`opt-level = "z"`) with whole-program link-time optimization. This can increase build time and memory use during linking.
 - Native `x86_64-unknown-linux-gnu` release builds of `qpxd` target the build machine’s glibc and pack relative relocations by default on glibc 2.36 or newer. For older deployments, set `QPXD_NO_RELR=1` at build time and use a compatible glibc. Linux musl release archives are unaffected.

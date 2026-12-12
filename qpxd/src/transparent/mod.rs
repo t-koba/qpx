@@ -20,7 +20,7 @@ use qpx_core::config::IngressEdgeConfig;
 use qpx_core::rules::RuleMatchContext;
 use std::net::SocketAddr;
 use std::time::Instant;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::Duration;
 use tracing::{info, warn};
@@ -56,7 +56,7 @@ pub(crate) async fn run_tcp(
     listener: IngressEdgeConfig,
     runtime: Runtime,
     shutdown: watch::Receiver<bool>,
-    forward_edges: Vec<TcpListener>,
+    forward_edges: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = listener.listen.parse()?;
     let listener_name = listener.name.clone();
@@ -112,7 +112,7 @@ pub(crate) async fn run_udp(
 }
 
 async fn run_transparent_acceptor(
-    tcp_listener: TcpListener,
+    tcp_listener: crate::tcp_bindings::SharedListener,
     listener_name: String,
     runtime: Runtime,
     resolver: DestinationResolver,

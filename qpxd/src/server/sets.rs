@@ -67,8 +67,14 @@ pub(super) async fn run_tcp_server_set(
     ingress_edge_configs: Vec<qpx_core::config::IngressEdgeConfig>,
     reverse_edge_configs: Vec<qpx_core::config::ReverseEdgeConfig>,
     runtime: runtime::Runtime,
-    mut listener_bindings: std::collections::HashMap<String, Vec<tokio::net::TcpListener>>,
-    mut reverse_bindings: std::collections::HashMap<String, Vec<tokio::net::TcpListener>>,
+    mut listener_bindings: std::collections::HashMap<
+        String,
+        Vec<crate::tcp_bindings::SharedListener>,
+    >,
+    mut reverse_bindings: std::collections::HashMap<
+        String,
+        Vec<crate::tcp_bindings::SharedListener>,
+    >,
     reverse_runtimes: std::collections::HashMap<String, reverse::ReloadableReverse>,
     shutdown: watch::Receiver<bool>,
 ) -> Result<()> {

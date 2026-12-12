@@ -22,7 +22,6 @@ use qpx_observability::access_log::{
 use qpx_observability::handler::BoxRequestFuture;
 use std::convert::Infallible;
 use std::future::Future;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::Duration;
 use tracing::{debug, warn};
@@ -163,7 +162,7 @@ impl RequestHandler<Request<Body>> for ReverseInterimService {
 }
 
 pub(super) async fn run_reverse_http_acceptor(
-    listener: TcpListener,
+    listener: crate::tcp_bindings::SharedListener,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,
     reverse: ReloadableReverse,
     mut shutdown: watch::Receiver<bool>,

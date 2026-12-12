@@ -18,9 +18,12 @@ use handoff::adopt_tcp_listener;
 #[cfg(windows)]
 use handoff::adopt_tcp_listener_windows;
 
-pub(crate) struct TcpBindings {
-    listener_tcp: HashMap<String, Vec<TcpListener>>,
-    reverse_tcp: HashMap<String, Vec<TcpListener>>,
+pub(crate) type SharedListener = std::sync::Arc<tokio::net::TcpListener>;
+pub(crate) type PendingTcpBindings = TcpBindings<TcpListener>;
+
+pub(crate) struct TcpBindings<L = SharedListener> {
+    listener_tcp: HashMap<String, Vec<L>>,
+    reverse_tcp: HashMap<String, Vec<L>>,
     metrics: Option<TcpListener>,
     #[cfg(feature = "acme")]
     acme_http01: Option<TcpListener>,
@@ -86,7 +89,7 @@ struct WindowsSingleTcp {
     listener: TcpListener,
 }
 
-impl TcpBindings {
+impl PendingTcpBindings {
     pub(crate) fn bind(config: &Config) -> Result<Self> {
         let mut listener_tcp = HashMap::new();
         let mut reverse_tcp = HashMap::new();
@@ -149,7 +152,7 @@ impl TcpBindings {
     pub(crate) fn bind_for_hot_reload(
         config: &Config,
         previous_config: &Config,
-        previous: &Self,
+        previous: &TcpBindings,
     ) -> Result<Self> {
         let mut listener_tcp = HashMap::new();
         let mut reverse_tcp = HashMap::new();
@@ -220,49 +223,6 @@ impl TcpBindings {
             #[cfg(feature = "acme")]
             acme_http01,
         })
-    }
-
-    fn tcp_group_for_listen<'a>(
-        &'a self,
-        config: &Config,
-        listen: &str,
-    ) -> Option<&'a Vec<TcpListener>> {
-        for listener in config.ingress_edges() {
-            if listener.listen == listen
-                && let Some(group) = self.listener_tcp.get(&listener.name)
-            {
-                return Some(group);
-            }
-        }
-        for reverse_edge in config.reverse_edge_configs() {
-            if reverse_requires_tcp(reverse_edge)
-                && reverse_edge.listen == listen
-                && let Some(group) = self.reverse_tcp.get(&reverse_edge.name)
-            {
-                return Some(group);
-            }
-        }
-        None
-    }
-
-    fn metrics_for_listen<'a>(&'a self, config: &Config, listen: &str) -> Option<&'a TcpListener> {
-        config
-            .telemetry
-            .metrics
-            .as_ref()
-            .filter(|metrics| metrics.listen == listen)
-            .and(self.metrics.as_ref())
-    }
-
-    #[cfg(feature = "acme")]
-    fn acme_for_listen<'a>(&'a self, config: &Config, listen: &str) -> Option<&'a TcpListener> {
-        config
-            .acme
-            .as_ref()
-            .filter(|acme| acme.enabled)
-            .and_then(|acme| acme.http01_listen.as_deref())
-            .filter(|old_listen| *old_listen == listen)
-            .and(self.acme_http01.as_ref())
     }
 
     pub(crate) fn from_env(config: &Config) -> Result<Option<Self>> {
@@ -410,11 +370,83 @@ impl TcpBindings {
         }))
     }
 
-    pub(crate) fn clone_listener(&self, name: &str) -> Result<Vec<tokio::net::TcpListener>> {
+    pub(crate) fn activate(self) -> Result<TcpBindings> {
+        fn register(
+            groups: HashMap<String, Vec<TcpListener>>,
+        ) -> Result<HashMap<String, Vec<SharedListener>>> {
+            groups
+                .into_iter()
+                .map(|(name, listeners)| {
+                    let listeners = listeners
+                        .into_iter()
+                        .map(|listener| {
+                            tokio::net::TcpListener::from_std(listener).map(SharedListener::new)
+                        })
+                        .collect::<std::io::Result<_>>()
+                        .with_context(|| format!("tokio listener conversion failed for {name}"))?;
+                    Ok((name, listeners))
+                })
+                .collect()
+        }
+        Ok(TcpBindings {
+            listener_tcp: register(self.listener_tcp)?,
+            reverse_tcp: register(self.reverse_tcp)?,
+            metrics: self.metrics,
+            #[cfg(feature = "acme")]
+            acme_http01: self.acme_http01,
+        })
+    }
+}
+
+impl TcpBindings {
+    fn tcp_group_for_listen<'a>(
+        &'a self,
+        config: &Config,
+        listen: &str,
+    ) -> Option<&'a Vec<SharedListener>> {
+        for listener in config.ingress_edges() {
+            if listener.listen == listen
+                && let Some(group) = self.listener_tcp.get(&listener.name)
+            {
+                return Some(group);
+            }
+        }
+        for reverse_edge in config.reverse_edge_configs() {
+            if reverse_requires_tcp(reverse_edge)
+                && reverse_edge.listen == listen
+                && let Some(group) = self.reverse_tcp.get(&reverse_edge.name)
+            {
+                return Some(group);
+            }
+        }
+        None
+    }
+
+    fn metrics_for_listen<'a>(&'a self, config: &Config, listen: &str) -> Option<&'a TcpListener> {
+        config
+            .telemetry
+            .metrics
+            .as_ref()
+            .filter(|metrics| metrics.listen == listen)
+            .and(self.metrics.as_ref())
+    }
+
+    #[cfg(feature = "acme")]
+    fn acme_for_listen<'a>(&'a self, config: &Config, listen: &str) -> Option<&'a TcpListener> {
+        config
+            .acme
+            .as_ref()
+            .filter(|acme| acme.enabled)
+            .and_then(|acme| acme.http01_listen.as_deref())
+            .filter(|old_listen| *old_listen == listen)
+            .and(self.acme_http01.as_ref())
+    }
+
+    pub(crate) fn clone_listener(&self, name: &str) -> Result<Vec<SharedListener>> {
         clone_named_tcp_group(&self.listener_tcp, name, "listener")
     }
 
-    pub(crate) fn clone_reverse(&self, name: &str) -> Result<Vec<tokio::net::TcpListener>> {
+    pub(crate) fn clone_reverse(&self, name: &str) -> Result<Vec<SharedListener>> {
         clone_named_tcp_group(&self.reverse_tcp, name, "reverse_edge")
     }
 
@@ -439,10 +471,21 @@ fn bind_tcp_group(listen: &str, config: &Config, kind: &str) -> Result<Vec<TcpLi
         .with_context(|| format!("failed to bind {kind} listen={listen}"))
 }
 
-fn clone_std_tcp_group(group: &[TcpListener], kind: &str, name: &str) -> Result<Vec<TcpListener>> {
+// Old and new acceptors overlap until restart succeeds. Give each generation
+// its own reactor registration so their accept wakers cannot replace each other.
+fn clone_std_tcp_group(
+    group: &[SharedListener],
+    kind: &str,
+    name: &str,
+) -> Result<Vec<TcpListener>> {
     group
         .iter()
-        .map(|listener| clone_tcp_listener(listener, kind, name))
+        .map(|listener| {
+            socket2::SockRef::from(listener.as_ref())
+                .try_clone()
+                .map(Into::into)
+                .with_context(|| format!("failed to clone {kind} binding for {name}"))
+        })
         .collect()
 }
 
@@ -455,26 +498,15 @@ fn clone_optional_tcp_listener(
         .transpose()
 }
 
-fn clone_tcp_listener(listener: &TcpListener, kind: &str, name: &str) -> Result<TcpListener> {
-    listener
-        .try_clone()
-        .with_context(|| format!("failed to clone {kind} binding for {name}"))
-}
-
 fn clone_named_tcp_group(
-    groups: &HashMap<String, Vec<TcpListener>>,
+    groups: &HashMap<String, Vec<SharedListener>>,
     name: &str,
     kind: &str,
-) -> Result<Vec<tokio::net::TcpListener>> {
+) -> Result<Vec<SharedListener>> {
     groups
         .get(name)
-        .ok_or_else(|| anyhow!("{kind} binding not found for {name}"))?
-        .iter()
-        .map(|listener| {
-            tokio::net::TcpListener::from_std(clone_tcp_listener(listener, kind, name)?)
-                .context("tokio listener conversion failed")
-        })
-        .collect()
+        .cloned()
+        .ok_or_else(|| anyhow!("{kind} binding not found for {name}"))
 }
 
 fn reverse_requires_tcp(reverse_edge: &ReverseEdgeConfig) -> bool {

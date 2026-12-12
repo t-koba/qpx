@@ -44,7 +44,7 @@ impl ConfigReloadHandler {
             return false;
         }
 
-        let tcp_bindings = match tcp_bindings::TcpBindings::bind_for_hot_reload(
+        let tcp_bindings = match tcp_bindings::PendingTcpBindings::bind_for_hot_reload(
             &new_config,
             current,
             proxy.tcp_bindings(),
@@ -197,7 +197,7 @@ mod tests {
         let mut proxy = ProxyTasks::start(
             &current,
             runtime.clone(),
-            tcp_bindings::TcpBindings::bind(&current).expect("bind current TCP listeners"),
+            tcp_bindings::PendingTcpBindings::bind(&current).expect("bind current TCP listeners"),
             udp_bindings::UdpBindings::bind(&current).expect("bind current UDP sockets"),
             None,
             #[cfg(feature = "http3")]

@@ -37,7 +37,7 @@ impl ProxyTasks {
     pub(crate) fn start(
         config: &ProxyConfig,
         runtime: runtime::Runtime,
-        tcp_bindings: tcp_bindings::TcpBindings,
+        tcp_bindings: tcp_bindings::PendingTcpBindings,
         udp_bindings: udp_bindings::UdpBindings,
         sidecar_restore: Option<udp_session_handoff::UdpSessionRestoreState>,
         #[cfg(feature = "http3")] quic_broker_restore: Option<
@@ -52,6 +52,7 @@ impl ProxyTasks {
                     .map(|compiled| (reverse.name.clone(), compiled))
             })
             .collect::<Result<std::collections::HashMap<_, _>>>()?;
+        let tcp_bindings = tcp_bindings.activate()?;
         let listener_bindings = config
             .ingress_edge_configs()
             .iter()

@@ -202,9 +202,9 @@ pub(crate) async fn run(
     let sidecar_restore = crate::udp_session_handoff::UdpSessionRestoreState::take_from_env()?;
     #[cfg(feature = "http3")]
     let quic_broker_restore = crate::http3::quinn_socket::QuinnBrokerRestoreSet::take_from_env()?;
-    let tcp_bindings = match crate::tcp_bindings::TcpBindings::from_env(&config)? {
+    let tcp_bindings = match crate::tcp_bindings::PendingTcpBindings::from_env(&config)? {
         Some(bindings) => bindings,
-        None => crate::tcp_bindings::TcpBindings::bind(&config)?,
+        None => crate::tcp_bindings::PendingTcpBindings::bind(&config)?,
     };
     let udp_bindings = match crate::udp_bindings::UdpBindings::from_env(&config)? {
         Some(bindings) => bindings,

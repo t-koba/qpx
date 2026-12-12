@@ -29,7 +29,6 @@ use qpx_observability::handler_fn;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -53,7 +52,7 @@ pub(crate) async fn run_tcp(
     listener: IngressEdgeConfig,
     runtime: Runtime,
     shutdown: watch::Receiver<bool>,
-    tcp_listeners: Vec<TcpListener>,
+    tcp_listeners: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = listener.listen.parse()?;
     info!(
@@ -103,7 +102,7 @@ pub(crate) async fn run_h3(
 }
 
 async fn run_forward_acceptor(
-    tcp_listener: TcpListener,
+    tcp_listener: crate::tcp_bindings::SharedListener,
     runtime: Runtime,
     listener_name: String,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,

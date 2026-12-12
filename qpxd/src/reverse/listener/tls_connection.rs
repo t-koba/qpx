@@ -25,7 +25,7 @@ use qpx_observability::access_log::{
 };
 use std::convert::Infallible;
 use std::sync::Arc;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{Duration, timeout};
 use tracing::{debug, warn};
@@ -94,7 +94,7 @@ struct ReverseTlsContext {
 
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 pub(crate) async fn run_reverse_tls_acceptor(
-    listener: TcpListener,
+    listener: crate::tcp_bindings::SharedListener,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,
     reverse: ReloadableReverse,
     mut shutdown: watch::Receiver<bool>,
