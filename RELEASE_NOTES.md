@@ -13,7 +13,6 @@
 
 - Unix binary upgrades now pass only the readiness pipe’s write end to the replacement process. Unrelated programs no longer inherit the pipe and delay detection of an early child exit.
 - `qpxd` loads configuration once at CLI startup. Edits to included files and file-backed named sets can trigger reloads without editing the root configuration. On Linux, `qpxd` watches those files through Tokio’s I/O loop without a dedicated watcher thread and coalesces queued edits into one reload.
-- Release builds optimize `qpx-core` for code size, leaving the proxy and HTTP transport crates on their speed-focused settings.
 - The opt-in Linux warmed streaming diagnostic now breaks down qpxd executable RSS by permission and counts open descriptors by kind.
 - Added exact partial-response caching, origin-declared `No-Vary-Search` matching, opt-in RFC 9875 Cache Groups, and configurable cache writeback concurrency; improved cache revalidation and range metadata handling.
 - Added configurable reverse-proxy retry budgets, Brotli TLS certificate compression, and nonpersistent FastCGI mode in `qpxf`. ACME DNS challenge hooks now have bounded execution and output.
