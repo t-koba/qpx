@@ -69,6 +69,13 @@ and WebSocket metadata on a direct route; they do not evidence a generic token
 or the chained sample route. The table uses `pass/fail`; the generated JSON
 field is `pass_fail`.
 
+On success, the matrix contains all selected completed suite rows. On the first
+suite failure, `run.sh` writes the completed rows plus a failure row with its
+numeric `exit_status` and any event-bearing qlog paths from that invocation,
+then exits with the suite's status without running later suites. The output
+file is removed at run start, so a failed run cannot leave an older matrix
+looking current; suites not run are omitted.
+
 | backend | scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | h3 | gRPC over H3 | repository e2e | pending | no | pending targeted result; suite artifact is aggregate | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3-backend-h3,tls-rustls grpc` |

@@ -25,7 +25,8 @@ FORBIDDEN_SCENARIOS = ("CONNECT and WebTransport", "H3 streaming", "reverse H3")
 
 class RunMatrixTests(unittest.TestCase):
     def run_reporter(self, backends="h3 qpx_h3", arg="all", qlog_dir=None,
-                     stub_qlog_mode=None):
+                     stub_qlog_mode=None, stub_fail_on=None, stub_fail_status=23,
+                     qlog_all=False, seed_old_matrix=False, expected_returncode=0):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -46,21 +47,31 @@ class RunMatrixTests(unittest.TestCase):
             stub_text = (
                 '#!/bin/sh\n'
                 "printf '%s QPX_QLOG_DIR=%s\\n' \"$*\" \"$QPX_QLOG_DIR\" >>\"$CARGO_TRACE\"\n"
+                'if [ "$STUB_QLOG_ALL" = "1" ] && [ -n "$QPX_QLOG_DIR" ]; then\n'
+                f'  {qlog_writer}'
+                '  : >"$QPX_QLOG_DIR/empty.sqlog"\n'
+                'fi\n'
                 'case "$*" in\n'
                 '  *h3_streaming_e2e*)\n'
                 '    case "$*" in *http3-backend-h3*)\n'
-                '      if [ -n "$QPX_QLOG_DIR" ]; then\n'
+                '      if [ -n "$QPX_QLOG_DIR" ] && [ "$STUB_QLOG_ALL" != "1" ]; then\n'
                 f'        {qlog_writer}'
                 '        : >"$QPX_QLOG_DIR/empty.sqlog"\n'
                 '      fi;;\n'
                 '    esac;;\n'
                 'esac\n'
+                'if [ -n "$STUB_FAIL_ON" ]; then\n'
+                '  case "$*" in *"$STUB_FAIL_ON"*) exit "$STUB_FAIL_STATUS";; esac\n'
+                'fi\n'
                 "exit 0\n"
             )
         else:
             stub_text = (
                 '#!/bin/sh\n'
                 "printf '%s QPX_QLOG_DIR=%s\\n' \"$*\" \"$QPX_QLOG_DIR\" >>\"$CARGO_TRACE\"\n"
+                'if [ -n "$STUB_FAIL_ON" ]; then\n'
+                '  case "$*" in *"$STUB_FAIL_ON"*) exit "$STUB_FAIL_STATUS";; esac\n'
+                'fi\n'
                 "exit 0\n"
             )
         stub = bindir / "cargo"
@@ -73,9 +84,14 @@ class RunMatrixTests(unittest.TestCase):
         env["QPX_H3_INTEROP_BACKENDS"] = backends
         env["QPX_H3_INTEROP_JSON"] = str(out_json)
         env["QPX_H3_INTEROP_OUT_DIR"] = str(root / "out")
+        env["STUB_FAIL_ON"] = stub_fail_on or ""
+        env["STUB_FAIL_STATUS"] = str(stub_fail_status)
+        env["STUB_QLOG_ALL"] = "1" if qlog_all else ""
         env.pop("QPX_QLOG_DIR", None)
         if qlog_dir is not None:
             env["QPX_QLOG_DIR"] = str(qlog_dir)
+        if seed_old_matrix:
+            out_json.write_text('[{"scenario":"stale prior run"}]', encoding="utf-8")
         proc = subprocess.run(
             ["bash", str(RUN), arg],
             cwd=str(HERE),
@@ -85,7 +101,9 @@ class RunMatrixTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(
-            proc.returncode, 0, f"run.sh failed: {proc.stdout}\n{proc.stderr}"
+            proc.returncode,
+            expected_returncode,
+            f"unexpected run.sh status: {proc.stdout}\n{proc.stderr}",
         )
         rows = json.loads(out_json.read_text(encoding="utf-8"))
         calls = trace.read_text(encoding="utf-8").splitlines()
@@ -194,6 +212,46 @@ class RunMatrixTests(unittest.TestCase):
         ]
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0].get("qlog_format"), "JSON-SEQ")
+
+    def test_failed_suite_writes_partial_matrix_and_preserves_exit_status(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name) / "qlog-base"
+        base.mkdir()
+
+        rows, calls = self.run_reporter(
+            backends="h3",
+            arg="all",
+            qlog_dir=base,
+            stub_qlog_mode="event",
+            stub_fail_on="forward_e2e",
+            stub_fail_status=23,
+            qlog_all=True,
+            seed_old_matrix=True,
+            expected_returncode=23,
+        )
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            [row["scenario"] for row in rows],
+            ["h3_streaming_e2e suite", "forward_e2e suite"],
+        )
+        self.assertEqual([row["pass_fail"] for row in rows], ["pass", "fail"])
+        self.assertEqual([row["exit_status"] for row in rows], [0, 23])
+        self.assertEqual(len(calls), 2, "fail-fast must not run the third suite")
+        for row in rows:
+            self.assertEqual(row["qlog_available"], "yes", row)
+            paths = row["qlog_paths"]
+            self.assertEqual(len(paths), 1, row)
+            rel = paths[0]
+            self.assertFalse(rel.startswith("/"), rel)
+            self.assertNotIn("..", rel)
+            trace = base / rel
+            self.assertTrue(trace.is_file(), rel)
+            self.assertTrue(trace.parent.name.startswith("run."), rel)
+        self.assertFalse(
+            any("stale prior run" in row.get("scenario", "") for row in rows), rows
+        )
 
     def test_qlog_opt_in_reports_only_run_local_trace(self):
         temp = tempfile.TemporaryDirectory()
