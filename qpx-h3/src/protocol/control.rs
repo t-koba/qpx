@@ -136,15 +136,16 @@ impl PriorityState {
         stream_id: u64,
         header_priority: Option<StreamPriority>,
     ) -> StreamPriority {
-        let mut priority = header_priority.unwrap_or_default();
-        if let Some(update) = self.buffered.remove(&stream_id) {
-            priority = update;
-        }
+        let admission_priority = header_priority.unwrap_or_default();
+        let observed_priority = self
+            .buffered
+            .remove(&stream_id)
+            .unwrap_or(admission_priority);
         self.active.insert(stream_id);
         self.inactive.remove(&stream_id);
-        self.tracked.insert(stream_id, priority);
+        self.tracked.insert(stream_id, observed_priority);
         self.trim_excess();
-        priority
+        admission_priority
     }
 
     fn latest(&self, stream_id: u64) -> Option<StreamPriority> {
@@ -269,9 +270,10 @@ impl PeerControlState {
     /// Holds the short-held priority-state lock across buffered-update
     /// consumption, priority registration, active-pin installation, and history
     /// eviction, so no interleaving registration can evict this stream between
-    /// classification and pinning. Returns the resolved priority and its RAII
-    /// guard; dropping the guard (via the owning server `RequestStream` on
-    /// every exit path) unpins the history and trims overflow synchronously.
+    /// classification and pinning. Returns the initial header priority for
+    /// admission; a buffered update only seeds the live observer state. Dropping
+    /// the RAII guard (via the owning server `RequestStream` on every exit path)
+    /// unpins the history and trims overflow synchronously.
     pub(crate) fn register_server_request(
         &self,
         stream_id: u64,

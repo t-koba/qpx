@@ -205,7 +205,7 @@ fn parse_priority_fields_combines_repeated_field_lines() {
 }
 
 #[tokio::test]
-async fn control_state_applies_request_priority_update_once() {
+async fn buffered_request_priority_update_does_not_change_admission_priority() {
     let state = PeerControlState::default();
     let mut payload = Vec::new();
     push_varint(&mut payload, 4);
@@ -216,12 +216,13 @@ async fn control_state_applies_request_priority_update_once() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state.register_server_request(4, Some(parse_priority("u=7")));
+    let (admission_priority, _guard) =
+        state.register_server_request(4, Some(parse_priority("u=7")));
     assert_eq!(
-        priority,
+        admission_priority,
         StreamPriority {
-            urgency: 0,
-            incremental: true
+            urgency: 7,
+            incremental: false
         }
     );
     assert!(state.has_started_request_without_buffered_priority(4));
@@ -283,13 +284,14 @@ async fn control_state_reads_known_payloads_without_frame_buffer() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state.register_server_request(4, None);
+    let (admission_priority, _guard) = state.register_server_request(4, None);
+    assert_eq!(admission_priority, StreamPriority::default());
     assert_eq!(
-        priority,
-        StreamPriority {
+        state.latest_priority_for_request(4),
+        Some(StreamPriority {
             urgency: 0,
             incremental: true
-        }
+        })
     );
 }
 
@@ -312,13 +314,14 @@ async fn control_state_reader_ignores_integer_incremental() {
         .await
         .unwrap();
 
-    let (priority, _guard) = state.register_server_request(4, None);
+    let (admission_priority, _guard) = state.register_server_request(4, None);
+    assert_eq!(admission_priority, StreamPriority::default());
     assert_eq!(
-        priority,
-        StreamPriority {
+        state.latest_priority_for_request(4),
+        Some(StreamPriority {
             urgency: 0,
             incremental: false
-        }
+        })
     );
 }
 

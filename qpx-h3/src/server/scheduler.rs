@@ -111,6 +111,40 @@ impl<T> AdmissionQueue<T> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn buffered_priority_update_does_not_change_admission_bucket() {
+        use crate::protocol::{FRAME_PRIORITY_UPDATE_REQUEST, PeerControlState, StreamPriority};
+
+        let control = PeerControlState::default();
+        let mut payload = vec![4];
+        payload.extend_from_slice(b"u=0, i=?1");
+        control
+            .handle_control_frame(FRAME_PRIORITY_UPDATE_REQUEST, &payload, false)
+            .await
+            .unwrap();
+
+        let (admission_priority, _guard) = control.register_server_request(
+            4,
+            Some(StreamPriority {
+                urgency: 7,
+                incremental: false,
+            }),
+        );
+        assert_eq!(
+            control.latest_priority_for_request(4),
+            Some(StreamPriority {
+                urgency: 0,
+                incremental: true,
+            })
+        );
+
+        let mut queue = AdmissionQueue::new();
+        queue.enqueue("header", admission_priority.urgency, 0);
+        queue.enqueue("default", 3, 1);
+        assert_eq!(queue.next_task(), Some("default"));
+        assert_eq!(queue.next_task(), Some("header"));
+    }
+
     #[test]
     fn prefers_urgency_and_preserves_fifo_within_urgency() {
         let mut queue = AdmissionQueue::new();
