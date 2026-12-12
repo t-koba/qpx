@@ -772,3 +772,20 @@ fn canonical_schema_accepts_hsts_max_age_zero() {
     });
     assert!(validator.is_valid(&config));
 }
+
+#[test]
+fn response_priority_is_boolean_on_forward_and_reverse_edges() {
+    let validator = jsonschema::validator_for(&canonical_schema_value()).expect("schema");
+    for mut edge in [
+        serde_json::json!({"kind":"forward", "default_action":{"type":"direct"}}),
+        serde_json::json!({"kind":"reverse"}),
+    ] {
+        edge["name"] = "local".into();
+        edge["listen"] = "127.0.0.1:8443".into();
+        edge["http3"] = serde_json::json!({"enabled":true, "response_priority_enabled":true});
+        let mut config = serde_json::json!({"edges":[edge]});
+        assert!(validator.is_valid(&config), "{config}");
+        config["edges"][0]["http3"]["response_priority_enabled"] = "true".into();
+        assert!(!validator.is_valid(&config), "{config}");
+    }
+}

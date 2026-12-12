@@ -189,6 +189,11 @@ impl<'a> PlanCompiler<'a> {
             match listener.mode {
                 IngressEdgeMode::Forward => {
                     edges.push(CompiledEdge::Forward(CompiledForwardEdge {
+                        #[cfg(feature = "http3-backend-qpx")]
+                        response_priority_enabled: listener
+                            .http3
+                            .as_ref()
+                            .is_some_and(|h| h.response_priority_enabled),
                         name: Arc::from(listener.name.as_str()),
                         listener: ingress_edge_settings,
                         flags,
@@ -323,6 +328,11 @@ fn compile_reverse_edge(
         None,
     );
     Ok(CompiledReverseEdge {
+        #[cfg(feature = "http3-backend-qpx")]
+        response_priority_enabled: reverse_edges
+            .http3
+            .as_ref()
+            .is_some_and(|h| h.response_priority_enabled),
         name: Arc::from(reverse_edges.name.as_str()),
         flags,
         streaming,

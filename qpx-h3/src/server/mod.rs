@@ -96,6 +96,9 @@ pub struct WebTransportSession {
 /// HTTP/3 server settings.
 #[derive(Debug, Clone)]
 pub struct Settings {
+    /// Strictly prefer initial `Priority` urgency for non-CONNECT responses.
+    /// Off by default. Sustained higher urgency can starve other responses.
+    pub response_priority_enabled: bool,
     /// Enables extended CONNECT.
     pub enable_extended_connect: bool,
     /// Enables HTTP datagrams.
@@ -139,6 +142,7 @@ fn uni_stream_capacity(settings: &Settings) -> usize {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            response_priority_enabled: false,
             enable_extended_connect: false,
             enable_datagram: false,
             enable_webtransport: false,

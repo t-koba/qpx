@@ -524,7 +524,7 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
         mut send,
         mut recv,
         decoded,
-        priority: _,
+        priority,
         priority_guard,
         peer_settings,
         stream_id,
@@ -689,6 +689,11 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
         None
     };
 
+    // Set once before the handler can write or split the stream. Quinn sends
+    // larger priorities first; leave control and tunnels at the default (0).
+    if ctx.settings.response_priority_enabled && decoded.request.method() != http::Method::CONNECT {
+        send.set_priority(-1 - i32::from(priority.urgency))?;
+    }
     let request = Request {
         head: decoded.request,
         protocol,

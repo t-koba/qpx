@@ -261,6 +261,7 @@ fn hot_reload_requires_server_restart_for_reverse_http3_startup_change() {
 
     let mut new = old.clone();
     reverse_mut(&mut new, 0).http3 = Some(qpx_core::config::ReverseHttp3Config {
+        response_priority_enabled: false,
         enabled: true,
         listen: Some("127.0.0.1:19443".to_string()),
         passthrough_upstreams: Vec::new(),
@@ -301,6 +302,7 @@ fn hot_reload_requires_server_restart_for_first_reverse_route() {
     push_reverse(&mut old, reverse_edge(reverse_route("default")));
     reverse_mut(&mut old, 0).routes.clear();
     reverse_mut(&mut old, 0).http3 = Some(qpx_core::config::ReverseHttp3Config {
+        response_priority_enabled: false,
         enabled: true,
         listen: None,
         passthrough_upstreams: vec!["h3-passthrough".to_string()],

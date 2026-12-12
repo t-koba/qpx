@@ -475,6 +475,7 @@ mod tests {
                     streaming_requirement: None,
                     upstream_proxy: None,
                     http3: Some(Http3IngressEdgeConfig {
+                        response_priority_enabled: false,
                         enabled: true,
                         listen: Some("127.0.0.1:0".to_string()),
                         connect_udp: None,

@@ -237,6 +237,7 @@ fn runtime_for_quic_block(ja4: &str) -> Runtime {
             streaming_requirement: None,
             upstream_proxy: None,
             http3: Some(Http3IngressEdgeConfig {
+                response_priority_enabled: false,
                 enabled: true,
                 listen: None,
                 connect_udp: None,

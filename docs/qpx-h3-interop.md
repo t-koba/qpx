@@ -11,7 +11,7 @@ Known backend distinction:
 - `http3-backend-qpx` uses the QPX-owned HTTP/3 implementation; these GET
   checks do not establish current-draft WebTransport support or interoperability.
 
-Priority admission note: both backends use initial RFC 9218 Priority urgency
+Priority scheduling: both backends use initial RFC 9218 Priority urgency
 (`u`, default 3) to select among already-accepted requests waiting for a free
 processing slot. `http3-backend-h3` prefers non-incremental requests among equal
 urgencies but has no starvation bound; `http3-backend-qpx` ignores `i`, keeps
@@ -20,9 +20,10 @@ admissions: eight bypasses make it eligible, with at most seven competing
 urgency buckets served first. The qpx backend classifies HTTP/3 stream types
 before waiting for request-decode admission and routes associated WebTransport
 bidi streams directly to their session; these are not ordinary request
-admissions. Neither backend reorders queued admission on `PRIORITY_UPDATE`,
-schedules active response bytes, or prioritizes HTTP/2. These are admission
-choices only, not RFC 9218 conformance or performance claims.
+admissions. Neither backend schedules on `PRIORITY_UPDATE` or prioritizes
+HTTP/2. Active HTTP/3 responses share service equally by default; only the
+qpx backend offers [strict initial urgency](../config/README.md#http3-response-priority).
+Admission bounds do not guarantee response progress in strict mode.
 
 When investigating failures, capture qlog/packet traces where available and
 record which backend was active.

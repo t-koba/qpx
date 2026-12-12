@@ -75,10 +75,14 @@ impl qpx_h3::RequestHandler for ReverseQpxHandler {
     fn settings(&self) -> qpx_h3::Settings {
         let state = self.reverse.runtime.state();
         let limits = state.plan.limits;
-        let mut streaming = self.edge_streaming_limits();
+        let edge = state.plan.reverse_edge(self.reverse.name.as_ref());
+        let mut streaming = edge
+            .map(|edge| edge.streaming)
+            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits));
         streaming.max_request_body_bytes =
             super::streaming::max_reverse_h3_request_body_bytes(&self.reverse, streaming);
         qpx_h3::Settings {
+            response_priority_enabled: edge.is_some_and(|edge| edge.response_priority_enabled),
             enable_extended_connect: false,
             enable_datagram: false,
             enable_webtransport: false,

@@ -84,6 +84,8 @@ pub struct TlsInspectionConfig {
 #[serde(deny_unknown_fields)]
 pub struct Http3IngressEdgeConfig {
     #[serde(default)]
+    pub response_priority_enabled: bool,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub listen: Option<String>,

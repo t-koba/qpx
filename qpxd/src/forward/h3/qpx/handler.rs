@@ -28,8 +28,12 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
     fn settings(&self) -> qpx_h3::Settings {
         let state = self.runtime.state();
         let limits = state.plan.limits;
-        let streaming = self.listener_streaming_limits();
+        let edge = state.plan.forward_edge(self.listener_name.as_ref());
+        let streaming = edge
+            .map(|edge| edge.default_plan.streaming)
+            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits));
         qpx_h3::Settings {
+            response_priority_enabled: edge.is_some_and(|edge| edge.response_priority_enabled),
             enable_extended_connect: true,
             enable_datagram: true,
             enable_webtransport: true,

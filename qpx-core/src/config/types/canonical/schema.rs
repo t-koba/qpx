@@ -350,12 +350,28 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "allowed_destination_cidrs": {"type": "array", "items": {"type": "string"}}
                 }
             },
+            "reverseHttp3Config": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "response_priority_enabled": {"type": "boolean", "default": false},
+                    "listen": nullable_schema(json!({"type": "string"})),
+                    "passthrough_upstreams": {"type": "array", "items": {"type": "string"}},
+                    "passthrough_max_sessions": {"type": "integer", "minimum": 0},
+                    "passthrough_idle_timeout_secs": {"type": "integer", "minimum": 0},
+                    "passthrough_max_new_sessions_per_sec": {"type": "integer", "minimum": 0},
+                    "passthrough_min_client_bytes": {"type": "integer", "minimum": 0},
+                    "passthrough_max_amplification": {"type": "integer", "minimum": 0}
+                }
+            },
             "ingressHttp3Config": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "enabled": {"type": "boolean"},
                     "listen": nullable_schema(json!({"type": "string"})),
+                    "response_priority_enabled": {"type": "boolean", "default": false},
                     "connect_udp": nullable_schema(json!({"type": "object"})),
                     "connect_ip": nullable_schema(json!({"type": "object"})),
                     "connect_tcp_enabled": nullable_schema(json!({"type": "boolean"}))
@@ -556,7 +572,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                 {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         },
-                        {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": {"type": ["object", "null"]}, "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
+                        {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": nullable_schema(json!({"$ref": "#/$defs/reverseHttp3Config"})), "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},

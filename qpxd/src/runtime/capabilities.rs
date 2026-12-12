@@ -142,12 +142,17 @@ fn validate_ingress_edge_capabilities(
     validate_action_capabilities(&edge_context, &edge.default_action.kind, caps, violations);
     validate_rules_capabilities(&edge_context, edge.rules.as_slice(), caps, violations);
 
-    if edge
-        .http3
-        .as_ref()
-        .map(|http3| http3.enabled)
-        .unwrap_or(false)
+    if let Some(http3) = &edge.http3
+        && http3.response_priority_enabled
     {
+        validate_response_priority(
+            &edge_context,
+            http3.enabled && matches!(edge.mode, IngressEdgeMode::Forward),
+            caps,
+            violations,
+        );
+    }
+    if edge.http3.as_ref().is_some_and(|http3| http3.enabled) {
         validate_http3_listener_capabilities(&edge_context, caps, violations);
         if edge
             .http3
@@ -230,12 +235,17 @@ fn validate_reverse_edge_capabilities(
         }
     }
 
-    if edge
-        .http3
-        .as_ref()
-        .map(|http3| http3.enabled)
-        .unwrap_or(false)
+    if let Some(http3) = &edge.http3
+        && http3.response_priority_enabled
     {
+        validate_response_priority(
+            &edge_context,
+            http3.enabled && http3.passthrough_upstreams.is_empty(),
+            caps,
+            violations,
+        );
+    }
+    if edge.http3.as_ref().is_some_and(|http3| http3.enabled) {
         validate_http3_listener_capabilities(&edge_context, caps, violations);
     }
 }
@@ -293,6 +303,21 @@ fn validate_action_capabilities(
     if matches!(kind, ActionKind::Inspect) && !caps.mitm {
         violations.push(format!(
             "{context} action inspect requires qpxd feature mitm"
+        ));
+    }
+}
+
+fn validate_response_priority(
+    context: &str,
+    terminates: bool,
+    caps: &BuildCapabilities,
+    violations: &mut Vec<String>,
+) {
+    if !terminates {
+        violations.push(format!("{context} http3.response_priority_enabled requires http3.enabled on a forward or terminating reverse edge"));
+    } else if !caps.http3_backend_qpx {
+        violations.push(format!(
+            "{context} http3.response_priority_enabled requires qpxd feature http3-backend-qpx"
         ));
     }
 }
@@ -371,6 +396,39 @@ edges:
 "#,
         );
         validate_build_capabilities(&config, &caps_all()).expect("capabilities");
+    }
+
+    #[test]
+    fn response_priority_requires_qpx_on_both_edges() {
+        let config = serde_yaml::from_str(
+            r#"
+edges:
+- kind: forward
+  name: proxy
+  listen: 127.0.0.1:8080
+  default_action: {type: direct}
+  http3: {enabled: true, response_priority_enabled: true}
+- kind: reverse
+  name: site
+  listen: 127.0.0.1:8443
+  http3: {enabled: true, response_priority_enabled: true}
+"#,
+        )
+        .expect("edge config");
+        let mut caps = caps_all();
+        validate_build_capabilities(&config, &caps).expect("qpx");
+        caps.http3_backend_qpx = false;
+        let err = validate_build_capabilities(&config, &caps)
+            .unwrap_err()
+            .to_string();
+        for edge in ["forward edge proxy", "reverse edge site"] {
+            assert!(
+                err.contains(&format!(
+                    "{edge} http3.response_priority_enabled requires qpxd feature http3-backend-qpx"
+                )),
+                "{err}"
+            );
+        }
     }
 
     #[test]

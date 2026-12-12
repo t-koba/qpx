@@ -13,7 +13,7 @@ struct Peer {
     _critical: (quinn::SendStream, quinn::SendStream, quinn::SendStream),
 }
 
-async fn session_pair() -> anyhow::Result<(ClientSession, Peer)> {
+fn endpoints() -> anyhow::Result<(quinn::Endpoint, quinn::Endpoint)> {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let cert = certified.cert.der().clone();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
@@ -41,6 +41,11 @@ async fn session_pair() -> anyhow::Result<(ClientSession, Peer)> {
     client.set_default_client_config(quinn::ClientConfig::new(Arc::new(
         QuicClientConfig::try_from(client_tls)?,
     )));
+    Ok((client, server))
+}
+
+async fn session_pair() -> anyhow::Result<(ClientSession, Peer)> {
+    let (client, server) = endpoints()?;
     let (connection, peer) = tokio::try_join!(
         async { Ok::<_, anyhow::Error>(client.connect(server.local_addr()?, "localhost")?.await?) },
         async { Ok::<_, anyhow::Error>(server.accept().await.unwrap().await?) }
@@ -282,4 +287,72 @@ async fn wt_stream_on_server_control_stream_closes_connection() -> anyhow::Resul
     }
     drop(session);
     Ok(())
+}
+
+#[tokio::test]
+async fn response_priority_is_set_before_handler_writes() -> anyhow::Result<()> {
+    #[derive(Clone)]
+    struct Probe(bool, tokio::sync::mpsc::Sender<i32>);
+    impl crate::RequestHandler for Probe {
+        fn settings(&self) -> Settings {
+            Settings {
+                response_priority_enabled: self.0,
+                ..Settings::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _: crate::Request,
+            _: crate::ConnectionInfo,
+            mut stream: crate::RequestStream,
+        ) -> crate::H3Result<()> {
+            self.1.send(stream.send_mut().priority()?).await.unwrap();
+            let (mut send, _recv) = stream.split();
+            send.send_response_head(&http::Response::new(())).await?;
+            send.finish().await
+        }
+    }
+    timeout(TEST_TIMEOUT, async {
+        assert!(!Settings::default().response_priority_enabled);
+        for enabled in [false, true] {
+            let (client, server) = endpoints()?;
+            let addr = server.local_addr()?;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let connecting = client.connect(addr, "localhost")?;
+            let incoming = server.accept().await.unwrap();
+            let task = tokio::spawn(crate::serve_connection(
+                incoming,
+                addr.port(),
+                Probe(enabled, tx),
+            ));
+            let connection = connecting.await?;
+            let _critical = open_critical_streams(&connection, &Settings::default()).await?;
+            for (method, value, expected) in [
+                (http::Method::GET, Some("u=0, i"), -1),
+                (http::Method::GET, None, -4),
+                (http::Method::GET, Some("u=7"), -8),
+                (http::Method::CONNECT, Some("u=0"), 0),
+            ] {
+                let uri = if method == http::Method::CONNECT {
+                    "localhost:443"
+                } else {
+                    "https://localhost/"
+                };
+                let mut req = http::Request::builder().method(method).uri(uri);
+                if let Some(value) = value {
+                    req = req.header("priority", value);
+                }
+                let head = crate::qpack::encode_request_head(&req.body(())?, None)?;
+                let (mut send, mut recv) = connection.open_bi().await?;
+                write_frame(&mut send, FRAME_HEADERS, &head).await?;
+                send.finish()?;
+                recv.read_to_end(1024).await?;
+                assert_eq!(rx.recv().await, Some(if enabled { expected } else { 0 }));
+            }
+            task.abort();
+        }
+        Ok(())
+    })
+    .await?
 }

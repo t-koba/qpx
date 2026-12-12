@@ -43,6 +43,8 @@ pub struct ReverseEdgeConfig {
 #[serde(deny_unknown_fields)]
 pub struct ReverseHttp3Config {
     #[serde(default)]
+    pub response_priority_enabled: bool,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub listen: Option<String>,

@@ -49,6 +49,22 @@ HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not se
 - `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic non-WebTransport extended-CONNECT relay, reverse termination, and HTTP/3 CONNECT-TCP capsule framing. Its retained WebTransport relay is legacy draft-05 only. Current-draft settings, `RESET_STREAM_AT` final-size handling, and the required flow-control capsules are not implemented; browser interoperability is not established.
 - Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
+### HTTP/3 response priority
+
+On a forward or terminating reverse edge with `http3.enabled: true`, set
+`http3.response_priority_enabled: true` to schedule active responses by the
+initial request `Priority` header. This requires `http3-backend-qpx`; the
+default backend, transparent edges and QUIC passthrough reject the opt-in.
+The default (`false`) keeps equal, fair QUIC service for ordinary responses.
+Neither mode changes request admission.
+
+Strict mode maps urgency `u=0` (most urgent) through `u=7` to Quinn levels
+−1 through −8 (default `u=3`). Quinn shares service fairly within a level,
+but sustained higher urgency can starve lower levels on the same connection.
+CONNECT, WebTransport and control streams retain level 0. The incremental
+flag `i` and `PRIORITY_UPDATE` do not affect response scheduling. Settings
+apply to new connections.
+
 ## Security defaults (important)
 
 - Forward-proxy samples default to `default_action: block` and only allow traffic via explicit allow rules (typically `src_ip` allowlists and/or `auth`). This prevents accidental open-proxy deployments.
