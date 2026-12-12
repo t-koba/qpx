@@ -19,6 +19,29 @@ use qpx_core::config::TlsCertConfig;
 #[cfg(feature = "tls-rustls")]
 use std::path::Path;
 
+#[cfg(feature = "tls-rustls")]
+pub(in crate::reverse) fn with_client_auth(
+    base: rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>,
+    client_ca: Option<&str>,
+) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::server::WantsServerCert>> {
+    use rustls::server::WebPkiClientVerifier;
+
+    let Some(client_ca) = client_ca.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(base.with_no_client_auth());
+    };
+    let certs = qpx_core::tls::load_cert_chain(Path::new(client_ca))?;
+    let mut roots = rustls::RootCertStore::empty();
+    let (added, _) = roots.add_parsable_certificates(certs);
+    if added == 0 {
+        return Err(anyhow!("no client CA certs loaded from {client_ca}"));
+    }
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(roots.into(), base.crypto_provider().clone())
+            .build()
+            .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
+    Ok(base.with_client_cert_verifier(verifier))
+}
+
 /// Returns the single-label wildcard name matching `name`, if any.
 ///
 /// A wildcard matches exactly one leading label: `*.example.test` matches

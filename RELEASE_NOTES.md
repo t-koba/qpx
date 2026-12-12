@@ -11,7 +11,7 @@
 
 ## Caching, TLS, and execution
 
-- TLS configuration now selects the installed rustls provider explicitly, falling back to AWS-LC and retaining safe protocol defaults.
+- TCP TLS configuration now selects the installed rustls provider explicitly, falling back to AWS-LC and retaining safe protocol defaults. QUIC uses AWS-LC explicitly with TLS 1.3.
 - Release builds now favor smaller machine code across the workspace, with all features unchanged.
 - Unix binary upgrades now pass only the readiness pipe’s write end to the replacement process. Unrelated programs no longer inherit the pipe and delay detection of an early child exit.
 - `qpxd` loads configuration once at CLI startup. Edits to included files and file-backed named sets can trigger reloads without editing the root configuration. Named-set watches preserve spaces in filenames and follow atomic replacements of file and directory symlinks, so repairing an invalid target or recreating a missing target triggers another reload without touching the link. If an intermediate link’s directory cannot be watched, `qpxd` warns and continues watching the configured entry and final target. On Windows and non-Linux Unix systems such as macOS, reloads reuse directory watches when the filesystem confirms the directory is unchanged. On macOS, removing or replacing a watched directory rebuilds the watch list so symlink aliases and case-only renames cannot cancel retained watches. On Linux, `qpxd` watches those files through Tokio’s I/O loop without a dedicated watcher thread and coalesces queued edits into one reload.

@@ -2,7 +2,6 @@ use anyhow::{Result, anyhow};
 use qpx_core::config::ReverseEdgeConfig;
 use qpx_core::tls::{load_cert_chain, load_private_key};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) fn build_reverse_tls_config(
@@ -23,32 +22,10 @@ pub(crate) fn build_reverse_tls_config(
     let base = quinn::rustls::ServerConfig::builder_with_provider(provider.into())
         .with_protocol_versions(&[&quinn::rustls::version::TLS13])
         .map_err(|_| anyhow!("failed to configure TLS versions for HTTP/3"))?;
-    let tls_config = if let Some(client_ca) = tls
-        .client_ca
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        use quinn::rustls::RootCertStore;
-        use quinn::rustls::server::WebPkiClientVerifier;
-        let certs = load_cert_chain(Path::new(client_ca))?;
-        let mut roots = RootCertStore::empty();
-        let (added, _) = roots.add_parsable_certificates(certs);
-        if added == 0 {
-            return Err(anyhow!("no client CA certs loaded from {}", client_ca));
-        }
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            roots.into(),
-            base.crypto_provider().clone(),
-        )
-        .build()
-        .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
-        base.with_client_cert_verifier(verifier)
-    } else {
-        base.with_no_client_auth()
-    }
-    .with_cert_resolver(resolver);
-    Ok(tls_config)
+    Ok(
+        crate::reverse::tls::with_client_auth(base, tls.client_ca.as_deref())?
+            .with_cert_resolver(resolver),
+    )
 }
 
 #[derive(Debug)]
