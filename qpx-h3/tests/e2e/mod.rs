@@ -161,6 +161,7 @@ impl RequestHandler for WebTransportEchoHandler {
             enable_datagram: true,
             enable_webtransport: true,
             max_webtransport_sessions: 8,
+            max_concurrent_streams_per_connection: 1,
             read_timeout: TEST_TIMEOUT,
             ..Default::default()
         }

@@ -272,9 +272,10 @@ pub(super) struct AdmittedRequest {
 
 /// Outcome of pre-admission decoding.
 ///
-/// `Complete` means the stream was handled inline while holding a processing
-/// slot (for example, an associated WebTransport stream or an early error
-/// response). `Admit` carries a decoded request waiting for an admission
+/// `Complete` means the stream was handled inline. Early error responses use
+/// a processing slot; associated WebTransport streams remain on their direct
+/// session-ingress path so they can be delivered while that session holds a
+/// request slot. `Admit` carries a normal request waiting for an admission
 /// decision and does not yet hold a processing slot.
 pub(super) enum DecodeOutcome {
     Complete,
@@ -284,11 +285,12 @@ pub(super) enum DecodeOutcome {
 /// Decodes a request head far enough to learn its initial RFC 9218 urgency.
 ///
 /// Valid request heads are decoded without a processing slot so the
-/// scheduler can order already-accepted requests by urgency. Inline paths
-/// acquire a slot before handling associated WebTransport streams and early
-/// errors, preserving the per-connection processing limit. Only the initial
-/// `Priority` header urgency is observed here; `PRIORITY_UPDATE` never reorders
-/// queued admissions and the `i` flag is ignored for scheduling.
+/// scheduler can order already-accepted requests by urgency. Early error
+/// responses acquire a slot before handling; associated WebTransport streams
+/// use their direct session-ingress path to avoid blocking a session on the
+/// permit it already holds. Only the initial `Priority` header urgency is
+/// observed here; `PRIORITY_UPDATE` never reorders queued admissions and the
+/// `i` flag is ignored for scheduling.
 pub(super) async fn decode_request_for_admission(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
@@ -385,7 +387,6 @@ pub(super) async fn decode_request_for_admission(
         }
     };
     if first_type == STREAM_WEBTRANSPORT_BIDI && ctx.settings.enable_webtransport {
-        ensure_processing_permit!();
         let peer_settings =
             match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
                 Ok(settings) => settings,
