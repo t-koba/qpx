@@ -506,10 +506,10 @@ mod config_watch {
                     let tx = self.tx.upgrade().context("config watcher stopped")?;
                     let mut watcher = Self::backend(tx, self.sources.clone())?;
                     let mut active = Registrations::new();
-                    Self::extend(plan, &mut watcher, &mut active)?;
+                    let result = Self::extend(plan, &mut watcher, &mut active);
                     self.watcher = watcher;
                     self.active = active;
-                    return Ok(());
+                    return result;
                 }
                 Self::extend(plan, &mut self.watcher, &mut self.active)
             }
@@ -540,6 +540,22 @@ mod config_watch {
                 Ok(())
             })
         }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn partial_stream_replacement_keeps_intermediate_watch() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut watcher = ConfigWatcher::new()?;
+        watcher.watch(WatchPlan::sources(&[root.join("old")]))?;
+        let middle = root.join("middle");
+        std::fs::create_dir(&middle)?;
+        let mut plan = WatchPlan::sources(&[root.join("missing/set")]);
+        plan.add(&middle.join("link"), false);
+        assert!(watcher.watch(plan).is_err());
+        assert!(watcher.active.contains_key(&middle));
+        Ok(())
     }
 }
 
