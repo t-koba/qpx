@@ -429,6 +429,37 @@ edges:
                 "{err}"
             );
         }
+
+        let unsupported = serde_yaml::from_str(
+            r#"
+edges:
+- kind: forward
+  name: disabled
+  listen: 127.0.0.1:8080
+  default_action: {type: direct}
+  http3: {enabled: false, response_priority_enabled: true}
+- kind: transparent
+  name: intercept
+  listen: 127.0.0.1:8081
+  default_action: {type: direct}
+  http3: {enabled: true, response_priority_enabled: true}
+- kind: reverse
+  name: passthrough
+  listen: 127.0.0.1:8443
+  http3: {enabled: true, response_priority_enabled: true, passthrough_upstreams: [origin]}
+"#,
+        )
+        .expect("edge config");
+        let err = validate_build_capabilities(&unsupported, &caps_all())
+            .unwrap_err()
+            .to_string();
+        for edge in [
+            "forward edge disabled",
+            "transparent edge intercept",
+            "reverse edge passthrough",
+        ] {
+            assert!(err.contains(&format!("{edge} http3.response_priority_enabled requires http3.enabled on a forward or terminating reverse edge")), "{err}");
+        }
     }
 
     #[test]
