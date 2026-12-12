@@ -25,6 +25,12 @@ FEATURES_EXTRA="${QPXD_LAYOUT_FEATURES-http3-backend-qpx}"
 OUT_DIR="${QPXD_LAYOUT_OUT_DIR-$ROOT_DIR/target/perf/qpxd-startup-layout}"
 NO_DEFAULT="${QPXD_LAYOUT_NO_DEFAULT_FEATURES-0}"
 
+# Invalidate outputs from any previous run so a failure below cannot leave
+# an unverified binary paired with stale reports. Publishing happens only
+# after verification at the end of a successful or unchanged run.
+rm -f "$OUT_DIR/qpxd" "$OUT_DIR/qpxd-startup.order" \
+  "$OUT_DIR/qpxd-startup-layout.json" "$OUT_DIR/qpxd-startup-windows.txt"
+
 fail_guard() {
   echo "build-qpxd-layout: $1" >&2
   exit 2
@@ -176,7 +182,6 @@ if ! nm -an "$BIN" 2>/dev/null | awk 'index($0, "qpxd") { found = 1 } END { exit
 fi
 BASELINE_MODE="$(require_mode "$BIN")"
 cp -p "$BIN" "$WORK/baseline" || exit 1
-publish_bin
 
 # --- General startup config for the training run. ---
 BACKEND_PORT="${QPXD_LAYOUT_BACKEND_PORT:-18580}"
@@ -320,13 +325,11 @@ if ! CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=1 \
   echo "build-qpxd-layout: LLD relink failed" >&2
   # Restore baseline bytes before reporting failure to preserve artifact path.
   cp -p "$WORK/baseline" "$BIN"
-  publish_bin
   exit 1
 fi
 AFTER="$(layout_windows "$BIN")" || {
   echo "build-qpxd-layout: ordered window count failed" >&2
   cp -p "$WORK/baseline" "$BIN"
-  publish_bin
   exit 1
 }
 echo "startup order symbol starts: $BEFORE -> $AFTER aligned 64 KiB windows"

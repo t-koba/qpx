@@ -83,6 +83,11 @@ def check_toolchain_helper():
 def check_publish_path_not_cargo_owned():
     text = SCRIPT.read_text(encoding="utf-8")
     assert 'PUBLISH_BIN="$ROOT_DIR/target/release/qpxd"' not in text
+    # Prior outputs are invalidated up front; the binary is published once,
+    # after verification, never on baseline/failure paths.
+    assert 'rm -f "$OUT_DIR/qpxd"' in text
+    assert text.count("\npublish_bin\n") == 1
+    assert "  publish_bin" not in text
 
 
 def check_out_dir_override():
