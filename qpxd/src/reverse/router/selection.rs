@@ -49,6 +49,10 @@ pub(super) fn select_upstream_inner_at(
             .then(|| endpoint.clone());
     }
     let gate_seed = request_seed ^ sticky_seed;
+    if matches!(policy.lb, LoadBalanceStrategy::RoundRobin) && policy.lifecycle.slow_start.is_some()
+    {
+        return slow_start_round_robin(upstreams, policy, rr_counter, now_ms);
+    }
     let counts = count_candidates(upstreams, policy, now_ms, gate_seed);
     if counts.eligible == 0 {
         return None;
@@ -101,6 +105,57 @@ pub(super) fn select_upstream_inner_at(
         LoadBalanceStrategy::ConsistentHash => rendezvous(request_seed),
         LoadBalanceStrategy::Sticky => rendezvous(sticky_seed),
     }
+}
+
+fn slow_start_round_robin(
+    upstreams: &[Arc<UpstreamEndpoint>],
+    policy: &RoutePolicy,
+    counter: &AtomicUsize,
+    now_ms: u64,
+) -> Option<Arc<UpstreamEndpoint>> {
+    use EndpointLifecycleState::*;
+    let mut candidates = upstreams.iter().filter_map(|endpoint| {
+        eligible_state(endpoint, policy, now_ms).map(|state| (endpoint, state))
+    });
+    let (mut ready, mut ramping, mut warming) = (0, 0, 0);
+    let mut total = 0.0;
+    for (_, state) in candidates.clone() {
+        match state {
+            Ready => ready += 1,
+            Ramping(_) => ramping += 1,
+            Warming => warming += 1,
+        }
+        total += state.weight();
+    }
+    if ready + ramping + warming == 0 {
+        return None;
+    }
+    let ticket = counter.fetch_add(1, Ordering::Relaxed);
+    if ramping == 0 || total == 0.0 {
+        // Ordinary rotation, including pools entirely at zero progress or warming.
+        let len = if ready + ramping > 0 {
+            ready + ramping
+        } else {
+            warming
+        };
+        return candidates
+            .filter(|(_, state)| match state {
+                Ready => ready > 0,
+                Ramping(_) => ramping > 0,
+                Warming => ready + ramping == 0,
+            })
+            .nth(ticket % len)
+            .map(|(endpoint, _)| endpoint.clone());
+    }
+    // A golden-ratio step spreads consecutive tickets over [0, total) even
+    // for identical request keys. Keep 53 bits for an exact f64 fraction.
+    let bits = (ticket as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 11;
+    let target = bits as f64 / (1u64 << 53) as f64 * total;
+    let mut cumulative = 0.0;
+    candidates.find_map(|(endpoint, state)| {
+        cumulative += state.weight();
+        (target < cumulative).then(|| endpoint.clone())
+    })
 }
 
 fn uniform_rank(bound: usize) -> Option<usize> {
@@ -203,6 +258,25 @@ fn classify_endpoint(
     now_ms: u64,
     gate_seed: u64,
 ) -> Option<EndpointCandidateClass> {
+    let state = eligible_state(endpoint, policy, now_ms)?;
+    Some(match state {
+        EndpointLifecycleState::Ready => EndpointCandidateClass::Ready,
+        EndpointLifecycleState::Ramping(progress) => {
+            if slow_start_admits(endpoint, gate_seed, progress) {
+                EndpointCandidateClass::AdmittedRamping
+            } else {
+                EndpointCandidateClass::EligibleOnly
+            }
+        }
+        EndpointLifecycleState::Warming => EndpointCandidateClass::EligibleOnly,
+    })
+}
+
+fn eligible_state(
+    endpoint: &UpstreamEndpoint,
+    policy: &RoutePolicy,
+    now_ms: u64,
+) -> Option<EndpointLifecycleState> {
     if !endpoint.is_healthy(now_ms)
         || (endpoint.is_half_open(now_ms) && endpoint.inflight.load(Ordering::Relaxed) != 0)
         || endpoint.is_draining()
@@ -213,19 +287,11 @@ fn classify_endpoint(
         return None;
     }
 
-    Some(
-        match endpoint_lifecycle_state(endpoint, &policy.lifecycle, now_ms) {
-            EndpointLifecycleState::Ready => EndpointCandidateClass::Ready,
-            EndpointLifecycleState::Ramping(progress) => {
-                if slow_start_admits(endpoint, gate_seed, progress) {
-                    EndpointCandidateClass::AdmittedRamping
-                } else {
-                    EndpointCandidateClass::EligibleOnly
-                }
-            }
-            EndpointLifecycleState::Warming => EndpointCandidateClass::EligibleOnly,
-        },
-    )
+    Some(endpoint_lifecycle_state(
+        endpoint,
+        &policy.lifecycle,
+        now_ms,
+    ))
 }
 
 pub(super) fn selection_scope(counts: EndpointSelectionCounts) -> EndpointSelectionScope {
@@ -346,6 +412,16 @@ pub(super) enum EndpointLifecycleState {
     Ready,
     Ramping(f64),
     Warming,
+}
+
+impl EndpointLifecycleState {
+    fn weight(self) -> f64 {
+        match self {
+            Self::Ready => 1.0,
+            Self::Ramping(progress) => progress,
+            Self::Warming => 0.0,
+        }
+    }
 }
 
 pub(super) fn endpoint_lifecycle_state(

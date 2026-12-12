@@ -61,6 +61,14 @@ reload for compatible config edits.
 
 ## Reverse load balancing
 
+With the default `round_robin`, `lifecycle.slow_start_ms` increases a recovering
+upstream’s weight linearly from zero to one after warmup. Each ready peer has
+weight one. With one ready peer, the recovering upstream gets about 20% of
+requests a quarter of the way through the ramp, 33% halfway through and 50%
+afterward, even for identical requests. Warming peers wait unless all eligible
+peers are warming. If all ramps are at zero and no peer is ready, round robin
+rotates among the ramping peers.
+
 Set `lb: power_of_two` under a reverse route’s `target` with `type: upstream`
 to balance load without sending every tie to the first configured server.
 Each selection samples two distinct candidates at random after applying the

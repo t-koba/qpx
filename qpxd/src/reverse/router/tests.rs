@@ -889,6 +889,46 @@ edges:
     assert!(router.single_direct_webdav_route().is_none());
 }
 
+fn policy_for(lb: LoadBalanceStrategy) -> RoutePolicy {
+    RoutePolicy {
+        retry_attempts: 1,
+        retry_backoff: Duration::ZERO,
+        retry_body_replay: false,
+        retry_body_threshold_bytes: 64 * 1024,
+        retry_budget: RetryBudgetRuntime::new(1),
+        timeout: Duration::from_secs(30),
+        health: HealthCheckRuntime::from_config(None),
+        passive_health: None,
+        lifecycle: EndpointLifecycleRuntime {
+            slow_start: None,
+            warmup: None,
+            drain_timeout: Some(Duration::from_secs(30)),
+        },
+        max_upstream_concurrency: Some(1),
+        lb,
+    }
+}
+
+#[test]
+fn round_robin_slow_start_scales_even_for_a_single_hot_key() {
+    let mut policy = policy_for(LoadBalanceStrategy::RoundRobin);
+    policy.lifecycle.slow_start = Some(Duration::from_millis(1000));
+    let pool =
+        ["http://a", "http://b"].map(|target| Arc::new(UpstreamEndpoint::new(target.into())));
+    pool[1].begin_recovery_window_at(&policy.lifecycle, 1000);
+    let counter = AtomicUsize::new(0);
+    let hits = [1000, 1250, 1500, 2000].map(|now| {
+        (0..3000)
+            .filter(|_| {
+                let selected =
+                    select_upstream_inner_at(&pool, &policy, &counter, 7, 7, now).unwrap();
+                Arc::ptr_eq(&selected, &pool[1])
+            })
+            .count()
+    });
+    assert!(matches!(hits, [0, 595..=605, 995..=1005, 1500]), "{hits:?}");
+}
+
 #[test]
 fn selection_never_returns_rejected_endpoint_when_peer_flaps() {
     use std::sync::atomic::AtomicBool;
@@ -898,26 +938,6 @@ fn selection_never_returns_rejected_endpoint_when_peer_flaps() {
     // selections run: whenever it is eligible at the count scan but gone at
     // the selection scan, the old upstreams[0] fallback returned the draining
     // endpoint. Every strategy must yield [1] or None, never [0].
-    fn policy_for(lb: LoadBalanceStrategy) -> RoutePolicy {
-        RoutePolicy {
-            retry_attempts: 1,
-            retry_backoff: Duration::ZERO,
-            retry_body_replay: false,
-            retry_body_threshold_bytes: 64 * 1024,
-            retry_budget: RetryBudgetRuntime::new(1),
-            timeout: Duration::from_secs(30),
-            health: HealthCheckRuntime::from_config(None),
-            passive_health: None,
-            lifecycle: EndpointLifecycleRuntime {
-                slow_start: None,
-                warmup: None,
-                drain_timeout: Some(Duration::from_secs(30)),
-            },
-            max_upstream_concurrency: Some(1),
-            lb,
-        }
-    }
-
     for lb in [
         LoadBalanceStrategy::RoundRobin,
         LoadBalanceStrategy::Random,
@@ -967,23 +987,7 @@ fn stale_count_scan_never_falls_back_to_rejected_endpoint() {
     // counts. A stale index must resolve to None so the caller takes the
     // no-upstream path; the old `unwrap_or_else(|| upstreams[0].clone())`
     // fallback returned the draining endpoint, rejected in both scans.
-    let policy = RoutePolicy {
-        retry_attempts: 1,
-        retry_backoff: Duration::ZERO,
-        retry_body_replay: false,
-        retry_body_threshold_bytes: 64 * 1024,
-        retry_budget: RetryBudgetRuntime::new(1),
-        timeout: Duration::from_secs(30),
-        health: HealthCheckRuntime::from_config(None),
-        passive_health: None,
-        lifecycle: EndpointLifecycleRuntime {
-            slow_start: None,
-            warmup: None,
-            drain_timeout: Some(Duration::from_secs(30)),
-        },
-        max_upstream_concurrency: Some(1),
-        lb: LoadBalanceStrategy::RoundRobin,
-    };
+    let policy = policy_for(LoadBalanceStrategy::RoundRobin);
     let rejected = Arc::new(UpstreamEndpoint::new("http://rejected".to_string()));
     assert!(rejected.mark_draining_at(&policy.lifecycle, now_millis()));
     let flapping = Arc::new(UpstreamEndpoint::new("http://flapping".to_string()));
