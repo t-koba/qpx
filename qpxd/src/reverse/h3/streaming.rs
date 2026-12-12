@@ -16,13 +16,11 @@ pub(super) struct ReverseH3RequestPeer<'a> {
 }
 
 pub(super) fn max_reverse_h3_request_body_bytes(
-    reverse: &ReloadableReverse,
+    plan: &crate::runtime::RuntimePlan,
+    name: &str,
     fallback: ResolvedStreamingLimits,
 ) -> usize {
-    let state = reverse.runtime.state();
-    state
-        .plan
-        .reverse_edge(reverse.name.as_ref())
+    plan.reverse_edge(name)
         .map(|edge| {
             edge.routes
                 .iter()

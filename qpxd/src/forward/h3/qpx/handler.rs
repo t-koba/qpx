@@ -28,12 +28,9 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
     fn settings(&self) -> qpx_h3::Settings {
         let state = self.runtime.state();
         let limits = state.plan.limits;
-        let edge = state.plan.forward_edge(self.listener_name.as_ref());
-        let streaming = edge
-            .map(|edge| edge.default_plan.streaming)
-            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits));
+        let (streaming, response_priority_enabled) = self.edge_settings(&state.plan);
         qpx_h3::Settings {
-            response_priority_enabled: edge.is_some_and(|edge| edge.response_priority_enabled),
+            response_priority_enabled,
             enable_extended_connect: true,
             enable_datagram: true,
             enable_webtransport: true,
@@ -121,12 +118,13 @@ impl ForwardQpxHandler {
             req_head.uri().scheme_str(),
         )?
         .ok_or(qpx_http::protocol::semantics::RequestValidationError::MissingHost)?;
+        let (streaming, _) = self.edge_settings(&self.runtime.state().plan);
         Ok(super::super::streaming::request_streaming_limits_for_head(
             &self.runtime,
             self.listener_name.as_ref(),
             req_head,
             remote_addr,
-            self.listener_streaming_limits(),
+            streaming,
         ))
     }
 
@@ -537,14 +535,11 @@ impl ForwardQpxHandler {
         .await
     }
 
-    fn listener_streaming_limits(&self) -> ResolvedStreamingLimits {
-        let state = self.runtime.state();
-        let limits = state.plan.limits;
-        state
-            .plan
-            .forward_edge(self.listener_name.as_ref())
-            .map(|edge| edge.default_plan.streaming)
-            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits))
+    fn edge_settings(&self, plan: &crate::runtime::RuntimePlan) -> (ResolvedStreamingLimits, bool) {
+        match plan.forward_edge(self.listener_name.as_ref()) {
+            Some(edge) => (edge.default_plan.streaming, edge.response_priority_enabled),
+            None => (ResolvedStreamingLimits::from(plan.limits), false),
+        }
     }
 }
 

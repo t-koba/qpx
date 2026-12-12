@@ -153,7 +153,11 @@ impl H3RequestHandler for ReverseH3Handler {
             .unwrap_or_else(|| crate::runtime::ResolvedStreamingLimits::from(limits));
         let mut connection_streaming = streaming;
         connection_streaming.max_request_body_bytes =
-            super::streaming::max_reverse_h3_request_body_bytes(&self.reverse, streaming);
+            super::streaming::max_reverse_h3_request_body_bytes(
+                &state.plan,
+                &self.reverse.name,
+                streaming,
+            );
         H3Limits {
             listener_name: Arc::<str>::from(self.reverse.name.as_ref()),
             max_concurrent_streams_per_connection: limits.h3.max_h3_streams_per_connection,

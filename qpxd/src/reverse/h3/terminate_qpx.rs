@@ -60,14 +60,11 @@ struct ReverseQpxHandler {
 }
 
 impl ReverseQpxHandler {
-    fn edge_streaming_limits(&self) -> ResolvedStreamingLimits {
-        let state = self.reverse.runtime.state();
-        let limits = state.plan.limits;
-        state
-            .plan
-            .reverse_edge(self.reverse.name.as_ref())
-            .map(|edge| edge.streaming)
-            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits))
+    fn edge_settings(&self, plan: &crate::runtime::RuntimePlan) -> (ResolvedStreamingLimits, bool) {
+        match plan.reverse_edge(self.reverse.name.as_ref()) {
+            Some(edge) => (edge.streaming, edge.response_priority_enabled),
+            None => (ResolvedStreamingLimits::from(plan.limits), false),
+        }
     }
 }
 
@@ -75,19 +72,18 @@ impl qpx_h3::RequestHandler for ReverseQpxHandler {
     fn settings(&self) -> qpx_h3::Settings {
         let state = self.reverse.runtime.state();
         let limits = state.plan.limits;
-        let edge = state.plan.reverse_edge(self.reverse.name.as_ref());
-        let mut streaming = edge
-            .map(|edge| edge.streaming)
-            .unwrap_or_else(|| ResolvedStreamingLimits::from(limits));
-        streaming.max_request_body_bytes =
-            super::streaming::max_reverse_h3_request_body_bytes(&self.reverse, streaming);
+        let (streaming, response_priority_enabled) = self.edge_settings(&state.plan);
         qpx_h3::Settings {
-            response_priority_enabled: edge.is_some_and(|edge| edge.response_priority_enabled),
+            response_priority_enabled,
             enable_extended_connect: false,
             enable_datagram: false,
             enable_webtransport: false,
             max_webtransport_sessions: 0,
-            max_request_body_bytes: streaming.max_request_body_bytes,
+            max_request_body_bytes: super::streaming::max_reverse_h3_request_body_bytes(
+                &state.plan,
+                &self.reverse.name,
+                streaming,
+            ),
             max_concurrent_streams_per_connection: limits.h3.max_h3_streams_per_connection,
             max_concurrent_uni_streams: limits.h3.max_uni_streams,
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
@@ -154,7 +150,7 @@ impl ReverseQpxHandler {
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
         let grpc_started = Instant::now();
-        let edge_streaming = self.edge_streaming_limits();
+        let (edge_streaming, _) = self.edge_settings(&self.reverse.runtime.state().plan);
         let request_limits = super::streaming::request_streaming_limits_for_head(
             &self.reverse,
             &request.head,
