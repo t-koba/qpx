@@ -226,7 +226,7 @@ pub(crate) async fn run(
 
     let reload_handler =
         crate::config_reload::ConfigReloadHandler::new(config_paths, http_module_registry);
-    let config_watcher = start_config_watcher(&config, sources)?;
+    let active_watches = ActiveWatches::new(&config, sources)?;
     let mut upgrade_trigger = crate::upgrade::install_upgrade_trigger()?;
 
     info!("qpxd started");
@@ -240,7 +240,7 @@ pub(crate) async fn run(
         proxy,
         admin,
         &reload_handler,
-        config_watcher,
+        active_watches,
         &mut upgrade_trigger,
     )
     .await
@@ -441,19 +441,27 @@ mod config_watch {
 
 use config_watch::ConfigWatcher;
 
-impl ConfigWatcher {
-    fn refresh_watches(&mut self, config: &ProxyConfig, sources: Vec<PathBuf>) -> Result<()> {
-        self.watch(watch_sources_for_config(config, sources))
-    }
+struct ActiveWatches {
+    watcher: ConfigWatcher,
+    config_sources: Vec<PathBuf>,
 }
 
-fn start_config_watcher(
-    config: &ProxyConfig,
-    initial_sources: Vec<PathBuf>,
-) -> Result<ConfigWatcher> {
-    let mut watcher = ConfigWatcher::new()?;
-    watcher.refresh_watches(config, initial_sources)?;
-    Ok(watcher)
+impl ActiveWatches {
+    fn new(config: &ProxyConfig, config_sources: Vec<PathBuf>) -> Result<Self> {
+        let mut watcher = ConfigWatcher::new()?;
+        watcher.watch(watch_sources_for_config(config, config_sources.clone()))?;
+        Ok(Self {
+            watcher,
+            config_sources,
+        })
+    }
+
+    fn refresh(&mut self, config: &ProxyConfig) {
+        let sources = watch_sources_for_config(config, self.config_sources.clone());
+        if let Err(err) = self.watcher.watch(sources) {
+            warn!(error = ?err, "failed to refresh config watches");
+        }
+    }
 }
 
 async fn run_control_loop(
@@ -462,7 +470,7 @@ async fn run_control_loop(
     mut proxy: ProxyTasks,
     mut admin: AdminTasks,
     reload_handler: &crate::config_reload::ConfigReloadHandler,
-    mut config_watcher: ConfigWatcher,
+    mut active_watches: ActiveWatches,
     upgrade_trigger: &mut Option<crate::upgrade::UpgradeTrigger>,
 ) -> Result<()> {
     loop {
@@ -495,14 +503,19 @@ async fn run_control_loop(
                     Err(err) => Err(anyhow::anyhow!("brokered HTTP/3 sidecar join failed: {err}")),
                 };
             },
-            event = config_watcher.recv() => {
+            event = active_watches.watcher.recv() => {
                 event.context("config watch failed")?;
+                // Follow active set symlinks before reading: even a rejected
+                // target may be repaired while the reload is in progress.
+                if current.security.named_sets.iter().any(|set| set.file.is_some()) {
+                    active_watches.refresh(&current);
+                }
                 if let Some(sources) = reload_handler
                     .handle_config_event(&mut current, runtime, &mut proxy)
                     .await
-                    && let Err(err) = config_watcher.refresh_watches(&current, sources)
                 {
-                    warn!(error = ?err, "failed to refresh config watches");
+                    active_watches.config_sources = sources;
+                    active_watches.refresh(&current);
                 }
             },
             upgrade_requested = async {
@@ -726,7 +739,7 @@ mod tests {
 
         let (config, sources) = load_configs_with_sources(std::slice::from_ref(&root))?;
         fs::write(&root, edge)?;
-        let watcher = start_config_watcher(&config, sources)?;
+        let watcher = ActiveWatches::new(&config, sources)?.watcher;
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
             **watcher.sources.load(),
@@ -757,18 +770,24 @@ mod tests {
         let new = dir.join("new");
         fs::write(&old, "example.org")?;
         fs::write(&new, "example.net")?;
-        symlink(old, &entry)?;
+        symlink(&old, &entry)?;
         symlink(&new, &staged)?;
         let config: ProxyConfig = serde_json::from_value(serde_json::json!({
             "edges": [],
             "security": {"named_sets": [{"name": "domains", "type": "domain", "file": entry}]}
         }))?;
-        let mut watcher = start_config_watcher(&config, vec![])?;
+        let mut active = ActiveWatches::new(&config, vec![])?;
         fs::rename(staged, entry)?;
-        timeout(Duration::from_secs(2), watcher.recv()).await??;
-        watcher.refresh_watches(&config, vec![])?;
+        timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+        active.refresh(&config);
+        fs::write(old, "example.com")?;
+        assert!(
+            timeout(Duration::from_millis(20), active.watcher.recv())
+                .await
+                .is_err()
+        );
         fs::write(new, "example.com")?;
-        timeout(Duration::from_secs(2), watcher.recv()).await??;
+        timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         Ok(())
     }
 

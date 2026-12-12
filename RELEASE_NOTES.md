@@ -12,7 +12,7 @@
 ## Caching, TLS, and execution
 
 - Unix binary upgrades now pass only the readiness pipe’s write end to the replacement process. Unrelated programs no longer inherit the pipe and delay detection of an early child exit.
-- `qpxd` loads configuration once at CLI startup. Edits to included files and file-backed named sets can trigger reloads without editing the root configuration. Named-set watches preserve spaces in filenames and follow atomic symlink replacements to the new target. On Linux, `qpxd` watches those files through Tokio’s I/O loop without a dedicated watcher thread and coalesces queued edits into one reload.
+- `qpxd` loads configuration once at CLI startup. Edits to included files and file-backed named sets can trigger reloads without editing the root configuration. Named-set watches preserve spaces in filenames and follow atomic symlink replacements, so repairing a rejected target in place triggers another reload. On Linux, `qpxd` watches those files through Tokio’s I/O loop without a dedicated watcher thread and coalesces queued edits into one reload.
 - Linux perf CI now estimates qpxd startup code footprint through the first HTTP/1 response, separately from warmed profiles and RSS.
 - The opt-in Linux warmed streaming diagnostic now breaks down qpxd executable RSS by permission, counts open descriptors by kind and reports non-stdio pipes matching the observer by descriptor number and pipe identity.
 - Added exact partial-response caching, origin-declared `No-Vary-Search` matching, opt-in RFC 9875 Cache Groups, and configurable cache writeback concurrency; improved cache revalidation and range metadata handling.

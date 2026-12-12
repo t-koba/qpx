@@ -240,7 +240,7 @@ edges:
 
 #[cfg(unix)]
 #[tokio::test]
-async fn reverse_reloads_valid_atomic_config_symlink_after_rejected_replacement() -> Result<()> {
+async fn reverse_retries_rejected_config_and_named_set_symlinks() -> Result<()> {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
@@ -255,10 +255,21 @@ async fn reverse_reloads_valid_atomic_config_symlink_after_rejected_replacement(
     let invalid = targets.join("invalid.yaml");
     fs::write(&invalid, "edges: [")?;
     let v2 = targets.join("v2.yaml");
+    let paths = root.join("paths.txt");
+    let broken = targets.join("broken.txt");
+    fs::write(&broken, [0xff])?;
+    fs::write(targets.join("original.txt"), "/other")?;
+    symlink(targets.join("original.txt"), &paths)?;
+    let set_file = yaml_quote_path(&paths);
     let state_dir = yaml_quote_path(&root.join("state"));
     let config = |port, body| {
         format!(
             r#"state_dir: {state_dir}
+security:
+  named_sets:
+  - name: paths
+    type: string
+    file: {set_file}
 runtime:
   worker_threads: 1
   acceptor_tasks_per_listener: 1
@@ -268,6 +279,13 @@ edges:
   name: reverse
   listen: 127.0.0.1:{port}
   routes:
+  - match:
+      path: ['@paths']
+    target:
+      type: local_response
+      response:
+        status: 200
+        body: repaired
   - match:
       path:
       - /
@@ -297,43 +315,50 @@ edges:
         })
         .await?
     };
-    let repoint = |target: &Path| -> Result<()> {
-        let replacement = cfg.with_extension("tmp");
+    let repoint = |entry: &Path, target: &Path| -> Result<()> {
+        let replacement = entry.with_extension("tmp");
         symlink(target, &replacement)?;
-        fs::rename(replacement, &cfg)?;
+        fs::rename(replacement, entry)?;
         Ok(())
     };
 
-    assert_eq!(response_body().await?.as_ref(), b"before");
-    repoint(&invalid)?;
-    timeout(deadline, async {
-        while !fs::read_to_string(&log)?.contains("config reload parse failed") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .with_context(|| {
-        format!(
-            "qpxd did not observe the rejected symlink{}",
-            qpxd.log_tail()
-        )
-    })??;
-    assert_eq!(response_body().await?.as_ref(), b"before");
-
-    repoint(&v2)?;
-    timeout(deadline, async {
-        loop {
-            let body = response_body().await?;
-            if body.as_ref() == b"after" {
-                return Ok::<_, anyhow::Error>(());
+    let wait_for_rejection = async |message: &'static str| {
+        timeout(deadline, async {
+            while !fs::read_to_string(&log)?.contains(message) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert_eq!(body.as_ref(), b"before");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .with_context(|| format!("qpxd did not apply the valid symlink{}", qpxd.log_tail()))??;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .with_context(|| format!("expected {message}{}", qpxd.log_tail()))?
+    };
+    let wait_for_body = async |old: &'static [u8], new: &'static [u8]| {
+        timeout(deadline, async {
+            loop {
+                let body = response_body().await?;
+                if body.as_ref() == new {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                assert_eq!(body.as_ref(), old);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("qpxd did not apply the reload{}", qpxd.log_tail()))?
+    };
+
+    assert_eq!(response_body().await?.as_ref(), b"before");
+    repoint(&cfg, &invalid)?;
+    wait_for_rejection("config reload parse failed").await?;
+    assert_eq!(response_body().await?.as_ref(), b"before");
+    repoint(&cfg, &v2)?;
+    wait_for_body(b"before", b"after").await?;
+
+    repoint(&paths, &broken)?;
+    wait_for_rejection("failed to read named set paths").await?;
+    assert_eq!(response_body().await?.as_ref(), b"after");
+    fs::write(&broken, "/")?;
+    wait_for_body(b"after", b"repaired").await?;
     assert!(qpxd.child.try_wait()?.is_none());
     Ok(())
 }
