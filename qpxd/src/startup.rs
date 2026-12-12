@@ -584,8 +584,8 @@ impl ActiveWatches {
     fn load_reload(
         &mut self,
         current: &ProxyConfig,
-        mut load: impl FnMut(&mut Vec<PathBuf>) -> Result<ProxyConfig, ConfigLoadError>,
-    ) -> Result<ProxyConfig, ConfigLoadError> {
+        load: impl FnOnce(&mut Vec<PathBuf>) -> Result<ProxyConfig, ConfigLoadError>,
+    ) -> Option<Result<ProxyConfig, ConfigLoadError>> {
         // Follow active symlinks before reading, including previously rejected targets.
         self.refresh(current);
         let mut sources = Vec::new();
@@ -593,13 +593,8 @@ impl ActiveWatches {
         let watched: HashSet<_> = self.config_sources.iter().chain(&self.attempted).collect();
         let discovered = sources.iter().any(|path| !watched.contains(path));
         self.attempted = sources;
-        if discovered {
-            // A new include could change before its watch went live. Sample once
-            // more, even on success, without looping on a changing include tree.
-            self.refresh(current);
-            return load(&mut self.attempted);
-        }
-        loaded
+        // Even a successful read can go stale before a new watch is installed.
+        (!discovered).then_some(loaded)
     }
 
     fn finish_reload(&mut self, config: &ProxyConfig, applied: bool) {
@@ -629,6 +624,7 @@ async fn run_control_loop(
     mut active_watches: ActiveWatches,
     upgrade_trigger: &mut Option<crate::upgrade::UpgradeTrigger>,
 ) -> Result<()> {
+    let mut recheck = false;
     loop {
         let tcp_task = &mut proxy.tcp_task;
         let Some(exportable_sidecar_task) = proxy.exportable_sidecar_task.as_mut() else {
@@ -659,9 +655,20 @@ async fn run_control_loop(
                     Err(err) => Err(anyhow::anyhow!("brokered HTTP/3 sidecar join failed: {err}")),
                 };
             },
-            event = active_watches.watcher.recv() => {
+            event = async {
+                if recheck {
+                    tokio::task::yield_now().await;
+                    Ok(())
+                } else {
+                    active_watches.watcher.recv().await
+                }
+            } => {
                 event.context("config watch failed")?;
-                let loaded = active_watches.load_reload(&current, |sources| reload_handler.load(sources));
+                let Some(loaded) = active_watches.load_reload(&current, |sources| reload_handler.load(sources)) else {
+                    recheck = true;
+                    continue;
+                };
+                recheck = false;
                 let applied = reload_handler
                     .handle_config_event(&mut current, runtime, &mut proxy, loaded)
                     .await;
@@ -1022,28 +1029,48 @@ mod tests {
             let temp = tempfile::tempdir()?;
             let root = temp.path().join("root.yaml");
             let paths = std::slice::from_ref(&root);
-            let edge = temp.path().join("new/edge.yaml");
-            fs::create_dir(edge.parent().unwrap())?;
+            let one = temp.path().join("a/one.yaml");
+            let two = temp.path().join("b/two.yaml");
+            for file in [&one, &two] {
+                fs::create_dir(file.parent().unwrap())?;
+            }
             if initially_valid {
-                fs::write(&edge, EDGE)?;
+                fs::write(&one, "{}")?;
+                fs::write(&two, EDGE)?;
             }
             fs::write(&root, EDGE)?;
             let (config, sources) = load_configs_with_sources(paths)?;
             let mut active = ActiveWatches::new(&config, sources)?;
-            fs::write(&root, "include: [new/edge.yaml]")?;
+            fs::write(&root, "include: [a/one.yaml, b/two.yaml]")?;
             timeout(Duration::from_secs(2), active.watcher.recv()).await??;
 
-            let mut reads = 0;
-            let loaded = active.load_reload(&config, |sources| {
-                let result = load_configs_tracking_sources(paths, sources);
-                reads += 1;
-                if reads == 1 {
-                    assert_eq!(result.is_ok(), initially_valid);
-                    fs::write(&edge, if initially_valid { "[" } else { EDGE }).unwrap();
-                }
-                result
-            });
-            assert_eq!(reads, 2);
+            let load = |sources: &mut Vec<PathBuf>| load_configs_tracking_sources(paths, sources);
+            assert!(
+                active
+                    .load_reload(&config, |sources| {
+                        let result = load(sources);
+                        assert_eq!(result.is_ok(), initially_valid);
+                        result
+                    })
+                    .is_none()
+            );
+            // Change each newly discovered file before the next watch refresh.
+            if initially_valid {
+                fs::write(&two, "[")?;
+            } else {
+                fs::write(&one, "{}")?;
+                assert!(
+                    active
+                        .load_reload(&config, |sources| {
+                            let result = load(sources);
+                            assert!(result.is_err());
+                            result
+                        })
+                        .is_none()
+                );
+                fs::write(&two, EDGE)?;
+            }
+            let loaded = active.load_reload(&config, load).expect("stable sources");
             assert_eq!(loaded.is_ok(), !initially_valid);
         }
         Ok(())

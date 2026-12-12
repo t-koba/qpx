@@ -17,6 +17,8 @@ If the new target is missing, restoring it triggers another reload. If an
 intermediate link cannot be watched, `qpxd` logs a warning and still watches
 the configured entry and resolved target.
 
+Whenever a reload discovers new config paths, `qpxd` refreshes watches and
+reads again before accepting or rejecting the configuration.
 A rejected reload leaves the last good configuration active. Alongside its
 sources, `qpxd` watches config paths reached by the latest failed attempt.
 For example, if `current/root.yaml` includes `edge.yaml` and `current` switches
