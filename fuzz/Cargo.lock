@@ -2297,6 +2297,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "inotify",
  "jsonschema",
  "libc",
  "lru",

@@ -69,6 +69,7 @@ arc-swap = "1"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
 smallvec = "1"
+inotify = { version = "0.9.6", default-features = false }
 notify = "6"
 async-trait = "0.1"
 futures-util = "0.3"

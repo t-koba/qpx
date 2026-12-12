@@ -88,7 +88,6 @@ arc-swap.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
 smallvec.workspace = true
-notify.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 dirs-next.workspace = true
@@ -132,6 +131,12 @@ sha2.workspace = true
 # CLI
 clap.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

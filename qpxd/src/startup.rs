@@ -2,12 +2,10 @@ use crate::cli::{ExplainFormat, InitTemplate, MatchConfigRequest, SchemaFormat};
 use crate::server::sets::wait_for_connection_drain;
 use crate::server::{AdminTasks, ProxyTasks};
 use anyhow::{Context, Result};
-use arc_swap::ArcSwap;
-use notify::Watcher;
 use qpx_core::config::{Config as ProxyConfig, load_configs, load_configs_with_sources};
 use qpx_observability::init_logging;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tracing::{info, warn};
@@ -248,50 +246,186 @@ pub(crate) async fn run(
     .await
 }
 
-struct ConfigWatcher {
-    rx: tokio::sync::mpsc::Receiver<()>,
-    watcher: notify::RecommendedWatcher,
-    sources: Arc<ArcSwap<HashSet<PathBuf>>>,
-    directories: HashSet<PathBuf>,
-}
+// Watch directory entries, not file inodes, so a rejected replacement never
+// has to reload successfully before we can see the next edit.
+#[cfg(target_os = "linux")]
+mod config_watch {
+    use super::*;
+    use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use tokio::io::unix::AsyncFd;
 
-impl ConfigWatcher {
-    fn refresh_watches(
-        &mut self,
-        config: &ProxyConfig,
-        sources: Vec<PathBuf>,
-    ) -> notify::Result<()> {
-        let sources = watch_sources_for_config(config, sources);
-        let next = sources
-            .iter()
-            .filter_map(|source| source.parent().map(Path::to_path_buf))
-            .collect::<HashSet<_>>();
-        self.sources.store(Arc::new(sources.into_iter().collect()));
+    pub(super) struct ConfigWatcher {
+        fd: AsyncFd<Inotify>,
+        names: HashMap<WatchDescriptor, HashSet<OsString>>,
+        buffer: Box<[u8]>,
+    }
 
-        // Watch directory entries, not file inodes. Keep retained watches installed
-        // so replacing a file never requires a reload to succeed before the next edit.
-        self.directories.retain(|dir| {
-            if next.contains(dir) {
-                return true;
+    impl ConfigWatcher {
+        pub(super) fn new() -> Result<Self> {
+            Ok(Self {
+                // SAFETY: Inotify owns one open, stable descriptor until drop.
+                // We only change watches and read events, never replace the inner handle.
+                fd: unsafe { AsyncFd::register(Inotify::init()?) }.map_err(std::io::Error::from)?,
+                names: HashMap::new(),
+                buffer: vec![0; 4096].into_boxed_slice(),
+            })
+        }
+
+        pub(super) fn watch(&mut self, sources: Vec<PathBuf>) -> Result<()> {
+            let mut dirs = HashMap::<_, Vec<_>>::new();
+            for path in &sources {
+                if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+                    dirs.entry(dir).or_default().push(name.to_owned());
+                }
             }
-            let _ = self.watcher.unwatch(dir);
-            false
-        });
-        let mut result = Ok(());
-        for dir in next {
-            if !self.directories.contains(&dir) {
-                match self
-                    .watcher
-                    .watch(&dir, notify::RecursiveMode::NonRecursive)
-                {
-                    Ok(()) => {
-                        self.directories.insert(dir);
-                    }
-                    Err(err) => result = Err(err),
+            let mask = WatchMask::CREATE
+                | WatchMask::DELETE
+                | WatchMask::MOVE
+                | WatchMask::ATTRIB
+                | WatchMask::MODIFY
+                | WatchMask::CLOSE_WRITE
+                | WatchMask::ONLYDIR;
+            let mut next = HashMap::<_, HashSet<_>>::new();
+            let mut result = Ok(());
+            let fd = self.fd.get_mut();
+            for (dir, names) in dirs {
+                // add_watch reuses an existing descriptor, even for directory
+                // aliases. Merge their basenames before retiring stale watches.
+                match fd.add_watch(dir, mask) {
+                    Ok(wd) => next.entry(wd).or_default().extend(names),
+                    Err(err) => result = Err(err.into()),
+                }
+            }
+            for wd in self.names.keys().filter(|wd| !next.contains_key(wd)) {
+                let _ = fd.rm_watch(wd.clone());
+            }
+            self.names = next;
+            result
+        }
+
+        pub(super) async fn recv(&mut self) -> Result<()> {
+            loop {
+                let mut ready = self.fd.readable_mut().await?;
+                let mut events = match ready.get_inner_mut().read_events(&mut self.buffer) {
+                    Ok(events) => events.peekable(),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err.into()),
+                };
+                // inotify 0.9 reports WouldBlock as an empty iterator.
+                if events.peek().is_none() {
+                    ready.clear_ready();
+                } else if events.any(|event| {
+                    event.mask.contains(EventMask::Q_OVERFLOW)
+                        || event.name.is_some_and(|name| {
+                            self.names
+                                .get(&event.wd)
+                                .is_some_and(|names| names.contains(name))
+                        })
+                }) {
+                    // Coalesce a batch without awaiting after consuming a change.
+                    return Ok(());
                 }
             }
         }
-        result
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod config_watch {
+    use super::*;
+    use arc_swap::ArcSwap;
+    use notify::Watcher;
+    use std::path::Path;
+
+    pub(super) struct ConfigWatcher {
+        rx: tokio::sync::mpsc::Receiver<()>,
+        watcher: notify::RecommendedWatcher,
+        pub(super) sources: Arc<ArcSwap<HashSet<PathBuf>>>,
+        directories: HashSet<PathBuf>,
+    }
+
+    impl ConfigWatcher {
+        pub(super) async fn recv(&mut self) -> Result<()> {
+            self.rx.recv().await.context("config watcher stopped")
+        }
+
+        pub(super) fn watch(&mut self, sources: Vec<PathBuf>) -> Result<()> {
+            let next = sources
+                .iter()
+                .filter_map(|source| source.parent().map(Path::to_path_buf))
+                .collect::<HashSet<_>>();
+            self.sources.store(Arc::new(sources.into_iter().collect()));
+
+            self.directories.retain(|dir| {
+                if next.contains(dir) {
+                    return true;
+                }
+                let _ = self.watcher.unwatch(dir);
+                false
+            });
+            let mut result = Ok(());
+            for dir in next {
+                if !self.directories.contains(&dir) {
+                    match self
+                        .watcher
+                        .watch(&dir, notify::RecursiveMode::NonRecursive)
+                    {
+                        Ok(()) => {
+                            self.directories.insert(dir);
+                        }
+                        Err(err) => result = Err(err.into()),
+                    }
+                }
+            }
+            result
+        }
+
+        pub(super) fn new() -> Result<Self> {
+            use notify::event::{AccessKind, AccessMode};
+
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let sources = Arc::new(ArcSwap::from_pointee(HashSet::new()));
+            let active_sources = sources.clone();
+            let watcher =
+                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                    let event = match res {
+                        Ok(event) => event,
+                        Err(err) => {
+                            warn!(error = ?err, "watch error");
+                            return;
+                        }
+                    };
+                    // Do not reload on reads of the config itself; keep close-after-write.
+                    let changed = !event.kind.is_access()
+                        || event.kind
+                            == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
+                    if event.need_rescan()
+                        || (changed && {
+                            let sources = active_sources.load();
+                            event.paths.iter().any(|path| sources.contains(path))
+                        })
+                    {
+                        // A queued notification already asks the loop to read the latest files.
+                        let _ = tx.try_send(());
+                    }
+                })?;
+            Ok(Self {
+                rx,
+                watcher,
+                sources,
+                directories: HashSet::new(),
+            })
+        }
+    }
+}
+
+use config_watch::ConfigWatcher;
+
+impl ConfigWatcher {
+    fn refresh_watches(&mut self, config: &ProxyConfig, sources: Vec<PathBuf>) -> Result<()> {
+        self.watch(watch_sources_for_config(config, sources))
     }
 }
 
@@ -299,40 +433,9 @@ fn start_config_watcher(
     config: &ProxyConfig,
     initial_sources: Vec<PathBuf>,
 ) -> Result<ConfigWatcher> {
-    use notify::event::{AccessKind, AccessMode};
-
-    let (tx, rx) = tokio::sync::mpsc::channel(1);
-    let sources = Arc::new(ArcSwap::from_pointee(HashSet::new()));
-    let active_sources = sources.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let event = match res {
-            Ok(event) => event,
-            Err(err) => {
-                warn!(error = ?err, "watch error");
-                return;
-            }
-        };
-        // Do not reload on reads of the config itself; keep close-after-write.
-        let changed = !event.kind.is_access()
-            || event.kind == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
-        if event.need_rescan()
-            || (changed && {
-                let sources = active_sources.load();
-                event.paths.iter().any(|path| sources.contains(path))
-            })
-        {
-            // A queued notification already asks the loop to read the latest files.
-            let _ = tx.try_send(());
-        }
-    })?;
-    let mut config_watcher = ConfigWatcher {
-        rx,
-        watcher,
-        sources,
-        directories: HashSet::new(),
-    };
-    config_watcher.refresh_watches(config, initial_sources)?;
-    Ok(config_watcher)
+    let mut watcher = ConfigWatcher::new()?;
+    watcher.refresh_watches(config, initial_sources)?;
+    Ok(watcher)
 }
 
 async fn run_control_loop(
@@ -374,10 +477,8 @@ async fn run_control_loop(
                     Err(err) => Err(anyhow::anyhow!("brokered HTTP/3 sidecar join failed: {err}")),
                 };
             },
-            event = config_watcher.rx.recv() => {
-                if event.is_none() {
-                    return Ok(());
-                }
+            event = config_watcher.recv() => {
+                event.context("config watch failed")?;
                 if let Some(sources) = reload_handler
                     .handle_config_event(&mut current, runtime, &mut proxy)
                     .await
@@ -581,8 +682,8 @@ mod tests {
     use super::*;
     use tokio::runtime::RuntimeFlavor;
 
-    #[test]
-    fn initial_cli_watches_match_loaded_config() -> Result<()> {
+    #[tokio::test]
+    async fn initial_cli_watches_match_loaded_config() -> Result<()> {
         use std::fs;
 
         let temp = tempfile::tempdir()?;
@@ -609,10 +710,47 @@ mod tests {
         let (config, sources) = load_configs_with_sources(std::slice::from_ref(&root))?;
         fs::write(&root, edge)?;
         let watcher = start_config_watcher(&config, sources)?;
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(
             **watcher.sources.load(),
             HashSet::from([root, include, set])
         );
+        #[cfg(target_os = "linux")]
+        {
+            let mut watcher = watcher;
+            for path in [root, include, set] {
+                fs::write(path, "changed")?;
+                tokio::time::timeout(std::time::Duration::from_secs(2), watcher.recv()).await??;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn refreshed_watches_filter_entries_and_observe_close_write() -> Result<()> {
+        use std::fs;
+        use tokio::time::{Duration, timeout};
+
+        let temp = tempfile::tempdir()?;
+        let old = temp.path().join("config");
+        let dir = temp.path().join("next");
+        fs::create_dir(&dir)?;
+        let current = dir.join("config");
+        let file = fs::File::create(&current)?;
+        let mut watcher = ConfigWatcher::new()?;
+        watcher.watch(vec![old.clone()])?;
+        fs::write(old, "stale")?;
+        watcher.watch(vec![current.clone()])?;
+        fs::write(dir.join("config.bak"), "unrelated")?;
+        fs::read(current)?;
+        assert!(
+            timeout(Duration::from_millis(20), watcher.recv())
+                .await
+                .is_err()
+        );
+        drop(file);
+        timeout(Duration::from_secs(2), watcher.recv()).await??;
         Ok(())
     }
 
