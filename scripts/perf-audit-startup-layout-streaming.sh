@@ -32,6 +32,20 @@ TARGET="x86_64-unknown-linux-gnu"
 FEATURES="http3-backend-qpx"
 OUT_DIR="${1:-${QPXD_STARTUP_LAYOUT_STREAMING_OUT_DIR:-$ROOT_DIR/target/perf/startup-layout-streaming}}"
 TEMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+# Cargo discovers .cargo/config.toml from the working directory, so run every
+# build, metadata query and lane from the repository root; a caller's own
+# project configuration must not reach one paired build but not the other.
+# Resolve the output paths first so a relative argument still means what the
+# caller meant.
+case "$OUT_DIR" in
+  /*) ;;
+  *) OUT_DIR="$PWD/$OUT_DIR" ;;
+esac
+case "$TEMP_ROOT" in
+  /*) ;;
+  *) TEMP_ROOT="$PWD/$TEMP_ROOT" ;;
+esac
+cd "$ROOT_DIR"
 fail_guard() {
   echo "startup-layout-streaming: $1" >&2
   exit 2

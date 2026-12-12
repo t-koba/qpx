@@ -35,6 +35,9 @@ class DiagnosticScriptTest(unittest.TestCase):
             "cleanup_layout_target",
             '--manifest-path "$ROOT_DIR/Cargo.toml"',
             '(cd "$ROOT_DIR" && CARGO_TARGET_DIR="$LAYOUT_CARGO_TARGET_DIR"',
+            'OUT_DIR="$PWD/$OUT_DIR"',
+            'TEMP_ROOT="$PWD/$TEMP_ROOT"',
+            'cd "$ROOT_DIR"',
         ):
             self.assertIn(needle, text)
         # The layout target never reuses the default Cargo target.
