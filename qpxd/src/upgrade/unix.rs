@@ -1,6 +1,6 @@
 use crate::unix_fd::set_cloexec;
 use anyhow::{Context, Result, anyhow};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 
 const ENV_READY_FD: &str = "QPX_UPGRADE_READY_FD";
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -56,33 +56,35 @@ where
 {
     use std::io::Read;
 
-    let mut pipe_fds = [0; 2];
-    // SAFETY: pipe_fds points to two valid i32 slots for libc to initialize.
-    if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
-        return Err(anyhow!(
-            "failed to create upgrade readiness pipe: {}",
-            std::io::Error::last_os_error()
-        ));
+    use std::os::unix::process::CommandExt;
+
+    let (mut reader, writer) =
+        std::io::pipe().context("failed to create upgrade readiness pipe")?;
+    let fd = writer.as_raw_fd();
+    command.env(ENV_READY_FD, fd.to_string());
+    // Keep both ends close-on-exec in the parent. Only the upgrade child needs the writer.
+    // SAFETY: writer lives through spawn; the hook uses only async-signal-safe fcntl
+    // and captures errno without allocating on failure.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
-    // SAFETY: pipe succeeded and ownership of this read fd is transferred exactly once.
-    let read_fd = unsafe { OwnedFd::from_raw_fd(pipe_fds[0]) };
-    // SAFETY: pipe succeeded and ownership of this write fd is transferred exactly once.
-    let write_fd = unsafe { OwnedFd::from_raw_fd(pipe_fds[1]) };
-    set_cloexec(write_fd.as_raw_fd(), false)?;
-    command.env(ENV_READY_FD, write_fd.as_raw_fd().to_string());
 
     let child = command.spawn().context("failed to spawn upgraded child")?;
     // The child inherited its own write end. Keeping the parent's copy would
     // hide EOF when the child exits before writing the readiness byte.
-    drop(write_fd);
+    drop(writer);
     after_spawn(child.id())?;
 
     let readiness = tokio::time::timeout(
         timeout,
         tokio::task::spawn_blocking(move || {
-            let mut file = std::fs::File::from(read_fd);
             let mut buf = [0u8; 1];
-            let n = file.read(&mut buf)?;
+            let n = reader.read(&mut buf)?;
             if n == 1 && buf[0] == b'1' {
                 Ok(())
             } else {
@@ -220,52 +222,45 @@ impl ReadyNotifier {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn ready_notifier_from_env_writes_readiness_byte() {
+    #[test]
+    fn ready_notifier_from_env_writes_readiness_byte() {
         use std::io::Read;
-        use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+        use std::os::fd::IntoRawFd;
 
-        let (notifier, read_fd) = {
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        let notifier = {
             let _guard = crate::test_env_lock().lock().expect("env lock");
-
-            let mut pipe_fds = [0; 2];
-            // SAFETY: pipe_fds points to two valid i32 slots for libc to initialize.
-            assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
-            // SAFETY: pipe succeeded and ownership of this read fd is transferred once.
-            let read_fd = unsafe { OwnedFd::from_raw_fd(pipe_fds[0]) };
-            // SAFETY: pipe succeeded and ownership of this write fd is transferred once.
-            let write_fd = unsafe { OwnedFd::from_raw_fd(pipe_fds[1]) };
-            let write_raw = write_fd.into_raw_fd();
-
+            let write_raw = writer.into_raw_fd();
             // SAFETY: test holds the process-wide env lock while mutating the environment.
             unsafe {
                 std::env::set_var(ENV_READY_FD, write_raw.to_string());
             }
-            let notifier = take_ready_notifier_from_env()
+            take_ready_notifier_from_env()
                 .expect("take notifier")
-                .expect("ready notifier");
-            (notifier, read_fd)
+                .expect("ready notifier")
         };
-
-        let read_task = tokio::task::spawn_blocking(move || -> std::io::Result<u8> {
-            let mut file = std::fs::File::from(read_fd);
-            let mut buf = [0u8; 1];
-            file.read_exact(&mut buf)?;
-            Ok(buf[0])
-        });
-
         notifier.notify().expect("notify");
-        assert_eq!(
-            read_task.await.expect("join").expect("read"),
-            b'1',
-            "parent should observe child readiness byte"
-        );
+        let mut buf = [0];
+        reader.read_exact(&mut buf).expect("read");
+        assert_eq!(&buf, b"1");
     }
 
     #[tokio::test]
     async fn child_writing_readiness_byte_succeeds() {
         let mut command = std::process::Command::new("sh");
-        command.args(["-c", "printf 1 > /dev/fd/$QPX_UPGRADE_READY_FD"]);
+        // Where procfs is available, no other descriptor may refer to this pipe.
+        command.args([
+            "-c",
+            r#"
+            writer=/dev/fd/$QPX_UPGRADE_READY_FD
+            for fd in /proc/self/fd/*; do
+                if [ "$fd" -ef "$writer" ] && [ "${fd##*/}" != "$QPX_UPGRADE_READY_FD" ]; then
+                    exit 1
+                fi
+            done
+            printf 1 > "$writer"
+        "#,
+        ]);
         spawn_ready_process(command, std::time::Duration::from_millis(500), |_| Ok(()))
             .await
             .expect("readiness byte should be observed");
