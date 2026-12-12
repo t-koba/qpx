@@ -23,6 +23,15 @@ For example, if `current/root.yaml` includes `edge.yaml` and `current` switches
 to a new directory, creating or fixing `edge.yaml` there retries the reload.
 A successful reload replaces both watch lists with the new active sources.
 
+To publish related YAML files together, put them in an immutable directory
+and use one `--config current/root.yaml` with `include: [edge.yaml]`.
+Atomically switch the `current` symlink and keep the old directory intact
+until the reload completes. Relative includes resolve from the real parent
+of the including file, so ordinary siblings stay in the same generation.
+Multiple `--config` paths resolve independently and can mix generations
+if `current` changes between reads. Absolute includes and independently
+rotated symlinks likewise do not share a snapshot.
+
 Reload is file-watch based. `qpxd` does not use `SIGHUP` as a reload signal.
 `SIGUSR2` is reserved for binary upgrade and has nginx/HAProxy-like handoff
 semantics for sockets, not configuration reload semantics.
