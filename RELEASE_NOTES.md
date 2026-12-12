@@ -11,6 +11,7 @@
 
 ## Caching, TLS, and execution
 
+- Release builds now favor smaller machine code across the workspace, with all features unchanged.
 - Unix binary upgrades now pass only the readiness pipe’s write end to the replacement process. Unrelated programs no longer inherit the pipe and delay detection of an early child exit.
 - `qpxd` loads configuration once at CLI startup. Edits to included files and file-backed named sets can trigger reloads without editing the root configuration. Named-set watches preserve spaces in filenames and follow atomic symlink replacements, so repairing an invalid target or recreating a missing target triggers another reload without touching the link. On Linux, `qpxd` watches those files through Tokio’s I/O loop without a dedicated watcher thread and coalesces queued edits into one reload.
 - Linux perf CI now estimates qpxd startup code footprint through the first HTTP/1 response, separately from warmed profiles and RSS.

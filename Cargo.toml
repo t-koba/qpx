@@ -141,7 +141,7 @@ byteorder_slice = "3"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [profile.release]
-# Release defaults are already optimized; these settings mainly reduce size while keeping perf.
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
