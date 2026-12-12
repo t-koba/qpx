@@ -25,12 +25,13 @@ pub(crate) fn run_with_runtime(
     config_paths: Vec<PathBuf>,
     http_module_registry: Arc<crate::http::modules::HttpModuleRegistry>,
 ) -> Result<()> {
-    let (config, sources) = load_configs_with_sources(&config_paths)?;
+    let loaded = load_configs_with_sources(&config_paths)?;
+    let config = &loaded.0;
     let worker_threads = crate::tcp_bindings::net::worker_threads(&config.runtime);
     let max_blocking_threads = crate::tcp_bindings::net::max_blocking_threads(&config.runtime);
 
     let runtime = build_runtime(worker_threads, max_blocking_threads)?;
-    runtime.block_on(run(config_paths, (config, sources), http_module_registry))
+    runtime.block_on(run(config_paths, loaded, http_module_registry))
 }
 
 pub(crate) fn check_with_runtime(
@@ -227,7 +228,7 @@ pub(crate) async fn run(
 
     let reload_handler =
         crate::config_reload::ConfigReloadHandler::new(config_paths, http_module_registry);
-    let config_watcher = start_config_watcher(watch_sources_for_config(&config, sources))?;
+    let config_watcher = start_config_watcher(&config, sources)?;
     let mut upgrade_trigger = crate::upgrade::install_upgrade_trigger()?;
 
     info!("qpxd started");
@@ -255,7 +256,12 @@ struct ConfigWatcher {
 }
 
 impl ConfigWatcher {
-    fn refresh_watches(&mut self, sources: Vec<PathBuf>) -> notify::Result<()> {
+    fn refresh_watches(
+        &mut self,
+        config: &ProxyConfig,
+        sources: Vec<PathBuf>,
+    ) -> notify::Result<()> {
+        let sources = watch_sources_for_config(config, sources);
         let next = sources
             .iter()
             .filter_map(|source| source.parent().map(Path::to_path_buf))
@@ -289,7 +295,10 @@ impl ConfigWatcher {
     }
 }
 
-fn start_config_watcher(initial_sources: Vec<PathBuf>) -> Result<ConfigWatcher> {
+fn start_config_watcher(
+    config: &ProxyConfig,
+    initial_sources: Vec<PathBuf>,
+) -> Result<ConfigWatcher> {
     use notify::event::{AccessKind, AccessMode};
 
     let (tx, rx) = tokio::sync::mpsc::channel(1);
@@ -322,7 +331,7 @@ fn start_config_watcher(initial_sources: Vec<PathBuf>) -> Result<ConfigWatcher> 
         sources,
         directories: HashSet::new(),
     };
-    config_watcher.refresh_watches(initial_sources)?;
+    config_watcher.refresh_watches(config, initial_sources)?;
     Ok(config_watcher)
 }
 
@@ -372,7 +381,7 @@ async fn run_control_loop(
                 if let Some(sources) = reload_handler
                     .handle_config_event(&mut current, runtime, &mut proxy)
                     .await
-                    && let Err(err) = config_watcher.refresh_watches(watch_sources_for_config(&current, sources))
+                    && let Err(err) = config_watcher.refresh_watches(&current, sources)
                 {
                     warn!(error = ?err, "failed to refresh config watches");
                 }
@@ -568,9 +577,44 @@ fn watch_sources_for_config(config: &ProxyConfig, mut sources: Vec<PathBuf>) -> 
 }
 
 #[cfg(test)]
-mod runtime_builder_tests {
+mod tests {
     use super::*;
     use tokio::runtime::RuntimeFlavor;
+
+    #[test]
+    fn initial_cli_watches_match_loaded_config() -> Result<()> {
+        use std::fs;
+
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let root = dir.join("root.yaml");
+        let include = dir.join("security.yaml");
+        let set = dir.join("domains.txt");
+        fs::write(&set, "example.org\n")?;
+        fs::write(
+            &include,
+            format!(
+                r#"security:
+  named_sets:
+  - name: domains
+    type: domain
+    file: {:?}
+"#,
+                set
+            ),
+        )?;
+        let edge = "edges: [{kind: forward, name: test, listen: '127.0.0.1:18080', default_action: {type: direct}}]";
+        fs::write(&root, format!("include: [security.yaml]\n{edge}"))?;
+
+        let (config, sources) = load_configs_with_sources(std::slice::from_ref(&root))?;
+        fs::write(&root, edge)?;
+        let watcher = start_config_watcher(&config, sources)?;
+        assert_eq!(
+            **watcher.sources.load(),
+            HashSet::from([root, include, set])
+        );
+        Ok(())
+    }
 
     #[test]
     fn single_worker_uses_multi_thread_scheduler() {
