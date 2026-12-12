@@ -67,6 +67,11 @@ impl MetricsRenderCache {
 }
 
 /// Starts the Prometheus metrics endpoint.
+///
+/// Requires a Tokio runtime with I/O and time enabled. Bind and registration
+/// failures leave the process-wide recorder available for another attempt.
+/// Tokio panics on disabled I/O; this becomes an error on unwinding builds
+/// but terminates the process with `panic = "abort"`.
 pub fn start_metrics(
     config: &MetricsConfig,
     inherited_listener: Option<std::net::TcpListener>,
@@ -94,10 +99,20 @@ fn start_metrics_inner(
     let max_concurrent = config.max_concurrent_connections.max(1);
     let semaphore = std::sync::Arc::new(Semaphore::new(max_concurrent));
 
-    // Check before installing process-global state: a startup that fails for
-    // a missing runtime must remain retryable after the caller enters Tokio.
     let runtime = tokio::runtime::Handle::try_current()
         .context("metrics endpoint requires running Tokio runtime")?;
+    let listener = match inherited_listener {
+        Some(listener) => listener,
+        None => std::net::TcpListener::bind(listen)
+            .with_context(|| format!("failed to bind metrics listener on {listen}"))?,
+    };
+    listener
+        .set_nonblocking(true)
+        .context("failed to set metrics listener nonblocking")?;
+    // A current runtime handle does not guarantee an I/O driver.
+    let listener = std::panic::catch_unwind(|| TcpListener::from_std(listener))
+        .map_err(|_| anyhow::anyhow!("metrics endpoint requires Tokio I/O"))?
+        .context("failed to adopt metrics listener")?;
 
     let recorder = PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
@@ -107,28 +122,6 @@ fn start_metrics_inner(
     let render_cache = Arc::new(AsyncMutex::new(MetricsRenderCache::default()));
 
     Ok(runtime.spawn(async move {
-        let listener = match inherited_listener {
-            Some(listener) => {
-                if let Err(err) = listener.set_nonblocking(true) {
-                    tracing::warn!(error = ?err, "failed to set inherited metrics listener nonblocking");
-                    return;
-                }
-                match TcpListener::from_std(listener) {
-                    Ok(listener) => listener,
-                    Err(err) => {
-                        tracing::warn!(error = ?err, "failed to adopt inherited metrics listener");
-                        return;
-                    }
-                }
-            }
-            None => match TcpListener::bind(listen).await {
-                Ok(listener) => listener,
-                Err(err) => {
-                    tracing::warn!(error = ?err, "failed to bind metrics listener");
-                    return;
-                }
-            },
-        };
         loop {
             let (mut stream, peer_addr) = match listener.accept().await {
                 Ok(conn) => conn,
