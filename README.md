@@ -103,6 +103,13 @@ cargo build --release -p qpxd
 ./target/release/qpxd explain --config config/usecases/01-getting-started/forward-minimal.yaml
 ```
 
+Native `x86_64-unknown-linux-gnu` release builds of `qpxd` target the build
+machine’s glibc. With default linking and code generation, `qpxd` packs relative
+relocations to reduce binary size when `getconf` reports glibc 2.36 or newer.
+For older deployments, build against a compatible glibc and disable packing
+with `QPXD_NO_RELR=1 cargo build --release -p qpxd`. The Linux musl release
+archives are unaffected.
+
 Run it in the foreground with:
 
 ```sh
