@@ -830,6 +830,26 @@ mod tests {
             .expect("declared"),
             Some(10)
         );
+        // RFC 9110 section 9.3.6: successful CONNECT responses ignore
+        // Content-Length entirely, so it cannot trip the 205 restriction.
+        for status in [StatusCode::OK, StatusCode::RESET_CONTENT] {
+            assert_eq!(
+                declared_h3_response_body_length(
+                    &http::Method::CONNECT,
+                    &owned_h3_response_head(status, &headers),
+                )
+                .expect("successful CONNECT ignores Content-Length"),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            declared_h3_response_body_length(
+                &http::Method::CONNECT,
+                &owned_h3_response_head(StatusCode::BAD_GATEWAY, &headers),
+            )
+            .expect("declared for unsuccessful CONNECT"),
+            Some(10)
+        );
     }
 
     #[test]
