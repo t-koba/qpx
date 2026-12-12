@@ -13,7 +13,6 @@ if [ "$(cargo public-api --version)" != "cargo-public-api 0.52.0" ]; then
   exit 1
 fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -75,10 +74,10 @@ check_crate() {
 # CONNECT-UDP egress policy; its empty default preserves unrestricted destinations.
 # IngressEdgeConfig exposes one root `connect_tcp` policy for H2/H3, and
 # Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
-check_crate qpx-core 2b252b8e029dc747d8416f4dfcfebf436787d6f9369236e4ecea737b61ded70b
+check_crate qpx-core db322d5932228076e7fd3e32db94612fbb393791c569d5a6936468853f91c8de
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
-check_crate qpx-h3 585cf99b500a316ce0c054dcf938b874026552767ffae6833537cb679728fd3b
+check_crate qpx-h3 89975264d3fb206e589c0cb03ceca65349ee4c596e79479d0ff84da43816ed99
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97
