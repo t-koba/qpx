@@ -254,6 +254,7 @@ mod config_watch {
     use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
     use std::collections::HashMap;
     use std::ffi::OsString;
+    use std::os::fd::AsRawFd;
     use tokio::io::unix::AsyncFd;
 
     pub(super) struct ConfigWatcher {
@@ -308,7 +309,24 @@ mod config_watch {
         pub(super) async fn recv(&mut self) -> Result<()> {
             loop {
                 let mut ready = self.fd.readable_mut().await?;
-                let mut events = match ready.get_inner_mut().read_events(&mut self.buffer) {
+                // Size one read for the current backlog, not a drain loop that
+                // could delay reload indefinitely while writers stay active.
+                let fd = ready.get_inner_mut();
+                let mut queued: libc::c_int = 0;
+                // SAFETY: fd is live and FIONREAD writes one int to queued.
+                if unsafe { libc::ioctl(fd.as_raw_fd(), libc::FIONREAD, &mut queued) } < 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                // inotify discards any unaligned prefix of the byte slice.
+                let needed = usize::try_from(queued)? + align_of::<libc::inotify_event>() - 1;
+                let mut burst;
+                let buffer = if needed > self.buffer.len() {
+                    burst = vec![0; needed];
+                    &mut burst[..]
+                } else {
+                    &mut self.buffer[..]
+                };
+                let mut events = match fd.read_events(buffer) {
                     Ok(events) => events.peekable(),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(err) => return Err(err.into()),
@@ -750,6 +768,32 @@ mod tests {
                 .is_err()
         );
         drop(file);
+        timeout(Duration::from_secs(2), watcher.recv()).await??;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn queued_config_burst_triggers_one_reload_then_accepts_new_edits() -> Result<()> {
+        use tokio::time::{Duration, timeout};
+
+        let temp = tempfile::tempdir()?;
+        let files: Vec<_> = (0..64)
+            .map(|i| temp.path().join(format!("{i}.yaml")))
+            .collect();
+        let mut watcher = ConfigWatcher::new()?;
+        watcher.watch(files.clone())?;
+        // CREATE, MODIFY and CLOSE_WRITE at 32 bytes each exceed 4096 bytes.
+        for file in &files {
+            std::fs::write(file, "first")?;
+        }
+        timeout(Duration::from_secs(2), watcher.recv()).await??;
+        assert!(
+            timeout(Duration::from_millis(20), watcher.recv())
+                .await
+                .is_err()
+        );
+        std::fs::write(&files[0], "next")?;
         timeout(Duration::from_secs(2), watcher.recv()).await??;
         Ok(())
     }
