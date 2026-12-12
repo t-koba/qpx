@@ -848,7 +848,14 @@ impl WatchPlan {
 
     fn add_set(&mut self, mut path: PathBuf) {
         use std::path::Component;
-        self.add(&path, true);
+        // A dangling directory link can leave the configured parent absent.
+        // Keep the entry mandatory unless we know it cannot yet be watched.
+        if !path
+            .parent()
+            .is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
+        {
+            self.add(&path, true);
+        }
         // Expand links before processing `..`. Watch each link in its own
         // parent, even when it redirects a directory rather than the leaf.
         // Bound cycles and concurrent retargeting to Linux's lookup depth.
@@ -863,17 +870,22 @@ impl WatchPlan {
                     }
                     Component::Normal(name) => {
                         resolved.push(name);
-                        if let Ok(target) = resolved.read_link() {
-                            self.add(&resolved, false);
-                            resolved.pop();
-                            path = resolved.join(target).join(parts.as_path());
-                            continue 'resolve;
+                        match resolved.read_link() {
+                            Ok(target) => {
+                                self.add(&resolved, false);
+                                resolved.pop();
+                                path = resolved.join(target).join(parts.as_path());
+                                continue 'resolve;
+                            }
+                            // Watch only as far as lookup can reach. Each repair
+                            // triggers a refresh that advances toward the leaf.
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                            Err(_) => {}
                         }
                     }
                     _ => resolved.push(part),
                 }
             }
-            // Keep the final entry even if a rejected reload found it missing.
             self.add(&resolved, true);
             break;
         }
@@ -1105,7 +1117,7 @@ mod tests {
         symlink(&new, &staged)?;
         let config = set_config(&entry)?;
         let mut active = ActiveWatches::new(&config, vec![])?;
-        fs::rename(staged, entry)?;
+        fs::rename(&staged, &entry)?;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         active.refresh(&config);
         fs::write(old, "example.com")?;
@@ -1115,6 +1127,24 @@ mod tests {
                 .is_err()
         );
         fs::write(new, "example.com")?;
+        timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+
+        symlink("next/set", &staged)?;
+        fs::rename(&staged, &entry)?;
+        timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+        active.refresh(&config);
+        assert!(!entry.try_exists()?);
+        fs::create_dir(&staged)?;
+        fs::write(staged.join("set"), "example.org")?;
+        assert!(
+            timeout(Duration::from_millis(20), active.watcher.recv())
+                .await
+                .is_err()
+        );
+        fs::rename(staged, dir.join("next"))?;
+        timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+        active.refresh(&config);
+        fs::write(entry, "example.net")?;
         timeout(Duration::from_secs(2), active.watcher.recv()).await??;
         Ok(())
     }
