@@ -302,6 +302,34 @@ cargo rustc --release -p qpxd --bin qpxd -- -C link-arg=-Wl,--symbol-ordering-fi
 Save the baseline before relinking; compare both binaries separately. The order
 file alone says nothing about startup time.
 
+### Startup-layout slow-streaming diagnostic (manual, not a gate)
+
+Run **Startup-layout slow-streaming diagnostic**
+(`.github/workflows/startup-layout-streaming-diagnostic.yml`) from Actions,
+or locally `scripts/perf-audit-startup-layout-streaming.sh [OUT_DIR]` on
+Linux x86_64 glibc. It builds the plain release and the startup-local layout
+source-build from the same commit with the same toolchain and features
+(`default,http3-backend-qpx`), keeping the layout build in an isolated Cargo
+target directory, then runs `scripts/perf-audit-streaming-compare.sh` in
+pair-only `slow` mode with unchanged lane defaults (100 MiB, 32 KiB
+observations, 1 ms slow delay, three rounds), using the plain build as the
+same-source reference. It preserves `streaming/measurements.jsonl`,
+`streaming-compare-raw.jsonl`, per-round logs, build logs, and
+`manifest.json` (both variants, SHA-256, commit, toolchain, workload, rounds,
+`gate_evidence: false`); it deletes the lane's
+`streaming-compare-reference.json` so the plain build cannot be misread as
+the pinned previous release. Nothing here changes the gate, objectives,
+workload, pinned reference, or shipped builds.
+
+Interpret per-round `total_ms`, `requests_per_cpu_second`, `rss_peak_kb`
+and `fd_peak` between `qpxd` (layout) and `qpxd-previous` (plain same-source
+reference) from the same
+run only; p99/max gap and scheduler queue delay stay report-only
+diagnostics. This is not gate evidence and not a previous-release
+comparison: do not apply gate thresholds or publish it as a regression
+verdict. A recorded `unchanged` layout verdict still measures the verified
+binary.
+
 ### Matched-source comparison for the reverse HTTP/1 path
 
 The streaming lane reports one ratio per run, so comparing the ratio of one

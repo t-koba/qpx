@@ -1,0 +1,48 @@
+name: Startup-layout slow-streaming diagnostic
+run-name: Startup-layout slow-streaming diagnostic (${{ github.ref_name }})
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    name: Startup-layout slow-streaming diagnostic (diagnostic_only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: verify startup-layout streaming diagnostic fixtures
+        run: |
+          python3 scripts/test-startup-layout-streaming.py
+          python3 scripts/test-build-qpxd-layout.py
+          python3 scripts/test-streaming-pair.py
+      - name: install layout diagnostic packages
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y valgrind curl python3
+      - name: paired slow-streaming diagnostic (layout versus plain same-source)
+        run: |
+          scripts/perf-audit-startup-layout-streaming.sh "${{ github.workspace }}/target/perf/startup-layout-streaming"
+      - name: upload startup-layout streaming diagnostic
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qpx-startup-layout-slow-streaming-diagnostic
+          path: |
+            target/perf/startup-layout-streaming/manifest.json
+            target/perf/startup-layout-streaming/plain-build.log
+            target/perf/startup-layout-streaming/layout-build.log
+            target/perf/startup-layout-streaming/layout-build/qpxd-startup-layout.json
+            target/perf/startup-layout-streaming/streaming/measurements.jsonl
+            target/perf/startup-layout-streaming/streaming/streaming-compare-raw.jsonl
+            target/perf/startup-layout-streaming/streaming/logs/**
+          if-no-files-found: warn
+          retention-days: 7
