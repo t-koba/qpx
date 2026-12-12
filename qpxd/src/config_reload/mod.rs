@@ -3,7 +3,7 @@ use crate::server::{AdminTasks, ProxyTasks};
 use crate::startup::validate_runtime_state;
 use crate::{runtime, upgrade};
 use anyhow::{Context, Result};
-use qpx_core::config::{Config as ProxyConfig, load_configs_tracking_sources};
+use qpx_core::config::{Config as ProxyConfig, ConfigLoadError, load_configs_tracking_sources};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,14 +34,18 @@ impl ConfigReloadHandler {
         }
     }
 
+    pub(crate) fn load(&self, sources: &mut Vec<PathBuf>) -> Result<ProxyConfig, ConfigLoadError> {
+        load_configs_tracking_sources(&self.config_paths, sources)
+    }
+
     pub(crate) async fn handle_config_event(
         &self,
         current: &mut ProxyConfig,
         runtime: &mut runtime::Runtime,
         proxy: &mut ProxyTasks,
-        attempted: &mut Vec<PathBuf>,
+        loaded: Result<ProxyConfig, ConfigLoadError>,
     ) -> bool {
-        let new_config = match load_configs_tracking_sources(&self.config_paths, attempted) {
+        let new_config = match loaded {
             Ok(loaded) => loaded,
             Err(err) => {
                 warn!(error = ?err, "config reload parse failed");

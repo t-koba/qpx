@@ -2,7 +2,9 @@ use crate::cli::{ExplainFormat, InitTemplate, MatchConfigRequest, SchemaFormat};
 use crate::server::sets::wait_for_connection_drain;
 use crate::server::{AdminTasks, ProxyTasks};
 use anyhow::{Context, Result};
-use qpx_core::config::{Config as ProxyConfig, load_configs, load_configs_with_sources};
+use qpx_core::config::{
+    Config as ProxyConfig, ConfigLoadError, load_configs, load_configs_with_sources,
+};
 use qpx_observability::init_logging;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -579,6 +581,27 @@ impl ActiveWatches {
         })
     }
 
+    fn load_reload(
+        &mut self,
+        current: &ProxyConfig,
+        mut load: impl FnMut(&mut Vec<PathBuf>) -> Result<ProxyConfig, ConfigLoadError>,
+    ) -> Result<ProxyConfig, ConfigLoadError> {
+        // Follow active symlinks before reading, including previously rejected targets.
+        self.refresh(current);
+        let mut sources = Vec::new();
+        let loaded = load(&mut sources);
+        let watched: HashSet<_> = self.config_sources.iter().chain(&self.attempted).collect();
+        let discovered = sources.iter().any(|path| !watched.contains(path));
+        self.attempted = sources;
+        if discovered {
+            // A new include could change before its watch went live. Sample once
+            // more, even on success, without looping on a changing include tree.
+            self.refresh(current);
+            return load(&mut self.attempted);
+        }
+        loaded
+    }
+
     fn finish_reload(&mut self, config: &ProxyConfig, applied: bool) {
         if applied {
             self.config_sources = std::mem::take(&mut self.attempted);
@@ -638,11 +661,9 @@ async fn run_control_loop(
             },
             event = active_watches.watcher.recv() => {
                 event.context("config watch failed")?;
-                // Follow active source symlinks before reading: even a rejected
-                // target may be repaired while the reload is in progress.
-                active_watches.refresh(&current);
+                let loaded = active_watches.load_reload(&current, |sources| reload_handler.load(sources));
                 let applied = reload_handler
-                    .handle_config_event(&mut current, runtime, &mut proxy, &mut active_watches.attempted)
+                    .handle_config_event(&mut current, runtime, &mut proxy, loaded)
                     .await;
                 active_watches.finish_reload(&current, applied);
             },
@@ -989,6 +1010,44 @@ mod tests {
     }
 
     const EDGE: &str = "edges: [{kind: forward, name: test, listen: '127.0.0.1:18080', default_action: {type: direct}}]";
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reload_rechecks_new_include_after_watch_install() -> Result<()> {
+        use qpx_core::config::load_configs_tracking_sources;
+        use std::fs;
+        use tokio::time::{Duration, timeout};
+
+        for initially_valid in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path().join("root.yaml");
+            let paths = std::slice::from_ref(&root);
+            let edge = temp.path().join("new/edge.yaml");
+            fs::create_dir(edge.parent().unwrap())?;
+            if initially_valid {
+                fs::write(&edge, EDGE)?;
+            }
+            fs::write(&root, EDGE)?;
+            let (config, sources) = load_configs_with_sources(paths)?;
+            let mut active = ActiveWatches::new(&config, sources)?;
+            fs::write(&root, "include: [new/edge.yaml]")?;
+            timeout(Duration::from_secs(2), active.watcher.recv()).await??;
+
+            let mut reads = 0;
+            let loaded = active.load_reload(&config, |sources| {
+                let result = load_configs_tracking_sources(paths, sources);
+                reads += 1;
+                if reads == 1 {
+                    assert_eq!(result.is_ok(), initially_valid);
+                    fs::write(&edge, if initially_valid { "[" } else { EDGE }).unwrap();
+                }
+                result
+            });
+            assert_eq!(reads, 2);
+            assert_eq!(loaded.is_ok(), !initially_valid);
+        }
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
