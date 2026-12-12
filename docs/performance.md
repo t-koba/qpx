@@ -267,7 +267,7 @@ order, not execution order. With ELF LLD and the default `target/callgrind/qpxd`
 set `QPX_PERF_PROFILE_COMPARE_LAYOUT=1` alongside `QPX_PERF_PROFILE_STARTUP_LAYOUT=1`
 to relink with this run's order and otherwise identical build settings. Use an
 exclusive target directory: the script temporarily moves the original executable
-and restores it before sampling. Only manual CI runs on `mizu` opt in.
+and restores it before sampling. Routine CI exports the order without relinking.
 
 The log compares aligned 64 KiB windows containing ordered `nm` symbol starts.
 If the count changes, two alternating baseline/ordered pairs run natively against
