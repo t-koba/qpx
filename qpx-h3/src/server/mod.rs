@@ -413,7 +413,7 @@ pub async fn serve_connection<H: RequestHandler>(
                 first_frame,
                 &decode_ctx,
                 &via_owned,
-                processing,
+                &processing,
             )
             .await
             {
@@ -424,14 +424,18 @@ pub async fn serve_connection<H: RequestHandler>(
                     return;
                 }
             };
+            let urgency = decoded.priority.urgency;
             let queued = QueuedAdmission {
                 admitted: *decoded,
                 _decode_permit: decode_permit,
             };
             // Backpressure-safe: blocks while the bounded admission queue is
             // full, still holding the decode permit.
-            if admit_tx.send(queued).await.is_err() {
-                // Scheduler shut down; permits drop here.
+            if admit_tx.send(queued).await.is_ok() {
+                tracing::trace!(
+                    "admission queued urgency={urgency} active={}",
+                    max_streams - processing.available_permits()
+                );
             }
         });
     }

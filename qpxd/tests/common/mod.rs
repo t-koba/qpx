@@ -98,6 +98,15 @@ fn pick_free_tcp_udp_port() -> Result<u16> {
 }
 
 pub fn spawn_qpxd(config_path: &Path, ready_port: u16, log_path: PathBuf) -> Result<QpxdHandle> {
+    spawn_qpxd_with_log_filter(config_path, ready_port, log_path, "warn")
+}
+
+pub fn spawn_qpxd_with_log_filter(
+    config_path: &Path,
+    ready_port: u16,
+    log_path: PathBuf,
+    filter: &str,
+) -> Result<QpxdHandle> {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_qpxd"));
     let log = fs::File::create(&log_path).context("create qpxd log")?;
     let log_err = log.try_clone().context("clone qpxd log")?;
@@ -106,7 +115,7 @@ pub fn spawn_qpxd(config_path: &Path, ready_port: u16, log_path: PathBuf) -> Res
     cmd.arg("run")
         .arg("--config")
         .arg(config_path)
-        .env("RUST_LOG", "warn")
+        .env("RUST_LOG", filter)
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
     let (child, mut readiness) = Readiness::spawn(cmd).context("spawn qpxd")?;

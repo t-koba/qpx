@@ -13,7 +13,7 @@ use tokio::time::timeout;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 pub use super::handle_common::pick_free_tcp_port;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
-use super::handle_common::{QpxdHandle, spawn_qpxd};
+use super::handle_common::{QpxdHandle, spawn_qpxd_with_log_filter};
 pub use super::handle_common::{spawn_qpxd_on_random_port, temp_dir};
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[path = "../h3_client_support/mod.rs"]
@@ -43,12 +43,22 @@ pub fn spawn_qpxd_on_random_tcp_udp_ports(
     log_path: PathBuf,
     make_config: impl Fn(u16, u16) -> String,
 ) -> Result<(u16, u16, QpxdHandle)> {
+    spawn_qpxd_on_random_tcp_udp_ports_with_log_filter(config_path, log_path, "warn", make_config)
+}
+
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+pub fn spawn_qpxd_on_random_tcp_udp_ports_with_log_filter(
+    config_path: &Path,
+    log_path: PathBuf,
+    filter: &str,
+    make_config: impl Fn(u16, u16) -> String,
+) -> Result<(u16, u16, QpxdHandle)> {
     let mut last_err: Option<anyhow::Error> = None;
     for _ in 0..PORT_PICK_ATTEMPTS {
         let tcp_port = pick_free_tcp_port()?;
         let udp_port = pick_free_udp_port()?;
         fs::write(config_path, make_config(tcp_port, udp_port)).context("write qpxd config")?;
-        match spawn_qpxd(config_path, tcp_port, log_path.clone()) {
+        match spawn_qpxd_with_log_filter(config_path, tcp_port, log_path.clone(), filter) {
             Ok(handle) => return Ok((tcp_port, udp_port, handle)),
             Err(err) => {
                 let log_retryable = fs::read_to_string(&log_path)

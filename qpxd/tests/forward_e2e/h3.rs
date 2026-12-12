@@ -13,38 +13,26 @@ async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -
     let deadline = Duration::from_secs(5);
     let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin_addr = origin.local_addr()?;
-    let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel(2);
-    let release_first = Arc::new(tokio::sync::Notify::new());
-    let release_origin = release_first.clone();
-    let origin_task = tokio::spawn(async move {
-        for _ in 0..2 {
-            let (mut stream, _) = origin.accept().await?;
-            let request =
-                common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, Duration::from_secs(5))
-                    .await?;
-            let path = String::from_utf8_lossy(&request)
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or_default()
-                .to_string();
-            seen_tx.send(path.clone()).await?;
-            if path == "/hold" {
-                release_origin.notified().await;
-            }
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    });
+    let accept = async |expected: &str| -> Result<TcpStream> {
+        let (mut stream, _) = timeout(deadline, origin.accept())
+            .await
+            .with_context(|| format!("origin waiting for {expected}"))??;
+        let head = common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline).await?;
+        assert_eq!(
+            String::from_utf8_lossy(&head).split_whitespace().nth(1),
+            Some(expected)
+        );
+        Ok(stream)
+    };
 
     let dir = tempfile::tempdir()?;
     let state_dir = dir.path().join("state");
     fs::create_dir_all(&state_dir)?;
     let state_dir_yaml = yaml_quote_path(&state_dir);
-    let (_tcp_port, udp_port, qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+    let (_tcp_port, udp_port, qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports_with_log_filter(
         &dir.path().join("forward-admission.yaml"),
         dir.path().join("forward-admission.log"),
+        "warn,qpx_h3::server=trace",
         |tcp_port, udp_port| {
             format!(
                 r#"edges:
@@ -84,71 +72,65 @@ runtime:
     let driver = tokio::spawn(async move {
         let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
     });
-    let request = |path: &str| {
+    let request = |path: &str, urgency: u8| {
         http::Request::builder()
             .method(http::Method::GET)
             .uri(format!("http://{origin_addr}{path}"))
             .header(http::header::HOST, origin_addr.to_string())
             .header(http::header::CONTENT_LENGTH, "0")
+            .header("priority", format!("u={urgency}"))
             .body(())
     };
 
-    let mut first = timeout(deadline, sender.send_request(request("/hold")?))
-        .await
-        .context("open the first HTTP/3 request")??;
+    let mut first = timeout(deadline, sender.send_request(request("/hold", 3)?)).await??;
     first.finish().await?;
-    assert_eq!(
-        timeout(deadline, seen_rx.recv())
-            .await
-            .context("origin did not receive the first request")?
-            .ok_or_else(|| anyhow!("origin closed before the first request"))?,
-        "/hold"
-    );
+    let held = accept("/hold").await?;
 
-    let mut queued = timeout(deadline, sender.send_request(request("/queued")?))
-        .await
-        .context("open a request while the active handler slot is occupied")??;
-    queued.finish().await?;
-    release_first.notify_one();
-
-    let first_response = timeout(deadline, first.recv_response())
-        .await
-        .context("first request did not complete after release")??;
-    assert_eq!(
-        first_response.status(),
-        http::StatusCode::OK,
-        "{}",
-        qpxd.log_tail()
-    );
-    while let Some(mut chunk) = timeout(deadline, first.recv_data()).await?? {
-        let len = chunk.remaining();
-        let _ = chunk.copy_to_bytes(len);
+    // A client FIN does not imply server admission. Wait for each successful
+    // scheduler send before opening the next stream or freeing the slot.
+    let mut pending = Vec::new();
+    for (path, urgency) in [("/low", 7), ("/high", 0)] {
+        let mut stream = timeout(deadline, sender.send_request(request(path, urgency)?)).await??;
+        stream.finish().await?;
+        pending.push((path, stream));
+        let marker = format!("admission queued urgency={urgency} active=1");
+        tokio::select! {
+            biased;
+            result = origin.accept() => anyhow::bail!("concurrent origin dispatch while holding /hold: {result:?}"),
+            result = timeout(deadline, async {
+                let mut poll = tokio::time::interval(Duration::from_millis(10));
+                while !qpxd.log_tail().contains(&marker) {
+                    poll.tick().await;
+                }
+            }) => result.with_context(|| format!("missing {marker}: {}", qpxd.log_tail()))?,
+        }
     }
 
-    assert_eq!(
-        timeout(deadline, seen_rx.recv())
-            .await
-            .context("queued request did not reach the origin")?
-            .ok_or_else(|| anyhow!("origin closed before the queued request"))?,
-        "/queued"
-    );
-    let queued_response = timeout(deadline, queued.recv_response())
-        .await
-        .context("queued request did not complete")??;
-    assert_eq!(
-        queued_response.status(),
-        http::StatusCode::OK,
-        "{}",
-        qpxd.log_tail()
-    );
-    while let Some(mut chunk) = timeout(deadline, queued.recv_data()).await?? {
-        let len = chunk.remaining();
-        let _ = chunk.copy_to_bytes(len);
+    let mut upstream = held;
+    let mut client = first;
+    loop {
+        upstream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+        drop(upstream);
+        let response = timeout(deadline, client.recv_response()).await??;
+        assert_eq!(
+            response.status(),
+            http::StatusCode::OK,
+            "{}",
+            qpxd.log_tail()
+        );
+        while timeout(deadline, client.recv_data()).await??.is_some() {}
+        // Higher urgency must overtake the earlier arrival.
+        let Some((path, next)) = pending.pop() else {
+            break;
+        };
+        upstream = accept(path).await?;
+        client = next;
     }
 
     driver.abort();
     let _ = driver.await;
-    origin_task.await??;
     Ok(())
 }
 

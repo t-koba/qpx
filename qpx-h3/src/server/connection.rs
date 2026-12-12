@@ -366,15 +366,11 @@ pub(super) async fn decode_request_for_admission(
     prefetched_first_frame: PrefetchedFrame,
     ctx: &RequestStreamContext,
     via_received_by: &str,
-    processing: Arc<Semaphore>,
+    processing: &Semaphore,
 ) -> Result<DecodeOutcome> {
     macro_rules! ensure_processing_permit {
         () => {
-            let _processing_permit = processing
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(anyhow::Error::from)?;
+            let _processing_permit = processing.acquire().await.map_err(anyhow::Error::from)?;
         };
     }
 
