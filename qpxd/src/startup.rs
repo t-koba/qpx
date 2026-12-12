@@ -342,16 +342,82 @@ mod config_watch {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
+type Registrations = HashMap<PathBuf, Option<(u64, u64)>>;
+
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+fn directory_identity(dir: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    dir.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn directory_identity(dir: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    };
+
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: handle stays open and info is writable for the duration of the call.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    (index != 0).then_some((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn directory_identity(_: &std::path::Path) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+impl WatchPlan {
+    fn refresh(
+        self,
+        active: &mut Registrations,
+        mut register: impl FnMut(&std::path::Path, bool) -> Result<()>,
+    ) -> Result<()> {
+        active.retain(|dir, _| {
+            let keep = self.0.contains_key(dir);
+            if !keep {
+                let _ = register(dir, false);
+            }
+            keep
+        });
+        self.install(|dir, _| {
+            // Rearm if we cannot rule out a replacement at the same path.
+            let identity = directory_identity(dir);
+            if identity.is_some() && active.get(dir) == Some(&identity) {
+                return Ok(());
+            }
+            if active.remove(dir).is_some() {
+                let _ = register(dir, false);
+            }
+            register(dir, true)?;
+            active.insert(dir.to_owned(), identity);
+            Ok(())
+        })
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 mod config_watch {
     use super::*;
+    use arc_swap::ArcSwap;
     use notify::Watcher;
 
     pub(super) struct ConfigWatcher {
         rx: tokio::sync::mpsc::Receiver<()>,
-        tx: tokio::sync::mpsc::Sender<()>,
-        watcher: Option<notify::RecommendedWatcher>,
-        pub(super) sources: Arc<HashSet<PathBuf>>,
+        watcher: notify::RecommendedWatcher,
+        active: Registrations,
+        pub(super) sources: Arc<ArcSwap<HashSet<PathBuf>>>,
     }
 
     impl ConfigWatcher {
@@ -361,28 +427,10 @@ mod config_watch {
 
         pub(super) fn new() -> Result<Self> {
             let (tx, rx) = tokio::sync::mpsc::channel(1);
-            Ok(Self {
-                rx,
-                tx,
-                watcher: None,
-                sources: Arc::default(),
-            })
-        }
-
-        pub(super) fn watch(&mut self, plan: WatchPlan) -> Result<()> {
             use notify::event::{AccessKind, AccessMode};
-
-            // Even an unchanged directory path can now point at another inode.
-            // Arm new watches before dropping old ones, keeping the event queue.
-            let tx = self.tx.clone();
-            self.sources = Arc::new(
-                plan.0
-                    .iter()
-                    .flat_map(|(dir, entries)| entries.names.iter().map(move |name| dir.join(name)))
-                    .collect(),
-            );
-            let sources = self.sources.clone();
-            let mut watcher =
+            let sources = Arc::new(ArcSwap::from_pointee(HashSet::<PathBuf>::new()));
+            let filter = sources.clone();
+            let watcher =
                 notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                     let event = match res {
                         Ok(event) => event,
@@ -395,6 +443,7 @@ mod config_watch {
                     let changed = !event.kind.is_access()
                         || event.kind
                             == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
+                    let sources = filter.load();
                     if event.need_rescan()
                         || (changed && event.paths.iter().any(|path| sources.contains(path)))
                     {
@@ -402,12 +451,45 @@ mod config_watch {
                         let _ = tx.try_send(());
                     }
                 })?;
-            let result = plan.install(|dir, _| {
-                watcher.watch(dir, notify::RecursiveMode::NonRecursive)?;
+            Ok(Self {
+                rx,
+                watcher,
+                active: Registrations::new(),
+                sources,
+            })
+        }
+
+        pub(super) fn watch(&mut self, plan: WatchPlan) -> Result<()> {
+            // FSEvents reports canonical paths and restarts its stream on
+            // every watch/unwatch. Merge aliases before computing the delta.
+            #[cfg(target_os = "macos")]
+            let plan = {
+                let mut merged = WatchPlan::default();
+                for (dir, entries) in plan.0 {
+                    let entry = merged
+                        .0
+                        .entry(dir.canonicalize().unwrap_or(dir))
+                        .or_default();
+                    entry.required |= entries.required;
+                    entry.names.extend(entries.names);
+                }
+                merged
+            };
+            self.sources.store(Arc::new(
+                plan.0
+                    .iter()
+                    .flat_map(|(dir, entries)| entries.names.iter().map(move |name| dir.join(name)))
+                    .collect(),
+            ));
+            plan.refresh(&mut self.active, |dir, add| {
+                if add {
+                    self.watcher
+                        .watch(dir, notify::RecursiveMode::NonRecursive)?;
+                } else {
+                    self.watcher.unwatch(dir)?;
+                }
                 Ok(())
-            });
-            self.watcher = Some(watcher);
-            result
+            })
         }
     }
 }
@@ -758,6 +840,48 @@ mod tests {
     use super::*;
     use tokio::runtime::RuntimeFlavor;
 
+    #[cfg(unix)]
+    #[test]
+    fn refresh_changes_only_stale_and_new_registrations() -> Result<()> {
+        use std::fs;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let link = root.join("current");
+        let old = root.join("old");
+        let new = root.join("new");
+        fs::create_dir(&old)?;
+        fs::create_dir(&new)?;
+        std::os::unix::fs::symlink(&old, &link)?;
+        let mut active = Registrations::new();
+        let mut refresh = |name: &str| {
+            let mut changes = Vec::new();
+            let mut plan = WatchPlan::sources(&[root.join(name)]);
+            plan.add_set(link.join("set"));
+            plan.refresh(&mut active, |dir, add| {
+                changes.push((dir.to_owned(), add));
+                Ok(())
+            })?;
+            Ok::<_, anyhow::Error>(changes)
+        };
+        assert_eq!(refresh("config")?.len(), 3);
+        assert!(refresh("other")?.is_empty());
+        fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(&new, &link)?;
+        let changes = refresh("other")?;
+        assert_eq!(changes.len(), 4);
+        assert_eq!(
+            HashSet::from_iter(changes),
+            HashSet::from([
+                (old, false),
+                (new, true),
+                (link.clone(), false),
+                (link.clone(), true)
+            ])
+        );
+        assert!(refresh("other")?.is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn initial_cli_watches_match_loaded_config() -> Result<()> {
         use std::fs;
@@ -787,7 +911,10 @@ mod tests {
         fs::write(&root, edge)?;
         let watcher = ActiveWatches::new(&config, sources)?.watcher;
         #[cfg(not(target_os = "linux"))]
-        assert_eq!(*watcher.sources, HashSet::from([root, include, set]));
+        assert_eq!(
+            **watcher.sources.load(),
+            HashSet::from([root, include, set])
+        );
         #[cfg(target_os = "linux")]
         {
             let mut watcher = watcher;
