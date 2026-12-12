@@ -139,6 +139,11 @@ class DiagnosticWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(push_block)
         self.assertIn(".github/workflows/startup-layout-streaming-diagnostic.yml", push_block[1])
         self.assertIn("if: github.event_name == 'workflow_dispatch'", text)
+        # Fixture tests import scripts/lib; bytecode caches must not dirty
+        # the tree the diagnostic's exact-commit guard then rejects.
+        self.assertIn('PYTHONDONTWRITEBYTECODE: "1"', text)
+        script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('rm -rf "$ROOT_DIR/scripts/__pycache__"', script)
         for forbidden in ("pull_request", "release:", "workflow_call", "matrix:", "schedule:"):
             self.assertNotIn(forbidden, text)
         for workflow in ("ci.yml", "release.yml", "release-preflight.yml", "structure.yml"):

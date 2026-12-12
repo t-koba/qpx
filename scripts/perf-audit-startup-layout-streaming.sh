@@ -88,6 +88,9 @@ fi
 if [ "$(git -C "$ROOT_DIR" rev-parse HEAD)" != "$CURRENT_SHA" ]; then
   fail_guard "GITHUB_SHA does not match this checkout"
 fi
+# Bytecode caches from earlier local test runs are generated files, not
+# source changes; remove them so the exact-commit check sees the real tree.
+rm -rf "$ROOT_DIR/scripts/__pycache__" "$ROOT_DIR/scripts/lib/__pycache__"
 if [ -n "$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)" ]; then
   fail_guard "worktree must be clean for an exact-commit diagnostic"
 fi
