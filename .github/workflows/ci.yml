@@ -510,6 +510,7 @@ jobs:
           path: |
             target/perf/*.jsonl
             target/perf/*.json
+            target/perf/qpxd-startup.order
             target/perf/qlog/**
             target/perf/allocations/**
             target/perf/profiles/**

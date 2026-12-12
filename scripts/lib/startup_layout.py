@@ -2,6 +2,7 @@
 from bisect import bisect_left
 import json
 from pathlib import Path
+import re
 import sys
 
 
@@ -24,7 +25,8 @@ def executed(dump, binary):
     raise ValueError('missing qpxd instruction costs or incomplete dump')
 
 
-def summarize(pcs, symbols):
+def summarize(pcs, symbols, order):
+    seen = set()
     # Union touched intervals in address order, counting aliases only once.
     end = covered = text = 0
     for line in symbols:
@@ -34,7 +36,14 @@ def summarize(pcs, symbols):
         start, size = (int(value, 16) for value in fields[:2])
         stop = start + size
         first = bisect_left(pcs, start)
-        if stop > end and first < len(pcs) and pcs[first] < stop:
+        if first == len(pcs) or pcs[first] >= stop:
+            continue
+        # Distinct aliases can name the same interval. Keep raw linker names.
+        name = fields[3].rstrip('\n')
+        if name not in seen and re.fullmatch(r'[A-Za-z0-9_.$]+', name):
+            seen.add(name)
+            print(name, file=order)
+        if stop > end:
             text += stop - max(start, end)
             covered += bisect_left(pcs, stop, first) - bisect_left(pcs, end, first)
             end = stop
@@ -51,4 +60,6 @@ def summarize(pcs, symbols):
 
 if __name__ == '__main__':
     with open(sys.argv[1], errors='surrogateescape') as dump:
-        print(json.dumps(summarize(executed(dump, str(Path(sys.argv[2]).resolve())), sys.stdin)))
+        pcs = executed(dump, str(Path(sys.argv[2]).resolve()))
+    with open(sys.argv[3], 'w', encoding='ascii') as order:
+        print(json.dumps(summarize(pcs, sys.stdin, order)))

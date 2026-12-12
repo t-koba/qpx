@@ -26,6 +26,14 @@ mkdir -p "$PROFILE_DIR" "$LOG_DIR" "$(dirname "$PROFILE_JSON")"
 rm -rf "$PROFILE_DIR/logs"
 : >"$PROFILE_JSON"
 : >"$PROFILE_EVENTS"
+STARTUP_PREFIX="$(dirname "$PROFILE_JSON")/qpxd-startup"
+clear_startup_layout() {
+  rm -f "$STARTUP_PREFIX-layout.json" "$STARTUP_PREFIX.order"
+}
+if [ "${QPX_PERF_PROFILE_STARTUP_LAYOUT:-0}" = 1 ] && ! clear_startup_layout; then
+  echo 'warning: stale startup artifacts; skipping diagnostic' >&2
+  QPX_PERF_PROFILE_STARTUP_LAYOUT=0
+fi
 
 PIDS=()
 BACKEND_PID=""
@@ -457,8 +465,6 @@ dump_and_stop() {
 
 startup_layout() {
   local raw="$TMP_DIR/startup" pid
-  local report="$(dirname "$PROFILE_JSON")/qpxd-startup-layout.json"
-  rm -f "$report" || return 1
   valgrind --tool=callgrind --dump-instr=yes --compress-pos=no --compress-strings=no \
     --callgrind-out-file="$raw" "$QPXD_BIN" run --config "$TMP_DIR/qpxd-http1.yaml" \
     >"$raw.log" 2>&1 &
@@ -469,8 +475,11 @@ startup_layout() {
   dump_and_stop "$pid" || return 1
   # Only the explicit dump (.1), never the exit dump or the largest part.
   nm -nS --defined-only "$QPXD_BIN" | python3 "$ROOT_DIR/scripts/lib/startup_layout.py" \
-    "$raw.1" "$QPXD_BIN" >"$raw.json" || return 1
-  mv "$raw.json" "$report"
+    "$raw.1" "$QPXD_BIN" "$raw.order" >"$raw.json" || return 1
+  if ! mv "$raw.json" "$STARTUP_PREFIX-layout.json" || ! mv "$raw.order" "$STARTUP_PREFIX.order"; then
+    clear_startup_layout
+    return 1
+  fi
 }
 
 run_profile() {

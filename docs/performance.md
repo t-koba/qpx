@@ -262,6 +262,22 @@ starts, in bytes, and the union of touched `nm` text symbol ranges in bytes.
 instruction starts. These are executable layout estimates, not RSS or budgets;
 a failed diagnostic warns without failing the profiles. Raw startup dumps are discarded.
 
+`qpxd-startup.order` lists distinct touched linker names in existing address
+order, not execution order. CI collects it from the `callgrind` profile and
+never applies it. For a release experiment with a compiler driver using ELF
+LLD, generate a fresh list from the same unstripped build, keeping sources,
+features, toolchain and flags fixed:
+
+```sh
+export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=1
+cargo build --release -p qpxd --bin qpxd
+QPXD_BIN="$PWD/target/release/qpxd" QPX_PERF_PROFILE_STARTUP_LAYOUT=1 scripts/perf-audit-profile.sh
+cargo rustc --release -p qpxd --bin qpxd -- -C link-arg=-Wl,--symbol-ordering-file="$PWD/target/perf/qpxd-startup.order"
+```
+
+Save the baseline before relinking; compare both binaries separately. The order
+file alone says nothing about startup time.
+
 ### Matched-source comparison for the reverse HTTP/1 path
 
 The streaming lane reports one ratio per run, so comparing the ratio of one
