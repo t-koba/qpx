@@ -149,7 +149,6 @@ fn load_value(path: &Path, stack: &mut Vec<PathBuf>, sources: &mut Vec<PathBuf>)
     {
         let include_list = includes
             .as_sequence()
-            .cloned()
             .ok_or_else(|| anyhow!("include in {} must be a list of paths", path.display()))?;
         for inc in include_list {
             let inc_path = match inc {
@@ -170,21 +169,25 @@ fn merge_values(base: Value, overlay: Value) -> Value {
     merge_values_at(&[], base, overlay)
 }
 
-fn merge_values_at(path: &[String], base: Value, overlay: Value) -> Value {
+fn merge_values_at(path: &[&str], base: Value, overlay: Value) -> Value {
     match (base, overlay) {
         (Value::Mapping(mut a), Value::Mapping(b)) => {
+            if a.is_empty() {
+                return Value::Mapping(b);
+            }
             for (k, v) in b {
-                let mut next_path = path.to_vec();
-                if let Value::String(key) = &k {
-                    next_path.push(key.clone());
-                }
-                let entry = a.remove(&k);
-                let merged = match entry {
-                    Some(existing) if should_append_sequence(next_path.as_slice()) => {
-                        merge_sequence_values(existing, v)
+                let merged = if let Some(existing) = a.remove(&k) {
+                    let mut next_path = path.to_vec();
+                    if let Value::String(key) = &k {
+                        next_path.push(key);
                     }
-                    Some(existing) => merge_values_at(next_path.as_slice(), existing, v),
-                    None => v,
+                    if should_append_sequence(&next_path) {
+                        merge_sequence_values(existing, v)
+                    } else {
+                        merge_values_at(&next_path, existing, v)
+                    }
+                } else {
+                    v
                 };
                 a.insert(k, merged);
             }
@@ -194,30 +197,18 @@ fn merge_values_at(path: &[String], base: Value, overlay: Value) -> Value {
     }
 }
 
-fn should_append_sequence(path: &[String]) -> bool {
+fn should_append_sequence(path: &[&str]) -> bool {
     matches!(
         path,
-        [key] if matches!(key.as_str(), "edges" | "upstreams" | "caches")
-    ) || matches!(
-        path,
-        [section, key]
-            if matches!(
-                (section.as_str(), key.as_str()),
-                ("http", "guard_profiles")
-                    | ("http", "module_chains")
-                    | ("traffic", "rate_limit_profiles")
-                    | ("security", "identity_sources")
-                    | ("security", "named_sets")
-                    | ("security", "upstream_trust_profiles")
-            )
-    ) || matches!(
-        path,
-        [section, subsection, key]
-            if matches!(
-                (section.as_str(), subsection.as_str(), key.as_str()),
-                ("security", "decisions", "services")
-                    | ("security", "auth", "users")
-            )
+        ["edges" | "upstreams" | "caches"]
+            | ["http", "guard_profiles" | "module_chains"]
+            | ["traffic", "rate_limit_profiles"]
+            | [
+                "security",
+                "identity_sources" | "named_sets" | "upstream_trust_profiles"
+            ]
+            | ["security", "decisions", "services"]
+            | ["security", "auth", "users"]
     )
 }
 
