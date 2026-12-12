@@ -282,7 +282,7 @@ pub(super) enum DecodeOutcome {
     Admit(Box<AdmittedRequest>),
 }
 
-/// Initial frame state read while the bounded decode budget is saturated.
+/// Initial frame state read before a stream requests decode admission.
 #[derive(Clone, Copy)]
 pub(super) enum PrefetchedFrame {
     Type(u64),
@@ -292,9 +292,9 @@ pub(super) enum PrefetchedFrame {
 
 /// Routes an already-identified WebTransport associated bidirectional stream.
 ///
-/// This routing step acquires no request processing slot. The accept loop can
-/// invoke it without a decode-budget permit when the bounded request budget is
-/// full; normal decoder callers keep any permit they already hold.
+/// This routing step acquires no request processing slot. The ingress
+/// classifier invokes it without a decode-budget permit; normal decoder callers
+/// may invoke it while holding the permit they already acquired.
 pub(super) async fn route_webtransport_bidi_stream(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
@@ -363,7 +363,7 @@ pub(super) async fn decode_request_for_admission(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     seq: u64,
-    prefetched_first_frame: Option<PrefetchedFrame>,
+    prefetched_first_frame: PrefetchedFrame,
     ctx: &RequestStreamContext,
     via_received_by: &str,
     processing: Arc<Semaphore>,
@@ -378,9 +378,8 @@ pub(super) async fn decode_request_for_admission(
         };
     }
 
-    let mut at_stream_start = true;
-    let mut prefetched_first_frame = prefetched_first_frame;
-    let first_type = loop {
+    let mut prefetched_first_frame = Some(prefetched_first_frame);
+    loop {
         let frame_type = match prefetched_first_frame.take() {
             Some(PrefetchedFrame::Type(frame_type)) => Some(frame_type),
             Some(PrefetchedFrame::End) => None,
@@ -403,14 +402,9 @@ pub(super) async fn decode_request_for_admission(
             send.finish()?;
             return Ok(DecodeOutcome::Complete);
         };
-        if frame_type == FRAME_HEADERS
-            || (at_stream_start
-                && frame_type == STREAM_WEBTRANSPORT_BIDI
-                && ctx.settings.enable_webtransport)
-        {
-            break frame_type;
+        if frame_type == FRAME_HEADERS {
+            break;
         }
-        at_stream_start = false;
         if frame_type == crate::protocol::FRAME_DATA {
             ensure_processing_permit!();
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_UNEXPECTED).await?;
@@ -457,16 +451,6 @@ pub(super) async fn decode_request_for_admission(
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
             return Ok(DecodeOutcome::Complete);
         }
-    };
-    if first_type == STREAM_WEBTRANSPORT_BIDI && ctx.settings.enable_webtransport {
-        route_webtransport_bidi_stream(send, recv, ctx).await?;
-        return Ok(DecodeOutcome::Complete);
-    }
-
-    if first_type != FRAME_HEADERS {
-        ensure_processing_permit!();
-        abort_stream_with_code(&mut send, &mut recv, H3_FRAME_UNEXPECTED).await?;
-        return Ok(DecodeOutcome::Complete);
     }
     let peer_settings =
         match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
@@ -479,7 +463,7 @@ pub(super) async fn decode_request_for_admission(
         };
     let first_len = match read_known_frame_len(
         &mut recv,
-        first_type,
+        FRAME_HEADERS,
         ctx.settings.read_timeout,
         field_section_limit(&ctx.settings),
     )

@@ -5,7 +5,7 @@
 - Added opt-in proxy-side QUIC qlog capture to the H3 suite matrix; rows list only run-local traces with event records, and the qpx-only CI artifact retains the raw qlog files.
 - Failed H3 interop suites now leave a current partial result matrix with completed/failing suite status and run-local qlog attribution while preserving fail-fast exit behavior.
 - Fixed HTTP/3 request-priority observers losing updates on active streams during heavy stream churn; inactive history is trimmed when streams finish.
-- qpx-H3 now uses initial RFC 9218 Priority urgency for queued request admission, with bounded bypass to prevent starvation; it does not reprioritize active responses or apply PRIORITY_UPDATE to queued requests.
+- qpx-H3 now uses initial RFC 9218 Priority urgency for queued request admission with bounded bypass; associated WebTransport bidi streams still reach their session directly while ordinary request decode is backpressured. It does not reprioritize active responses or apply PRIORITY_UPDATE to queued requests.
 - Fixed response-side EOF propagation for HTTP/2 extended CONNECT and hardened HTTP/1 framing against malformed heads and repeated chunked transfer coding.
 - Added resolved-destination CIDR restrictions for HTTP/3 CONNECT-UDP, configurable downstream HTTP/2 and HTTP/3 limits, and QUIC migration controls.
 

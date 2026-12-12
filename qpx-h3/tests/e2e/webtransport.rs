@@ -72,10 +72,10 @@ async fn webtransport_routes_associated_streams_and_datagrams() -> Result<()> {
         .ok_or_else(|| anyhow!("missing associated uni receiver"))?;
 
     // With one processing slot the pending decode budget is four. Keep the
-    // WebTransport CONNECT handler holding that slot while filling the whole
-    // budget with ordinary requests before opening its associated bidi stream.
-    let mut queued_request_receivers = Vec::with_capacity(4);
-    for _ in 0..4 {
+    // WebTransport CONNECT handler holding that slot while filling the budget
+    // and adding another ordinary stream before the associated bidi stream.
+    let mut queued_request_receivers = Vec::with_capacity(5);
+    for _ in 0..5 {
         let (mut send, recv) = client_connection.open_bi().await?;
         let headers = build_head_request_headers(&format!("localhost:{}", addr.port()));
         write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;

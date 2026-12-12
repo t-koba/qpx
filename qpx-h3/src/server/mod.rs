@@ -315,11 +315,11 @@ pub async fn serve_connection<H: RequestHandler>(
     // Pending admission budget reuses the existing concurrency setting: the
     // channel holds at most `pending_budget` decoded requests and each queued
     // request carries its decode permit, so decoding plus queued work never
-    // exceeds `pending_budget` without a new knob or an unbounded queue. The
-    // budget is a fixed multiple of `max_streams` (matching the qpxd H3
-    // scheduler's 4x pending factor) so that more than one request can wait
-    // for a slot even when `max_streams` is 1; otherwise no reorder choice
-    // would exist.
+    // exceeds that budget. Stream-type classification happens before this
+    // semaphore; its waiting streams remain bounded by the QUIC connection's
+    // configured bidi stream limit. The budget is a fixed multiple of
+    // `max_streams` (matching the qpxd H3 scheduler's 4x pending factor) so
+    // more than one request can wait for a slot even when `max_streams` is 1.
     let pending_budget = max_streams.saturating_mul(4).max(1);
     let (admit_tx, admit_rx) = mpsc::channel::<QueuedAdmission>(pending_budget);
     let decode_semaphore = Arc::new(Semaphore::new(pending_budget));
@@ -361,11 +361,9 @@ pub async fn serve_connection<H: RequestHandler>(
             Err(err) => return Err(err.into()),
         };
 
-        // The permit travels with the decoded request through the admission
-        // queue, so accepted-but-unprocessed requests stay within the bounded
-        // pending budget. If that budget is full, inspect one stream type
-        // before waiting: associated WebTransport bidi streams bypass request
-        // admission and must still reach their active session.
+        // Classify the first stream type before waiting for request admission.
+        // This lets associated WebTransport bidi streams reach their session
+        // even when earlier ordinary requests fill the bounded decode budget.
         let seq = next_seq;
         next_seq = next_seq.wrapping_add(1);
         let decode_ctx = RequestStreamContext {
@@ -377,51 +375,42 @@ pub async fn serve_connection<H: RequestHandler>(
             qpack: qpack.clone(),
             control: control_state.clone(),
         };
-        let handler = handler.clone();
         let via_owned: String = handler.via_received_by().as_ref().to_string();
         let processing = request_semaphore.clone();
-        let mut prefetched_first_frame = None;
-        let decode_permit = match decode_semaphore.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(tokio::sync::TryAcquireError::NoPermits) => {
-                let first_frame = match tokio::time::timeout(
-                    settings.read_timeout,
-                    crate::protocol::read_varint(&mut recv),
-                )
-                .await
-                {
-                    Ok(Ok(Some(frame_type))) => PrefetchedFrame::Type(frame_type),
-                    Ok(Ok(None)) => PrefetchedFrame::End,
-                    Ok(Err(err)) => {
-                        warn!(error = ?err, "qpx-h3 request stream failed");
-                        continue;
-                    }
-                    Err(_) => PrefetchedFrame::TimedOut,
-                };
-                if settings.enable_webtransport
-                    && matches!(first_frame, PrefetchedFrame::Type(STREAM_WEBTRANSPORT_BIDI))
-                {
-                    if let Err(err) = route_webtransport_bidi_stream(send, recv, &decode_ctx).await
-                    {
-                        warn!(error = ?err, "qpx-h3 WebTransport bidi stream failed");
-                    }
-                    continue;
-                }
-                prefetched_first_frame = Some(first_frame);
-                match decode_semaphore.clone().acquire_owned().await {
-                    Ok(permit) => permit,
-                    Err(_) => break,
-                }
-            }
-            Err(tokio::sync::TryAcquireError::Closed) => break,
-        };
+        let decode_semaphore = decode_semaphore.clone();
         let admit_tx = admit_tx.clone();
         tokio::spawn(async move {
+            let first_frame = match tokio::time::timeout(
+                decode_ctx.settings.read_timeout,
+                crate::protocol::read_varint(&mut recv),
+            )
+            .await
+            {
+                Ok(Ok(Some(frame_type))) => PrefetchedFrame::Type(frame_type),
+                Ok(Ok(None)) => PrefetchedFrame::End,
+                Ok(Err(err)) => {
+                    warn!(error = ?err, "qpx-h3 request stream failed");
+                    return;
+                }
+                Err(_) => PrefetchedFrame::TimedOut,
+            };
+            if decode_ctx.settings.enable_webtransport
+                && matches!(first_frame, PrefetchedFrame::Type(STREAM_WEBTRANSPORT_BIDI))
+            {
+                if let Err(err) = route_webtransport_bidi_stream(send, recv, &decode_ctx).await {
+                    warn!(error = ?err, "qpx-h3 WebTransport bidi stream failed");
+                }
+                return;
+            }
+            let decode_permit = match decode_semaphore.acquire_owned().await {
+                Ok(permit) => permit,
+                Err(_) => return,
+            };
             let decoded = match decode_request_for_admission(
                 send,
                 recv,
                 seq,
-                prefetched_first_frame,
+                first_frame,
                 &decode_ctx,
                 &via_owned,
                 processing,
