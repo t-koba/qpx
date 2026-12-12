@@ -379,6 +379,16 @@ fn directory_identity(_: &std::path::Path) -> Option<(u64, u64)> {
 
 #[cfg(any(not(target_os = "linux"), test))]
 impl WatchPlan {
+    // FSEvents unwatch can resolve an obsolete spelling or symlink to a
+    // retained directory. Never remove individual paths from a live stream.
+    #[cfg(any(target_os = "macos", all(unix, test)))]
+    fn needs_new_stream(&self, active: &Registrations) -> bool {
+        active.iter().any(|(dir, identity)| {
+            !self.0.contains_key(dir) || identity.is_none() || directory_identity(dir) != *identity
+        })
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
     fn refresh(
         self,
         active: &mut Registrations,
@@ -415,6 +425,8 @@ mod config_watch {
 
     pub(super) struct ConfigWatcher {
         rx: tokio::sync::mpsc::Receiver<()>,
+        #[cfg(target_os = "macos")]
+        tx: tokio::sync::mpsc::WeakSender<()>,
         watcher: notify::RecommendedWatcher,
         active: Registrations,
         pub(super) sources: Arc<ArcSwap<HashSet<PathBuf>>>,
@@ -427,35 +439,41 @@ mod config_watch {
 
         pub(super) fn new() -> Result<Self> {
             let (tx, rx) = tokio::sync::mpsc::channel(1);
-            use notify::event::{AccessKind, AccessMode};
-            let sources = Arc::new(ArcSwap::from_pointee(HashSet::<PathBuf>::new()));
-            let filter = sources.clone();
-            let watcher =
-                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                    let event = match res {
-                        Ok(event) => event,
-                        Err(err) => {
-                            warn!(error = ?err, "watch error");
-                            return;
-                        }
-                    };
-                    // Do not reload on reads of the config itself; keep close-after-write.
-                    let changed = !event.kind.is_access()
-                        || event.kind
-                            == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
-                    let sources = filter.load();
-                    if event.need_rescan()
-                        || (changed && event.paths.iter().any(|path| sources.contains(path)))
-                    {
-                        // A queued notification already asks the loop to read the latest files.
-                        let _ = tx.try_send(());
-                    }
-                })?;
+            let sources = Arc::new(ArcSwap::from_pointee(HashSet::new()));
             Ok(Self {
                 rx,
-                watcher,
+                #[cfg(target_os = "macos")]
+                tx: tx.downgrade(),
+                watcher: Self::backend(tx, sources.clone())?,
                 active: Registrations::new(),
                 sources,
+            })
+        }
+
+        fn backend(
+            tx: tokio::sync::mpsc::Sender<()>,
+            filter: Arc<ArcSwap<HashSet<PathBuf>>>,
+        ) -> notify::Result<notify::RecommendedWatcher> {
+            use notify::event::{AccessKind, AccessMode};
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                let event = match res {
+                    Ok(event) => event,
+                    Err(err) => {
+                        warn!(error = ?err, "watch error");
+                        return;
+                    }
+                };
+                // Do not reload on reads of the config itself; keep close-after-write.
+                let changed = !event.kind.is_access()
+                    || event.kind
+                        == notify::EventKind::Access(AccessKind::Close(AccessMode::Write));
+                let sources = filter.load();
+                if event.need_rescan()
+                    || (changed && event.paths.iter().any(|path| sources.contains(path)))
+                {
+                    // A queued notification already asks the loop to read the latest files.
+                    let _ = tx.try_send(());
+                }
             })
         }
 
@@ -481,12 +499,43 @@ mod config_watch {
                     .flat_map(|(dir, entries)| entries.names.iter().map(move |name| dir.join(name)))
                     .collect(),
             ));
+            #[cfg(target_os = "macos")]
+            {
+                if plan.needs_new_stream(&self.active) {
+                    // Overlap streams on the same queue until the new watches are live.
+                    let tx = self.tx.upgrade().context("config watcher stopped")?;
+                    let mut watcher = Self::backend(tx, self.sources.clone())?;
+                    let mut active = Registrations::new();
+                    Self::extend(plan, &mut watcher, &mut active)?;
+                    self.watcher = watcher;
+                    self.active = active;
+                    return Ok(());
+                }
+                Self::extend(plan, &mut self.watcher, &mut self.active)
+            }
+            #[cfg(not(target_os = "macos"))]
             plan.refresh(&mut self.active, |dir, add| {
                 if add {
                     self.watcher
                         .watch(dir, notify::RecursiveMode::NonRecursive)?;
                 } else {
                     self.watcher.unwatch(dir)?;
+                }
+                Ok(())
+            })
+        }
+
+        #[cfg(target_os = "macos")]
+        fn extend(
+            plan: WatchPlan,
+            watcher: &mut notify::RecommendedWatcher,
+            active: &mut Registrations,
+        ) -> Result<()> {
+            plan.install(|dir, _| {
+                if !active.contains_key(dir) {
+                    let identity = directory_identity(dir);
+                    watcher.watch(dir, notify::RecursiveMode::NonRecursive)?;
+                    active.insert(dir.to_owned(), identity);
                 }
                 Ok(())
             })
@@ -839,6 +888,27 @@ impl WatchPlan {
 mod tests {
     use super::*;
     use tokio::runtime::RuntimeFlavor;
+
+    #[cfg(unix)]
+    #[test]
+    fn fsevents_rebuilds_only_when_retiring_registrations() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        let both = WatchPlan::sources(&[a.join("config"), b.join("set")]);
+        let mut active = Registrations::from([(b.clone(), directory_identity(&b))]);
+        assert!(!both.needs_new_stream(&active));
+        active.insert(a.clone(), directory_identity(&a));
+        assert!(!both.needs_new_stream(&active));
+        assert!(WatchPlan::sources(&[b.join("set")]).needs_new_stream(&active));
+        std::fs::remove_dir(&a)?;
+        std::os::unix::fs::symlink(&b, &a)?;
+        assert!(both.needs_new_stream(&active));
+        assert!(WatchPlan::sources(&[b.join("set")]).needs_new_stream(&active));
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]
