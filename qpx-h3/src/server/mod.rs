@@ -8,14 +8,15 @@ mod tests;
 
 pub(crate) use connection::encode_settings;
 use connection::{
-    AdmittedRequest, DecodeOutcome, RequestStreamContext, consume_uni_stream,
+    AdmittedRequest, DecodeOutcome, PrefetchedFrame, RequestStreamContext, consume_uni_stream,
     decode_request_for_admission, dispatch_admitted_request, open_critical_streams,
+    route_webtransport_bidi_stream,
 };
 use registry::{ShardedWebTransportSessionRegistry, WebTransportSessionRegistry};
 use scheduler::AdmissionQueue;
 
 use crate::H3Result as Result;
-use crate::protocol::{PeerControlState, PriorityUpdates};
+use crate::protocol::{PeerControlState, PriorityUpdates, STREAM_WEBTRANSPORT_BIDI};
 use crate::qpack::{
     DEFAULT_DYNAMIC_TABLE_CAPACITY, DEFAULT_ENCODER_STREAM_BUFFER_BYTES,
     DEFAULT_MAX_BLOCKED_STREAMS, QpackConnection,
@@ -350,7 +351,7 @@ pub async fn serve_connection<H: RequestHandler>(
 
     let mut next_seq: u64 = 0;
     loop {
-        let (send, recv) = match connection.accept_bi().await {
+        let (send, mut recv) = match connection.accept_bi().await {
             Ok(stream) => stream,
             Err(quinn::ConnectionError::ApplicationClosed(_))
             | Err(quinn::ConnectionError::LocallyClosed)
@@ -360,17 +361,13 @@ pub async fn serve_connection<H: RequestHandler>(
             Err(err) => return Err(err.into()),
         };
 
-        // Bound concurrent head decoding with the existing concurrency budget.
         // The permit travels with the decoded request through the admission
-        // queue, so accepted-but-unprocessed streams stay bounded.
-        let decode_permit = match decode_semaphore.clone().acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => break,
-        };
+        // queue, so accepted-but-unprocessed requests stay within the bounded
+        // pending budget. If that budget is full, inspect one stream type
+        // before waiting: associated WebTransport bidi streams bypass request
+        // admission and must still reach their active session.
         let seq = next_seq;
         next_seq = next_seq.wrapping_add(1);
-        let admit_tx = admit_tx.clone();
-        let handler = handler.clone();
         let decode_ctx = RequestStreamContext {
             conn_info: conn_info.clone(),
             settings: settings.clone(),
@@ -380,13 +377,51 @@ pub async fn serve_connection<H: RequestHandler>(
             qpack: qpack.clone(),
             control: control_state.clone(),
         };
+        let handler = handler.clone();
         let via_owned: String = handler.via_received_by().as_ref().to_string();
         let processing = request_semaphore.clone();
+        let mut prefetched_first_frame = None;
+        let decode_permit = match decode_semaphore.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(tokio::sync::TryAcquireError::NoPermits) => {
+                let first_frame = match tokio::time::timeout(
+                    settings.read_timeout,
+                    crate::protocol::read_varint(&mut recv),
+                )
+                .await
+                {
+                    Ok(Ok(Some(frame_type))) => PrefetchedFrame::Type(frame_type),
+                    Ok(Ok(None)) => PrefetchedFrame::End,
+                    Ok(Err(err)) => {
+                        warn!(error = ?err, "qpx-h3 request stream failed");
+                        continue;
+                    }
+                    Err(_) => PrefetchedFrame::TimedOut,
+                };
+                if settings.enable_webtransport
+                    && matches!(first_frame, PrefetchedFrame::Type(STREAM_WEBTRANSPORT_BIDI))
+                {
+                    if let Err(err) = route_webtransport_bidi_stream(send, recv, &decode_ctx).await
+                    {
+                        warn!(error = ?err, "qpx-h3 WebTransport bidi stream failed");
+                    }
+                    continue;
+                }
+                prefetched_first_frame = Some(first_frame);
+                match decode_semaphore.clone().acquire_owned().await {
+                    Ok(permit) => permit,
+                    Err(_) => break,
+                }
+            }
+            Err(tokio::sync::TryAcquireError::Closed) => break,
+        };
+        let admit_tx = admit_tx.clone();
         tokio::spawn(async move {
             let decoded = match decode_request_for_admission(
                 send,
                 recv,
                 seq,
+                prefetched_first_frame,
                 &decode_ctx,
                 &via_owned,
                 processing,

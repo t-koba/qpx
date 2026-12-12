@@ -5,6 +5,7 @@ use anyhow::anyhow;
 async fn webtransport_routes_associated_streams_and_datagrams() -> Result<()> {
     let (addr, client_config, server_task) = start_server(WebTransportEchoHandler).await?;
     let (client_endpoint, connection) = connect_client(addr, client_config).await?;
+    let client_connection = connection.clone();
     let request = http::Request::builder()
         .method(http::Method::CONNECT)
         .uri("https://localhost/webtransport")
@@ -70,6 +71,18 @@ async fn webtransport_routes_associated_streams_and_datagrams() -> Result<()> {
         .take()
         .ok_or_else(|| anyhow!("missing associated uni receiver"))?;
 
+    // With one processing slot the pending decode budget is four. Keep the
+    // WebTransport CONNECT handler holding that slot while filling the whole
+    // budget with ordinary requests before opening its associated bidi stream.
+    let mut queued_request_receivers = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let (mut send, recv) = client_connection.open_bi().await?;
+        let headers = build_head_request_headers(&format!("localhost:{}", addr.port()));
+        write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+        send.finish()?;
+        queued_request_receivers.push(recv);
+    }
+
     let server_bidi = timeout(TEST_TIMEOUT, associated_bidi.recv())
         .await
         .map_err(|_| anyhow!("timed out waiting for server-initiated bidi"))?
@@ -83,7 +96,13 @@ async fn webtransport_routes_associated_streams_and_datagrams() -> Result<()> {
         .await?;
     client_bidi_send.finish().await?;
     let mut echoed_bidi = Vec::new();
-    while let Some(chunk) = client_bidi_recv.recv_chunk().await? {
+    loop {
+        let chunk = timeout(TEST_TIMEOUT, client_bidi_recv.recv_chunk())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for WebTransport bidi echo"))??;
+        let Some(chunk) = chunk else {
+            break;
+        };
         echoed_bidi.extend_from_slice(chunk.as_ref());
     }
     assert_eq!(echoed_bidi, b"\x40\x41client-bidi");
@@ -106,6 +125,7 @@ async fn webtransport_routes_associated_streams_and_datagrams() -> Result<()> {
     assert_eq!(read_uni_stream(echoed_uni).await?, b"client-uni");
 
     shutdown_extended_stream(stream).await?;
+    drop(queued_request_receivers);
     server_task.abort();
     let _ = server_task.await;
     Ok(())

@@ -282,6 +282,74 @@ pub(super) enum DecodeOutcome {
     Admit(Box<AdmittedRequest>),
 }
 
+/// Initial frame state read while the bounded decode budget is saturated.
+#[derive(Clone, Copy)]
+pub(super) enum PrefetchedFrame {
+    Type(u64),
+    End,
+    TimedOut,
+}
+
+/// Routes an already-identified WebTransport associated bidirectional stream.
+///
+/// This routing step acquires no request processing slot. The accept loop can
+/// invoke it without a decode-budget permit when the bounded request budget is
+/// full; normal decoder callers keep any permit they already hold.
+pub(super) async fn route_webtransport_bidi_stream(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    ctx: &RequestStreamContext,
+) -> Result<()> {
+    let peer_settings =
+        match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
+            Ok(settings) => settings,
+            Err(_) => {
+                abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
+                return Ok(());
+            }
+        };
+    if !peer_settings.enable_webtransport {
+        abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
+        return Ok(());
+    }
+    let session_id = timeout(ctx.settings.read_timeout, read_varint(&mut recv))
+        .await
+        .map_err(|_| anyhow!("timed out reading WebTransport session id"))??
+        .ok_or_else(|| anyhow!("missing WebTransport session id"))?;
+    if !is_client_initiated_bidi_stream_id(session_id) {
+        abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
+        return Ok(());
+    }
+    let tx = ctx.session_registry.bidi_sender(session_id).await;
+    if let Some(tx) = tx {
+        match tx.try_send(BidiStream::new(send, recv)) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(stream))
+            | Err(mpsc::error::TrySendError::Closed(stream)) => {
+                stream.abort_with_code(H3_STREAM_CREATION_ERROR);
+            }
+        }
+    } else {
+        abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
+    }
+    Ok(())
+}
+
+async fn respond_to_request_timeout(
+    send: &mut quinn::SendStream,
+    via_received_by: &str,
+) -> Result<()> {
+    send_simple_response(
+        send,
+        http::StatusCode::REQUEST_TIMEOUT,
+        b"",
+        via_received_by,
+    )
+    .await?;
+    send.finish()?;
+    Ok(())
+}
+
 /// Decodes a request head far enough to learn its initial RFC 9218 urgency.
 ///
 /// Valid request heads are decoded without a processing slot so the
@@ -295,6 +363,7 @@ pub(super) async fn decode_request_for_admission(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     seq: u64,
+    prefetched_first_frame: Option<PrefetchedFrame>,
     ctx: &RequestStreamContext,
     via_received_by: &str,
     processing: Arc<Semaphore>,
@@ -310,21 +379,24 @@ pub(super) async fn decode_request_for_admission(
     }
 
     let mut at_stream_start = true;
+    let mut prefetched_first_frame = prefetched_first_frame;
     let first_type = loop {
-        let frame_type = match timeout(ctx.settings.read_timeout, read_varint(&mut recv)).await {
-            Ok(result) => result?,
-            Err(_) => {
+        let frame_type = match prefetched_first_frame.take() {
+            Some(PrefetchedFrame::Type(frame_type)) => Some(frame_type),
+            Some(PrefetchedFrame::End) => None,
+            Some(PrefetchedFrame::TimedOut) => {
                 ensure_processing_permit!();
-                send_simple_response(
-                    &mut send,
-                    http::StatusCode::REQUEST_TIMEOUT,
-                    b"",
-                    via_received_by,
-                )
-                .await?;
-                send.finish()?;
+                respond_to_request_timeout(&mut send, via_received_by).await?;
                 return Ok(DecodeOutcome::Complete);
             }
+            None => match timeout(ctx.settings.read_timeout, read_varint(&mut recv)).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    ensure_processing_permit!();
+                    respond_to_request_timeout(&mut send, via_received_by).await?;
+                    return Ok(DecodeOutcome::Complete);
+                }
+            },
         };
         let Some(frame_type) = frame_type else {
             ensure_processing_permit!();
@@ -387,38 +459,7 @@ pub(super) async fn decode_request_for_admission(
         }
     };
     if first_type == STREAM_WEBTRANSPORT_BIDI && ctx.settings.enable_webtransport {
-        let peer_settings =
-            match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
-                Ok(settings) => settings,
-                Err(_) => {
-                    abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
-                    return Ok(DecodeOutcome::Complete);
-                }
-            };
-        if !peer_settings.enable_webtransport {
-            abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
-            return Ok(DecodeOutcome::Complete);
-        }
-        let session_id = timeout(ctx.settings.read_timeout, read_varint(&mut recv))
-            .await
-            .map_err(|_| anyhow!("timed out reading WebTransport session id"))??
-            .ok_or_else(|| anyhow!("missing WebTransport session id"))?;
-        if !is_client_initiated_bidi_stream_id(session_id) {
-            abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
-            return Ok(DecodeOutcome::Complete);
-        }
-        let tx = ctx.session_registry.bidi_sender(session_id).await;
-        if let Some(tx) = tx {
-            match tx.try_send(BidiStream::new(send, recv)) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(stream))
-                | Err(mpsc::error::TrySendError::Closed(stream)) => {
-                    stream.abort_with_code(H3_STREAM_CREATION_ERROR);
-                }
-            }
-        } else {
-            abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
-        }
+        route_webtransport_bidi_stream(send, recv, ctx).await?;
         return Ok(DecodeOutcome::Complete);
     }
 
