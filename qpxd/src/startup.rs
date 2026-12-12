@@ -682,15 +682,14 @@ fn watch_sources_for_config(config: &ProxyConfig, mut sources: Vec<PathBuf>) -> 
         let Some(path) = set.file.as_deref() else {
             continue;
         };
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            continue;
-        };
-        let path = PathBuf::from(trimmed);
-        let canonical = std::fs::canonicalize(&path).unwrap_or(path);
-        if !sources.contains(&canonical) {
-            sources.push(canonical);
+        // Watch replacement of the entry as well as edits through a symlink.
+        let entry = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+        if let Ok(target) = std::fs::canonicalize(path)
+            && target != entry
+        {
+            sources.push(target);
         }
+        sources.push(entry);
     }
     sources
 }
@@ -741,6 +740,35 @@ mod tests {
                 tokio::time::timeout(std::time::Duration::from_secs(2), watcher.recv()).await??;
             }
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn named_set_watches_follow_atomic_symlink_replacement() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        use tokio::time::{Duration, timeout};
+
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let entry = dir.join("domains.txt ");
+        let staged = dir.join("staged");
+        let old = dir.join("old");
+        let new = dir.join("new");
+        fs::write(&old, "example.org")?;
+        fs::write(&new, "example.net")?;
+        symlink(old, &entry)?;
+        symlink(&new, &staged)?;
+        let config: ProxyConfig = serde_json::from_value(serde_json::json!({
+            "edges": [],
+            "security": {"named_sets": [{"name": "domains", "type": "domain", "file": entry}]}
+        }))?;
+        let mut watcher = start_config_watcher(&config, vec![])?;
+        fs::rename(staged, entry)?;
+        timeout(Duration::from_secs(2), watcher.recv()).await??;
+        watcher.refresh_watches(&config, vec![])?;
+        fs::write(new, "example.com")?;
+        timeout(Duration::from_secs(2), watcher.recv()).await??;
         Ok(())
     }
 
