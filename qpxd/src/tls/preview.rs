@@ -103,7 +103,8 @@ mod tests {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             certified.signing_key.serialize_der(),
         ));
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = qpx_core::tls::server_config_builder()
+            .expect("TLS builder")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key)
             .expect("server config");

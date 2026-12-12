@@ -412,21 +412,14 @@ mod tests {
     use qpx_core::config::UpstreamTlsTrustConfig;
     use qpx_core::tls::extract_upstream_certificate_info;
     use rcgen::generate_simple_self_signed;
-    use rustls::crypto::CryptoProvider;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use std::sync::Arc;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::Duration;
     use tokio_rustls::TlsAcceptor;
 
-    fn ensure_rustls_provider() {
-        if CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        }
-    }
-
     async fn spawn_tls_server(host: &str) -> (std::net::SocketAddr, String) {
-        ensure_rustls_provider();
+        qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
         let certified =
             generate_simple_self_signed(vec![host.to_string()]).expect("self-signed cert");
         let cert_der = certified.cert.der().clone();
@@ -436,7 +429,8 @@ mod tests {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             certified.signing_key.serialize_der(),
         ));
-        let mut config = rustls::ServerConfig::builder()
+        let mut config = qpx_core::tls::server_config_builder()
+            .expect("TLS builder")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key)
             .expect("server config");
@@ -454,7 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_client_http1_accepts_matching_pin() {
-        ensure_rustls_provider();
+        qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
         let (addr, fingerprint) = spawn_tls_server("example.com").await;
         let trust = CompiledUpstreamTlsTrust::from_config(Some(&UpstreamTlsTrustConfig {
             pin_sha256: vec![fingerprint],
@@ -474,7 +468,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_client_http1_rejects_pin_mismatch() {
-        ensure_rustls_provider();
+        qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
         let (addr, _) = spawn_tls_server("example.com").await;
         let trust = CompiledUpstreamTlsTrust::from_config(Some(&UpstreamTlsTrustConfig {
             pin_sha256: vec![

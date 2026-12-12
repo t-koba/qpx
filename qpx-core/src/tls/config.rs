@@ -1,8 +1,9 @@
 use anyhow::{Context, anyhow};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{ClientConfig, ConfigBuilder, RootCertStore, ServerConfig, WantsVerifier};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,12 +12,35 @@ use webpki_roots::TLS_SERVER_ROOTS;
 use super::TlsResult as Result;
 use super::ca::CaStore;
 
+pub(super) fn crypto_provider() -> Result<Arc<CryptoProvider>> {
+    if let Some(provider) = CryptoProvider::get_default() {
+        return Ok(provider.clone());
+    }
+    // A concurrent initializer may win; always use the installed provider.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    CryptoProvider::get_default()
+        .cloned()
+        .ok_or_else(|| anyhow!("failed to install the default rustls crypto provider").into())
+}
+
+/// Starts a client config with the process provider and rustls safe protocol defaults.
+pub fn client_config_builder() -> Result<ConfigBuilder<ClientConfig, WantsVerifier>> {
+    Ok(ClientConfig::builder_with_provider(crypto_provider()?)
+        .with_safe_default_protocol_versions()?)
+}
+
+/// Starts a server config with the process provider and rustls safe protocol defaults.
+pub fn server_config_builder() -> Result<ConfigBuilder<ServerConfig, WantsVerifier>> {
+    Ok(ServerConfig::builder_with_provider(crypto_provider()?)
+        .with_safe_default_protocol_versions()?)
+}
+
 impl CaStore {
     /// Builds a client config using the generated MITM CA trust material.
     pub fn client_config(&self, verify: bool) -> Result<Arc<ClientConfig>> {
         let mut root = RootCertStore::empty();
         root.extend(TLS_SERVER_ROOTS.iter().cloned());
-        let mut config = ClientConfig::builder()
+        let mut config = client_config_builder()?
             .with_root_certificates(root)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -106,7 +130,7 @@ pub fn build_server_config(
     cert_chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<Arc<ServerConfig>> {
-    let mut config = ServerConfig::builder()
+    let mut config = server_config_builder()?
         .with_no_client_auth()
         .with_single_cert(cert_chain, key)?;
     // Explicit fail-closed: RFC 8470 early data stays disabled on TCP listeners.
@@ -135,7 +159,7 @@ pub fn build_client_config(
         root.extend(TLS_SERVER_ROOTS.iter().cloned());
     }
 
-    let builder = ClientConfig::builder().with_root_certificates(root);
+    let builder = client_config_builder()?.with_root_certificates(root);
     let mut config = match (client_cert_chain, client_key) {
         (Some(chain), Some(key)) => builder
             .with_client_auth_cert(chain, key)

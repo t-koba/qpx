@@ -71,12 +71,6 @@ struct BatchGetResponse {
     values: Vec<Option<String>>,
 }
 
-fn ensure_rustls_provider() {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    }
-}
-
 /// HTTP and related RFC contract tests.
 ///
 /// Scope: provides black-box e2e/contract tests that detect regressions in
@@ -103,7 +97,7 @@ async fn http_rfc_contract() -> Result<()> {
 }
 
 async fn http_rfc_contract_inner() -> Result<()> {
-    ensure_rustls_provider();
+    qpx_core::tls::init_rustls_crypto_provider()?;
     // --- Scenario 1: HTTP/1.1 forward proxy semantics (RFC 9110/9112 + 6455) ---
     {
         let dir = temp_dir("qpxd-http-rfc-forward")?;
@@ -998,7 +992,7 @@ async fn connect_tls_with_alpn_h2(
     if added == 0 {
         return Err(anyhow!("no certs loaded from {}", ca_cert_pem.display()));
     }
-    let mut config = rustls::ClientConfig::builder()
+    let mut config = qpx_core::tls::client_config_builder()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];

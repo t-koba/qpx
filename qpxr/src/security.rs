@@ -141,6 +141,7 @@ pub(crate) fn build_tls_acceptor(cli: &Cli) -> Result<Option<TlsAcceptor>> {
 
     let cert_chain = load_cert_chain(cert)?;
     let key = load_private_key(key)?;
+    let base = qpx_core::tls::server_config_builder()?;
     let mut config = if let Some(ca) = cli.tls_client_ca.as_ref() {
         let mut roots = RootCertStore::empty();
         let certs = load_cert_chain(ca)?;
@@ -148,17 +149,17 @@ pub(crate) fn build_tls_acceptor(cli: &Cli) -> Result<Option<TlsAcceptor>> {
         if added == 0 {
             return Err(anyhow!("no CA certs loaded from {}", ca.display()));
         }
-        let verifier = WebPkiClientVerifier::builder(roots.into())
-            .build()
-            .map_err(|_| anyhow!("invalid tls client CA"))?;
-        rustls::ServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(cert_chain, key)?
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            roots.into(),
+            base.crypto_provider().clone(),
+        )
+        .build()
+        .map_err(|_| anyhow!("invalid tls client CA"))?;
+        base.with_client_cert_verifier(verifier)
     } else {
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(cert_chain, key)?
-    };
+        base.with_no_client_auth()
+    }
+    .with_single_cert(cert_chain, key)?;
     // Explicit fail-closed: RFC 8470 early data stays disabled.
     config.max_early_data_size = 0;
     config.alpn_protocols = Vec::new();

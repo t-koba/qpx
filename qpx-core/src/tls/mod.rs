@@ -18,7 +18,10 @@ pub use cert_info::UpstreamCertificateInfo;
 pub use cert_info::extract_upstream_certificate_info;
 pub use client_hello::TlsClientHelloInfo;
 #[cfg(feature = "tls-rustls")]
-pub use config::{build_client_config, build_server_config, load_cert_chain, load_private_key};
+pub use config::{
+    build_client_config, build_server_config, client_config_builder, load_cert_chain,
+    load_private_key, server_config_builder,
+};
 #[cfg(feature = "tls-rustls")]
 pub use resolver::{DynamicCertResolver, MitmConfig};
 pub use trust::{CompiledUpstreamTlsTrust, UpstreamTlsClientAuth};
@@ -81,18 +84,7 @@ impl From<regex::Error> for TlsError {
 #[cfg(feature = "tls-rustls")]
 /// Installs the default rustls crypto provider if one is not already present.
 pub fn init_rustls_crypto_provider() -> TlsResult<()> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        match rustls::crypto::aws_lc_rs::default_provider().install_default() {
-            Ok(()) => {}
-            Err(_) if rustls::crypto::CryptoProvider::get_default().is_some() => {}
-            Err(_) => {
-                return Err(TlsError::Backend(anyhow::anyhow!(
-                    "failed to install the default rustls crypto provider"
-                )));
-            }
-        }
-    }
-    Ok(())
+    config::crypto_provider().map(|_| ())
 }
 
 // --- Unavailable implementation when tls-rustls is not enabled ---

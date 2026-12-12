@@ -82,7 +82,7 @@ async fn spawn_tls_backend() -> Result<TlsBackend> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
     ));
-    let config = rustls::ServerConfig::builder()
+    let config = qpx_core::tls::server_config_builder()?
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key)?;
     let acceptor = TlsAcceptor::from(Arc::new(config));
@@ -151,7 +151,7 @@ async fn mitm_round_trip(port: u16, backend_authority: &str, ca_cert: &Path) -> 
     if added == 0 {
         return Err(anyhow!("no qpxd MITM CA loaded"));
     }
-    let config = rustls::ClientConfig::builder()
+    let config = qpx_core::tls::client_config_builder()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));

@@ -6,6 +6,11 @@ use rustls::compress::{CertCompressor, CertDecompressor};
 fn qpx_default_rustls_provider_prefers_hybrid_post_quantum_key_exchange() {
     crate::tls::init_rustls_crypto_provider().expect("crypto provider");
     let provider = rustls::crypto::CryptoProvider::get_default().expect("default provider");
+    let client = super::client_config_builder().expect("client builder");
+    let server = super::server_config_builder().expect("server builder");
+    for selected in [client.crypto_provider(), server.crypto_provider()] {
+        assert!(std::sync::Arc::ptr_eq(provider, selected));
+    }
     assert_eq!(
         provider.kx_groups.first().map(|group| group.name()),
         Some(rustls::NamedGroup::X25519MLKEM768),

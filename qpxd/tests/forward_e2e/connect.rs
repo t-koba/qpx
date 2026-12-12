@@ -488,7 +488,7 @@ edges:
     let certs = qpx_core::tls::load_cert_chain(&ca_cert)?;
     let (added, _) = roots.add_parsable_certificates(certs);
     assert!(added > 0, "no qpxd MITM CA loaded");
-    let mut client_config = rustls::ClientConfig::builder()
+    let mut client_config = qpx_core::tls::client_config_builder()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     // Offer h2 first: the MITM listener selects it, but the inspected inner
@@ -553,7 +553,7 @@ async fn spawn_mitm_origin() -> Result<MitmOrigin> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
     ));
-    let config = rustls::ServerConfig::builder()
+    let config = qpx_core::tls::server_config_builder()?
         .with_no_client_auth()
         .with_single_cert(vec![certified.cert.der().clone()], key)?;
     let acceptor = TlsAcceptor::from(Arc::new(config));

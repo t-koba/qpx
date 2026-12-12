@@ -28,7 +28,7 @@ impl CaStore {
     /// Builds a dynamic MITM server configuration backed by this CA.
     pub fn mitm_config(&self) -> Result<MitmConfig> {
         let resolver = Arc::new(DynamicCertResolver::new(self.clone()));
-        let mut config = ServerConfig::builder()
+        let mut config = super::server_config_builder()?
             .with_no_client_auth()
             .with_cert_resolver(resolver.clone());
         // Explicit fail-closed: RFC 8470 early data stays disabled on MITM listeners.

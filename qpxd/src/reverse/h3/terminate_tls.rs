@@ -37,14 +37,17 @@ pub(crate) fn build_reverse_tls_config(
         if added == 0 {
             return Err(anyhow!("no client CA certs loaded from {}", client_ca));
         }
-        let verifier = WebPkiClientVerifier::builder(roots.into())
-            .build()
-            .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            roots.into(),
+            base.crypto_provider().clone(),
+        )
+        .build()
+        .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
         base.with_client_cert_verifier(verifier)
-            .with_cert_resolver(resolver)
     } else {
-        base.with_no_client_auth().with_cert_resolver(resolver)
-    };
+        base.with_no_client_auth()
+    }
+    .with_cert_resolver(resolver);
     Ok(tls_config)
 }
 

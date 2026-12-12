@@ -476,7 +476,7 @@ async fn tls_trust_for_localhost(
         client_key: None,
     }))?
     .expect("trust");
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = qpx_core::tls::server_config_builder()?
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key)
         .expect("server config");

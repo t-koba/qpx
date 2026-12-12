@@ -18,8 +18,8 @@ pub(in crate::reverse) fn build_tls_acceptor(
 #[cfg(feature = "tls-rustls")]
 fn build_rustls_server_config(reverse: &ReverseEdgeConfig) -> Result<Arc<rustls::ServerConfig>> {
     use qpx_core::tls::load_cert_chain;
+    use rustls::RootCertStore;
     use rustls::server::WebPkiClientVerifier;
-    use rustls::{RootCertStore, ServerConfig as RustlsServerConfig};
     use std::path::Path;
 
     let tls = reverse
@@ -27,6 +27,7 @@ fn build_rustls_server_config(reverse: &ReverseEdgeConfig) -> Result<Arc<rustls:
         .as_ref()
         .ok_or_else(|| anyhow!("tls config missing"))?;
     let resolver = Arc::new(SniResolver::new(tls)?);
+    let base = qpx_core::tls::server_config_builder()?;
     let mut config = if let Some(client_ca) = tls
         .client_ca
         .as_deref()
@@ -39,17 +40,17 @@ fn build_rustls_server_config(reverse: &ReverseEdgeConfig) -> Result<Arc<rustls:
         if added == 0 {
             return Err(anyhow!("no client CA certs loaded from {}", client_ca));
         }
-        let verifier = WebPkiClientVerifier::builder(roots.into())
-            .build()
-            .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
-        RustlsServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(resolver)
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            roots.into(),
+            base.crypto_provider().clone(),
+        )
+        .build()
+        .map_err(|_| anyhow!("invalid reverse.tls.client_ca"))?;
+        base.with_client_cert_verifier(verifier)
     } else {
-        RustlsServerConfig::builder()
-            .with_no_client_auth()
-            .with_cert_resolver(resolver)
-    };
+        base.with_no_client_auth()
+    }
+    .with_cert_resolver(resolver);
     // Explicit fail-closed: RFC 8470 early data stays disabled on reverse listeners.
     config.max_early_data_size = 0;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -235,7 +236,6 @@ pub(in crate::reverse) fn build_tls_acceptor(
 mod tests {
     use super::*;
     use qpx_core::config::{ReverseTlsConfig, TlsCertConfig};
-    use rustls::client::ClientConfig;
     use rustls::server::{Acceptor, ResolvesServerCert};
     use rustls::{ClientConnection, RootCertStore};
     use std::fs;
@@ -244,7 +244,8 @@ mod tests {
         resolver: &SniResolver,
         name: &str,
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-        let config = ClientConfig::builder()
+        let config = qpx_core::tls::client_config_builder()
+            .expect("TLS builder")
             .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth();
         let mut connection = ClientConnection::new(
