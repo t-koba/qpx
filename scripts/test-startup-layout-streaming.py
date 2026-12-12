@@ -132,8 +132,14 @@ class DiagnosticWorkflowTest(unittest.TestCase):
     def test_manual_only_never_in_ci_or_release(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         on_block = re.search(r"(?ms)^on:\n(.*?)^permissions:", text)[1].strip()
-        self.assertEqual(on_block, "workflow_dispatch:")
-        for forbidden in ("push:", "pull_request", "release:", "workflow_call", "matrix:"):
+        # The push trigger is registration-only (job skipped); the diagnostic
+        # itself runs solely on manual dispatch.
+        self.assertIn("workflow_dispatch:", on_block)
+        push_block = re.search(r"(?ms)^  push:\n(.*?)(?:^\n|\Z)", on_block)
+        self.assertIsNotNone(push_block)
+        self.assertIn(".github/workflows/startup-layout-streaming-diagnostic.yml", push_block[1])
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", text)
+        for forbidden in ("pull_request", "release:", "workflow_call", "matrix:", "schedule:"):
             self.assertNotIn(forbidden, text)
         for workflow in ("ci.yml", "release.yml", "release-preflight.yml", "structure.yml"):
             source = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
