@@ -221,6 +221,7 @@ async fn finish_h3_extended_connect_stream(
         _endpoint,
         driver,
         datagram_task,
+        _sender,
     } = upstream;
     for interim in interim {
         let interim = crate::http3::codec::sanitize_interim_response_for_h3(interim)?;

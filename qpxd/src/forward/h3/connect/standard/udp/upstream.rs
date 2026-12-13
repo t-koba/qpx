@@ -18,6 +18,10 @@ pub(super) struct UpstreamConnectUdpStream {
     pub(super) datagrams: Option<H3StreamDatagrams>,
     pub(super) req_stream:
         ::h3::client::RequestStream<crate::http3::quinn_adapter::BidiStream<Bytes>, Bytes>,
+    // Retains the last `SendRequest` handle: h3 0.0.9 closes the connection
+    // with H3_NO_ERROR once the last sender is dropped. Declared last so it
+    // drops after `req_stream`/tasks.
+    pub(super) _sender: ::h3::client::SendRequest<crate::http3::quinn_adapter::OpenStreams, Bytes>,
 }
 
 pub(super) struct UpstreamConnectUdpParams<'a> {
@@ -162,5 +166,6 @@ pub(super) async fn open_upstream_connect_udp_stream(
         datagram_task,
         datagrams: upstream_datagrams,
         req_stream,
+        _sender: sender,
     })
 }

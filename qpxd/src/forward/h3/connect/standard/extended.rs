@@ -25,6 +25,11 @@ pub(super) struct UpstreamExtendedConnectStream {
     pub(super) _endpoint: quinn::Endpoint,
     pub(super) driver: tokio::task::JoinHandle<()>,
     pub(super) datagram_task: Option<tokio::task::JoinHandle<()>>,
+    // Retains the last `SendRequest` handle: h3 0.0.9 closes the connection
+    // with H3_NO_ERROR once the last sender is dropped, so dropping it at
+    // function return would kill the tunnel right after the handshake.
+    // Declared last so it drops after `req_stream`/tasks.
+    pub(super) _sender: ::h3::client::SendRequest<crate::http3::quinn_adapter::OpenStreams, Bytes>,
 }
 
 pub(super) struct OpenUpstreamExtendedConnectInput<'a> {
@@ -206,6 +211,7 @@ pub(super) async fn open_upstream_extended_connect_stream(
         _endpoint: endpoint,
         driver,
         datagram_task,
+        _sender: sender,
     })
 }
 
