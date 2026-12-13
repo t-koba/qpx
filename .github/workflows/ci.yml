@@ -579,6 +579,7 @@ jobs:
           pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
           test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
           rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
+          mkdir -p target/release
           cp target/perf/qpxd-startup-layout/qpxd target/release/qpxd
           # The pinned previous release is a fixed measurement reference, not code
           # under review: build it without deny-warnings so a newer toolchain's
@@ -702,6 +703,7 @@ jobs:
           pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
           test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
           rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
+          mkdir -p target/release
           cp target/perf/qpxd-startup-layout/qpxd target/release/qpxd
           # The pinned previous release is a fixed measurement reference, not code
           # under review: build it without deny-warnings so a newer toolchain's
