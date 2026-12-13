@@ -4,7 +4,7 @@ use arc_swap::ArcSwap;
 use qpx_core::config::{Config, ReverseEdgeConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as StdInstant};
 use tokio::sync::Semaphore;
 use tokio::time::Instant as TokioInstant;
@@ -77,6 +77,40 @@ pub(crate) use qpx_http::now_millis;
 #[derive(Clone)]
 pub struct Runtime {
     state: Arc<ArcSwap<RuntimeState>>,
+    /// Connection semaphore of every generation, oldest first. Each in-place
+    /// reload installs a fresh full semaphore while pre-reload connections
+    /// still hold permits from older ones, so the binary-upgrade drain must
+    /// wait for all of these, not just the current generation's.
+    connection_drain: Arc<Mutex<Vec<TrackedConnectionSemaphore>>>,
+}
+
+/// One generation's connection semaphore as tracked for the upgrade drain.
+///
+/// The stored `max_permits` is the generation's own connection limit, so
+/// capacity changes across reloads are honored per generation: an old
+/// semaphore stays tracked until its own remaining holders release it.
+#[derive(Clone, Debug)]
+pub(crate) struct TrackedConnectionSemaphore {
+    pub(crate) semaphore: Arc<Semaphore>,
+    pub(crate) max_permits: usize,
+}
+
+impl TrackedConnectionSemaphore {
+    fn for_state(state: &RuntimeState) -> Self {
+        Self {
+            semaphore: state.connection_semaphore.clone(),
+            max_permits: state.plan.limits.general.max_concurrent_connections,
+        }
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.semaphore.available_permits() >= self.max_permits
+    }
+}
+
+/// True when every tracked generation has released all its permits.
+pub(crate) fn all_generations_drained(entries: &[TrackedConnectionSemaphore]) -> bool {
+    entries.iter().all(TrackedConnectionSemaphore::is_idle)
 }
 
 #[derive(Clone)]
@@ -109,8 +143,12 @@ impl Runtime {
             config,
             http_module_registry,
         )?);
+        let connection_drain = Arc::new(Mutex::new(vec![TrackedConnectionSemaphore::for_state(
+            &state,
+        )]));
         Ok(Self {
             state: Arc::new(ArcSwap::from(state)),
+            connection_drain,
         })
     }
 
@@ -126,12 +164,44 @@ impl Runtime {
         RuntimeState::acceptor_view_from_arc(self.state())
     }
 
+    /// Snapshot of every tracked connection-semaphore generation, oldest
+    /// first. Cloned under the registry lock so the drain check runs lock-free:
+    /// a reload racing the drain cannot block it.
+    pub(crate) fn connection_drain_snapshot(&self) -> Vec<TrackedConnectionSemaphore> {
+        self.connection_drain
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// True when every tracked generation's semaphore is fully released.
+    pub(crate) fn connection_drain_idle(&self) -> bool {
+        all_generations_drained(&self.connection_drain_snapshot())
+    }
+
     pub fn swap(&self, mut new_state: RuntimeState) {
         // Connection pools are process-lived caches: carry the existing registry across
         // the reload so pooled connections survive, but adopt the new config's limits.
         let carried = self.state().pools.clone();
         carried.copy_limits_from(&new_state.pools);
         new_state.pools = carried;
+        // Track the incoming generation's connection semaphore: pre-reload
+        // connections hold permits from older semaphores that a fresh full
+        // semaphore would otherwise hide from the upgrade drain. Pruning
+        // happens here, at swap time, which is sufficient: the upgrade path
+        // stops listeners before draining, so no new holders of an older
+        // generation can appear after a swap -- an entry observed fully idle
+        // stays idle and can never become busy again. (A reload racing the
+        // drain window re-prunes here as well, and the drain re-snapshots
+        // every poll, so generations swapped in mid-drain are still waited on.)
+        let incoming = TrackedConnectionSemaphore::for_state(&new_state);
+        let mut drain = self
+            .connection_drain
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        drain.retain(|entry| !entry.is_idle());
+        drain.push(incoming);
+        drop(drain);
         self.state.store(Arc::new(new_state));
     }
 }

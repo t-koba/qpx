@@ -524,14 +524,15 @@ pub(crate) async fn wait_for_connection_drain(
     deadline: Option<std::time::Duration>,
 ) -> bool {
     let drain = async {
-        let semaphore = runtime.state().resources.connection_semaphore.clone();
-        let target = runtime
-            .state()
-            .plan
-            .limits
-            .general
-            .max_concurrent_connections;
-        while semaphore.available_permits() < target {
+        loop {
+            // Snapshot the registry under its lock, check outside it, and
+            // re-snapshot every poll so generations swapped in during the
+            // drain are included. (The upgrade path stops listeners first,
+            // so a reload racing this window cannot add holders to an
+            // already-idle older generation -- swap-time pruning stays sound.)
+            if runtime.connection_drain_idle() {
+                return;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     };
@@ -549,6 +550,33 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn drain_predicate_waits_for_every_tracked_generation() {
+        use crate::runtime::{TrackedConnectionSemaphore, all_generations_drained};
+        use std::sync::Arc;
+        use tokio::sync::Semaphore;
+
+        // Two generations at max 2 each, mirroring one in-place reload.
+        let old = Arc::new(Semaphore::new(2));
+        let new = Arc::new(Semaphore::new(2));
+        let snapshot = vec![
+            TrackedConnectionSemaphore {
+                semaphore: old.clone(),
+                max_permits: 2,
+            },
+            TrackedConnectionSemaphore {
+                semaphore: new.clone(),
+                max_permits: 2,
+            },
+        ];
+        assert!(all_generations_drained(&snapshot));
+        // A pre-reload connection still holds an old-generation permit.
+        let held = old.clone().acquire_owned().await.expect("hold old permit");
+        assert!(!all_generations_drained(&snapshot));
+        drop(held);
+        assert!(all_generations_drained(&snapshot));
+    }
 
     async fn ready_success() -> JoinSet<(String, Result<()>)> {
         let mut tasks = JoinSet::new();

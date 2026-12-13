@@ -428,6 +428,7 @@ async fn runtime_cache_writeback_concurrency_limits_admission_through_constructi
     );
 }
 
+mod drain;
 mod hot_reload;
 mod hot_reload_tail_tests;
 mod named_sets;
