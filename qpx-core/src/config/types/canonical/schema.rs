@@ -237,7 +237,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "required": ["max_response_bytes"],
                             "properties": {
                                 "timeout_ms": {"type": ["integer", "null"], "minimum": 1},
-                                "max_response_bytes": {"minimum": 1}
+                                "max_response_bytes": {"type": "integer", "minimum": 1}
                             }
                         }}}
                     },

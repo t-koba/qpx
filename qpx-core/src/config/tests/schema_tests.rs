@@ -2535,6 +2535,11 @@ fn canonical_schema_http_module_settings_match_loader() {
             "max_response_bytes=0",
         ),
         (
+            subrequest_with("max_response_bytes", serde_json::Value::Null),
+            false,
+            "max_response_bytes=null",
+        ),
+        (
             {
                 let mut settings = subrequest_base.clone();
                 settings

@@ -201,8 +201,10 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   cap also rotates pooled upstream origin connections (plain/TLS HTTP/1 and
   shared HTTP/2/HTTP/3): a pooled connection older than the cap is dropped at
   checkout so the next request dials a fresh connection, while in-flight
-  streams on shared connections run to completion. Downstream HTTP/3 sessions
-  are not affected.
+  streams on shared connections run to completion. On terminating HTTP/3
+  listeners (both backends) the cap stops new streams at the boundary and
+  closes the session once in-flight streams finish; opaque UDP passthrough
+  sessions are not affected.
 - `runtime.upstream_max_idle_connections_per_origin` caps reusable direct
   HTTP/1 origin connections per origin. Raise it for high-concurrency reverse
   routes that concentrate traffic on a small upstream set.
