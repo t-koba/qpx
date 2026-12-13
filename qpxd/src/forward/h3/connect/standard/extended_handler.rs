@@ -221,7 +221,9 @@ async fn finish_h3_extended_connect_stream(
         _endpoint,
         driver,
         datagram_task,
-        _sender,
+        // Moved into `abort_h3_extended_driver`: the last `SendRequest` must be
+        // dropped before awaiting the driver (see below).
+        _sender: sender,
     } = upstream;
     for interim in interim {
         let interim = crate::http3::codec::sanitize_interim_response_for_h3(interim)?;
@@ -241,7 +243,7 @@ async fn finish_h3_extended_connect_stream(
         )?;
         send_h3_extended_connect_error_response(response, &mut req_stream, state, selected_plan)
             .await?;
-        abort_h3_extended_driver(datagram_task, driver).await;
+        abort_h3_extended_driver(datagram_task, driver, Some(sender)).await;
         return Ok(());
     }
 
@@ -265,7 +267,7 @@ async fn finish_h3_extended_connect_stream(
     {
         warn!(error = ?err, protocol = ?protocol, "forward HTTP/3 extended CONNECT relay failed");
     }
-    abort_h3_extended_driver(datagram_task, driver).await;
+    abort_h3_extended_driver(datagram_task, driver, Some(sender)).await;
     Ok(())
 }
 
@@ -295,7 +297,19 @@ async fn send_h3_extended_connect_error_response(
 async fn abort_h3_extended_driver(
     datagram_task: Option<tokio::task::JoinHandle<()>>,
     driver: tokio::task::JoinHandle<()>,
+    sender: Option<
+        ::h3::client::SendRequest<crate::http3::quinn_adapter::OpenStreams, bytes::Bytes>,
+    >,
 ) {
+    // Drop the last `SendRequest` first: h3 0.0.9 closes the client connection
+    // with H3_NO_ERROR once the last sender is dropped (`Drop for SendRequest`
+    // in h3/src/client/connection.rs), and the driver (which polls
+    // `h3_conn.poll_close`) only completes after that close or a peer close.
+    // Awaiting the driver while the sender is still alive therefore hangs
+    // whenever the upstream peer keeps its H3 connection open after the
+    // CONNECT stream ends. The datagram dispatch task owns no `SendRequest`,
+    // so aborting it is independent cleanup done before awaiting the driver.
+    drop(sender);
     if let Some(task) = datagram_task {
         task.abort();
         let _ = task.await;
