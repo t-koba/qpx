@@ -1,6 +1,8 @@
 use crate::unix_fd::set_cloexec;
 use anyhow::{Context, Result, anyhow};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 
 const ENV_READY_FD: &str = "QPX_UPGRADE_READY_FD";
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
