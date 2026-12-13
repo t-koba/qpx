@@ -108,7 +108,7 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "unknown_length_exact_size": "buffer",
             "datagram_overflow_strategy": "drop_newest",
             "h3_request_body_drain": {
-                "mode": "best_effort", "max_concurrent": 0, "timeout_ms": 0
+                "mode": "best_effort", "max_concurrent": 1, "timeout_ms": 1
             },
             "sse": {"flush_policy": "batched", "disable_compression": true},
             "future_runtime_field": {"enabled": true}
@@ -254,6 +254,25 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
     }
 }
 
+fn load_via_loader(
+    config: &serde_json::Value,
+) -> Result<crate::config::Config, crate::config::ConfigLoadError> {
+    // load_config_value takes the YAML value type (same pattern as the
+    // cache-runtime test below). The loader requires at least one edge, so
+    // give schema-minimal configs a plain forward edge (validates cleanly).
+    let mut config = config.clone();
+    if config["edges"]
+        .as_array()
+        .is_some_and(|edges| edges.is_empty())
+    {
+        config["edges"] = serde_json::json!([{
+            "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"}
+        }]);
+    }
+    crate::config::load_config_value(serde_yaml::to_value(config).unwrap(), "boundary test")
+}
+
 #[test]
 fn canonical_schema_h2_h3_window_bounds_match_loader() {
     // The loader (validate/core.rs) bounds these protocol controls more
@@ -302,6 +321,23 @@ fn canonical_schema_h2_h3_window_bounds_match_loader() {
             1_u64 << 31,
         ),
     ];
+    // Nested h3_request_body_drain fields carry the same loader bounds.
+    for field in ["max_concurrent", "timeout_ms"] {
+        for (value, valid) in [(0_u64, false), (1_u64, true)] {
+            let config = serde_json::json!({"edges": [], "runtime": {"h3_request_body_drain": {field: value}}});
+            assert_eq!(
+                validator.is_valid(&config),
+                valid,
+                "h3_request_body_drain.{field}={value} in {config}"
+            );
+            let loaded = load_via_loader(&config);
+            assert_eq!(
+                loaded.is_ok(),
+                valid,
+                "h3_request_body_drain.{field}={value} loader agreement: {loaded:?}"
+            );
+        }
+    }
     for &(field, below, min, max, above) in cases {
         for (value, valid) in [(below, false), (min, true), (max, true), (above, false)] {
             let config = serde_json::json!({"edges": [], "runtime": {field: value}});
@@ -310,12 +346,14 @@ fn canonical_schema_h2_h3_window_bounds_match_loader() {
                 valid,
                 "{field}={value} in {config}"
             );
-            if valid {
-                assert!(
-                    serde_json::from_value::<crate::config::Config>(config).is_ok(),
-                    "{field}={value} must also load"
-                );
-            }
+            // Exercise the real loader (serde + validate_config), not just
+            // deserialization: schema and loader must agree at every bound.
+            let loaded = load_via_loader(&config);
+            assert_eq!(
+                loaded.is_ok(),
+                valid,
+                "{field}={value} loader agreement: {loaded:?}"
+            );
         }
     }
 }

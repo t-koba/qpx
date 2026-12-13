@@ -113,8 +113,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "additionalProperties": false,
                 "properties": {
                     "mode": {"enum": ["bounded", "abort", "best_effort"]},
-                    "max_concurrent": {"type": "integer", "minimum": 0, "maximum": usize::MAX},
-                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX}
+                    "max_concurrent": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
+                    "timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX}
                 }
             },
             "acmeConfig": {
