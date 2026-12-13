@@ -220,10 +220,15 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        // Kill the replacement process first: it is the leak risk on early
-        // failure paths where discovery/tracking never ran. Scan /proc for
-        // current children of the parent in addition to recorded pids, so
-        // a failure between SIGUSR2 and tracking still cannot leak it.
+        // Stop the parent before discovering its children: a live parent
+        // could fork the replacement after the /proc scan has passed its
+        // pid, orphaning it when the parent dies. SIGSTOP freezes forking,
+        // so the scan below is complete; recorded pids are killed too.
+        // SAFETY: SIGSTOP to this test's own spawned parent; ESRCH (already
+        // exited) needs no handling.
+        unsafe {
+            libc::kill(self.pid(), libc::SIGSTOP);
+        }
         let mut victims = std::mem::take(&mut self.extra);
         victims.extend(children_of(self.pid()));
         victims.dedup();
