@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
 use tokio::process::Command;
 use tokio::time::sleep;
 use tracing::{info, warn};
@@ -683,17 +684,68 @@ async fn run_dns_hook(command: &str, domain: &str, value: &str, deadline: Durati
             "acme dns hook commands are not supported on this platform"
         ))
     }
-    #[cfg(any(unix, windows))]
+    #[cfg(unix)]
     {
-        #[cfg(unix)]
-        let mut command = {
-            let mut command = Command::new("sh");
-            // setpgid runs in the child before exec, so even the shell's first
-            // descendant belongs to the group supervised below.
-            command.arg("-c").arg(trimmed).process_group(0);
-            command
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("sh");
+        // setpgid runs in the child before exec, so even the shell's first
+        // descendant belongs to the group supervised below.
+        command.arg("-c").arg(trimmed);
+        command.process_group(0);
+        command
+            .env("QPX_ACME_DOMAIN", domain)
+            .env("QPX_ACME_TXT_VALUE", value);
+        let mut child = command.spawn().context("failed to spawn acme dns hook")?;
+        let mut tree = match dns_hook_process::ProcessTree::new(Some(child.id())) {
+            Ok(tree) => tree,
+            Err(error) => {
+                // Construction happens after spawn: reap even without a tree guard.
+                let _ = child.kill();
+                tokio::task::spawn_blocking(move || child.wait())
+                    .await
+                    .with_context(|| format!("{error}; failed to reap dns hook child"))?
+                    .with_context(|| format!("{error}; failed to reap dns hook child"))?;
+                return Err(error);
+            }
         };
-        #[cfg(windows)]
+        // The blocking waiter owns the std child; the JoinHandle survives a
+        // timeout so the shell is always reaped. Group kill needs no child
+        // handle: terminate() signals the whole process group.
+        let mut waiter = tokio::task::spawn_blocking(move || child.wait());
+        let outcome = tokio::time::timeout(deadline, &mut waiter).await;
+        let error = match outcome {
+            Ok(Ok(Ok(status))) => {
+                // Normal shell completion preserves detached descendants, as before.
+                tree.disarm()?;
+                if status.success() {
+                    return Ok(());
+                }
+                anyhow!("acme dns hook command failed with status {status}")
+            }
+            Ok(Ok(Err(error))) => Err::<std::process::ExitStatus, _>(error)
+                .context("failed to wait for acme dns hook")
+                .unwrap_err(),
+            Ok(Err(error)) => Err::<std::process::ExitStatus, _>(error)
+                .context("failed to wait for acme dns hook")
+                .unwrap_err(),
+            Err(_) => anyhow!("acme dns hook command timed out after {deadline:?}"),
+        };
+        tree.terminate();
+        if !waiter.is_finished() {
+            // Timeout: the waiter still owns the child; the group was SIGKILLed
+            // above, so awaiting reaps the shell before reporting the timeout.
+            // Cancelling this await drops the JoinHandle without aborting the
+            // waiter, which then reaps detached; the tree Drop already killed
+            // the group.
+            let _ = waiter
+                .await
+                .with_context(|| format!("{error}; failed to reap dns hook child"))?
+                .with_context(|| format!("{error}; failed to reap dns hook child"))?;
+        }
+        Err(error)
+    }
+    #[cfg(windows)]
+    {
         let mut command = {
             let mut command = Command::new("cmd");
             command
@@ -707,26 +759,10 @@ async fn run_dns_hook(command: &str, domain: &str, value: &str, deadline: Durati
             .env("QPX_ACME_TXT_VALUE", value)
             .kill_on_drop(true);
 
-        #[cfg(windows)]
         let mut tree = dns_hook_process::ProcessTree::new()?;
         let mut child = command.spawn().context("failed to spawn acme dns hook")?;
-        #[cfg(unix)]
-        let mut tree = match dns_hook_process::ProcessTree::new(child.id()) {
-            Ok(tree) => tree,
-            Err(error) => {
-                // Construction happens after spawn: reap even without a tree guard.
-                // Keep kill_on_drop armed if this cleanup is itself cancelled.
-                let _ = child.start_kill();
-                child
-                    .wait()
-                    .await
-                    .with_context(|| format!("{error}; failed to reap dns hook child"))?;
-                return Err(error);
-            }
-        };
 
         let outcome = tokio::time::timeout(deadline, async {
-            #[cfg(windows)]
             tree.assign_and_resume(&child).await?;
             child
                 .wait()

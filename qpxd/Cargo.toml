@@ -137,6 +137,7 @@ inotify.workspace = true
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 notify.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -152,7 +153,7 @@ windows-sys = { workspace = true, features = [
 # HTTP/3 client for integration tests of either listener.
 qpx-h3 = { path = "../qpx-h3" }
 h3-datagram.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "process"] }
 rcgen.workspace = true
 qpxf = { path = "../qpxf", default-features = false }
 tracing-subscriber.workspace = true

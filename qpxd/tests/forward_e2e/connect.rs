@@ -897,7 +897,7 @@ pub(super) async fn forward_h2_connect_tcp_malformed_resets_with_connect_error()
     let target_port = target.local_addr()?.port();
     let target_task = tokio::spawn(async move {
         let (_socket, _) = target.accept().await?;
-        timeout(deadline, tokio::signal::ctrl_c()).await.ok();
+        tokio::time::sleep(deadline).await;
         Ok::<_, anyhow::Error>(())
     });
 
