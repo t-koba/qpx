@@ -163,6 +163,30 @@ fn canonical_schema_runtime_rejects_malformed_known_fields() {
 }
 
 #[test]
+fn canonical_schema_upgrade_drain_deadline_matches_loader_bounds() {
+    // The schema must reject 0 exactly like the loader (>= 1 when set);
+    // otherwise schema consumers accept a deadline the daemon refuses.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for runtime in [
+        serde_json::json!({"upgrade_drain_deadline_secs": null}),
+        serde_json::json!({"upgrade_drain_deadline_secs": 1}),
+        serde_json::json!({"upgrade_drain_deadline_secs": 3600}),
+    ] {
+        let config = serde_json::json!({"edges": [], "runtime": runtime});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+    }
+    for runtime in [
+        serde_json::json!({"upgrade_drain_deadline_secs": 0}),
+        serde_json::json!({"upgrade_drain_deadline_secs": -1}),
+    ] {
+        let config = serde_json::json!({"edges": [], "runtime": runtime});
+        assert!(!validator.is_valid(&config), "schema accepted {config}");
+    }
+}
+
+#[test]
 fn cache_writeback_concurrency_matches_schema_and_loader() {
     let schema = canonical_schema_value();
     let runtime_schema = &schema["$defs"]["runtimeConfig"]["properties"];
