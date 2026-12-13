@@ -1208,3 +1208,461 @@ fn response_priority_is_boolean_on_forward_and_reverse_edges() {
         assert!(!validator.is_valid(&config), "{config}");
     }
 }
+
+#[test]
+fn canonical_schema_otel_sample_percent_matches_loader() {
+    // Loader (validate/observability.rs) rejects otel.sample_percent > 100
+    // unconditionally; the schema previously had no maximum.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for (value, valid) in [(0_u64, true), (100_u64, true), (101_u64, false)] {
+        let config =
+            serde_json::json!({"edges": [], "telemetry": {"otel": {"sample_percent": value}}});
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "otel.sample_percent={value} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "otel.sample_percent={value} loader agreement: {loaded:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_schema_identity_bearer_bounds_match_loader() {
+    // Loader (validate/security.rs): bearer.authority_timeout_ms >= 1 and
+    // the introspection cache limits >= 1 whenever a bearer source is
+    // configured; the schema previously had no identity_sources structure.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let bearer_with = |bearer: serde_json::Value| {
+        serde_json::json!({"edges": [], "security": {"identity_sources": [{
+            "name": "src", "type": "bearer", "bearer": bearer
+        }]}})
+    };
+    let jwt_bearer = |authority: serde_json::Value| {
+        let bearer = serde_json::json!({
+            "source": {"mode": "jwt", "issuer": "https://idp.example.test",
+                       "audience": "api", "public_key_env": "QPX_TEST_KEY"},
+            "claims": {"user_from_sub": true},
+            "authority_timeout_ms": authority,
+        });
+        bearer
+    };
+    for (authority, valid) in [
+        (serde_json::json!(0), false),
+        (serde_json::json!(1), true),
+        (serde_json::json!(5000), true),
+    ] {
+        let config = bearer_with(jwt_bearer(authority.clone()));
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "authority_timeout_ms={authority} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "authority_timeout_ms={authority} loader agreement: {loaded:?}"
+        );
+    }
+    // Absent authority_timeout_ms takes the 5000 default in both.
+    let bearer = serde_json::json!({
+        "source": {"mode": "jwt", "issuer": "https://idp.example.test",
+                   "audience": "api", "public_key_env": "QPX_TEST_KEY"},
+        "claims": {"user_from_sub": true},
+    });
+    assert!(bearer.get("authority_timeout_ms").is_none());
+    let config = bearer_with(bearer);
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+
+    // Introspection cache limits: 0 rejected, 1 accepted, absent accepted.
+    for (field, value, valid) in [
+        ("positive_cache_seconds", serde_json::json!(0), false),
+        ("positive_cache_seconds", serde_json::json!(1), true),
+        ("negative_cache_seconds", serde_json::json!(0), false),
+        ("negative_cache_seconds", serde_json::json!(1), true),
+    ] {
+        let mut source = serde_json::json!({
+            "mode": "introspection", "endpoint": "https://idp.example.test/i",
+            "client_id": "c", "client_secret_env": "S",
+        });
+        source[field] = value.clone();
+        let config = bearer_with(serde_json::json!({
+            "source": source, "claims": {"user_from_sub": true},
+        }));
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "introspection.{field}={value} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "introspection.{field}={value} loader agreement: {loaded:?}"
+        );
+    }
+    let config = bearer_with(serde_json::json!({
+        "source": {"mode": "introspection", "endpoint": "https://idp.example.test/i",
+                   "client_id": "c", "client_secret_env": "S"},
+        "claims": {"user_from_sub": true},
+    }));
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+}
+
+#[test]
+fn canonical_schema_identity_dpop_bounds_match_loader() {
+    // Loader bounds (validate/security.rs validate_dpop_config):
+    // max_age 1..=86400, clock_skew <= 3600 (0 allowed), replay_cache
+    // 1..=1000000, nonce 1..=512 chars. Absent dpop takes valid defaults.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let with_dpop = |dpop: serde_json::Value| {
+        serde_json::json!({"edges": [], "security": {"identity_sources": [{
+            "name": "src", "type": "bearer",
+            "bearer": {
+                "source": {"mode": "jwt", "issuer": "https://idp.example.test",
+                           "audience": "api", "public_key_env": "QPX_TEST_KEY"},
+                "claims": {"user_from_sub": true},
+                "dpop": dpop,
+            },
+        }]}})
+    };
+    let cases: &[(&str, serde_json::Value, bool)] = &[
+        ("max_age_seconds", serde_json::json!(0), false),
+        ("max_age_seconds", serde_json::json!(1), true),
+        ("max_age_seconds", serde_json::json!(86400), true),
+        ("max_age_seconds", serde_json::json!(86401), false),
+        ("clock_skew_seconds", serde_json::json!(0), true),
+        ("clock_skew_seconds", serde_json::json!(3600), true),
+        ("clock_skew_seconds", serde_json::json!(3601), false),
+        ("replay_cache_capacity", serde_json::json!(0), false),
+        ("replay_cache_capacity", serde_json::json!(1), true),
+        ("replay_cache_capacity", serde_json::json!(1000000), true),
+        ("replay_cache_capacity", serde_json::json!(1000001), false),
+        ("nonce", serde_json::json!(""), false),
+        ("nonce", serde_json::json!("n"), true),
+        ("nonce", serde_json::Value::String("n".repeat(512)), true),
+        ("nonce", serde_json::Value::String("n".repeat(513)), false),
+    ];
+    for (field, value, valid) in cases {
+        let mut dpop = serde_json::Map::new();
+        dpop.insert((*field).to_string(), (*value).clone());
+        let config = with_dpop(serde_json::Value::Object(dpop));
+        assert_eq!(
+            validator.is_valid(&config),
+            *valid,
+            "dpop.{field}={value} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            *valid,
+            "dpop.{field}={value} loader agreement: {loaded:?}"
+        );
+    }
+    // Absent dpop (defaults) is accepted by both.
+    let config = serde_json::json!({"edges": [], "security": {"identity_sources": [{
+        "name": "src", "type": "bearer",
+        "bearer": {
+            "source": {"mode": "jwt", "issuer": "https://idp.example.test",
+                       "audience": "api", "public_key_env": "QPX_TEST_KEY"},
+            "claims": {"user_from_sub": true},
+        },
+    }]}});
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+}
+
+#[test]
+fn canonical_schema_decision_service_bounds_match_loader() {
+    // Loader (validate/security.rs validate_decision_service_configs):
+    // timeout_ms/max_response_bytes >= 1 unconditionally;
+    // capability.constraints.max_timeout_override_ms,
+    // cache.max_entries and cache.ttl_ms >= 1 when set. The schema
+    // previously left `decisions` fully permissive.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let service_with = |service: serde_json::Value| serde_json::json!({"edges": [], "security": {"decisions": {"services": [service]}}});
+    let mut base = serde_json::json!({
+        "name": "d", "endpoint": "https://decider.example.test",
+        "contract": {"driver": "authzen", "profile_id": "p", "schemas": {}},
+    });
+    for (mutate, value_label, valid) in [
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["timeout_ms"] = serde_json::json!(0);
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "timeout_ms=0",
+            false,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["timeout_ms"] = serde_json::json!(1);
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "timeout_ms=1",
+            true,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["max_response_bytes"] = serde_json::json!(0);
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "max_response_bytes=0",
+            false,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["max_response_bytes"] = serde_json::json!(1);
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "max_response_bytes=1",
+            true,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["capability"] =
+                    serde_json::json!({"constraints": {"max_timeout_override_ms": 0}});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "max_timeout_override_ms=0",
+            false,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["capability"] =
+                    serde_json::json!({"constraints": {"max_timeout_override_ms": 1}});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "max_timeout_override_ms=1",
+            true,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["cache"] = serde_json::json!({"max_entries": 0});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "cache.max_entries=0",
+            false,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["cache"] = serde_json::json!({"max_entries": 1});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "cache.max_entries=1",
+            true,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["cache"] = serde_json::json!({"ttl_ms": 0});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "cache.ttl_ms=0",
+            false,
+        ),
+        (
+            Box::new(|service: &mut serde_json::Value| {
+                service["cache"] = serde_json::json!({"ttl_ms": 1});
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            "cache.ttl_ms=1",
+            true,
+        ),
+    ] {
+        let mut service = base.clone();
+        mutate(&mut service);
+        let config = service_with(service);
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "{value_label} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "{value_label} loader agreement: {loaded:?}"
+        );
+    }
+    // Absent fields (defaults / None) are accepted by both, including
+    // explicit null for the Option cache/constraint fields.
+    let config = service_with(base.clone());
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+    base["capability"] = serde_json::json!({"constraints": {"max_timeout_override_ms": null}});
+    base["cache"] = serde_json::json!({"max_entries": null, "ttl_ms": null});
+    let config = service_with(base);
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+}
+
+#[test]
+fn canonical_schema_auth_ldap_timeout_matches_loader() {
+    // Loader (validate/security.rs validate_auth_config) rejects
+    // auth.ldap.timeout_ms == 0; ldap itself is optional.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let ldap_with = |timeout: Option<serde_json::Value>| {
+        let mut ldap = serde_json::json!({
+            "url": "ldaps://ldap.example.test",
+            "bind_dn": "cn=qpx,dc=example,dc=test",
+            "bind_password_env": "QPX_LDAP_PASSWORD",
+            "user_base_dn": "ou=users,dc=example,dc=test",
+            "group_base_dn": "ou=groups,dc=example,dc=test",
+        });
+        if let Some(timeout) = timeout {
+            ldap["timeout_ms"] = timeout;
+        }
+        serde_json::json!({"edges": [], "security": {"auth": {"ldap": ldap}}})
+    };
+    for (timeout, valid) in [
+        (Some(serde_json::json!(0)), false),
+        (Some(serde_json::json!(1)), true),
+        (None, true),
+    ] {
+        let config = ldap_with(timeout.clone());
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "ldap.timeout_ms={timeout:?} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "ldap.timeout_ms={timeout:?} loader agreement: {loaded:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_schema_destination_confidence_matches_loader() {
+    // Loader (validate/security.rs validate_destination_min_confidence)
+    // rejects min_confidence.* > 100; each field is optional.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for field in ["category", "reputation", "application"] {
+        for (value, valid) in [(100_u64, true), (101_u64, false)] {
+            let mut confidence = serde_json::Map::new();
+            confidence.insert(field.to_string(), serde_json::json!(value));
+            let config = serde_json::json!({"edges": [], "security": {
+                "destination": {"defaults": {"min_confidence": confidence}}}});
+            assert_eq!(
+                validator.is_valid(&config),
+                valid,
+                "min_confidence.{field}={value} in {config}"
+            );
+            let loaded = load_via_loader(&config);
+            assert_eq!(
+                loaded.is_ok(),
+                valid,
+                "min_confidence.{field}={value} loader agreement: {loaded:?}"
+            );
+        }
+    }
+    let config = serde_json::json!({"edges": [], "security": {
+        "destination": {"defaults": {"min_confidence": {}}}}});
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(load_via_loader(&config).is_ok());
+}
+
+#[test]
+fn canonical_schema_http_guard_profile_limits_match_loader() {
+    // Loader (validate/security.rs validate_http_guard_profiles) rejects
+    // each limit == 0 when set; every limit is optional.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let sections: &[(&str, &[&str])] = &[
+        (
+            "limits",
+            &[
+                "header_count",
+                "header_bytes",
+                "path_bytes",
+                "query_pairs",
+                "query_key_bytes",
+                "query_value_bytes",
+                "body_bytes",
+            ],
+        ),
+        ("json", &["max_depth", "max_fields"]),
+        (
+            "multipart",
+            &["max_parts", "max_name_bytes", "max_filename_bytes"],
+        ),
+    ];
+    for (section, fields) in sections {
+        let section: &str = section;
+        for field in *fields {
+            for (value, valid) in [(0_u64, false), (1_u64, true)] {
+                let mut section_map = serde_json::Map::new();
+                section_map.insert((*field).to_string(), serde_json::json!(value));
+                let config = serde_json::json!({"edges": [], "http": {
+                    "guard_profiles": [{
+                        "name": "g", section: section_map}]}});
+                assert_eq!(
+                    validator.is_valid(&config),
+                    valid,
+                    "guard_profiles.{section}.{field}={value} in {config}"
+                );
+                let loaded = load_via_loader(&config);
+                assert_eq!(
+                    loaded.is_ok(),
+                    valid,
+                    "guard_profiles.{section}.{field}={value} loader agreement: {loaded:?}"
+                );
+            }
+        }
+    }
+    // Absent sections/fields and explicit nulls (Option) pass in both.
+    for profile in [
+        serde_json::json!({"name": "g"}),
+        serde_json::json!({"name": "g", "limits": {"header_count": null}}),
+    ] {
+        let config = serde_json::json!({"edges": [], "http": {"guard_profiles": [profile]}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(load_via_loader(&config).is_ok());
+    }
+}
+
+#[test]
+fn canonical_schema_destination_override_confidence_matches_loader() {
+    // Loader (validate/security.rs validate_destination_resolution_override)
+    // applies the same min_confidence.* <= 100 cap to edge and route
+    // destination_resolution overrides; each field is optional.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for (value, valid) in [(100_u64, true), (101_u64, false)] {
+        let config = serde_json::json!({"edges": [
+            {
+                "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"},
+                "destination_resolution": {"min_confidence": {"category": value}},
+            },
+            {
+                "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
+                "routes": [{
+                    "match": {"host": ["api.example.test"], "path": ["/api/*"]},
+                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
+                    "destination_resolution": {"min_confidence": {"reputation": value}},
+                }],
+            },
+        ]});
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "override min_confidence={value} in {config}"
+        );
+        // Bypass load_via_loader's empty-edges fill: edges are present here.
+        let loaded = crate::config::load_config_value(
+            serde_yaml::to_value(config.clone()).unwrap(),
+            "boundary test",
+        );
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "override min_confidence={value} loader agreement: {loaded:?}"
+        );
+    }
+}

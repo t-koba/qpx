@@ -33,7 +33,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
             "lifecycle": nullable_schema(json!({"type": "object"})),
             "affinity": nullable_schema(json!({"type": "object"})),
             "policy_context": nullable_schema(json!({"type": "object"})),
-            "destination_resolution": nullable_schema(json!({"type": "object"})),
+            "destination_resolution": nullable_schema(json!({"type": "object", "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}})),
             "http": {"$ref": "#/$defs/httpPolicy"},
             "http_guard_profile": nullable_schema(json!({"type": "string"})),
             "modules": {"type": "array", "items": {"type": "string"}},
@@ -443,7 +443,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]},
                     "rate_limit": {"type": ["object", "null"]},
                     "policy_context": {"type": ["object", "null"]},
-                    "destination_resolution": {"type": ["object", "null"]},
+                    "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}},
                     "http": {"$ref": "#/$defs/httpPolicy"},
                     "http_guard_profile": {"type": ["string", "null"]},
                     "modules": {"type": "array", "items": {"type": "string"}},
@@ -516,7 +516,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "endpoint": {"type": ["string", "null"]},
                             "protocol": {"type": "string"},
                             "level": {"type": "string"},
-                            "sample_percent": {"type": "integer", "minimum": 0},
+                            "sample_percent": {"type": "integer", "minimum": 0, "maximum": 100},
                             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
                             "service_name": {"type": ["string", "null"]},
                             "redact": {"$ref": "#/$defs/captureRedaction"}
@@ -559,19 +559,166 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "auth": {"type": "object"},
-                    "identity_sources": {"type": "array", "items": {"type": "object"}},
-                    "decisions": {"type": "object"},
-                    "destination": {"type": "object"},
+                    // Loader (validate/security.rs) rejects
+                    // auth.ldap.timeout_ms == 0; ldap itself is optional so
+                    // the bound only applies when present.
+                    "auth": {
+                        "type": "object",
+                        "properties": {
+                            "ldap": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "timeout_ms": {"type": "integer", "minimum": 1}
+                                }
+                            }
+                        }
+                    },
+                    // Loader gates these on identity-source kind (bearer)
+                    // and on dpop/source presence; absent objects pass, so
+                    // plain minimum/maximum (no if/then) mirrors the loader:
+                    // a present 0 is rejected by both, an absent field by
+                    // neither. DPoP bounds: validate/security.rs
+                    // validate_dpop_config (max_age 1..=86400, clock_skew
+                    // <= 3600, replay_cache 1..=1000000, nonce 1..=512
+                    // chars); authority_timeout_ms and the introspection
+                    // cache limits are >= 1. The nonce ASCII/control shape
+                    // stays loader-only; the schema mirrors its length.
+                    "identity_sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "bearer": {
+                                    "type": ["object", "null"],
+                                    "properties": {
+                                        "authority_timeout_ms": {"type": "integer", "minimum": 1},
+                                        "dpop": {
+                                            "type": ["object", "null"],
+                                            "properties": {
+                                                "max_age_seconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+                                                "clock_skew_seconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+                                                "replay_cache_capacity": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                                                "nonce": {"type": ["string", "null"], "minLength": 1, "maxLength": 512}
+                                            }
+                                        },
+                                        "source": {
+                                            "type": "object",
+                                            "properties": {
+                                                "positive_cache_seconds": {"type": "integer", "minimum": 1},
+                                                "negative_cache_seconds": {"type": "integer", "minimum": 1}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    // Loader (validate/security.rs
+                    // validate_decision_service_configs) rejects
+                    // timeout_ms/max_response_bytes == 0 unconditionally and
+                    // the Option fields only when set (== 0); absent fields
+                    // pass, so plain minimums mirror the loader exactly.
+                    "decisions": {
+                        "type": "object",
+                        "properties": {
+                            "services": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "timeout_ms": {"type": "integer", "minimum": 1},
+                                        "max_response_bytes": {"type": "integer", "minimum": 1},
+                                        "capability": {
+                                            "type": "object",
+                                            "properties": {
+                                                "constraints": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "max_timeout_override_ms": {"type": ["integer", "null"], "minimum": 1}
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "cache": {
+                                            "type": "object",
+                                            "properties": {
+                                                "max_entries": {"type": ["integer", "null"], "minimum": 1},
+                                                "ttl_ms": {"type": ["integer", "null"], "minimum": 1}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    // Loader (validate/security.rs
+                    // validate_destination_min_confidence) rejects
+                    // min_confidence.* > 100; each field is optional so the
+                    // cap only applies when present.
+                    "destination": {
+                        "type": "object",
+                        "properties": {
+                            "defaults": {
+                                "type": "object",
+                                "properties": {
+                                    "min_confidence": {
+                                        "type": "object",
+                                        "properties": {
+                                            "category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+                                            "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+                                            "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     "named_sets": {"type": "array", "items": {"type": "object"}},
                     "upstream_trust_profiles": {"type": "array", "items": {"type": "object"}}
                 }
             },
+            // Loader (validate/security.rs validate_http_guard_profiles)
+            // rejects each limit == 0 when set; every limit is optional so
+            // plain minimums mirror the loader exactly.
             "http": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "guard_profiles": {"type": "array", "items": {"type": "object"}},
+                    "guard_profiles": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "limits": {
+                                    "type": "object",
+                                    "properties": {
+                                        "header_count": {"type": ["integer", "null"], "minimum": 1},
+                                        "header_bytes": {"type": ["integer", "null"], "minimum": 1},
+                                        "path_bytes": {"type": ["integer", "null"], "minimum": 1},
+                                        "query_pairs": {"type": ["integer", "null"], "minimum": 1},
+                                        "query_key_bytes": {"type": ["integer", "null"], "minimum": 1},
+                                        "query_value_bytes": {"type": ["integer", "null"], "minimum": 1},
+                                        "body_bytes": {"type": ["integer", "null"], "minimum": 1}
+                                    }
+                                },
+                                "json": {
+                                    "type": "object",
+                                    "properties": {
+                                        "max_depth": {"type": ["integer", "null"], "minimum": 1},
+                                        "max_fields": {"type": ["integer", "null"], "minimum": 1}
+                                    }
+                                },
+                                "multipart": {
+                                    "type": "object",
+                                    "properties": {
+                                        "max_parts": {"type": ["integer", "null"], "minimum": 1},
+                                        "max_name_bytes": {"type": ["integer", "null"], "minimum": 1},
+                                        "max_filename_bytes": {"type": ["integer", "null"], "minimum": 1}
+                                    }
+                                }
+                            }
+                        }
+                    },
                     "module_chains": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}}}}
                 }
             },
@@ -608,14 +755,14 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         },
-                        {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": nullable_schema(json!({"$ref": "#/$defs/reverseHttp3Config"})), "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
+                        {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": nullable_schema(json!({"$ref": "#/$defs/reverseHttp3Config"})), "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"]}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         }
                     ]
