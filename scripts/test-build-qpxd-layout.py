@@ -104,9 +104,70 @@ def check_out_dir_override():
         assert not out.exists(), "guard failure must not create output"
 
 
+def check_out_dir_release_rejected():
+    # QPXD_LAYOUT_OUT_DIR pointing at the Cargo release dir must fail closed
+    # (exit 2) before the invalidation rm, leaving the sentinel untouched.
+    # CARGO_TARGET_DIR isolates the test from the real target directory.
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "target"
+        out = target / "release"
+        out.mkdir(parents=True)
+        sentinel = out / "qpxd"
+        sentinel.write_bytes(b"sentinel-qpxd-bytes")
+        proc = run_guard(
+            {
+                "CARGO_TARGET_DIR": str(target),
+                "QPXD_LAYOUT_OUT_DIR": str(out),
+            }
+        )
+        assert proc.returncode == 2, proc.stderr
+        assert "QPXD_LAYOUT_OUT_DIR" in proc.stderr, proc.stderr
+        assert sentinel.read_bytes() == b"sentinel-qpxd-bytes", (
+            "validation must run before rm: sentinel was removed or altered"
+        )
+
+
+def check_out_dir_symlink_rejected():
+    # Same as above but OUT_DIR is a symlink alias for the release dir;
+    # canonicalization must still catch it and delete nothing.
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "target"
+        real = target / "release"
+        real.mkdir(parents=True)
+        sentinel = real / "qpxd"
+        sentinel.write_bytes(b"sentinel-qpxd-bytes")
+        link = Path(tmp) / "link-out"
+        link.symlink_to(real, target_is_directory=True)
+        proc = run_guard(
+            {
+                "CARGO_TARGET_DIR": str(target),
+                "QPXD_LAYOUT_OUT_DIR": str(link),
+            }
+        )
+        assert proc.returncode == 2, proc.stderr
+        assert "QPXD_LAYOUT_OUT_DIR" in proc.stderr, proc.stderr
+        assert sentinel.read_bytes() == b"sentinel-qpxd-bytes", (
+            "symlinked OUT_DIR must not delete the release binary"
+        )
+
+
+def check_default_out_dir_accepted():
+    # The default OUT_DIR (target/perf/...) lives under TARGET_DIR but not
+    # under a Cargo artifact dir, so the new validation must accept it: with
+    # a musl target the script must reach the later musl guard, not the
+    # OUT_DIR guard.
+    proc = run_guard({"QPXD_LAYOUT_TARGET": "x86_64-unknown-linux-musl"})
+    assert proc.returncode == 2, proc.stderr
+    assert "musl" in proc.stderr.lower(), proc.stderr
+    assert "must not overlap" not in proc.stderr, proc.stderr
+
+
 check_executable_and_guards()
 check_toolchain_helper()
 check_fail_closed_guards()
 check_publish_path_not_cargo_owned()
 check_out_dir_override()
+check_out_dir_release_rejected()
+check_out_dir_symlink_rejected()
+check_default_out_dir_accepted()
 print("build-qpxd-layout fixtures ok")

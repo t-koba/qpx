@@ -25,16 +25,63 @@ FEATURES_EXTRA="${QPXD_LAYOUT_FEATURES-http3-backend-qpx}"
 OUT_DIR="${QPXD_LAYOUT_OUT_DIR-$ROOT_DIR/target/perf/qpxd-startup-layout}"
 NO_DEFAULT="${QPXD_LAYOUT_NO_DEFAULT_FEATURES-0}"
 
+fail_guard() {
+  echo "build-qpxd-layout: $1" >&2
+  exit 2
+}
+
+# --- Fail-closed guard: OUT_DIR separation, before any rm -f. ---
+# Runs before the invalidation rm below so a QPXD_LAYOUT_OUT_DIR pointing at
+# a Cargo release directory deletes nothing even when a later guard exits 2.
+# Resolves the real Cargo target directory here (read-only `cargo metadata`,
+# honours CARGO_TARGET_DIR and config). Canonicalizes with python3 pathlib
+# Path.resolve(strict=False): non-strict resolution follows symlink aliases
+# for existing path components (catching OUT_DIR symlinks to release dirs)
+# while still resolving a not-yet-created OUT_DIR via its existing parents.
+# python3 is used instead of realpath because the script already requires
+# python3, so this adds no new dependency and behaves the same everywhere.
+# The python3/cargo checks below duplicate the toolchain guards so the
+# canonicalization mechanism is available before any destructive step.
+command -v python3 >/dev/null 2>&1 || fail_guard "python3 unavailable"
+command -v cargo >/dev/null 2>&1 || fail_guard "cargo unavailable"
+# Resolve the real Cargo target directory (honours CARGO_TARGET_DIR and
+# config) and always pass --target explicitly, so CARGO_BUILD_TARGET or
+# build.target cannot silently redirect the build away from $BIN.
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps --locked 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" || fail_guard "cannot resolve Cargo target directory"
+[ -n "$TARGET_DIR" ] || fail_guard "cannot resolve Cargo target directory"
+BIN_DIR="$TARGET_DIR/$TARGET/release"
+BIN="$BIN_DIR/qpxd"
+RELEASE_DIR="$TARGET_DIR/release"
+RELEASE_BIN="$RELEASE_DIR/qpxd"
+# Publish outside Cargo-owned artifact paths: overwriting
+# target/release/qpxd would let Cargo freshness keep this binary
+# for a later ordinary build with the same features.
+PUBLISH_BIN="$OUT_DIR/qpxd"
+
+layout_canon() {
+  python3 -c 'import sys; from pathlib import Path; print(Path(sys.argv[1]).resolve(strict=False))' "$1"
+}
+OUT_CANON="$(layout_canon "$OUT_DIR")" || fail_guard "cannot canonicalize QPXD_LAYOUT_OUT_DIR ($OUT_DIR)"
+BIN_DIR_CANON="$(layout_canon "$BIN_DIR")" || fail_guard "cannot canonicalize Cargo release dir ($BIN_DIR)"
+RELEASE_DIR_CANON="$(layout_canon "$RELEASE_DIR")" || fail_guard "cannot canonicalize Cargo release dir ($RELEASE_DIR)"
+PUBLISH_CANON="$(layout_canon "$PUBLISH_BIN")" || fail_guard "cannot canonicalize QPXD_LAYOUT_OUT_DIR/qpxd ($PUBLISH_BIN)"
+BIN_CANON="$(layout_canon "$BIN")" || fail_guard "cannot canonicalize Cargo release binary ($BIN)"
+RELEASE_BIN_CANON="$(layout_canon "$RELEASE_BIN")" || fail_guard "cannot canonicalize Cargo release binary ($RELEASE_BIN)"
+case "$OUT_CANON/" in
+  "$BIN_DIR_CANON/"*) fail_guard "QPXD_LAYOUT_OUT_DIR must not overlap Cargo release dir ($OUT_DIR canonicalizes inside $BIN_DIR)" ;;
+esac
+case "$OUT_CANON/" in
+  "$RELEASE_DIR_CANON/"*) fail_guard "QPXD_LAYOUT_OUT_DIR must not overlap Cargo release dir ($OUT_DIR canonicalizes inside $RELEASE_DIR)" ;;
+esac
+if [ "$PUBLISH_CANON" = "$BIN_CANON" ] || [ "$PUBLISH_CANON" = "$RELEASE_BIN_CANON" ]; then
+  fail_guard "QPXD_LAYOUT_OUT_DIR/qpxd must not overlap Cargo release binary ($PUBLISH_BIN canonicalizes to a Cargo-owned qpxd)"
+fi
+
 # Invalidate outputs from any previous run so a failure below cannot leave
 # an unverified binary paired with stale reports. Publishing happens only
 # after verification at the end of a successful or unchanged run.
 rm -f "$OUT_DIR/qpxd" "$OUT_DIR/qpxd-startup.order" \
   "$OUT_DIR/qpxd-startup-layout.json" "$OUT_DIR/qpxd-startup-windows.txt"
-
-fail_guard() {
-  echo "build-qpxd-layout: $1" >&2
-  exit 2
-}
 
 # --- Fail-closed guards: Linux x86_64 non-musl only. ---
 [ "$(uname -s)" = "Linux" ] || fail_guard "Linux only (uname -s is $(uname -s))"
@@ -146,20 +193,16 @@ require_mode() {
   stat -c %a "$1" 2>/dev/null
 }
 
-# Resolve the real Cargo target directory (honours CARGO_TARGET_DIR and
-# config) and always pass --target explicitly, so CARGO_BUILD_TARGET or
-# build.target cannot silently redirect the build away from $BIN.
-TARGET_DIR="$(cargo metadata --format-version 1 --no-deps --locked 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" || fail_guard "cannot resolve Cargo target directory"
-[ -n "$TARGET_DIR" ] || fail_guard "cannot resolve Cargo target directory"
-BIN_DIR="$TARGET_DIR/$TARGET/release"
-BIN="$BIN_DIR/qpxd"
-# Publish outside Cargo-owned artifact paths: overwriting
-# target/release/qpxd would let Cargo freshness keep this binary
-# for a later ordinary build with the same features.
-PUBLISH_BIN="$OUT_DIR/qpxd"
-
 publish_bin() {
-  if [ "$BIN" != "$PUBLISH_BIN" ]; then
+  # Defense in depth (unreachable after the pre-rm validation above): skip
+  # the copy when the canonical publish path equals the canonical Cargo
+  # release binary. Canonical comparison catches symlink aliases that exact
+  # string equality would miss. Fall back to the raw paths if canonicalization
+  # fails so a transient python3 failure cannot silently publish over Cargo.
+  local _bin_canon _pub_canon
+  _bin_canon="$(layout_canon "$BIN")" || _bin_canon="$BIN"
+  _pub_canon="$(layout_canon "$PUBLISH_BIN")" || _pub_canon="$PUBLISH_BIN"
+  if [ "$_bin_canon" != "$_pub_canon" ]; then
     mkdir -p "$(dirname "$PUBLISH_BIN")"
     cp -p "$BIN" "$PUBLISH_BIN"
   fi
