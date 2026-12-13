@@ -176,7 +176,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "properties": {
                     "plaintext": {"type": "boolean"},
                     "encrypted": {"type": "boolean"},
-                    "max_chunk_bytes": {"type": "integer", "minimum": 1},
+                    "max_chunk_bytes": {"type": "integer", "minimum": 0},
                     "redact": {"$ref": "#/$defs/captureRedaction"}
                 }
             },
@@ -361,11 +361,27 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "response_priority_enabled": {"type": "boolean", "default": false},
                     "listen": nullable_schema(json!({"type": "string"})),
                     "passthrough_upstreams": {"type": "array", "items": {"type": "string"}},
-                    "passthrough_max_sessions": {"type": "integer", "minimum": 1},
-                    "passthrough_idle_timeout_secs": {"type": "integer", "minimum": 1},
-                    "passthrough_max_new_sessions_per_sec": {"type": "integer", "minimum": 1},
-                    "passthrough_min_client_bytes": {"type": "integer", "minimum": 1},
-                    "passthrough_max_amplification": {"type": "integer", "minimum": 1}
+                    "passthrough_max_sessions": {"type": "integer", "minimum": 0},
+                    "passthrough_idle_timeout_secs": {"type": "integer", "minimum": 0},
+                    "passthrough_max_new_sessions_per_sec": {"type": "integer", "minimum": 0},
+                    "passthrough_min_client_bytes": {"type": "integer", "minimum": 0},
+                    "passthrough_max_amplification": {"type": "integer", "minimum": 0}
+                },
+                // Loader (validate/reverse.rs) enforces the passthrough limits
+                // only when the section is enabled; absent `enabled` means
+                // disabled, so the bounds must not apply then.
+                "if": {
+                    "required": ["enabled"],
+                    "properties": {"enabled": {"const": true}}
+                },
+                "then": {
+                    "properties": {
+                        "passthrough_max_sessions": {"minimum": 1},
+                        "passthrough_idle_timeout_secs": {"minimum": 1},
+                        "passthrough_max_new_sessions_per_sec": {"minimum": 1},
+                        "passthrough_min_client_bytes": {"minimum": 1},
+                        "passthrough_max_amplification": {"minimum": 1}
+                    }
                 }
             },
             "ingressHttp3Config": {
@@ -511,10 +527,30 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         "properties": {
                             "enabled": {"type": "boolean"},
                             "shm_path": {"type": "string"},
-                            "shm_size_mb": {"type": "integer", "minimum": 1},
+                            "shm_size_mb": {"type": "integer", "minimum": 0},
                             "lossy": {"type": "boolean"},
-                            "max_queue_events": {"type": "integer", "minimum": 1},
+                            "max_queue_events": {"type": "integer", "minimum": 0},
                             "capture": {"$ref": "#/$defs/exporterCapture"}
+                        },
+                        // Loader (validate/observability.rs) enforces the
+                        // exporter limits only when the section is enabled;
+                        // absent `enabled` means disabled, so the bounds must
+                        // not apply then. The capture bound stays at exporter
+                        // level because a $ref'd subschema cannot see its
+                        // siblings: the `then` fragment for `capture` is
+                        // evaluated alongside (ANDed with) the $ref target,
+                        // so both must accept the value.
+                        "if": {
+                            "type": "object",
+                            "required": ["enabled"],
+                            "properties": {"enabled": {"const": true}}
+                        },
+                        "then": {
+                            "properties": {
+                                "shm_size_mb": {"minimum": 1},
+                                "max_queue_events": {"minimum": 1},
+                                "capture": {"properties": {"max_chunk_bytes": {"minimum": 1}}}
+                            }
                         }
                     }
                 }

@@ -403,49 +403,181 @@ fn canonical_schema_runtime_maximums_match_loader() {
             );
         }
     }
-    // Nested loader >= 1 bounds (validate/reverse.rs, observability.rs):
-    // schema must reject 0 for the reverse-HTTP3 passthrough limits and the
-    // exporter/output fields. Walk the whole schema so def placement does
-    // not matter.
-    fn collect_minimums(value: &serde_json::Value, field: &str, out: &mut Vec<u64>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(sub) = map.get(field) {
-                    if let Some(min) = sub.get("minimum").and_then(|m| m.as_u64()) {
-                        out.push(min);
-                    }
-                }
-                for next in map.values() {
-                    collect_minimums(next, field, out);
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for next in items {
-                    collect_minimums(next, field, out);
-                }
-            }
-            _ => {}
-        }
+}
+
+#[test]
+fn canonical_schema_conditional_bounds_match_loader_gating() {
+    // Loader truth: the reverse-HTTP3 passthrough limits apply only when the
+    // reverse http3 section is enabled (validate/reverse.rs), and the
+    // exporter limits only when exporter.enabled
+    // (validate/observability.rs returns early otherwise). Absent `enabled`
+    // serde-defaults to false, so the schema encodes these as base minimum 0
+    // plus if/then on `enabled == true`. Log output rotation_count is
+    // validated unconditionally, so its minimum 1 stays unconditional.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+
+    // --- exporter: disabled (or absent `enabled`) accepts 0s in both ---
+    for exporter in [
+        serde_json::json!({
+            "enabled": false,
+            "shm_size_mb": 0,
+            "max_queue_events": 0,
+            "capture": {"max_chunk_bytes": 0},
+        }),
+        serde_json::json!({
+            "shm_size_mb": 0,
+            "max_queue_events": 0,
+            "capture": {"max_chunk_bytes": 0},
+        }),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        let loaded = load_via_loader(&config);
+        assert!(
+            loaded.is_ok(),
+            "loader rejected disabled exporter {config}: {loaded:?}"
+        );
     }
-    let schema = canonical_schema_value();
+
+    // --- exporter: enabled accepts 1s in both ---
+    let enabled_ones = serde_json::json!({
+        "edges": [],
+        "telemetry": {"exporter": {
+            "enabled": true,
+            "shm_size_mb": 1,
+            "max_queue_events": 1,
+            "capture": {"max_chunk_bytes": 1},
+        }},
+    });
+    assert!(
+        validator.is_valid(&enabled_ones),
+        "schema rejected {enabled_ones}"
+    );
+    assert!(
+        load_via_loader(&enabled_ones).is_ok(),
+        "loader rejected {enabled_ones}"
+    );
+
+    // --- exporter: enabled rejects each 0 in both ---
+    for (label, exporter) in [
+        (
+            "shm_size_mb",
+            serde_json::json!({"enabled": true, "shm_size_mb": 0}),
+        ),
+        (
+            "max_queue_events",
+            serde_json::json!({"enabled": true, "max_queue_events": 0}),
+        ),
+        (
+            "max_chunk_bytes",
+            serde_json::json!({"enabled": true, "capture": {"max_chunk_bytes": 0}}),
+        ),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
+        assert!(
+            !validator.is_valid(&config),
+            "schema accepted {label}=0 in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert!(loaded.is_err(), "loader accepted {label}=0 in {config}");
+    }
+
+    // --- reverse http3: minimal reverse edge carrying an http3 section ---
+    let reverse_edge_with_h3 = |h3: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "reverse",
+                "name": "back",
+                "listen": "127.0.0.1:18080",
+                "routes": [{
+                    "match": {"host": ["api.example.com"], "path": ["/api/*"]},
+                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
+                }],
+                "http3": h3,
+            }],
+        })
+    };
+    let passthrough_zeros = serde_json::json!({
+        "passthrough_max_sessions": 0,
+        "passthrough_idle_timeout_secs": 0,
+        "passthrough_max_new_sessions_per_sec": 0,
+        "passthrough_min_client_bytes": 0,
+        "passthrough_max_amplification": 0,
+    });
+    let passthrough_ones = serde_json::json!({
+        "passthrough_max_sessions": 1,
+        "passthrough_idle_timeout_secs": 1,
+        "passthrough_max_new_sessions_per_sec": 1,
+        "passthrough_min_client_bytes": 1,
+        "passthrough_max_amplification": 1,
+    });
+
+    // Disabled http3 accepts 0s in both.
+    let mut disabled_h3 = passthrough_zeros.clone();
+    disabled_h3["enabled"] = serde_json::json!(false);
+    let config = reverse_edge_with_h3(disabled_h3);
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(
+        load_via_loader(&config).is_ok(),
+        "loader rejected disabled http3 {config}"
+    );
+
+    // Absent `enabled` (serde default false) accepts 0 in both.
+    let config = reverse_edge_with_h3(serde_json::json!({"passthrough_max_sessions": 0}));
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(
+        load_via_loader(&config).is_ok(),
+        "loader rejected absent-enabled http3 {config}"
+    );
+
+    // Enabled http3 accepts 1s in both.
+    let mut enabled_h3 = passthrough_ones.clone();
+    enabled_h3["enabled"] = serde_json::json!(true);
+    let config = reverse_edge_with_h3(enabled_h3);
+    assert!(validator.is_valid(&config), "schema rejected {config}");
+    assert!(
+        load_via_loader(&config).is_ok(),
+        "loader rejected enabled http3 with 1s {config}"
+    );
+
+    // Enabled http3 rejects each 0 in both.
     for field in [
         "passthrough_max_sessions",
         "passthrough_idle_timeout_secs",
         "passthrough_max_new_sessions_per_sec",
         "passthrough_min_client_bytes",
         "passthrough_max_amplification",
-        "shm_size_mb",
-        "max_queue_events",
-        "max_chunk_bytes",
-        "rotation_count",
     ] {
-        let mut minimums = Vec::new();
-        collect_minimums(&schema, field, &mut minimums);
-        assert!(!minimums.is_empty(), "{field} absent from schema");
+        let mut h3 = passthrough_ones.clone();
+        h3["enabled"] = serde_json::json!(true);
+        h3[field] = serde_json::json!(0);
+        let config = reverse_edge_with_h3(h3);
         assert!(
-            minimums.iter().all(|min| *min >= 1),
-            "{field} schema minimums must be >= 1, got {minimums:?}"
+            !validator.is_valid(&config),
+            "schema accepted {field}=0 in {config}"
         );
+        let loaded = load_via_loader(&config);
+        assert!(loaded.is_err(), "loader accepted {field}=0 in {config}");
+    }
+
+    // --- rotation_count stays unconditional in both ---
+    for (value, valid) in [(0_u64, false), (1_u64, true)] {
+        for log in ["access_log", "audit_log"] {
+            let config =
+                serde_json::json!({"edges": [], "telemetry": {log: {"rotation_count": value}}});
+            assert_eq!(
+                validator.is_valid(&config),
+                valid,
+                "{log}.rotation_count={value} in {config}"
+            );
+            let loaded = load_via_loader(&config);
+            assert_eq!(
+                loaded.is_ok(),
+                valid,
+                "{log}.rotation_count={value} loader agreement: {loaded:?}"
+            );
+        }
     }
 }
 
