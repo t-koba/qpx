@@ -1,10 +1,18 @@
 use crate::unix_fd::set_cloexec;
 use anyhow::{Context, Result, anyhow};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 const ENV_READY_FD: &str = "QPX_UPGRADE_READY_FD";
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+// Linux trigger is a single signalfd; other unix targets keep tokio's signal
+// handling, which needs the signal to stay unblocked.
+#[cfg(target_os = "linux")]
+pub(crate) enum UpgradeTrigger {
+    SignalFd(tokio::io::unix::AsyncFd<OwnedFd>),
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) enum UpgradeTrigger {
     Signal(tokio::signal::unix::Signal),
 }
@@ -13,6 +21,49 @@ pub(crate) struct ReadyNotifier {
     fd: OwnedFd,
 }
 
+/// Block SIGUSR2 process-wide so upgrade signals land in the signalfd instead
+/// of taking the default disposition. Linux only.
+///
+/// Must run before the async runtime is built so every runtime thread inherits
+/// the mask.
+#[cfg(target_os = "linux")]
+pub(crate) fn block_upgrade_signal() {
+    // SAFETY: sigemptyset/sigaddset operate on a valid local sigset, and
+    // pthread_sigmask with SIG_BLOCK and a valid set cannot fail.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGUSR2);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
+    // SAFETY: signalfd creates a fresh nonblocking close-on-exec descriptor
+    // watching SIGUSR2; ownership moves into OwnedFd exactly once. The caller
+    // blocked SIGUSR2 via block_upgrade_signal before runtime threads existed.
+    let owned = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGUSR2);
+        let fd = libc::signalfd(-1, &set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC);
+        if fd < 0 {
+            return Err(anyhow!(
+                "failed to create upgrade signalfd: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    // SAFETY: the signalfd is freshly created, owned, and never used elsewhere;
+    // only the AsyncFd reads it, so reactor registration is I/O-safe.
+    let registered =
+        unsafe { tokio::io::unix::AsyncFd::register(owned) }.map_err(std::io::Error::from)?;
+    Ok(Some(UpgradeTrigger::SignalFd(registered)))
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
     Ok(Some(UpgradeTrigger::Signal(signal)))
@@ -21,6 +72,19 @@ pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
 impl UpgradeTrigger {
     pub(crate) async fn recv(&mut self) -> Result<()> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::SignalFd(registered) => loop {
+                let mut ready = registered.readable().await?;
+                match drain_available_siginfos(ready.get_inner().as_raw_fd()) {
+                    Ok(0) => ready.clear_ready(),
+                    Ok(_) => return Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        ready.clear_ready();
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            },
+            #[cfg(not(target_os = "linux"))]
             Self::Signal(signal) => {
                 signal.recv().await;
                 Ok(())
@@ -31,6 +95,44 @@ impl UpgradeTrigger {
     pub(crate) fn acknowledge(&self) -> Result<()> {
         Ok(())
     }
+}
+
+/// Drain queued signalfd notifications, returning how many complete
+/// `signalfd_siginfo` records were consumed.
+#[cfg(target_os = "linux")]
+fn drain_available_siginfos(fd: std::os::fd::RawFd) -> std::io::Result<usize> {
+    const BATCH: usize = 8;
+    let mut consumed = 0usize;
+    let mut buf = [0u8; BATCH * std::mem::size_of::<libc::signalfd_siginfo>()];
+    loop {
+        // SAFETY: fd is the live nonblocking signalfd owned by the AsyncFd and
+        // buf is a valid writable byte buffer for the read.
+        let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if read < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock && consumed > 0 {
+                return Ok(consumed);
+            }
+            return Err(err);
+        }
+        if read == 0 {
+            return Ok(consumed);
+        }
+        // read is non-negative here, so the cast preserves the byte count.
+        let read = read as usize;
+        consumed += count_siginfos(&buf[..read]);
+        if read < buf.len() {
+            break;
+        }
+    }
+    Ok(consumed)
+}
+
+/// Count complete `signalfd_siginfo` records in bytes just read. The kernel
+/// always returns whole records; a trailing partial record stays uncounted.
+#[cfg(target_os = "linux")]
+fn count_siginfos(bytes: &[u8]) -> usize {
+    bytes.len() / std::mem::size_of::<libc::signalfd_siginfo>()
 }
 
 pub(crate) fn request_upgrade(pid: u32) -> Result<()> {
@@ -264,6 +366,48 @@ mod tests {
         spawn_ready_process(command, std::time::Duration::from_millis(500), |_| Ok(()))
             .await
             .expect("readiness byte should be observed");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn siginfo_counter_ignores_trailing_partial_record() {
+        let record = std::mem::size_of::<libc::signalfd_siginfo>();
+        assert!(record > 0, "signalfd_siginfo must not be empty");
+        assert_eq!(super::count_siginfos(&[]), 0);
+        assert_eq!(super::count_siginfos(&vec![0u8; record - 1]), 0);
+        assert_eq!(super::count_siginfos(&vec![0u8; record]), 1);
+        assert_eq!(super::count_siginfos(&vec![0u8; 2 * record + 3]), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signalfd_drain_counts_queued_records() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        // SAFETY: fd is borrowed from the live pipe reader; the change only
+        // adds O_NONBLOCK so the drain loop sees WouldBlock instead of
+        // blocking, matching the signalfd it stands in for.
+        unsafe {
+            let flags = libc::fcntl(reader.as_raw_fd(), libc::F_GETFL);
+            assert!(flags >= 0, "failed to read pipe flags");
+            assert!(
+                libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0,
+                "failed to set pipe nonblocking"
+            );
+        }
+        let record = std::mem::size_of::<libc::signalfd_siginfo>();
+        writer
+            .write_all(&vec![0u8; 3 * record])
+            .expect("write siginfo records");
+        // A pipe offers the same read contract the drain loop relies on.
+        assert_eq!(
+            super::drain_available_siginfos(reader.as_raw_fd()).expect("drain"),
+            3
+        );
+        let err = super::drain_available_siginfos(reader.as_raw_fd()).expect_err("drained pipe");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[tokio::test]

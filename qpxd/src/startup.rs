@@ -22,10 +22,243 @@ fn build_runtime(worker_threads: usize, max_blocking_threads: usize) -> Result<R
     Ok(builder.build()?)
 }
 
+/// Inherited-fd hygiene (Linux sweep; pure allowlist parsing everywhere).
+///
+/// File descriptors a launcher leaves open that are not part of a sanctioned
+/// upgrade handoff must not leak into listeners, child processes or accepted
+/// sockets. The allowlist is the union of fd numbers named by the handoff env
+/// channels, read without consuming them (adoption later takes and removes
+/// the vars):
+/// - `QPX_UPGRADE_READY_FD` (decimal; see upgrade/unix.rs),
+/// - `QPX_INHERITED_QUIC_BROKERS` (`{forward: [{fd}], reverse_edges: [{fd}]}`;
+///   see http3/quinn_socket/handoff.rs),
+/// - `QPX_INHERITED_TCP_BINDINGS` (per-group `fds`, single `fd`s; see
+///   tcp_bindings/mod.rs),
+/// - `QPX_INHERITED_UDP_BINDINGS` (per-socket `fd`; see udp_bindings/mod.rs).
+///
+/// `QPX_INHERITED_UDP_SESSIONS` names a handoff *file*, not fds, so it needs
+/// no allowlist entry. Malformed values contribute nothing here; adoption
+/// still fails later exactly as today.
+mod inherited_fds {
+    #[cfg(any(target_os = "linux", test))]
+    use serde::Deserialize;
+    #[cfg(any(target_os = "linux", test))]
+    use std::collections::HashSet;
+    #[cfg(any(target_os = "linux", test))]
+    use std::ffi::OsStr;
+    #[cfg(test)]
+    use std::ffi::OsString;
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct FdEntry {
+        fd: i32,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct FdGroup {
+        fds: Vec<i32>,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct QuicBrokerManifest {
+        forward: Vec<FdEntry>,
+        reverse_edges: Vec<FdEntry>,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct TcpBindingsManifest {
+        forward_edges: Vec<FdGroup>,
+        reverse_edge: Vec<FdGroup>,
+        metrics: Option<FdEntry>,
+        acme_http01: Option<FdEntry>,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct UdpBindingsManifest {
+        forward_edges: Vec<FdEntry>,
+        reverse_edge: Vec<FdEntry>,
+    }
+
+    /// Union of fd numbers named by the handoff env channels. `None` means
+    /// the channel is absent; malformed values are ignored so adoption can
+    /// still report them later.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_allowlist(
+        ready_fd: Option<&OsStr>,
+        quic_brokers: Option<&OsStr>,
+        tcp_bindings: Option<&OsStr>,
+        udp_bindings: Option<&OsStr>,
+    ) -> HashSet<i32> {
+        let mut allowlisted = HashSet::new();
+        if let Some(raw) = ready_fd
+            && let Ok(fd) = raw.to_string_lossy().parse::<i32>()
+        {
+            allowlisted.insert(fd);
+        }
+        if let Some(raw) = quic_brokers
+            && let Ok(manifest) =
+                serde_json::from_str::<QuicBrokerManifest>(raw.to_string_lossy().as_ref())
+        {
+            allowlisted.extend(
+                manifest
+                    .forward
+                    .iter()
+                    .chain(&manifest.reverse_edges)
+                    .map(|entry| entry.fd),
+            );
+        }
+        if let Some(raw) = tcp_bindings
+            && let Ok(manifest) =
+                serde_json::from_str::<TcpBindingsManifest>(raw.to_string_lossy().as_ref())
+        {
+            allowlisted.extend(
+                manifest
+                    .forward_edges
+                    .iter()
+                    .chain(&manifest.reverse_edge)
+                    .flat_map(|group| &group.fds)
+                    .copied(),
+            );
+            allowlisted.extend(
+                manifest
+                    .metrics
+                    .iter()
+                    .chain(manifest.acme_http01.iter())
+                    .map(|single| single.fd),
+            );
+        }
+        if let Some(raw) = udp_bindings
+            && let Ok(manifest) =
+                serde_json::from_str::<UdpBindingsManifest>(raw.to_string_lossy().as_ref())
+        {
+            allowlisted.extend(
+                manifest
+                    .forward_edges
+                    .iter()
+                    .chain(&manifest.reverse_edge)
+                    .map(|socket| socket.fd),
+            );
+        }
+        allowlisted
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn allowlisted_fds() -> HashSet<i32> {
+        parse_allowlist(
+            std::env::var_os("QPX_UPGRADE_READY_FD").as_deref(),
+            std::env::var_os("QPX_INHERITED_QUIC_BROKERS").as_deref(),
+            std::env::var_os("QPX_INHERITED_TCP_BINDINGS").as_deref(),
+            std::env::var_os("QPX_INHERITED_UDP_BINDINGS").as_deref(),
+        )
+    }
+
+    /// Close every fd above stderr that is not in the handoff allowlist.
+    /// Best effort; runs once before anything else opens descriptors.
+    #[cfg(target_os = "linux")]
+    pub(super) fn close_unlisted_inherited_fds() {
+        let allowlisted = allowlisted_fds();
+        let mut closed = 0u32;
+        // SAFETY: opendir/readdir/closedir bracket a live directory stream for
+        // /proc/self/fd; dirfd identifies the listing fd so it is never closed
+        // mid-iteration; only fds > 2 outside the allowlist are closed.
+        unsafe {
+            let dir = libc::opendir(c"/proc/self/fd".as_ptr());
+            if dir.is_null() {
+                return;
+            }
+            let listing = libc::dirfd(dir);
+            loop {
+                let entry = libc::readdir(dir);
+                if entry.is_null() {
+                    break;
+                }
+                let Ok(name) = std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()).to_str() else {
+                    continue;
+                };
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let Ok(fd) = name.parse::<i32>() else {
+                    continue;
+                };
+                if fd <= 2 || fd == listing || allowlisted.contains(&fd) {
+                    continue;
+                }
+                if libc::close(fd) == 0 {
+                    closed += 1;
+                }
+            }
+            libc::closedir(dir);
+        }
+        tracing::debug!(closed, "closed unlisted inherited fds");
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn ready_fd_decimal_is_allowlisted() {
+            let allowlisted = parse_allowlist(Some(OsStr::new("7")), None, None, None);
+            assert_eq!(allowlisted, HashSet::from([7]));
+        }
+
+        #[test]
+        fn malformed_sources_contribute_nothing() {
+            let allowlisted = parse_allowlist(
+                Some(OsStr::new("not-a-fd")),
+                Some(OsStr::new("{oops")),
+                Some(OsStr::new("[]")),
+                Some(OsStr::new(r#"{"forward_edges": "nope"}"#)),
+            );
+            assert!(allowlisted.is_empty());
+        }
+
+        #[test]
+        fn broker_and_binding_manifests_contribute_fds() {
+            let brokers = r#"{"forward": [{"name": "a", "fd": 11}], "reverse_edges": [{"name": "b", "fd": 12}]}"#;
+            let tcp = r#"{"forward_edges": [{"name": "f", "listen": "127.0.0.1:1", "fds": [13, 14]}], "reverse_edge": [], "metrics": {"listen": "127.0.0.1:2", "fd": 15}}"#;
+            let udp = r#"{"forward_edges": [{"name": "u", "listen": "127.0.0.1:3", "fd": 16}], "reverse_edge": [{"name": "v", "listen": "127.0.0.1:4", "fd": 17}]}"#;
+            let allowlisted = parse_allowlist(
+                None,
+                Some(OsStr::new(brokers)),
+                Some(OsStr::new(tcp)),
+                Some(OsStr::new(udp)),
+            );
+            assert_eq!(allowlisted, HashSet::from([11, 12, 13, 14, 15, 16, 17]));
+        }
+
+        #[test]
+        fn tcp_acme_single_is_allowlisted_when_present() {
+            let tcp = r#"{"forward_edges": [], "reverse_edge": [], "acme_http01": {"listen": "127.0.0.1:5", "fd": 21}}"#;
+            let allowlisted = parse_allowlist(None, None, Some(OsStr::new(tcp)), None);
+            assert_eq!(allowlisted, HashSet::from([21]));
+        }
+
+        #[test]
+        fn os_string_ready_value_is_allowlisted() {
+            let ready = OsString::from("9");
+            let allowlisted = parse_allowlist(Some(&ready), None, None, None);
+            assert_eq!(allowlisted, HashSet::from([9]));
+        }
+    }
+}
+
 pub(crate) fn run_with_runtime(
     config_paths: Vec<PathBuf>,
     http_module_registry: Arc<crate::http::modules::HttpModuleRegistry>,
 ) -> Result<()> {
+    // Block the upgrade signal before any runtime thread exists so all threads
+    // inherit the mask, then sweep launcher fds before anything opens new ones.
+    #[cfg(target_os = "linux")]
+    crate::upgrade::block_upgrade_signal();
+    #[cfg(target_os = "linux")]
+    inherited_fds::close_unlisted_inherited_fds();
     let loaded = load_configs_with_sources(&config_paths)?;
     let config = &loaded.0;
     let worker_threads = crate::tcp_bindings::net::worker_threads(&config.runtime);
