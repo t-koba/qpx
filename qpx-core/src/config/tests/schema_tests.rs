@@ -255,6 +255,72 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
 }
 
 #[test]
+fn canonical_schema_h2_h3_window_bounds_match_loader() {
+    // The loader (validate/core.rs) bounds these protocol controls more
+    // tightly than plain integer ranges: h3_max_uni_streams >= 3 (control +
+    // two QPACK streams) and <= u32::MAX, QUIC receive windows are 62-bit
+    // varints (1..=2^62-1), and HTTP/2 initial windows are signed 31-bit
+    // (1..=2^31-1). The exported schema must reject the same out-of-range
+    // values, otherwise schema-valid configs fail to boot.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    // (field, below-min invalid, min valid, max valid, above-max invalid)
+    let cases: &[(&str, u64, u64, u64, u64)] = &[
+        (
+            "h3_max_uni_streams",
+            2,
+            3,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+        ),
+        (
+            "h3_stream_receive_window_bytes",
+            0,
+            1,
+            (1_u64 << 62) - 1,
+            1_u64 << 62,
+        ),
+        (
+            "h3_connection_receive_window_bytes",
+            0,
+            1,
+            (1_u64 << 62) - 1,
+            1_u64 << 62,
+        ),
+        (
+            "h2_initial_stream_window_size_bytes",
+            0,
+            1,
+            u64::from((1_u32 << 31) - 1),
+            1_u64 << 31,
+        ),
+        (
+            "h2_initial_connection_window_size_bytes",
+            0,
+            1,
+            u64::from((1_u32 << 31) - 1),
+            1_u64 << 31,
+        ),
+    ];
+    for &(field, below, min, max, above) in cases {
+        for (value, valid) in [(below, false), (min, true), (max, true), (above, false)] {
+            let config = serde_json::json!({"edges": [], "runtime": {field: value}});
+            assert_eq!(
+                validator.is_valid(&config),
+                valid,
+                "{field}={value} in {config}"
+            );
+            if valid {
+                assert!(
+                    serde_json::from_value::<crate::config::Config>(config).is_ok(),
+                    "{field}={value} must also load"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cache_writeback_concurrency_matches_schema_and_loader() {
     let schema = canonical_schema_value();
     let runtime_schema = &schema["$defs"]["runtimeConfig"]["properties"];
