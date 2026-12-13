@@ -97,10 +97,10 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "worker_threads": null,
             "max_blocking_threads": null,
             "acceptor_tasks_per_listener": null,
-            "max_concurrent_connections": 0,
-            "upstream_http_timeout_ms": 0,
+            "max_concurrent_connections": 1,
+            "upstream_http_timeout_ms": 1,
             "h2_server_max_concurrent_streams": u32::MAX,
-            "tcp_backlog": i32::MIN,
+            "tcp_backlog": 1,
             "h3_allow_connection_migration": true,
             "trace_enabled": false,
             "trace_reflect_all_headers": true,
@@ -114,7 +114,7 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "future_runtime_field": {"enabled": true}
         }),
         serde_json::json!({
-            "worker_threads": 0,
+            "worker_threads": 1,
             "max_blocking_threads": usize::MAX,
             "acceptor_tasks_per_listener": 1,
             "tcp_backlog": i32::MAX,
@@ -183,6 +183,73 @@ fn canonical_schema_upgrade_drain_deadline_matches_loader_bounds() {
     ] {
         let config = serde_json::json!({"edges": [], "runtime": runtime});
         assert!(!validator.is_valid(&config), "schema accepted {config}");
+    }
+}
+
+#[test]
+fn canonical_schema_minimums_match_loader_for_runtime_fields() {
+    // Every runtime field the loader rejects at 0 ("must be >= 1" in
+    // validate/core.rs) must also reject 0/-1 in the canonical schema;
+    // otherwise schema consumers accept configs the daemon refuses.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    const FIELDS: &[&str] = &[
+        "acceptor_tasks_per_listener",
+        "body_channel_capacity",
+        "datagram_channel_capacity",
+        "h2_server_max_concurrent_streams",
+        "h2_server_max_header_list_size_bytes",
+        "h3_origin_pool_max_connections_per_origin",
+        "h3_origin_pool_max_inflight_streams_per_connection",
+        "h3_read_timeout_ms",
+        "h3_send_window_bytes",
+        "http_header_read_timeout_ms",
+        "max_blocking_threads",
+        "max_concurrent_connections",
+        "max_ftp_concurrency",
+        "max_grpc_message_bytes",
+        "max_grpc_stream_duration_ms",
+        "max_grpc_web_trailer_bytes",
+        "max_h3_request_body_bytes",
+        "max_h3_response_body_bytes",
+        "max_h3_streams_per_connection",
+        "max_observed_request_body_bytes",
+        "max_observed_response_body_bytes",
+        "max_reverse_retry_template_body_bytes",
+        "tcp_backlog",
+        "tls_peek_timeout_ms",
+        "tunnel_idle_timeout_ms",
+        "upgrade_wait_timeout_ms",
+        "upstream_http_timeout_ms",
+        "upstream_max_idle_connections_per_origin",
+        "upstream_proxy_max_concurrent_per_endpoint",
+        "webtransport_datagram_channel_capacity",
+        "webtransport_stream_channel_capacity",
+        "worker_threads",
+    ];
+    for field in FIELDS {
+        for value in [serde_json::json!(0), serde_json::json!(-1)] {
+            let config = serde_json::json!({"edges": [], "runtime": {(*field): value}});
+            assert!(!validator.is_valid(&config), "schema accepted {config}");
+        }
+        let config = serde_json::json!({"edges": [], "runtime": {(*field): 1}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+    }
+    // metrics.max_concurrent_connections carries the same loader bound.
+    for (value, valid) in [(0, false), (1, true)] {
+        let config = serde_json::json!({
+            "edges": [],
+            "telemetry": {"metrics": {"listen": "127.0.0.1:9090", "max_concurrent_connections": value}}
+        });
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "metrics config {config}"
+        );
+        if valid {
+            assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+        }
     }
 }
 
