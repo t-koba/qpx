@@ -133,6 +133,9 @@ pub struct Settings {
     pub webtransport_datagram_channel_capacity: usize,
     /// WebTransport associated stream channel capacity.
     pub webtransport_stream_channel_capacity: usize,
+    /// Opt-in total downstream connection lifetime. `None` (default) leaves
+    /// behavior unchanged: no timers are armed.
+    pub max_connection_duration: Option<Duration>,
 }
 
 fn uni_stream_capacity(settings: &Settings) -> usize {
@@ -160,6 +163,7 @@ impl Default for Settings {
             datagram_channel_capacity: 64,
             webtransport_datagram_channel_capacity: 64,
             webtransport_stream_channel_capacity: 64,
+            max_connection_duration: None,
         }
     }
 }
@@ -237,13 +241,25 @@ pub trait RequestHandler: Clone + Send + Sync + 'static {
     }
 }
 
+/// Bounded flush wait before the age-cap hard close so in-flight responses
+/// already handed to QUIC reach the peer before CONNECTION_CLOSE.
+const CONNECTION_AGE_DRAIN_LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Serves one incoming QUIC connection as HTTP/3.
 pub async fn serve_connection<H: RequestHandler>(
     connecting: quinn::Incoming,
     dst_port: u16,
     handler: H,
 ) -> Result<()> {
+    // Accept-side capture: start the age clock at entry, before the
+    // `connecting.await` handshake completes, so pre-handshake waits count
+    // toward the cap (mirrors the TCP accept-clock pattern). Unset stays
+    // unchanged: no timers are armed.
+    let connection_started = std::time::Instant::now();
     let settings = handler.settings();
+    let age_remaining = settings
+        .max_connection_duration
+        .map(|max| max.saturating_sub(connection_started.elapsed()));
     let connection = connecting.await?;
     let conn_info = ConnectionInfo {
         remote_addr: connection.remote_address(),
@@ -353,17 +369,40 @@ pub async fn serve_connection<H: RequestHandler>(
         .await;
     });
 
+    // One-shot age deadline: unset arms nothing. At expiry stop accepting
+    // new bidi streams, let in-flight requests drain via the admission
+    // scheduler, then close gracefully with H3_NO_ERROR. In-flight streams
+    // run to completion; idle connections close at expiry. Datagram and
+    // WebTransport-associated handlers are independent streams and are ended
+    // by the connection close, never awaited by the drain.
+    let mut age_deadline = age_remaining.map(|remaining| {
+        Box::pin(tokio::time::sleep(remaining)) as std::pin::Pin<Box<tokio::time::Sleep>>
+    });
+    let age_armed = age_deadline.is_some();
+    let mut age_expired = false;
     let mut next_seq: u64 = 0;
     loop {
-        let (send, mut recv) = match connection.accept_bi().await {
-            Ok(stream) => stream,
-            Err(quinn::ConnectionError::ApplicationClosed(_))
-            | Err(quinn::ConnectionError::LocallyClosed)
-            | Err(quinn::ConnectionError::TimedOut)
-            | Err(quinn::ConnectionError::ConnectionClosed(_))
-            | Err(quinn::ConnectionError::Reset) => break,
-            Err(err) => return Err(err.into()),
-        };
+        tokio::select! {
+            biased;
+            () = async {
+                match age_deadline.as_mut() {
+                    Some(deadline) => deadline.as_mut().await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if age_armed && age_deadline.is_some() => {
+                age_expired = true;
+                break;
+            }
+            accepted = connection.accept_bi() => {
+                let (send, mut recv) = match accepted {
+                    Ok(stream) => stream,
+                    Err(quinn::ConnectionError::ApplicationClosed(_))
+                    | Err(quinn::ConnectionError::LocallyClosed)
+                    | Err(quinn::ConnectionError::TimedOut)
+                    | Err(quinn::ConnectionError::ConnectionClosed(_))
+                    | Err(quinn::ConnectionError::Reset) => break,
+                    Err(err) => return Err(err.into()),
+                };
 
         // Classify the first stream type before waiting for request admission.
         // This lets associated WebTransport bidi streams reach their session
@@ -433,19 +472,42 @@ pub async fn serve_connection<H: RequestHandler>(
                 admitted: *decoded,
                 _decode_permit: decode_permit,
             };
-            // Backpressure-safe: blocks while the bounded admission queue is
-            // full, still holding the decode permit.
-            if admit_tx.send(queued).await.is_ok() {
-                tracing::trace!(
-                    "admission queued urgency={urgency} active={}",
-                    max_streams - processing.available_permits()
-                );
+                    // Backpressure-safe: blocks while the bounded admission queue is
+                    // full, still holding the decode permit.
+                    if admit_tx.send(queued).await.is_ok() {
+                        tracing::trace!(
+                            "admission queued urgency={urgency} active={}",
+                            max_streams - processing.available_permits()
+                        );
+                    }
+                });
             }
-        });
+        }
     }
 
     drop(admit_tx);
     let _ = scheduler_task.await;
+    // Expired-only drain: unset or peer-closed paths keep prior behavior
+    // exactly. On expiry, in-flight ordinary requests run to completion
+    // (slots free when idle), then close gracefully with H3_NO_ERROR.
+    if age_expired {
+        let _ = request_semaphore
+            .acquire_many_owned(max_streams as u32)
+            .await;
+        // Draining close: `close()` below may drop buffered stream data the
+        // peer has not delivered to its application yet (quinn documents the
+        // CONNECTION_CLOSE race), so give in-flight responses time to arrive
+        // first. The peer closing early ends the wait; otherwise the bounded
+        // linger expires and the graceful H3_NO_ERROR close below still runs.
+        let _ = tokio::time::timeout(CONNECTION_AGE_DRAIN_LINGER, connection.closed()).await;
+        crate::protocol::close_quic_connection(
+            &connection,
+            &crate::protocol::ConnectionClose::new(
+                crate::protocol::H3_NO_ERROR,
+                "connection age cap reached",
+            ),
+        );
+    }
 
     Ok(())
 }

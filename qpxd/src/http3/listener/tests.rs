@@ -194,6 +194,7 @@ async fn priority_scheduler_selects_at_permit_release() -> Result<()> {
             dst_port: endpoint.local_addr()?.port(),
             tls_sni: None,
             peer_certificates: None,
+            connection_age_limit: None,
         };
         let (resolved_tx, mut resolved_rx) = tokio::sync::mpsc::channel(2);
         let server_task = tokio::spawn(async move {
@@ -335,6 +336,7 @@ impl H3RequestHandler for CountLimitSelections {
             read_timeout: Duration::from_secs(5),
             proxy_name: "qpx-test".into(),
             error_body: "error".into(),
+            max_connection_duration: None,
         }
     }
 
@@ -433,6 +435,7 @@ async fn invalid_authority_rejected_before_streaming_limit_selection() -> Result
                 dst_port,
                 tls_sni: None,
                 peer_certificates: None,
+                connection_age_limit: None,
             };
             let mut h3_conn = ::h3::server::builder()
                 .build::<_, Bytes>(crate::http3::quinn_adapter::Connection::new(conn))
@@ -652,6 +655,7 @@ async fn standard_h3_open_send_overflow_aborts_without_panicking() -> Result<()>
             dst_port: endpoint.local_addr()?.port(),
             tls_sni: None,
             peer_certificates: None,
+            connection_age_limit: None,
         };
         let mut connection_tasks = tokio::task::JoinSet::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);

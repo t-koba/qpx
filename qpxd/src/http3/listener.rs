@@ -35,6 +35,9 @@ pub(crate) struct H3Limits {
     pub(crate) read_timeout: Duration,
     pub(crate) proxy_name: Arc<str>,
     pub(crate) error_body: Arc<str>,
+    /// Opt-in total downstream connection lifetime. `None` (default) leaves
+    /// behavior byte-for-byte unchanged: no timers are armed.
+    pub(crate) max_connection_duration: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +46,9 @@ pub(crate) struct H3ConnInfo {
     pub(crate) dst_port: u16,
     pub(crate) tls_sni: Option<Arc<str>>,
     pub(crate) peer_certificates: Option<Arc<Vec<Vec<u8>>>>,
+    /// Outer downstream age limit, carried for forward-MITM inner re-serves
+    /// so the decrypted inner chain expires at the outer cap.
+    pub(crate) connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -108,6 +108,8 @@ pub(crate) const SETTING_H3_DATAGRAM: u64 = 0x33;
 pub(crate) const SETTING_ENABLE_WEBTRANSPORT: u64 = 0x2b603742;
 pub(crate) const SETTING_WEBTRANSPORT_MAX_SESSIONS: u64 = 0x2b603743;
 
+/// HTTP/3 graceful shutdown code (RFC 9114, connection close with no error).
+pub(crate) const H3_NO_ERROR: u64 = 0x100;
 pub(crate) const H3_GENERAL_PROTOCOL_ERROR: u64 = 0x101;
 pub(crate) const H3_STREAM_CREATION_ERROR: u64 = 0x103;
 pub(crate) const H3_CLOSED_CRITICAL_STREAM: u64 = 0x104;

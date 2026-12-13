@@ -2257,3 +2257,258 @@ runtime:
     client_endpoint.close(0u32.into(), b"done");
     Ok(())
 }
+
+// Opt-in downstream H3 age cap (standard backend): expiry never interrupts an
+// in-flight stream, then closes the connection instead of accepting more.
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h3_standard_max_connection_duration_drains_gracefully() -> Result<()> {
+    let deadline = Duration::from_secs(10);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin_addr = origin.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = origin.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let head = match common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline)
+                    .await
+                {
+                    Ok(head) => head,
+                    Err(_) => return,
+                };
+                let path = String::from_utf8_lossy(&head)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                if path == "/slow" {
+                    tokio::time::sleep(Duration::from_millis(3000)).await;
+                }
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nSLOW",
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_tcp_port, udp_port, _qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-h3-age.yaml"),
+        dir.path().join("forward-h3-age.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules: []
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 2000"#,
+            )
+        },
+    )?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let quinn_conn = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+    let (mut h3_conn, mut sender) = ::h3::client::builder()
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(quinn_conn.clone()))
+        .await?;
+    let driver = tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
+    });
+
+    // Slow request is in flight when the 200 ms cap passes; it must complete.
+    let mut slow = timeout(
+        deadline,
+        sender.send_request(
+            http::Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("http://{origin_addr}/slow"))
+                .header(http::header::HOST, origin_addr.to_string())
+                .header(http::header::CONTENT_LENGTH, "0")
+                .body(())?,
+        ),
+    )
+    .await??;
+    slow.finish().await?;
+    let response = timeout(deadline, slow.recv_response()).await??;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let mut body = Vec::new();
+    while let Some(mut chunk) = timeout(deadline, slow.recv_data()).await?? {
+        body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+    }
+    assert_eq!(body, b"SLOW");
+
+    // The connection outlived the cap while the first stream was in flight;
+    // no new stream may be accepted after expiry.
+    let second = timeout(deadline, async {
+        let mut stream = sender
+            .send_request(
+                http::Request::builder()
+                    .method(http::Method::GET)
+                    .uri(format!("http://{origin_addr}/fast"))
+                    .header(http::header::HOST, origin_addr.to_string())
+                    .header(http::header::CONTENT_LENGTH, "0")
+                    .body(())?,
+            )
+            .await?;
+        stream.finish().await?;
+        let response = stream.recv_response().await?;
+        let mut body = Vec::new();
+        while let Some(mut chunk) = stream.recv_data().await? {
+            use bytes::Buf;
+            body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+        }
+        anyhow::Ok((response.status(), body))
+    })
+    .await;
+    match second {
+        Ok(Ok((status, _))) => {
+            anyhow::bail!("expired H3 connection accepted a new stream: {status}")
+        }
+        Ok(Err(_)) | Err(_) => {}
+    }
+    // The expired connection closes once in-flight work finishes.
+    timeout(deadline, async {
+        while quinn_conn.close_reason().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("expired H3 connection did not close")?;
+    driver.abort();
+    let _ = driver.await;
+    Ok(())
+}
+
+// Idle standard-backend H3 connections close at the age cap without a new request.
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h3_standard_max_connection_duration_closes_idle() -> Result<()> {
+    let deadline = Duration::from_secs(10);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin_addr = origin.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = origin.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let head = match common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline)
+                    .await
+                {
+                    Ok(head) => head,
+                    Err(_) => return,
+                };
+                let _ = head;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nFAST",
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_tcp_port, udp_port, _qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-h3-age-idle.yaml"),
+        dir.path().join("forward-h3-age-idle.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules: []
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 2000"#,
+            )
+        },
+    )?;
+    tokio::time::sleep(Duration::from_millis(200)).await; // listener startup grace
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let quinn_conn = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+    let (mut h3_conn, mut sender) = ::h3::client::builder()
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(quinn_conn.clone()))
+        .await?;
+    let driver = tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
+    });
+    let mut stream = timeout(
+        deadline,
+        sender.send_request(
+            http::Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("http://{origin_addr}/fast"))
+                .header(http::header::HOST, origin_addr.to_string())
+                .header(http::header::CONTENT_LENGTH, "0")
+                .body(())?,
+        ),
+    )
+    .await??;
+    stream.finish().await?;
+    let response = timeout(deadline, stream.recv_response()).await??;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    // Send nothing more: expiry during the idle wait must close the connection.
+    timeout(deadline, async {
+        while quinn_conn.close_reason().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("idle H3 connection did not close at the age cap")?;
+    driver.abort();
+    let _ = driver.await;
+    Ok(())
+}

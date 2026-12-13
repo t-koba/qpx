@@ -437,6 +437,7 @@ async fn incremental_guard_observation_is_refused_before_body_polling() {
         dst_port: 443,
         tls_sni: Some(Arc::<str>::from("first.example")),
         peer_certificates: None,
+        connection_age_limit: None,
     };
     let polls = Arc::new(AtomicUsize::new(0));
     let request = qpx_core::http_message::Request::from_http(

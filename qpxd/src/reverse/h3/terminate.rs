@@ -170,6 +170,10 @@ impl H3RequestHandler for ReverseH3Handler {
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
             proxy_name: Arc::<str>::from(state.plan.identity.proxy_name.as_ref()),
             error_body: Arc::<str>::from(state.messages.reverse_error.as_str()),
+            max_connection_duration: limits
+                .timeouts
+                .max_connection_duration_ms
+                .map(Duration::from_millis),
         }
     }
 

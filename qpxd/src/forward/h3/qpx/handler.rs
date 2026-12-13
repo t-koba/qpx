@@ -44,6 +44,10 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
                 .h3
                 .webtransport_datagram_channel_capacity,
             webtransport_stream_channel_capacity: limits.h3.webtransport_stream_channel_capacity,
+            max_connection_duration: limits
+                .timeouts
+                .max_connection_duration_ms
+                .map(Duration::from_millis),
             ..Default::default()
         }
     }

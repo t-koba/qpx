@@ -187,14 +187,17 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   upstream HTTP and reverse route proxying. It also bounds the total lifetime
   of non-gRPC HTTP/3 qpx request-body relays when no route-specific timeout is
   known before body inspection; a selected reverse route uses its own timeout.
-- `runtime.max_connection_duration_ms` is an opt-in cap on total downstream TCP
+- `runtime.max_connection_duration_ms` is an opt-in cap on total downstream
   connection age, unset by default (unlimited). Once a connection outlives the
   cap, it finishes its in-flight request and then closes instead of serving
-  another request on HTTP/1 keep-alive connections, or drains with a graceful
-  GOAWAY on terminating HTTP/2 connections. It applies on forward,
-  transparent and reverse TCP listeners, never interrupts CONNECT tunnels,
-  upgrades or in-flight requests, and is distinct from idle timeouts (which
-  close quiet connections) and per-stream or per-route duration caps. The same
+  another request on HTTP/1 keep-alive connections, drains with a graceful
+  GOAWAY on terminating HTTP/2 connections, and stops accepting new HTTP/3
+  streams on either backend before closing once in-flight streams finish.
+  It applies on forward, transparent and reverse listeners (TCP and HTTP/3),
+  including the decrypted inner chain of forward MITM inspections, never
+  interrupts opaque CONNECT tunnels, upgrades or in-flight requests, and is
+  distinct from idle timeouts (which close quiet connections) and per-stream
+  or per-route duration caps. The same
   cap also rotates pooled upstream origin connections (plain/TLS HTTP/1 and
   shared HTTP/2/HTTP/3): a pooled connection older than the cap is dropped at
   checkout so the next request dials a fresh connection, while in-flight

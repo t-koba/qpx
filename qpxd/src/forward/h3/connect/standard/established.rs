@@ -272,6 +272,7 @@ async fn finish_h3_connect_mitm(input: H3ConnectMitmFinish) -> Result<()> {
     };
     let upstream_tcp = server.ok_or_else(|| anyhow!("HTTP/3 CONNECT MITM upstream missing"))?;
     if let Err(err) = mitm_h3_connect_stream(MitmH3ConnectInput {
+        connection_age_limit: conn.connection_age_limit,
         req_stream,
         client_prefetch,
         upstream_tcp,

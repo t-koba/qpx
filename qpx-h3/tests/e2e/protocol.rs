@@ -626,3 +626,151 @@ async fn wt_stream_on_control_stream_closes_connection() -> Result<()> {
     }
     Ok(())
 }
+
+#[derive(Clone)]
+struct AgeCapHandler {
+    slow_response: bool,
+}
+
+impl RequestHandler for AgeCapHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            max_connection_duration: Some(Duration::from_millis(200)),
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        if self.slow_response {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        let response = http::Response::builder()
+            .status(http::StatusCode::NO_CONTENT)
+            .body(())?;
+        stream.send_response_head(&response).await?;
+        stream.finish().await
+    }
+}
+
+async fn age_cap_head_request(
+    connection: &quinn::Connection,
+    authority: &str,
+) -> Result<(quinn::SendStream, quinn::RecvStream)> {
+    let headers = build_head_request_headers(authority);
+    let (mut send, recv) = connection.open_bi().await?;
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+    send.finish()?;
+    Ok((send, recv))
+}
+
+fn assert_graceful_no_error(err: quinn::ConnectionError) -> Result<()> {
+    match err {
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(
+                u64::from(close.error_code),
+                0x100,
+                "age expiry must close gracefully with H3_NO_ERROR"
+            );
+            Ok(())
+        }
+        other => Err(anyhow!("expected graceful H3_NO_ERROR close, got {other:?}").into()),
+    }
+}
+
+// Opt-in `Settings::max_connection_duration`: expiry never interrupts an
+// in-flight stream; no new stream is accepted and the connection then closes
+// gracefully with H3_NO_ERROR.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connection_age_cap_drains_in_flight_then_closes() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(AgeCapHandler {
+        slow_response: true,
+    })
+    .await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    // Slow request is in flight when the 200 ms cap passes; it must complete.
+    let authority = format!("localhost:{}", addr.port());
+    let (_send, mut recv) = age_cap_head_request(&connection, &authority).await?;
+    let (frame_type, _) = timeout(
+        TEST_TIMEOUT,
+        read_frame_raw(&mut recv, "slow age-cap response"),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out waiting for slow age-cap response"))??;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    // No new stream may be served after expiry: the second stream must never
+    // receive a response. The graceful close may already have landed (open
+    // fails) or may land while the stream is pending (read fails); both prove
+    // the stream was not served.
+    match age_cap_head_request(&connection, &authority).await {
+        Err(_) => {}
+        Ok((_send2, mut recv2)) => {
+            let second = timeout(
+                Duration::from_secs(5),
+                read_frame_raw(&mut recv2, "post-expiry stream"),
+            )
+            .await;
+            match second {
+                Ok(Ok((frame_type, _))) => {
+                    return Err(anyhow!(
+                        "expired connection accepted a new stream (frame {frame_type:#x})"
+                    )
+                    .into());
+                }
+                Ok(Err(_)) | Err(_) => {}
+            }
+        }
+    }
+
+    let err = timeout(TEST_TIMEOUT, connection.closed())
+        .await
+        .map_err(|_| anyhow!("timed out waiting for age-cap close"))?;
+    assert_graceful_no_error(err)?;
+    timeout(TEST_TIMEOUT, server_task)
+        .await
+        .map_err(|_| anyhow!("timed out waiting for age-cap server return"))?
+        .map_err(|err| anyhow!("age-cap server task failed: {err}"))??;
+    Ok(())
+}
+
+// Idle connections close at the age cap without a new request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connection_age_cap_closes_idle() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(AgeCapHandler {
+        slow_response: false,
+    })
+    .await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    let authority = format!("localhost:{}", addr.port());
+    let (_send, mut recv) = age_cap_head_request(&connection, &authority).await?;
+    let (frame_type, _) = timeout(
+        TEST_TIMEOUT,
+        read_frame_raw(&mut recv, "idle age-cap response"),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out waiting for idle age-cap response"))??;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    // Send nothing more: expiry during the idle wait must close gracefully.
+    let err = timeout(TEST_TIMEOUT, connection.closed())
+        .await
+        .map_err(|_| anyhow!("timed out waiting for idle age-cap close"))?;
+    assert_graceful_no_error(err)?;
+    timeout(TEST_TIMEOUT, server_task)
+        .await
+        .map_err(|_| anyhow!("timed out waiting for idle age-cap server return"))?
+        .map_err(|err| anyhow!("idle age-cap server task failed: {err}"))??;
+    Ok(())
+}

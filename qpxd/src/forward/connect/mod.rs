@@ -426,6 +426,10 @@ pub(super) async fn handle_connect(
                         return Ok(proxy_error_connect_response!());
                     }
                 };
+                let connection_age_limit = req
+                    .extensions()
+                    .get::<crate::http::codec::conn_age::ConnectionAgeLimit>()
+                    .copied();
                 let runtime_for_mitm = runtime.clone();
                 let listener_name_owned = listener_name.to_string();
                 let authority_for_task = authority.clone();
@@ -443,6 +447,7 @@ pub(super) async fn handle_connect(
                         TunnelConnectContext {
                             remote_addr,
                             direct_addr,
+                            connection_age_limit,
                             listener_name: listener_name_owned,
                             host,
                             port,
@@ -506,6 +511,10 @@ pub(super) async fn handle_connect(
             let identity_for_task = identity.clone();
             let action_for_task = action.clone();
             let matched_rule_for_task = matched_rule.as_ref().map(|rule| rule.to_string());
+            let connection_age_limit = req
+                .extensions()
+                .get::<crate::http::codec::conn_age::ConnectionAgeLimit>()
+                .copied();
             let mut response = established_connect_response!();
             let client = TunnelConnectClient::new(req, &mut response);
             task::spawn(async move {
@@ -516,6 +525,9 @@ pub(super) async fn handle_connect(
                     TunnelConnectContext {
                         remote_addr,
                         direct_addr,
+                        // Only the MITM inner re-serve consumes this; opaque
+                        // CONNECT tunnels ignore it and stay exempt.
+                        connection_age_limit,
                         listener_name: listener_name_owned,
                         host,
                         port,

@@ -48,6 +48,9 @@ pub(super) struct H3ConnectPolicyContext<'a> {
 
 #[cfg(feature = "mitm")]
 pub(super) struct MitmH3ConnectInput {
+    /// Outer H3 connection's age limit; the decrypted inner H1 chain expires
+    /// at the outer cap. Opaque CONNECT relays ignore it and stay exempt.
+    pub(super) connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
     pub(super) req_stream: H3ServerRequestStream,
     pub(super) client_prefetch: Bytes,
     pub(super) upstream_tcp: TunnelIo,
@@ -171,6 +174,7 @@ async fn sniff_h3_connect_client_hello(
 #[cfg(feature = "mitm")]
 pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<()> {
     let MitmH3ConnectInput {
+        connection_age_limit,
         req_stream,
         client_prefetch,
         upstream_tcp,
@@ -257,12 +261,15 @@ pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<
         // Uncapped on purpose: this re-serve carries the tunneled payload of the
         // in-flight CONNECT request, whose outer request boundary already
         // enforces `max_connection_duration_ms`.
+        // The CONNECT hijack ends the outer H3 session's accept loop, so the
+        // decrypted inner chain enforces the outer connection's age limit
+        // and expires at the outer cap. Opaque CONNECT relays stay exempt.
         serve_http1_with_interim_and_capacity(
             client_tls,
             service,
             header_read_timeout,
             runtime.state().plan.limits.body.body_channel_capacity,
-            None,
+            connection_age_limit,
         )
         .await?;
         Ok::<(), anyhow::Error>(())

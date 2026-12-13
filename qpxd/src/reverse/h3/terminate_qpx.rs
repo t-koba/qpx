@@ -89,6 +89,10 @@ impl qpx_h3::RequestHandler for ReverseQpxHandler {
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
             datagram_channel_capacity: limits.h3.datagram_channel_capacity,
             webtransport_stream_channel_capacity: limits.h3.webtransport_stream_channel_capacity,
+            max_connection_duration: limits
+                .timeouts
+                .max_connection_duration_ms
+                .map(Duration::from_millis),
             ..Default::default()
         }
     }

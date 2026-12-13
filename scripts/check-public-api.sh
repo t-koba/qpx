@@ -82,6 +82,8 @@ check_crate qpx-core 7bb735d062ec2a62b6a1cf49479313dc3af3ec40b4b3cfd968d2ea5f3b8
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
-check_crate qpx-h3 89975264d3fb206e589c0cb03ceca65349ee4c596e79479d0ff84da43816ed99
+# qpx-h3 Settings exposes `max_connection_duration` (default None = unlimited)
+# for the opt-in downstream H3 connection age cap.
+check_crate qpx-h3 9b9ef2ebde474c8310b2e85546996832f7d80e3957b8307212701e077883d063
 check_crate qpx-acme 437ee44d007ac282cf2216fa00cb602dfd1a0daf6846f62376fa6cb35831442a
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97

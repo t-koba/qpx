@@ -200,7 +200,14 @@ async fn run_forward_acceptor(
             let age_limit = limits.timeouts.max_connection_age_limit(connection_started);
             let access_name = Arc::<str>::from(listener_name.as_str());
             let request_runtime = runtime.clone();
-            let service = handler_fn(move |req| {
+            // Stash the outer age limit for forward-MITM inner chains: the
+            // CONNECT tunnel hijack below ends this keep-alive loop, so the
+            // decrypted inner re-serve enforces the same outer cap instead of
+            // running uncapped. Opaque CONNECT tunnels ignore it.
+            let service = handler_fn(move |mut req: Request<Body>| {
+                if let Some(limit) = age_limit {
+                    req.extensions_mut().insert(limit);
+                }
                 handle_request(
                     req,
                     request_runtime.clone(),

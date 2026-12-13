@@ -1462,3 +1462,204 @@ runtime:
     }
     Ok(())
 }
+
+// Forward-MITM inner chains enforce the outer connection's age limit: expiry
+// never interrupts an in-flight inner request, then the inner keep-alive
+// chain closes at the outer cap instead of serving another request.
+#[cfg(all(feature = "tls-rustls", feature = "mitm"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_connect_mitm_inner_chain_expires_at_outer_cap() -> Result<()> {
+    qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
+    let dir = temp_dir("qpxd-forward-connect-mitm-age")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+
+    // Keep-alive TLS origin: /slow responds after 600 ms so it is in flight
+    // when the 300 ms outer cap passes; other paths respond immediately.
+    let certified = generate_simple_self_signed(vec![MITM_SERVER_NAME.to_string()])?;
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let server_tls = qpx_core::tls::server_config_builder()?
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)?;
+    let acceptor = TlsAcceptor::from(Arc::new(server_tls));
+    let origin_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin_addr = origin_listener.local_addr()?;
+    let origin_task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = origin_listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                loop {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let Ok(Ok(n)) = timeout(Duration::from_secs(3), tls.read(&mut buf)).await
+                        else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        head.extend_from_slice(&buf[..n]);
+                        if head.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                        if head.len() > 8192 {
+                            return;
+                        }
+                    }
+                    let slow = head.starts_with(b"GET /slow");
+                    if slow {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    }
+                    if tls
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nMITM")
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let origin_authority = origin_addr.to_string();
+    let state_dir_yaml = serde_json::to_string(state_dir.to_string_lossy().as_ref())?;
+    let cfg = dir.join("forward-connect-mitm-age.yaml");
+    let (port, qpxd) =
+        spawn_qpxd_on_random_port(&cfg, dir.join("forward-connect-mitm-age.log"), |port| {
+            format!(
+                r#"state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 300
+edges:
+- kind: forward
+  name: forward-mitm
+  listen: 127.0.0.1:{port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules:
+  - name: inspect-mitm-local
+    match:
+      sni:
+      - {MITM_SERVER_NAME}
+      method:
+      - CONNECT
+    action:
+      type: inspect"#
+            )
+        })?;
+
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_ca(&ca_cert).await?;
+    let mut stream = timeout(
+        Duration::from_secs(3),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await??;
+    let connect = format!(
+        "CONNECT {origin_authority} HTTP/1.1\r\nHost: {origin_authority}\r\nConnection: keep-alive\r\n\r\n"
+    );
+    stream.write_all(connect.as_bytes()).await?;
+    stream.flush().await?;
+    let (status, _, _) = read_http1_head(&mut stream).await?;
+    assert_eq!(status, 200, "CONNECT was not established");
+
+    let mut roots = rustls::RootCertStore::empty();
+    let certs = qpx_core::tls::load_cert_chain(&ca_cert)?;
+    let (added, _) = roots.add_parsable_certificates(certs);
+    assert!(added > 0, "no qpxd MITM CA loaded");
+    let mut client_config = qpx_core::tls::client_config_builder()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(client_config));
+    let server_name = ServerName::try_from(MITM_SERVER_NAME.to_string())
+        .map_err(|_| anyhow::anyhow!("bad sni"))?;
+    let mut tls = timeout(
+        Duration::from_secs(5),
+        connector.connect(server_name, stream),
+    )
+    .await??;
+
+    async fn read_inner_response(
+        tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
+    ) -> Result<(u16, Vec<u8>)> {
+        let mut response = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            match timeout(Duration::from_secs(10), tls.read(&mut buf)).await {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => response.extend_from_slice(&buf[..n]),
+                Ok(Err(err)) if err.kind() == ErrorKind::UnexpectedEof => break,
+                Ok(Err(err)) => return Err(err.into()),
+                Err(err) => return Err(err.into()),
+            }
+            if let Ok((_, _, body)) = common::parse_http1_head(&response)
+                && !body.is_empty()
+            {
+                break;
+            }
+        }
+        let (status, _, body) = common::parse_http1_head(&response)?;
+        Ok((status, body))
+    }
+
+    // Slow inner request is in flight when the outer cap passes; it must
+    // complete normally rather than being interrupted at expiry.
+    tls.write_all(
+        format!("GET /slow HTTP/1.1\r\nHost: {MITM_SERVER_NAME}\r\nConnection: keep-alive\r\n\r\n")
+            .as_bytes(),
+    )
+    .await?;
+    tls.flush().await?;
+    let (status, body) = read_inner_response(&mut tls).await?;
+    assert_eq!(status, 200, "slow inner MITM request was interrupted");
+    assert_eq!(body, b"MITM");
+
+    // The inner chain outlived the outer cap while the first request was in
+    // flight; no further inner request may be served after expiry. The write
+    // itself may already fail if the close landed first; either outcome proves
+    // the second request was not served.
+    let _ = tls
+        .write_all(
+            format!(
+                "GET /fast HTTP/1.1\r\nHost: {MITM_SERVER_NAME}\r\nConnection: keep-alive\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+    let _ = tls.flush().await;
+    let mut buf = [0u8; 1024];
+    let closed = timeout(Duration::from_secs(10), async {
+        loop {
+            match tls.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
+                Err(_) => break,
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "expired MITM inner chain did not close without serving the second request; log: {}",
+        qpxd.log_tail()
+    );
+    origin_task.abort();
+    Ok(())
+}

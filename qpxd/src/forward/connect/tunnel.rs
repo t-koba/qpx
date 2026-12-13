@@ -45,6 +45,9 @@ use tracing::warn;
 pub(super) struct TunnelConnectContext {
     pub remote_addr: SocketAddr,
     pub direct_addr: SocketAddr,
+    /// Outer downstream age limit for MITM inner re-serves. Opaque tunnel,
+    /// direct and proxy relays ignore it and stay exempt.
+    pub connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
     pub listener_name: String,
     pub host: String,
     pub port: u16,
@@ -175,6 +178,7 @@ where
     let TunnelConnectContext {
         remote_addr,
         direct_addr,
+        connection_age_limit,
         listener_name,
         host,
         port,
@@ -291,15 +295,16 @@ where
                     &access_cfg,
                 );
 
-                // Uncapped on purpose: this re-serve carries the tunneled payload of
-                // the in-flight CONNECT request, whose outer request boundary
-                // already enforces `max_connection_duration_ms`.
+                // The CONNECT hijack ends the outer keep-alive loop, so the
+                // decrypted inner chain enforces the outer connection's age
+                // limit and expires at the outer cap. Opaque CONNECT tunnels
+                // below stay exempt.
                 crate::http::codec::h1::serve_http1_with_interim_and_capacity(
                     client_tls,
                     service,
                     header_read_timeout,
                     body_channel_capacity,
-                    None,
+                    connection_age_limit,
                 )
                 .await
                 .context("serve_connection failed")?;
