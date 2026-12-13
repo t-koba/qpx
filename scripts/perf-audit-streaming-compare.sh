@@ -276,13 +276,27 @@ edges:
 YAML
 }
 
+dump_fd_inventory() {
+  local pid="$1"
+  local out="$2"
+  {
+    if [ -d "/proc/$pid/fd" ]; then
+      ls -l "/proc/$pid/fd" 2>/dev/null || true
+    fi
+    if command -v pgrep >/dev/null 2>&1; then
+      pgrep -P "$pid" 2>/dev/null || true
+    fi
+  } >>"$out" 2>&1 || true
+}
+
 start_qpxd() {
   local config="$TMP_DIR/qpxd-streaming.yaml"
   write_qpxd_config "$config" "$QPX_PORT" "$STATE_DIR"
   QPX_STATE_DIR="$STATE_DIR" "$QPXD_BIN" run --config "$config" >"$LOG_DIR/qpxd.log" 2>&1 &
   QPXD_PID=$!
   register_pid "$QPXD_PID"
-  wait_http "qpxd" "$QPX_PORT" "$QPXD_PID" "$LOG_DIR/qpxd.log"
+  wait_http "qpxd" "$QPX_PORT" "$QPXD_PID" "$LOG_DIR/qpxd.log" || return 1
+  dump_fd_inventory "$QPXD_PID" "$LOG_DIR/qpxd-fds.log" || true
 }
 
 start_previous_qpxd() {
@@ -293,7 +307,8 @@ start_previous_qpxd() {
   QPX_STATE_DIR="$state_dir" "$QPX_PREVIOUS_BIN" run --config "$config" >"$LOG_DIR/qpxd-previous.log" 2>&1 &
   PREVIOUS_QPXD_PID=$!
   register_pid "$PREVIOUS_QPXD_PID"
-  wait_http "qpxd-previous" "$PREVIOUS_PORT" "$PREVIOUS_QPXD_PID" "$LOG_DIR/qpxd-previous.log"
+  wait_http "qpxd-previous" "$PREVIOUS_PORT" "$PREVIOUS_QPXD_PID" "$LOG_DIR/qpxd-previous.log" || return 1
+  dump_fd_inventory "$PREVIOUS_QPXD_PID" "$LOG_DIR/qpxd-previous-fds.log" || true
 }
 
 # Keep collecting the other audit lanes when the reference cannot start; the

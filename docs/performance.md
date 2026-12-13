@@ -275,18 +275,19 @@ the same backend. Each captures Linux smaps after the first successful HTTP/1
 `/bench` in `target/perf/qpxd-startup-{baseline,ordered}-{1,2}.json`. These
 snapshots measure residency, not latency; comparison failures only warn.
 
-For an opt-in Linux x86_64 glibc source build, `scripts/build-qpxd-layout.sh`
-trains the order on one general reverse-proxy configuration (launch through
-the first HTTP/1 response), relinks the same release settings with that order
-under an explicit `--target`, and fails unless the ordered symbol spread
-shrinks. It publishes the verified binary to
-`target/perf/qpxd-startup-layout/qpxd` (never onto Cargo-owned artifact
-paths) and writes the order and layout summary alongside it. The
-training binary is unstripped. Release archives and the CI performance gates
-keep the plain release build they measure today; the layout script is a
-source-build method whose streaming effect is evaluated in diagnostics, not
-by changing the gated binary. Exit code 3 means the order did not shrink the
-spread and the baseline binary was restored.
+The production Linux x86_64 glibc (`x86_64-unknown-linux-gnu`) build uses
+`scripts/build-qpxd-layout.sh`: it trains a startup-local text order from an
+unstripped release binary with default features plus `http3-backend-qpx`
+(launch through the first HTTP/1 response), relinks with LLD
+`--symbol-ordering-file`, and verifies the 64 KiB symbol spread shrinks. It
+publishes the verified binary to `target/perf/qpxd-startup-layout/qpxd` (a
+path Cargo does not own, so later ordinary builds keep their own freshness
+result) and writes `qpxd-startup.order`, `qpxd-startup-layout.json`, and
+`qpxd-startup-windows.txt` alongside it. The CI perf gates measure this layout
+binary as the current binary, and the release archives for that target
+package it. Exit codes: 0 layout improved, 3 order unchanged (binary still
+verified and published), 2 guard/unavailable (fail-closed), 1
+build/profile/relink failure.
 
 For a release experiment with a compiler driver using ELF LLD, generate a fresh
 list from the same unstripped build, keeping sources,
