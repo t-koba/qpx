@@ -265,6 +265,8 @@ pub struct RuntimeConfig {
     pub http_header_read_timeout_ms: u64,
     #[serde(default = "default_runtime_upgrade_wait_timeout_ms")]
     pub upgrade_wait_timeout_ms: u64,
+    #[serde(default)]
+    pub upgrade_drain_deadline_secs: Option<u64>,
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
     pub tunnel_idle_timeout_ms: u64,
     #[serde(default = "default_runtime_h3_read_timeout_ms")]
@@ -337,6 +339,7 @@ impl Default for RuntimeConfig {
             tls_peek_timeout_ms: default_runtime_tls_peek_timeout_ms(),
             http_header_read_timeout_ms: default_runtime_http_header_read_timeout_ms(),
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
+            upgrade_drain_deadline_secs: None,
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
             h3_read_timeout_ms: default_runtime_h3_read_timeout_ms(),
             h3_request_body_drain: H3RequestBodyDrainConfig::default(),

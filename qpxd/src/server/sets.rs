@@ -519,16 +519,28 @@ async fn drain_server_tasks(mut tasks: JoinSet<(String, Result<()>)>) -> Result<
     Ok(())
 }
 
-pub(crate) async fn wait_for_connection_drain(runtime: &runtime::Runtime) {
-    let semaphore = runtime.state().resources.connection_semaphore.clone();
-    let target = runtime
-        .state()
-        .plan
-        .limits
-        .general
-        .max_concurrent_connections;
-    while semaphore.available_permits() < target {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+pub(crate) async fn wait_for_connection_drain(
+    runtime: &runtime::Runtime,
+    deadline: Option<std::time::Duration>,
+) -> bool {
+    let drain = async {
+        let semaphore = runtime.state().resources.connection_semaphore.clone();
+        let target = runtime
+            .state()
+            .plan
+            .limits
+            .general
+            .max_concurrent_connections;
+        while semaphore.available_permits() < target {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    match deadline {
+        None => {
+            drain.await;
+            true
+        }
+        Some(bound) => tokio::time::timeout(bound, drain).await.is_ok(),
     }
 }
 

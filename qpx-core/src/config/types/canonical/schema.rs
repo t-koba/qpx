@@ -92,6 +92,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "tls_peek_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
                     "http_header_read_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
                     "upgrade_wait_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
+                    "upgrade_drain_deadline_secs": {"type": ["integer", "null"], "minimum": 0, "maximum": u64::MAX},
                     "tunnel_idle_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
                     "h3_read_timeout_ms": {"type": "integer", "minimum": 0, "maximum": u64::MAX},
                     "h3_request_body_drain": {"$ref": "#/$defs/h3RequestBodyDrain"},

@@ -78,14 +78,21 @@ exported to the child with their connected upstream UDP sockets. Forward HTTP/3
 sessions and reverse HTTP/3 terminate sessions remain on the parent generation
 behind a parent-child QUIC broker while the child accepts new handshakes.
 
-The parent exits only after every connection it still owns has finished: the
-connection-permit pool (TCP, TLS, and terminating/forward HTTP/3 connections)
-must return to full capacity. There is no drain deadline and connections are
-never force-closed, so in-flight requests always complete on the old
-generation, while a long-lived idle connection (an open WebSocket or tunnel, or
-keep-alive held by a client) keeps the old process alive until it closes. The
-draining parent holds no listening sockets and accepts nothing new; terminate
-its pid explicitly if a hard cutover is required.
+By default the parent exits only after every connection it still owns has
+finished: the connection-permit pool (TCP, TLS, and terminating/forward
+HTTP/3 connections) must return to full capacity. With no deadline configured
+the parent never force-closes connections, so in-flight requests always
+complete on the old generation, while a long-lived idle connection (an open
+WebSocket or tunnel, or keep-alive held by a client) keeps the old process
+alive until it closes.
+
+Set `runtime.upgrade_drain_deadline_secs` to bound that wait. The deadline
+starts after the handoff has succeeded and the listener sockets have moved to
+the child; it never delays or alters the handoff itself. If the deadline
+expires before the permit pool refills, the parent exits immediately and any
+connections it still holds are dropped. The draining parent holds no listening
+sockets and accepts nothing new in either mode; terminate its pid explicitly
+if a hard cutover is required before the deadline.
 
 This is a binary handoff path, not a config reload path. Use normal file-watch
 reload for compatible config edits.

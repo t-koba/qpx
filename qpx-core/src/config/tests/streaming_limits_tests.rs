@@ -551,3 +551,34 @@ fn load_config_rejects_invalid_h2_server_limits() {
     }
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn load_config_upgrade_drain_deadline_defaults_opt_in_and_rejects_zero() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("upgrade-drain-deadline.yaml");
+    let edge = "edges:\n- kind: forward\n  name: forward\n  listen: 127.0.0.1:18080\n  default_action:\n    type: direct\n";
+    write_config(&cfg, edge).expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    assert_eq!(loaded.runtime.upgrade_drain_deadline_secs, None);
+
+    write_config(
+        &cfg,
+        &format!("runtime:\n  upgrade_drain_deadline_secs: 2\n{edge}"),
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    assert_eq!(loaded.runtime.upgrade_drain_deadline_secs, Some(2));
+
+    write_config(
+        &cfg,
+        &format!("runtime:\n  upgrade_drain_deadline_secs: 0\n{edge}"),
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("zero drain deadline must be rejected");
+    assert!(
+        format!("{err:#}").contains("runtime.upgrade_drain_deadline_secs must be >= 1"),
+        "{err:#}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

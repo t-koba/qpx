@@ -998,7 +998,18 @@ async fn run_control_loop(
                 .await?
                 {
                     proxy.shutdown_tcp().await?;
-                    wait_for_connection_drain(runtime).await;
+                    let deadline = current
+                        .runtime
+                        .upgrade_drain_deadline_secs
+                        .map(std::time::Duration::from_secs);
+                    if wait_for_connection_drain(runtime, deadline).await {
+                        info!("binary upgrade drain completed; parent exiting");
+                    } else {
+                        warn!(
+                            deadline_secs = current.runtime.upgrade_drain_deadline_secs,
+                            "binary upgrade drain deadline expired; parent exiting with connections still held"
+                        );
+                    }
                     return Ok(());
                 }
             },
