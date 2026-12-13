@@ -195,6 +195,10 @@ fn install_self_pipe_trigger() -> Result<Option<UpgradeTrigger>> {
     // the static the handler writes to (closed again by uninstall on drop).
     let write_owned = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     SELF_PIPE_WRITE_FD.store(write_owned.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    // Publish active BEFORE exposing the handler: a SIGUSR2 delivered the
+    // moment sigaction succeeds must be recorded, not dropped. Rolled back
+    // on every failure path below.
+    SELF_PIPE_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     // SAFETY: sigaction installs an async-signal-safe handler (single write,
     // result ignored) for SIGUSR2 with an empty mask; zeroed struct otherwise.
     // `previous` captures the prior disposition for restoration on drop.
@@ -212,12 +216,12 @@ fn install_self_pipe_trigger() -> Result<Option<UpgradeTrigger>> {
     };
     if !installed {
         let err = std::io::Error::last_os_error();
+        SELF_PIPE_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
         SELF_PIPE_WRITE_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
         // write_owned/read_owned drop here, closing both ends; our handler
         // was never installed, so nothing can write to the pipe.
         return Err(anyhow!("failed to install upgrade SIGUSR2 handler: {err}"));
     }
-    SELF_PIPE_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     // SAFETY: the read end is freshly created, owned, and never used elsewhere;
     // only the AsyncFd reads it, so reactor registration is I/O-safe.
     let registered = unsafe { tokio::io::unix::AsyncFd::register(read_owned) };
