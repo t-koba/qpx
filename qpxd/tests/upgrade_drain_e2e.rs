@@ -16,14 +16,23 @@
 //!   pooling surprises); keep-alive reuse proves the parent stayed alive.
 //! - The backend notifies the test the moment `/slow` arrives, so `SIGUSR2`
 //!   is guaranteed to land mid-flight without relying on sleep timing.
-//! - The upgraded child is discovered by scanning `/proc` for `PPid == parent`
-//!   while the parent is still alive (the held connection prevents drain
-//!   completion), so cleanup can terminate it even after the parent exits.
+//! - The parent is spawned as a process-group leader (`setpgid(0, 0)`) and
+//!   the upgraded child inherits that group (qpxd never calls
+//!   `setsid`/`setpgid` on upgrade children), so cleanup kills the whole
+//!   group: it reaches the replacement even if a regressed parent exits
+//!   before discovery and the child is reparented to init, where `PPid`
+//!   scans would miss it.
+//! - The upgraded child is additionally discovered by scanning `/proc` for
+//!   `PPid == parent` while the parent is still alive (the held connection
+//!   prevents drain completion), proving the parent spawned a replacement
+//!   and serving the mid-test overlap assertions; cleanup does not depend
+//!   on that discovery.
 //! - Coverage only: no product code is touched by this test.
 
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -195,17 +204,23 @@ impl HttpConn {
 }
 
 /// Owns the parent `qpxd` process plus any discovered child pid so every
-/// failure path still terminates both daemons.
+/// failure path still terminates both daemons. `pgid` is the test-private
+/// process group created by `spawn_qpxd` (`pgid == parent pid`); the upgrade
+/// replacement inherits it, so group kill reaches it even after it is
+/// reparented to init.
 struct ChildGuard {
     child: Child,
     extra: Vec<i32>,
+    pgid: i32,
 }
 
 impl ChildGuard {
     fn new(child: Child) -> Self {
+        let pgid = child.id() as i32;
         Self {
             child,
             extra: Vec::new(),
+            pgid,
         }
     }
 
@@ -220,11 +235,24 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        // Stop the parent before discovering its children: a live parent
-        // could fork the replacement after the /proc scan has passed its
-        // pid, orphaning it when the parent dies. Signal delivery is
-        // asynchronous, so wait until the parent is actually observed in
-        // stopped state before scanning; recorded pids are killed too.
+        // Kill the whole test-private process group FIRST: if a regressed
+        // parent exits immediately after handoff before discovery, the
+        // replacement is reparented to init and PPid scans (including the
+        // one below) miss it, leaking the daemon on exactly the failure
+        // path this test exists to catch. The group holds only this test's
+        // parent plus its upgrade replacement (the harness runs in a
+        // different group), so nothing else is affected.
+        // SAFETY: negative pid selects process group `-pgid`; SIGKILL to the
+        // test-private group needs no handling of ESRCH (already exited).
+        unsafe {
+            libc::kill(-self.pgid, libc::SIGKILL);
+        }
+        // Belt-and-suspenders for the non-reparented path: stop the parent
+        // before discovering its children, so a live parent cannot fork the
+        // replacement after the /proc scan has passed its pid. Signal
+        // delivery is asynchronous, so wait until the parent is actually
+        // observed in stopped state before scanning; recorded pids are
+        // killed too (harmless if the group kill above already got them).
         // SAFETY: SIGSTOP to this test's own spawned parent; ESRCH (already
         // exited) needs no handling.
         unsafe {
@@ -248,7 +276,11 @@ impl Drop for ChildGuard {
 
 /// Poll `/proc/<pid>/stat` until the parent reaches stopped state (`T`), is
 /// gone, or a bounded deadline passes. Observing `T` establishes that no
-/// further fork can occur before the caller's child scan.
+/// further fork can occur before the caller's child scan. A zombie (`Z`) or
+/// dead (`X`) parent is equally terminal -- it can no longer fork -- so it
+/// also returns immediately instead of burning the deadline; this matters
+/// because `ChildGuard::drop` group-kills before stopping, leaving an
+/// already-dead parent behind on the fast path.
 fn wait_parent_stopped(pid: i32) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -261,7 +293,7 @@ fn wait_parent_stopped(pid: i32) {
             return;
         };
         let state = after_comm.trim_start().chars().next();
-        if state == Some('T') || state.is_none() {
+        if matches!(state, Some('T') | Some('t') | Some('Z') | Some('X') | None) {
             return;
         }
         if std::time::Instant::now() >= deadline {
@@ -294,13 +326,48 @@ fn spawn_qpxd(config: &Path, stdout_log: &Path, stderr_log: &Path) -> Child {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_qpxd"));
     let out = fs::File::create(stdout_log).expect("create stdout log");
     let err = fs::File::create(stderr_log).expect("create stderr log");
-    Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(["run", "--config"])
         .arg(config)
         .stdout(Stdio::from(out))
-        .stderr(Stdio::from(err))
-        .spawn()
-        .expect("spawn qpxd")
+        .stderr(Stdio::from(err));
+    // Make the parent a process-group leader so `ChildGuard::drop` can reap
+    // the whole group (parent plus upgrade replacement, which inherits the
+    // pgid because qpxd spawns it with a plain `std::process::Command` and
+    // never calls `setsid`/`setpgid` on children -- verified in
+    // `qpxd/src/upgrade/unix.rs::spawn_ready_process`, whose only `pre_exec`
+    // clears CLOEXEC on the readiness fd, and by workspace-wide search: no
+    // other `setpgid`/`setsid` call exists outside tests).
+    // SAFETY: `pre_exec` runs the closure in the child between fork and exec
+    // while single-threaded; the closure performs only the async-signal-safe
+    // `setpgid(0, 0)` (covered by this unsafe block) and propagates errno
+    // without allocating on the failure path.
+    unsafe {
+        command.pre_exec(|| {
+            // Async-signal-safe libc call joining the child to its own new
+            // process group (`pgid == child pid`); the return value is
+            // checked and errno becomes the spawn error. No inner unsafe
+            // block: this closure already sits inside the outer one.
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn().expect("spawn qpxd")
+}
+
+/// Best-effort process-group id of `pid` via `/proc/<pid>/stat` (fields
+/// after `(comm)`: state, ppid, pgrp, ...). Returns `None` if the process is
+/// already gone or the line does not parse.
+fn pgid_of(pid: i32) -> Option<i32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit(')').next()?;
+    let mut fields = after_comm.split_whitespace();
+    let _state = fields.next()?;
+    let _ppid = fields.next()?;
+    fields.next()?.parse::<i32>().ok()
 }
 
 fn log_tail(path: &Path) -> String {
@@ -502,21 +569,41 @@ async fn binary_upgrade_drains_inflight_request_and_keepalive() {
             log_tail(&stderr_log)
         )
     });
+    // Best-effort evidence that the replacement inherited the test-private
+    // process group (`pgid == parent pid`), which `ChildGuard::drop`'s group
+    // kill depends on. Deliberately soft: reading `/proc/<child>/stat` can
+    // race child exit, and failing the test on that observability race would
+    // add a new flake source, while the functional assertions below (fresh
+    // conn served, parent exit, post-drain serving) already prove the upgrade
+    // itself. The note is included in later failure messages instead.
+    let pgid_note = match pgid_of(child_pid) {
+        Some(pgid) if pgid == parent_pid => {
+            format!("child pgid {pgid} == parent pid {parent_pid} (group shared)")
+        }
+        Some(pgid) => {
+            format!("child pgid {pgid} != parent pid {parent_pid} (group NOT shared!)")
+        }
+        None => format!("child {child_pid} pgid unreadable (exited before stat read)"),
+    };
+    eprintln!("upgrade pgid check: {pgid_note}");
     let mut conn_c = connect_retry(edge_port, "fresh conn while draining").await;
     let fresh = get_ok(&mut conn_c, "/", "fresh GET while draining").await;
-    assert_eq!(fresh, b"ok", "fresh response body while draining");
+    assert_eq!(
+        fresh, b"ok",
+        "fresh response body while draining; {pgid_note}"
+    );
 
     // 4. Closing the held connection lets the parent exit; the child keeps
     //    serving afterwards.
     drop(conn_a);
     assert!(
         wait_parent_exit(&mut guard).await,
-        "parent did not exit within {DRAIN_TIMEOUT:?} after held conn closed"
+        "parent did not exit within {DRAIN_TIMEOUT:?} after held conn closed; {pgid_note}"
     );
     drop(conn_c);
     let mut conn_d = connect_retry(edge_port, "fresh conn after drain").await;
     let after = get_ok(&mut conn_d, "/", "GET after parent exit").await;
-    assert_eq!(after, b"ok", "response body after parent exit");
+    assert_eq!(after, b"ok", "response body after parent exit; {pgid_note}");
 
     terminate_pid(child_pid).await;
     backend_task.abort();
