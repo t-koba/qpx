@@ -220,15 +220,22 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        for pid in &self.extra {
-            // SAFETY: best-effort SIGKILL of a recorded qpxd child; ESRCH
-            // (already gone) needs no handling here.
+        // Kill the replacement process first: it is the leak risk on early
+        // failure paths where discovery/tracking never ran. Scan /proc for
+        // current children of the parent in addition to recorded pids, so
+        // a failure between SIGUSR2 and tracking still cannot leak it.
+        let mut victims = std::mem::take(&mut self.extra);
+        victims.extend(children_of(self.pid()));
+        victims.dedup();
+        for pid in &victims {
+            // SAFETY: best-effort SIGKILL of a qpxd child of this test's
+            // parent; ESRCH (already gone) needs no handling here.
             unsafe {
                 libc::kill(*pid, libc::SIGKILL);
             }
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -436,6 +443,13 @@ async fn binary_upgrade_drains_inflight_request_and_keepalive() {
     // the spawned parent daemon owned by this test's guard.
     let kill_rc = unsafe { libc::kill(parent_pid, libc::SIGUSR2) };
     assert_eq!(kill_rc, 0, "SIGUSR2 to parent failed");
+    // Own the replacement process before any post-signal assertion: if
+    // the in-flight response or a later step fails, the guard kills the
+    // child too (its Drop also rescans /proc as a backstop).
+    let discovered_child = wait_for_child(parent_pid).await;
+    if let Some(pid) = discovered_child {
+        guard.track(pid);
+    }
     let (status, body) = timeout(DRAIN_TIMEOUT, conn_a.read_response())
         .await
         .expect("in-flight /slow response timed out")
@@ -449,14 +463,13 @@ async fn binary_upgrade_drains_inflight_request_and_keepalive() {
 
     // 3. While the parent drains (held open by conn A), the upgraded child
     //    must already serve fresh connections: old/new overlap.
-    let child_pid = wait_for_child(parent_pid).await.unwrap_or_else(|| {
+    let child_pid = discovered_child.unwrap_or_else(|| {
         panic!(
             "upgraded child never appeared; stdout:\n{}\nstderr:\n{}",
             log_tail(&stdout_log),
             log_tail(&stderr_log)
         )
     });
-    guard.track(child_pid);
     let mut conn_c = connect_retry(edge_port, "fresh conn while draining").await;
     let fresh = get_ok(&mut conn_c, "/", "fresh GET while draining").await;
     assert_eq!(fresh, b"ok", "fresh response body while draining");
