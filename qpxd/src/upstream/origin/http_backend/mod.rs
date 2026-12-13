@@ -645,7 +645,14 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
 ) -> Result<RawHttp1ResponseRelay<TcpStream>> {
     let mut interim_sink = interim_sender.map(crate::upstream::raw_http1::InterimResponseSink::new);
     session.prepare_for(origin).await?;
-    let (connection, reused) = match session.take_connection().or_else(|| origin.slot.pop_idle()) {
+    // The sticky session slot bypasses `pop_idle` expiry checks, so drop an
+    // expired stashed connection here and fall through to the normal
+    // idle/dial path. Birth is the pool checkout birth preserved via
+    // `pending_birth` through the session stash/recycle closures.
+    let stashed = session.take_connection().filter(|connection| {
+        !pool::connection_birth_expired(connection.birth, origin.slot.max_connection_age())
+    });
+    let (connection, reused) = match stashed.or_else(|| origin.slot.pop_idle()) {
         Some(connection) => (connection, true),
         None => (
             open_plain_http_origin_stream(origin.connect_authority.as_ref()).await?,

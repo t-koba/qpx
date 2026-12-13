@@ -46,7 +46,7 @@ fn store_max_connection_age(stored: &AtomicU64, max_age: Option<Duration>) {
     );
 }
 
-fn connection_birth_expired(birth: Instant, max_age: Option<Duration>) -> bool {
+pub(super) fn connection_birth_expired(birth: Instant, max_age: Option<Duration>) -> bool {
     max_age.is_some_and(|max| birth.elapsed() >= max)
 }
 static DIRECT_ORIGIN_POOL_EVICTIONS: AtomicU64 = AtomicU64::new(0);

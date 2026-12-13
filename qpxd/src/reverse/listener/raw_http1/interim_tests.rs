@@ -254,3 +254,82 @@ async fn raw_http1_idle_keep_alive_expires_at_age_cap() {
     .await
     .expect("idle expiry must finish");
 }
+
+#[tokio::test]
+async fn raw_http1_trickled_head_does_not_extend_age_cap() {
+    // The raw fast path recomputes the effective timeout before every pending
+    // wait from the remaining cap, so each trickled byte shrinks the next
+    // deadline and the whole head stays bounded by the cap. Cap ~150 ms,
+    // trickle 1 byte every ~60 ms after one completed request; the server must
+    // close within ~2 s without dispatching the partial head upstream.
+    timeout(Duration::from_secs(5), async {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let reverse = super::super::tests::build_reloadable_reverse(origin_addr);
+        let conn = ReverseConnInfo::plain(([127, 0, 0, 1], 12345).into(), 80);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (server, _) = listener.accept().await.unwrap();
+            serve_raw_or_fallback(
+                server,
+                Bytes::new(),
+                reverse,
+                conn,
+                Duration::from_secs(30),
+                Some(ConnectionAgeLimit {
+                    started: std::time::Instant::now(),
+                    max_duration: Duration::from_millis(150),
+                }),
+            )
+            .await
+            .expect("serve");
+        });
+        let upstream = tokio::spawn(async move {
+            // First request is served; the trickled second head must never
+            // arrive as a complete upstream request.
+            let mut stream = accept_request(&origin).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK",
+                )
+                .await
+                .unwrap();
+            // No second upstream head should complete before the downstream
+            // cap closes the connection.
+            let second = timeout(Duration::from_secs(2), accept_request(&origin)).await;
+            assert!(
+                second.is_err(),
+                "trickled partial head must not reach the origin"
+            );
+        });
+        let mut client = tokio::net::TcpStream::connect(client_addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: reverse.test\r\nConnection: keep-alive\r\n\r\n")
+            .await
+            .unwrap();
+        let head = read_head(&mut client).await;
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        let mut body = [0u8; 2];
+        client.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"OK");
+        let partial =
+            b"GET /second HTTP/1.1\r\nHost: reverse.test\r\nConnection: keep-alive\r\n\r\n";
+        let trickle = tokio::spawn(async move {
+            for byte in partial.iter() {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if client.write_all(std::slice::from_ref(byte)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        timeout(Duration::from_secs(2), server)
+            .await
+            .expect("trickled head must not extend the age cap")
+            .expect("server task");
+        trickle.abort();
+        upstream.abort();
+    })
+    .await
+    .expect("trickle expiry must finish");
+}

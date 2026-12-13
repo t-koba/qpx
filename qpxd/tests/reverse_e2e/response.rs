@@ -476,6 +476,140 @@ edges:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reverse_upstream_rotation_uses_new_connection_after_max_age() -> Result<()> {
+    // Prepared-session reuse must honor the upstream max connection age: the
+    // sticky per-downstream slot bypasses `pop_idle` expiry checks, so an
+    // expired stashed origin connection must be dropped and replaced. Pre-warm
+    // the global pool so the persistent downstream's first request reuses a
+    // pooled upstream connection older than itself; the second request on the
+    // same downstream must then dial a fresh upstream connection.
+    use hyper_util::rt::TokioIo;
+    let origin_conns = Arc::new(AtomicUsize::new(0));
+    let origin_hits = Arc::new(AtomicUsize::new(0));
+    let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
+    origin_listener.set_nonblocking(true)?;
+    let origin_addr = origin_listener.local_addr()?;
+    {
+        let conns = Arc::clone(&origin_conns);
+        let hits = Arc::clone(&origin_hits);
+        tokio::spawn(async move {
+            let listener =
+                tokio::net::TcpListener::from_std(origin_listener).expect("tokio origin listener");
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = Arc::clone(&hits);
+                let conns = Arc::clone(&conns);
+                tokio::spawn(async move {
+                    let counted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let service = service_fn(move |_req: Request<hyper::body::Incoming>| {
+                        let hits = Arc::clone(&hits);
+                        let conns = Arc::clone(&conns);
+                        let counted = Arc::clone(&counted);
+                        async move {
+                            if !counted.swap(true, Ordering::Relaxed) {
+                                conns.fetch_add(1, Ordering::Relaxed);
+                            }
+                            hits.fetch_add(1, Ordering::Relaxed);
+                            Ok::<_, Infallible>(Response::new(full_body("ROTATE")))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    }
+    // Give the origin accept loop a moment to start.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let dir = temp_dir("qpxd-reverse-rotation-e2e")?;
+    let cfg = dir.join("reverse-rotation.yaml");
+    let (port, _qpxd) =
+        spawn_qpxd_on_random_port(&cfg, dir.join("reverse-rotation.log"), |port| {
+            format!(
+                r#"upstreams:
+- name: origin
+  url: http://{origin_addr}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 100
+edges:
+- kind: reverse
+  name: reverse
+  listen: 127.0.0.1:{port}
+  routes:
+  - match:
+      path:
+      - /
+    target:
+      type: upstream
+      upstreams:
+      - origin"#
+            )
+        })?;
+
+    // Pre-warm: create upstream connection C1, then close the downstream so
+    // C1 is recycled to the global idle pool via the session-target drop.
+    {
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+        let mut warm = timeout(Duration::from_secs(5), TcpStream::connect(addr))
+            .await
+            .context("warm connect timed out")??;
+        warm.write_all(AGE_CAP_REQUEST).await?;
+        let (status, body) = read_raw_http1_response(&mut warm).await?;
+        assert_eq!(status, 200);
+        assert_eq!(body, b"ROTATE");
+    }
+    // Let the pre-warmed upstream connection settle in the global pool.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        origin_conns.load(Ordering::Relaxed),
+        1,
+        "pre-warm must dial exactly one upstream connection"
+    );
+
+    // Persistent downstream: its first request reuses the pooled C1 (birth
+    // older than this downstream), so no new accept yet.
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let mut conn = timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .context("connect timed out")??;
+    conn.write_all(AGE_CAP_REQUEST).await?;
+    let (status, body) = read_raw_http1_response(&mut conn).await?;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"ROTATE");
+    assert_eq!(
+        origin_conns.load(Ordering::Relaxed),
+        1,
+        "first request on the persistent downstream must reuse the pooled upstream connection"
+    );
+
+    // Wait until C1 is older than the 100 ms cap but this downstream (started
+    // ~50 ms after C1) is still alive: the window is the gap between the two
+    // births. 70 ms lands inside it with margin on both sides.
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    conn.write_all(AGE_CAP_REQUEST).await?;
+    let (status, body) = read_raw_http1_response(&mut conn).await?;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"ROTATE");
+    assert_eq!(
+        origin_hits.load(Ordering::Relaxed),
+        3,
+        "both persistent requests plus pre-warm must reach the origin"
+    );
+    assert_eq!(
+        origin_conns.load(Ordering::Relaxed),
+        2,
+        "expired session connection must rotate to a fresh upstream connection"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_request() -> Result<()>
 {
     // Idle expiry: after one fast response, send nothing more. The server

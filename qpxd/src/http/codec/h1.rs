@@ -223,39 +223,56 @@ where
         // Bound the idle wait for the next request head by the age cap so a
         // silent keep-alive connection expires at the cap instead of waiting
         // out the full header timeout. In-flight requests are unaffected: the
-        // cap still only bites between requests.
-        let effective_header_timeout = match age_limit {
-            Some(limit) => header_read_timeout.min(limit.remaining()),
-            None => header_read_timeout,
-        };
-        let parsed =
-            match read_http1_request_head(&mut read_half, &mut read_buf, effective_header_timeout)
-                .await
+        // cap still only bites between requests. The outer deadline bounds the
+        // entire head read absolutely: the inner per-read timeout is rearmed
+        // on every partial byte, so a trickle would otherwise hold the
+        // connection open past the cap indefinitely.
+        // When the cap is unset the header timeout stays per-read; only a set
+        // cap arms an absolute outer deadline (the remaining age) for the
+        // whole head, leaving per-read header-timeout semantics intact.
+        let head_result = if let Some(limit) = age_limit {
+            match tokio::time::timeout(
+                limit.remaining(),
+                read_http1_request_head(&mut read_half, &mut read_buf, header_read_timeout),
+            )
+            .await
             {
-                Ok(Some(parsed)) => parsed,
-                Ok(None) => return Ok(()),
-                Err(err) => {
+                Ok(inner) => inner,
+                Err(_) => {
                     if age_limit.is_some_and(|limit| limit.expired()) {
                         return Ok(());
                     }
-                    let status = if err.downcast_ref::<RequestHeaderFieldsTooLarge>().is_some() {
-                        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
-                    } else {
-                        StatusCode::BAD_REQUEST
-                    };
-                    write_status_and_headers(
-                        &mut write_half,
-                        &mut response_head_buf,
-                        Version::HTTP_11,
-                        status,
-                        &HeaderMap::new(),
-                        ConnectionHeaderMode::Close,
-                    )
-                    .await?;
-                    let _ = write_half.shutdown().await;
-                    return Err(err);
+                    return Err(anyhow!("HTTP/1 request header read timed out"));
                 }
-            };
+            }
+        } else {
+            read_http1_request_head(&mut read_half, &mut read_buf, header_read_timeout).await
+        };
+        let parsed = match head_result {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return Ok(()),
+            Err(err) => {
+                if age_limit.is_some_and(|limit| limit.expired()) {
+                    return Ok(());
+                }
+                let status = if err.downcast_ref::<RequestHeaderFieldsTooLarge>().is_some() {
+                    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                write_status_and_headers(
+                    &mut write_half,
+                    &mut response_head_buf,
+                    Version::HTTP_11,
+                    status,
+                    &HeaderMap::new(),
+                    ConnectionHeaderMode::Close,
+                )
+                .await?;
+                let _ = write_half.shutdown().await;
+                return Err(err);
+            }
+        };
 
         read_buf.advance(parsed.consumed);
         if age_limit.is_some_and(|limit| limit.expired()) {

@@ -2945,3 +2945,86 @@ async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
         .expect("read");
     assert_eq!(n, 0, "idle connection must be closed at the cap");
 }
+
+#[derive(Clone)]
+struct CountingOkService {
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RequestHandler<Request<Body>> for CountingOkService {
+    type Response = OwnerResponse<Body>;
+    type Error = Infallible;
+
+    async fn call(&self, _req: Request<Body>) -> Result<OwnerResponse<Body>, Infallible> {
+        self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(OwnerResponse::from_http(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_LENGTH, "2")
+                .body(Body::from("OK"))
+                .expect("response"),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
+    // Trickled partial head must not extend the age cap: cap ~150 ms, client
+    // sends 1 byte every ~60 ms after a first completed request. The inner
+    // per-read timeout is rearmed on every byte, so without an absolute outer
+    // deadline the connection would stay open indefinitely. The server must
+    // close within ~2 s and never dispatch the partial request.
+    use tokio::io::AsyncWriteExt;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let service_hits = Arc::clone(&hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        serve_http1_tcp_with_interim_and_capacity(
+            socket,
+            Bytes::new(),
+            CountingOkService { hits: service_hits },
+            Duration::from_secs(30),
+            16,
+            Some(ConnectionAgeLimit {
+                started: std::time::Instant::now(),
+                max_duration: Duration::from_millis(150),
+            }),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(b"GET /first HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write first");
+    let text = read_http1_response_text(&mut stream).await;
+    assert!(text.contains("HTTP/1.1 200"), "{text}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    // Trickle a second head one byte at a time; each write is well under both
+    // the header timeout and the remaining cap, so only an absolute deadline
+    // can close the connection.
+    let partial = b"GET /second HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n";
+    let trickle = tokio::spawn(async move {
+        for byte in partial.iter() {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if stream.write_all(std::slice::from_ref(byte)).await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("trickled head must not extend the age cap")
+        .expect("server task");
+    trickle.abort();
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "partial trickled request must never be dispatched"
+    );
+}
