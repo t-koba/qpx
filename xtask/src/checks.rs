@@ -4006,10 +4006,11 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "aarch64-unknown-linux-musl",
             "x86_64-apple-darwin",
             "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-musl",
         ]
     {
-        violations.push("release.yml build must stage all five release targets".to_string());
+        violations.push("release.yml build must stage all six release targets".to_string());
     }
     if !matrix_entry_matches(
         matrix,
@@ -4061,6 +4062,7 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "aarch64-apple-darwin",
             "x86_64-apple-darwin",
             "x86_64-pc-windows-msvc",
+            "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-musl",
         ]
         || tagged_smoke_matrix.trim_end()
@@ -4088,6 +4090,11 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
             "x86_64-pc-windows-msvc",
             &["- target: x86_64-pc-windows-msvc", "os: windows-2022"],
         )
+        || !matrix_entry_is_exactly(
+            tagged_include,
+            "x86_64-unknown-linux-gnu",
+            &["- target: x86_64-unknown-linux-gnu", "os: ubuntu-latest"],
+        )
         || !release_steps_in_order(
             smoke_tagged,
             &[
@@ -4106,7 +4113,7 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
         || smoke_tagged.contains("cargo build")
     {
         violations.push(
-            "release.yml must smoke the four exact staged non-ARM64 archives on native runners"
+            "release.yml must smoke the five exact staged non-ARM64 archives on native runners"
                 .to_string(),
         );
     }
@@ -4280,7 +4287,7 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
         || !build.contains("    runs-on: ${{ matrix.os }}")
     {
         violations.push(
-            "release-preflight.yml must build exactly the five release targets on their matrix runners"
+            "release-preflight.yml must build exactly the six release targets on their matrix runners"
                 .to_string(),
         );
     } else {
@@ -4295,11 +4302,12 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
                 "aarch64-unknown-linux-musl",
                 "x86_64-apple-darwin",
                 "x86_64-pc-windows-msvc",
+                "x86_64-unknown-linux-gnu",
                 "x86_64-unknown-linux-musl",
             ]
         {
             violations.push(
-                "release-preflight.yml must build exactly the five release targets on their matrix runners"
+                "release-preflight.yml must build exactly the six release targets on their matrix runners"
                     .to_string(),
             );
         }
@@ -4315,6 +4323,7 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
         ("aarch64-apple-darwin", "macos-15", "false", "true"),
         ("x86_64-apple-darwin", "macos-15-intel", "false", "true"),
         ("x86_64-pc-windows-msvc", "windows-2022", "false", "true"),
+        ("x86_64-unknown-linux-gnu", "ubuntu-latest", "false", "true"),
     ] {
         if !matrix_entry_is_exactly(
             include,
@@ -4384,7 +4393,7 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
         )
     {
         violations.push(
-            "release-preflight.yml must stage all five archives and smoke the exact staged ARM64 bytes"
+            "release-preflight.yml must stage all six archives and smoke the exact staged ARM64 bytes"
                 .to_string(),
         );
     }
@@ -7337,7 +7346,7 @@ mod tests {
             (
                 "- target: x86_64-apple-darwin",
                 "- target: extra",
-                "all five release targets",
+                "all six release targets",
             ),
             (
                 "- target: aarch64-unknown-linux-musl\n            os: ubuntu-latest\n            use_cross: true\n            smoke: false",
@@ -7397,7 +7406,7 @@ mod tests {
             (
                 "          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n          - target: aarch64-apple-darwin",
                 "          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n            extra: true\n          - target: aarch64-apple-darwin",
-                "must smoke the four exact staged non-ARM64 archives",
+                "must smoke the five exact staged non-ARM64 archives",
             ),
             (
                 "tool: cargo-about",
@@ -7480,7 +7489,7 @@ mod tests {
             "    name: smoke tagged archive (${{ matrix.target }})\n    needs: build\n    runs-on: ${{ matrix.os }}"
         ));
         assert!(release_workflow_violations(&tagged_with_extra_matrix_key).contains(
-            &"release.yml must smoke the four exact staged non-ARM64 archives on native runners"
+            &"release.yml must smoke the five exact staged non-ARM64 archives on native runners"
                 .to_string()
         ));
     }
@@ -7524,7 +7533,7 @@ mod tests {
             (
                 "    runs-on: ${{ matrix.os }}",
                 "    runs-on: ubuntu-latest",
-                "build exactly the five release targets",
+                "build exactly the six release targets",
             ),
             (
                 "run: python ./scripts/release_archive.py package \"${{ matrix.target }}\"",
@@ -7544,7 +7553,7 @@ mod tests {
             (
                 "retention-days: 7",
                 "retention-days: 1",
-                "stage all five archives",
+                "stage all six archives",
             ),
             (
                 "QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap",
