@@ -481,5 +481,6 @@ pub mod fuzz_support {
 }
 
 pub fn main_entry() -> anyhow::Result<()> {
+    crate::startup::prepare_process_startup();
     Daemon::default().run_cli()
 }

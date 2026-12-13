@@ -1,7 +1,7 @@
 use crate::cli::{Cli, Command, MatchConfigRequest};
 use crate::startup::{
-    check_with_runtime, explain_config, init_template_yaml, match_config, prepare_process_startup,
-    print_config_schema, run, run_with_runtime,
+    check_with_runtime, explain_config, init_template_yaml, match_config, print_config_schema, run,
+    run_with_runtime,
 };
 use anyhow::Result;
 use clap::Parser;
@@ -34,10 +34,7 @@ impl Daemon {
         qpx_core::tls::init_rustls_crypto_provider()?;
         let cli = Cli::parse();
         match cli.command {
-            Command::Run { config } => {
-                prepare_process_startup();
-                self.run_with_runtime(config)
-            }
+            Command::Run { config } => self.run_with_runtime(config),
             Command::Check { config } => self.check_with_runtime(config),
             Command::Init { template } => {
                 print!("{}", init_template_yaml(template));
