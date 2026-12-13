@@ -48,6 +48,7 @@ pub(crate) struct H3ConnInfo {
     pub(crate) peer_certificates: Option<Arc<Vec<Vec<u8>>>>,
     /// Outer downstream age limit, carried for forward-MITM inner re-serves
     /// so the decrypted inner chain expires at the outer cap.
+    #[allow(dead_code)] // read only by MITM inner-chain extraction (feature "mitm")
     pub(crate) connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
 }
 

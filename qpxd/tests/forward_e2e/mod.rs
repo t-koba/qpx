@@ -33,6 +33,9 @@ use sha2::{Digest, Sha256};
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
 ))]
 use std::fs;
+// Used by the auth, MITM-origin, H3 and qpx-backend helpers in this module
+// tree, all of which require `mitm` or `auth-basic`.
+#[cfg(any(feature = "mitm", feature = "auth-basic"))]
 use std::net::SocketAddr;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use std::path::Path;

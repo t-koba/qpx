@@ -193,7 +193,7 @@ where
         throttle,
     } = ctx;
     #[cfg(not(feature = "mitm"))]
-    let _ = (&host, port, direct_addr);
+    let _ = (&host, port, direct_addr, &connection_age_limit);
 
     match action.kind {
         ActionKind::Block | ActionKind::Respond => Ok(()),
