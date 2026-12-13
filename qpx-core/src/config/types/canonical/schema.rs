@@ -19,18 +19,18 @@ pub fn canonical_schema_value() -> serde_json::Value {
             "name": nullable_schema(json!({"type": "string"})),
             "match": {"type": "object"},
             "target": {"$ref": "#/$defs/routeTarget"},
-            "mirrors": {"type": "array", "items": {"type": "object"}},
+            "mirrors": {"type": "array", "items": {"$ref": "#/$defs/routeMirror"}},
             "headers": nullable_schema(json!({"type": "object"})),
             "timeout_ms": nullable_schema(json!({"type": "integer", "minimum": 1})),
-            "health_check": nullable_schema(json!({"type": "object"})),
-            "resilience": nullable_schema(json!({"type": "object"})),
-            "cache": nullable_schema(json!({"type": "object"})),
+            "health_check": nullable_schema(json!({"$ref": "#/$defs/healthCheckConfig"})),
+            "resilience": nullable_schema(json!({"$ref": "#/$defs/resilienceConfig"})),
+            "cache": nullable_schema(json!({"$ref": "#/$defs/cachePolicy"})),
             "capture": nullable_schema(json!({"$ref": "#/$defs/capturePolicy"})),
             "rate_limit": nullable_schema(json!({"type": "object"})),
             "path_rewrite": nullable_schema(json!({"type": "object"})),
             "upstream_trust_profile": nullable_schema(json!({"type": "string"})),
             "upstream_trust": nullable_schema(json!({"type": "object"})),
-            "lifecycle": nullable_schema(json!({"type": "object"})),
+            "lifecycle": nullable_schema(json!({"$ref": "#/$defs/endpointLifecycleConfig"})),
             "affinity": nullable_schema(json!({"type": "object"})),
             "policy_context": nullable_schema(json!({"type": "object"})),
             "destination_resolution": nullable_schema(json!({"type": "object", "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}})),
@@ -183,7 +183,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
             "routeTarget": {
                 "oneOf": [
                     {"type": "object", "required": ["type", "upstreams"], "additionalProperties": false, "properties": {"type": {"const": "upstream"}, "upstreams": {"type": "array", "items": {"type": "string"}}, "lb": {"type": "string"}}},
-                    {"type": "object", "required": ["type", "backends"], "additionalProperties": false, "properties": {"type": {"const": "weighted"}, "backends": {"type": "array", "items": {"type": "object"}}}},
+                    {"type": "object", "required": ["type", "backends"], "additionalProperties": false, "properties": {"type": {"const": "weighted"}, "backends": {"type": "array", "items": {"type": "object", "properties": {"weight": {"type": "integer", "minimum": 1}}}}}},
                     {"type": "object", "required": ["type", "endpoint"], "additionalProperties": false, "properties": {"type": {"const": "ipc"}, "endpoint": {"type": "string"}, "mode": {"enum": ["shm", "tcp"]}, "timeout_ms": {"type": "integer", "minimum": 1}, "body": {"$ref": "#/$defs/ipcBodyLimit"}}},
                     {"type": "object", "required": ["type", "response"], "additionalProperties": false, "properties": {"type": {"const": "local_response"}, "response": {"type": "object"}}},
                     {"type": "object", "required": ["type", "origin"], "additionalProperties": false, "properties": {"type": {"const": "webdav"}, "origin": {"type": "string", "minLength": 1}}},
@@ -214,7 +214,40 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "id": {"type": ["string", "null"]},
                     "order": {"type": ["integer", "null"]},
                     "settings": true
-                }
+                },
+                // Loader (validate/rules/http_modules.rs) bounds each
+                // module's parsed settings only for its own `type`; other
+                // types (and absent settings) stay permissive.
+                "allOf": [
+                    {
+                        "if": {"required": ["type"], "properties": {"type": {"const": "response_compression"}}},
+                        "then": {"properties": {"settings": {"properties": {
+                            "min_body_bytes": {"minimum": 1},
+                            "max_body_bytes": {"minimum": 1},
+                            "gzip_level": {"maximum": 9},
+                            "brotli_level": {"maximum": 11},
+                            "zstd_level": {"minimum": 0, "maximum": 22},
+                            "worker_count": {"minimum": 1, "maximum": 256},
+                            "dictionary": {"properties": {"id": {"maxLength": 1024}}}
+                        }}}}
+                    },
+                    {
+                        "if": {"required": ["type"], "properties": {"type": {"const": "subrequest"}}},
+                        "then": {"properties": {"settings": {
+                            "required": ["max_response_bytes"],
+                            "properties": {
+                                "timeout_ms": {"type": ["integer", "null"], "minimum": 1},
+                                "max_response_bytes": {"minimum": 1}
+                            }
+                        }}}
+                    },
+                    {
+                        "if": {"required": ["type"], "properties": {"type": {"const": "cache_purge"}}},
+                        "then": {"properties": {"settings": {"properties": {
+                            "response_status": {"minimum": 200, "maximum": 599}
+                        }}}}
+                    }
+                ]
             },
             "httpPolicy": {
                 "type": ["object", "null"],
@@ -391,8 +424,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "enabled": {"type": "boolean"},
                     "listen": nullable_schema(json!({"type": "string"})),
                     "response_priority_enabled": {"type": "boolean", "default": false},
-                    "connect_udp": nullable_schema(json!({"type": "object"})),
-                    "connect_ip": nullable_schema(json!({"type": "object"})),
+                    "connect_udp": nullable_schema(json!({"$ref": "#/$defs/connectUdpConfig"})),
+                    "connect_ip": nullable_schema(json!({"$ref": "#/$defs/connectIpConfig"})),
                     "connect_tcp_enabled": nullable_schema(json!({"type": "boolean"}))
                 }
             },
@@ -429,19 +462,259 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "max_event_id_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_SSE_EVENT_ID_BYTES}
                 }
             },
+            "ftpConfig": {
+                // Loader (validate/listeners.rs) rejects each limit == 0;
+                // FtpConfig is always present (defaults), so plain minimums
+                // mirror the loader exactly.
+                "type": "object",
+                "properties": {
+                    "max_request_body_bytes": {"type": "integer", "minimum": 1},
+                    "max_download_bytes": {"type": "integer", "minimum": 1},
+                    "timeout_ms": {"type": "integer", "minimum": 1}
+                }
+            },
+            "connectUdpConfig": {
+                // Loader (validate/listeners.rs) rejects each limit == 0
+                // whenever connect_udp is present; plain minimums mirror it.
+                "type": "object",
+                "properties": {
+                    "idle_timeout_secs": {"type": "integer", "minimum": 1},
+                    "max_capsule_buffer_bytes": {"type": "integer", "minimum": 1}
+                }
+            },
+            "connectIpConfig": {
+                // Loader (validate/listeners.rs) requires mtu >= 1280 and
+                // each limit > 0 whenever connect_ip is present. mtu is u16,
+                // hence the 65535 cap.
+                "type": "object",
+                "properties": {
+                    "mtu": {"type": "integer", "minimum": 1280, "maximum": 65535},
+                    "idle_timeout_secs": {"type": "integer", "minimum": 1},
+                    "max_capsule_buffer_bytes": {"type": "integer", "minimum": 1}
+                }
+            },
+            "cachePolicy": {
+                "type": "object",
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "default_ttl_secs": {"type": ["integer", "null"], "minimum": 0},
+                    "max_object_bytes": {"type": "integer", "minimum": 0}
+                },
+                // Loader (validate/rules/mod.rs validate_cache_policy, called
+                // from validate/listeners.rs and validate/reverse.rs) only
+                // validates the policy when cache.enabled is true; absent
+                // `enabled` means disabled, so the >= 1 bounds must not apply
+                // then (f00ad000 pattern).
+                "if": {
+                    "required": ["enabled"],
+                    "properties": {"enabled": {"const": true}}
+                },
+                "then": {
+                    "properties": {
+                        "default_ttl_secs": {"minimum": 1},
+                        "max_object_bytes": {"minimum": 1}
+                    }
+                }
+            },
+            "rateLimitQuotaConfig": {
+                // Loader (validate/rules/rate_limit.rs): interval_secs is
+                // 1..=MAX_STRUCTURED_INTEGER and amount is required and in the
+                // same range. The const is private to the validate module, so
+                // the bound is a literal citing validate/rules/rate_limit.rs.
+                "type": "object",
+                "required": ["amount"],
+                "properties": {
+                    "interval_secs": {"type": "integer", "minimum": 1, "maximum": 999999999999999_i64},
+                    "amount": {"type": "integer", "minimum": 1, "maximum": 999999999999999_i64}
+                }
+            },
+            "rateLimitConfig": {
+                // Loader (validate/rules/rate_limit.rs) rejects each present
+                // limit == 0 regardless of `enabled`; absent fields pass, so
+                // plain minimums mirror the loader. Presence relations
+                // (burst requires rps, enabled requires a section,
+                // experimental flags require quota) are cross-field and stay
+                // loader-only.
+                "type": "object",
+                "properties": {
+                    "requests": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "rps": {"type": ["integer", "null"], "minimum": 1},
+                            "burst": {"type": ["integer", "null"], "minimum": 1},
+                            "quota": {"anyOf": [{"$ref": "#/$defs/rateLimitQuotaConfig"}, {"type": "null"}]}
+                        }
+                    },
+                    "traffic": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "bytes_per_sec": {"type": ["integer", "null"], "minimum": 1},
+                            "burst_bytes": {"type": ["integer", "null"], "minimum": 1},
+                            "quota_bytes": {"anyOf": [{"$ref": "#/$defs/rateLimitQuotaConfig"}, {"type": "null"}]}
+                        }
+                    },
+                    "sessions": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "max_concurrency": {"type": ["integer", "null"], "minimum": 1},
+                            "quota_sessions": {"anyOf": [{"$ref": "#/$defs/rateLimitQuotaConfig"}, {"type": "null"}]}
+                        }
+                    }
+                }
+            },
+            "resilienceConfig": {
+                // Loader (validate/rules/resilience.rs
+                // validate_resilience_fields). Optional sub-objects/fields are
+                // only checked when present, so nullable minimums mirror the
+                // loader. Cross-field relatives (retry_body_threshold_bytes
+                // vs runtime cap, ejection max_ms >= base_ms) cannot be
+                // expressed locally and stay loader-only.
+                "type": "object",
+                "properties": {
+                    "max_upstream_concurrency": {"type": ["integer", "null"], "minimum": 1},
+                    "retry": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "attempts": {"type": "integer", "minimum": 1},
+                            "retry_body_threshold_bytes": {"type": "integer", "minimum": 1},
+                            "budget": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "retry_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+                                    "burst_tokens": {"type": "integer", "minimum": 1, "maximum": 42949672}
+                                }
+                            }
+                        }
+                    },
+                    "outlier_detection": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "consecutive_failures": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "http_5xx": {"type": ["integer", "null"], "minimum": 1},
+                                    "timeouts": {"type": ["integer", "null"], "minimum": 1},
+                                    "connect_errors": {"type": ["integer", "null"], "minimum": 1},
+                                    "resets": {"type": ["integer", "null"], "minimum": 1}
+                                }
+                            },
+                            "latency": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "p95_ms": {"type": ["integer", "null"], "minimum": 1},
+                                    "min_requests": {"type": ["integer", "null"], "minimum": 1}
+                                }
+                            }
+                        }
+                    },
+                    "ejection": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "base_ms": {"type": ["integer", "null"], "minimum": 1},
+                            "max_ms": {"type": ["integer", "null"], "minimum": 1}
+                        }
+                    }
+                }
+            },
+            "healthCheckConfig": {
+                // Loader (validate/rules/resilience.rs
+                // validate_health_check_config): the four limits are >= 1
+                // whenever health_check is present; expected_status entries
+                // are 100..=599 and the list must not be empty when set.
+                "type": "object",
+                "properties": {
+                    "interval_ms": {"type": "integer", "minimum": 1},
+                    "timeout_ms": {"type": "integer", "minimum": 1},
+                    "fail_threshold": {"type": "integer", "minimum": 1},
+                    "cooldown_ms": {"type": "integer", "minimum": 1},
+                    "http": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "expected_status": {"type": ["array", "null"], "minItems": 1, "items": {"type": "integer", "minimum": 100, "maximum": 599}}
+                        }
+                    }
+                }
+            },
+            "endpointLifecycleConfig": {
+                // Loader (validate/rules/resilience.rs
+                // validate_endpoint_lifecycle_config) rejects each present
+                // limit == 0; the at-least-one-of rule is non-numeric and
+                // stays loader-only.
+                "type": "object",
+                "properties": {
+                    "slow_start_ms": {"type": ["integer", "null"], "minimum": 1},
+                    "warmup_ms": {"type": ["integer", "null"], "minimum": 1},
+                    "drain_timeout_ms": {"type": ["integer", "null"], "minimum": 1}
+                }
+            },
+            "routeMirror": {
+                // Loader (validate/reverse.rs): percent is 1..=100 and
+                // max_mirror_body_bytes is >= 1 when set.
+                "type": "object",
+                "properties": {
+                    "percent": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "max_mirror_body_bytes": {"type": ["integer", "null"], "minimum": 1}
+                }
+            },
+            "upstreamConfig": {
+                // Loader (validate/upstreams.rs): discovery limits are >= 1
+                // whenever discovery is present (port is u16, hence 65535);
+                // min_ttl <= max_ttl is cross-field and stays loader-only.
+                // resilience shares the route-level rules.
+                "type": "object",
+                "properties": {
+                    "discovery": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "interval_ms": {"type": "integer", "minimum": 1},
+                            "min_ttl_ms": {"type": "integer", "minimum": 1},
+                            "max_ttl_ms": {"type": "integer", "minimum": 1},
+                            "port": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535}
+                        }
+                    },
+                    "resilience": {"anyOf": [{"$ref": "#/$defs/resilienceConfig"}, {"type": "null"}]}
+                }
+            },
+            "cacheBackendConfig": {
+                // Loader (validate/upstreams.rs validate_cache_backends):
+                // timeout_ms/max_object_bytes are >= 1 for every kind; the
+                // disk-only bounds apply only when kind == "disk" (the
+                // default kind is redis, so absent kind means non-disk).
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "commit_lock_stripes": {"type": "integer", "minimum": 0},
+                    "max_bytes": {"type": ["integer", "null"], "minimum": 0},
+                    "sweep_interval_secs": {"type": "integer", "minimum": 0},
+                    "timeout_ms": {"type": "integer", "minimum": 1},
+                    "max_object_bytes": {"type": "integer", "minimum": 1}
+                },
+                "if": {
+                    "required": ["kind"],
+                    "properties": {"kind": {"const": "disk"}}
+                },
+                "then": {
+                    "required": ["max_bytes"],
+                    "properties": {
+                        "commit_lock_stripes": {"minimum": 1},
+                        "max_bytes": {"type": "integer", "minimum": 1048576},
+                        "sweep_interval_secs": {"minimum": 1}
+                    }
+                }
+            },
             "commonEdgeFields": {
                 "type": "object",
                 "properties": {
                     "tls_inspection": {"type": ["object", "null"]},
                     "connection_filter": {"type": "array", "items": {"type": "object"}},
-                    "rules": {"type": "array", "items": {"type": "object"}},
+                    "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}},
                     "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})),
                     "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})),
-                    "ftp": {"type": "object"},
+                    "ftp": {"$ref": "#/$defs/ftpConfig"},
                     "xdp": {"type": ["object", "null"]},
-                    "cache": {"type": ["object", "null"]},
+                    "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]},
                     "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]},
-                    "rate_limit": {"type": ["object", "null"]},
+                    "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]},
                     "policy_context": {"type": ["object", "null"]},
                     "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}},
                     "http": {"$ref": "#/$defs/httpPolicy"},
@@ -744,9 +1017,9 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     }
                 }
             },
-            "traffic": {"type": "object"},
-            "upstreams": {"type": "array"},
-            "caches": {"type": "array"},
+            "traffic": {"type": "object", "properties": {"rate_limit_profiles": {"type": "array", "items": {"allOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}]}}}},
+            "upstreams": {"type": "array", "items": {"$ref": "#/$defs/upstreamConfig"}},
+            "caches": {"type": "array", "items": {"$ref": "#/$defs/cacheBackendConfig"}},
             "acme": {"anyOf": [{"$ref": "#/$defs/acmeConfig"}, {"type": "null"}]},
             "edges": {
                 "type": "array",
@@ -755,14 +1028,14 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         },
                         {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": nullable_schema(json!({"$ref": "#/$defs/reverseHttp3Config"})), "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object"}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"type": "object"}, "xdp": {"type": ["object", "null"]}, "cache": {"type": ["object", "null"]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"type": ["object", "null"]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         }
                     ]
