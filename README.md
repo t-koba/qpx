@@ -22,11 +22,14 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
-  HTTP/2 extended CONNECT, or HTTP/3 `http3-backend-qpx`; the default
-  `http3-backend-h3` uses `h3` 0.0.8 and rejects unknown `:protocol` tokens
-  such as `websocket`. HTTP/3 CONNECT-UDP / MASQUE works with either backend;
-  generic non-WebTransport extended-CONNECT relay requires
-  `http3-backend-qpx`. Opt-in CONNECT-TCP is available over HTTP/2 extended
+  HTTP/2 extended CONNECT, or HTTP/3 extended CONNECT with either backend:
+  the default `http3-backend-h3` (upstream `h3` 0.0.9) relays the RFC 9220
+  `websocket` token through its generic extended-CONNECT relay, while
+  unrecognized `:protocol` tokens are still rejected by the `h3` parser.
+  Packaged `x86_64-unknown-linux-gnu` release binaries are built with
+  `http3-backend-qpx` instead (see `scripts/build-qpxd-layout.sh`). HTTP/3
+  CONNECT-UDP / MASQUE works with either backend; generic non-WebTransport
+  extended-CONNECT relay is provided by both backends. Opt-in CONNECT-TCP is available over HTTP/2 extended
   CONNECT and, with `http3-backend-qpx`, over HTTP/3; it follows the capsule
   framing in `draft-ietf-httpbis-connect-tcp-18`.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
@@ -136,8 +139,13 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   available with this backend.
 - `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,
   classic CONNECT, CONNECT-UDP / MASQUE, and upstream HTTP/3 proxying. Its
-  `h3` 0.0.8 parser rejects unknown `:protocol` tokens such as `websocket`; it
-  does not provide generic non-WebTransport extended-CONNECT relaying.
+  `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as the
+  RFC 9220 `websocket` token, which qpx relays through its generic
+  extended-CONNECT handler without qpx-specific token validation; unrecognized
+  tokens remain rejected. The standard-backend smoke test is repository-local
+  and does not establish external WebSocket interoperability. Packaged
+  `x86_64-unknown-linux-gnu` release binaries use `http3-backend-qpx` instead
+  (built by `scripts/build-qpxd-layout.sh`).
 - `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
   HTTP/3 use cases, including generic non-WebTransport extended-CONNECT relay
   and opt-in CONNECT-TCP draft-18 capsule framing. Its retained WebTransport
