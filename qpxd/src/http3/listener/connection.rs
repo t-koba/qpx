@@ -518,14 +518,14 @@ mod handshake_age_tests {
     async fn read_frame_raw(recv: &mut quinn::RecvStream, label: &str) -> Result<(u64, Bytes)> {
         let mut buf = Vec::new();
         loop {
-            if let Some((frame_type, used_type)) = read_varint_partial(buf.as_slice())? {
-                if let Some((frame_len, used_len)) = read_varint_partial(&buf[used_type..])? {
-                    let payload_start = used_type + used_len;
-                    let payload_end = payload_start + frame_len as usize;
-                    if buf.len() >= payload_end {
-                        let payload = Bytes::copy_from_slice(&buf[payload_start..payload_end]);
-                        return Ok((frame_type, payload));
-                    }
+            if let Some((frame_type, used_type)) = read_varint_partial(buf.as_slice())?
+                && let Some((frame_len, used_len)) = read_varint_partial(&buf[used_type..])?
+            {
+                let payload_start = used_type + used_len;
+                let payload_end = payload_start + frame_len as usize;
+                if buf.len() >= payload_end {
+                    let payload = Bytes::copy_from_slice(&buf[payload_start..payload_end]);
+                    return Ok((frame_type, payload));
                 }
             }
             let chunk = timeout(TEST_TIMEOUT, recv.read_chunk(4096, true))
