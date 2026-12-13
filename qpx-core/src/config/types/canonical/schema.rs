@@ -1,7 +1,8 @@
 use crate::config::defaults::default_runtime_cache_writeback_concurrency;
 use crate::config::{
     MAX_CACHE_WRITEBACK_CONCURRENCY, MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES,
-    MAX_SSE_EVENT_ID_BYTES, MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
+    MAX_OBSERVED_BODY_BYTES, MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES,
+    MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
 };
 use serde_json::json;
 
@@ -73,9 +74,9 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "tcp_backlog": {"type": "integer", "minimum": 1, "maximum": i32::MAX},
                     "max_h3_request_body_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
                     "max_h3_response_body_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
-                    "max_reverse_retry_template_body_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
-                    "max_observed_request_body_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
-                    "max_observed_response_body_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
+                    "max_reverse_retry_template_body_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES},
+                    "max_observed_request_body_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_OBSERVED_BODY_BYTES},
+                    "max_observed_response_body_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_OBSERVED_BODY_BYTES},
                     "cache_writeback_concurrency": {
                         "type": "integer", "minimum": 1, "maximum": MAX_CACHE_WRITEBACK_CONCURRENCY,
                         "default": default_runtime_cache_writeback_concurrency(),
@@ -103,8 +104,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "webtransport_stream_channel_capacity": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
                     "datagram_overflow_strategy": {"enum": ["drop_newest"]},
                     "max_grpc_message_bytes": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
-                    "max_grpc_web_trailer_bytes": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
-                    "max_grpc_stream_duration_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
+                    "max_grpc_web_trailer_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_GRPC_WEB_TRAILER_BYTES},
+                    "max_grpc_stream_duration_ms": {"type": "integer", "minimum": 1, "maximum": MAX_GRPC_STREAM_DURATION_MS},
                     "sse": {"$ref": "#/$defs/sseStreamingPolicy"}
                 }
             },
@@ -175,7 +176,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "properties": {
                     "plaintext": {"type": "boolean"},
                     "encrypted": {"type": "boolean"},
-                    "max_chunk_bytes": {"type": "integer", "minimum": 0},
+                    "max_chunk_bytes": {"type": "integer", "minimum": 1},
                     "redact": {"$ref": "#/$defs/captureRedaction"}
                 }
             },
@@ -360,11 +361,11 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "response_priority_enabled": {"type": "boolean", "default": false},
                     "listen": nullable_schema(json!({"type": "string"})),
                     "passthrough_upstreams": {"type": "array", "items": {"type": "string"}},
-                    "passthrough_max_sessions": {"type": "integer", "minimum": 0},
-                    "passthrough_idle_timeout_secs": {"type": "integer", "minimum": 0},
-                    "passthrough_max_new_sessions_per_sec": {"type": "integer", "minimum": 0},
-                    "passthrough_min_client_bytes": {"type": "integer", "minimum": 0},
-                    "passthrough_max_amplification": {"type": "integer", "minimum": 0}
+                    "passthrough_max_sessions": {"type": "integer", "minimum": 1},
+                    "passthrough_idle_timeout_secs": {"type": "integer", "minimum": 1},
+                    "passthrough_max_new_sessions_per_sec": {"type": "integer", "minimum": 1},
+                    "passthrough_min_client_bytes": {"type": "integer", "minimum": 1},
+                    "passthrough_max_amplification": {"type": "integer", "minimum": 1}
                 }
             },
             "ingressHttp3Config": {
@@ -461,7 +462,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "path": {"type": ["string", "null"]},
                             "format": {"type": "string"},
                             "rotation": {"type": "string"},
-                            "rotation_count": {"type": "integer", "minimum": 0},
+                            "rotation_count": {"type": "integer", "minimum": 1},
                             "exclude": {"type": "array", "items": {"type": "string"}},
                             "redact": {"$ref": "#/$defs/captureRedaction"}
                         }
@@ -474,7 +475,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "path": {"type": ["string", "null"]},
                             "format": {"type": "string"},
                             "rotation": {"type": "string"},
-                            "rotation_count": {"type": "integer", "minimum": 0},
+                            "rotation_count": {"type": "integer", "minimum": 1},
                             "include": {
                                 "type": "array",
                                 "items": {"enum": ["subject", "groups", "device_id", "posture", "tenant", "auth_strength", "idp", "identity_source", "policy_tags", "decision_service_policy_id", "matched_rule", "matched_route"]}
@@ -510,9 +511,9 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         "properties": {
                             "enabled": {"type": "boolean"},
                             "shm_path": {"type": "string"},
-                            "shm_size_mb": {"type": "integer", "minimum": 0},
+                            "shm_size_mb": {"type": "integer", "minimum": 1},
                             "lossy": {"type": "boolean"},
-                            "max_queue_events": {"type": "integer", "minimum": 0},
+                            "max_queue_events": {"type": "integer", "minimum": 1},
                             "capture": {"$ref": "#/$defs/exporterCapture"}
                         }
                     }

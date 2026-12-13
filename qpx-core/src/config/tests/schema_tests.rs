@@ -359,6 +359,97 @@ fn canonical_schema_h2_h3_window_bounds_match_loader() {
 }
 
 #[test]
+fn canonical_schema_runtime_maximums_match_loader() {
+    // Loader caps (validate/core.rs): observed/retry body bytes at 64 MiB,
+    // gRPC trailer bytes at 1 MiB, gRPC stream duration at 30 days. The
+    // schema previously allowed usize/u64::MAX for all of them.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let cases: &[(&str, u64)] = &[
+        (
+            "max_reverse_retry_template_body_bytes",
+            crate::config::MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES as u64,
+        ),
+        (
+            "max_observed_request_body_bytes",
+            crate::config::MAX_OBSERVED_BODY_BYTES as u64,
+        ),
+        (
+            "max_observed_response_body_bytes",
+            crate::config::MAX_OBSERVED_BODY_BYTES as u64,
+        ),
+        (
+            "max_grpc_web_trailer_bytes",
+            crate::config::MAX_GRPC_WEB_TRAILER_BYTES,
+        ),
+        (
+            "max_grpc_stream_duration_ms",
+            crate::config::MAX_GRPC_STREAM_DURATION_MS,
+        ),
+    ];
+    for &(field, max) in cases {
+        for (value, valid) in [(max, true), (max + 1, false)] {
+            let config = serde_json::json!({"edges": [], "runtime": {field: value}});
+            assert_eq!(
+                validator.is_valid(&config),
+                valid,
+                "{field}={value} in {config}"
+            );
+            let loaded = load_via_loader(&config);
+            assert_eq!(
+                loaded.is_ok(),
+                valid,
+                "{field}={value} loader agreement: {loaded:?}"
+            );
+        }
+    }
+    // Nested loader >= 1 bounds (validate/reverse.rs, observability.rs):
+    // schema must reject 0 for the reverse-HTTP3 passthrough limits and the
+    // exporter/output fields. Walk the whole schema so def placement does
+    // not matter.
+    fn collect_minimums(value: &serde_json::Value, field: &str, out: &mut Vec<u64>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(sub) = map.get(field) {
+                    if let Some(min) = sub.get("minimum").and_then(|m| m.as_u64()) {
+                        out.push(min);
+                    }
+                }
+                for next in map.values() {
+                    collect_minimums(next, field, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for next in items {
+                    collect_minimums(next, field, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let schema = canonical_schema_value();
+    for field in [
+        "passthrough_max_sessions",
+        "passthrough_idle_timeout_secs",
+        "passthrough_max_new_sessions_per_sec",
+        "passthrough_min_client_bytes",
+        "passthrough_max_amplification",
+        "shm_size_mb",
+        "max_queue_events",
+        "max_chunk_bytes",
+        "rotation_count",
+    ] {
+        let mut minimums = Vec::new();
+        collect_minimums(&schema, field, &mut minimums);
+        assert!(!minimums.is_empty(), "{field} absent from schema");
+        assert!(
+            minimums.iter().all(|min| *min >= 1),
+            "{field} schema minimums must be >= 1, got {minimums:?}"
+        );
+    }
+}
+
+#[test]
 fn cache_writeback_concurrency_matches_schema_and_loader() {
     let schema = canonical_schema_value();
     let runtime_schema = &schema["$defs"]["runtimeConfig"]["properties"];
