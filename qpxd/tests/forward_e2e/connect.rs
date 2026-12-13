@@ -41,7 +41,7 @@ runtime:
         )
     })?;
 
-    let proxy_addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let proxy_addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse()?;
     let mut stream = timeout(Duration::from_secs(3), TcpStream::connect(proxy_addr)).await??;
     let authority = echo_addr.to_string();
     let request = format!(
@@ -1342,5 +1342,123 @@ runtime:
         .await
         .context("target TCP exchange timed out")??;
     assert_eq!(target_payload?, b"hi");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+pub(super) async fn forward_age_cap_delayed_first_bytes_not_served() -> Result<()> {
+    // The age clock starts at accept: a client that waits beyond the 100 ms
+    // cap before sending its first bytes (within the 30 s header timeout) is
+    // NOT served, while an immediate request on a fresh connection is.
+    let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let backend_addr = backend.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = backend.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 8192];
+                let mut seen = Vec::new();
+                // Read until end of request head.
+                let mut tmp = [0u8; 1024];
+                loop {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        stream.read(&mut tmp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) => break,
+                        Ok(Ok(n)) => {
+                            seen.extend_from_slice(&tmp[..n]);
+                            if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                            if seen.len() > 16384 {
+                                break;
+                            }
+                            let _ = &mut buf;
+                        }
+                        _ => break,
+                    }
+                }
+                if seen.is_empty() {
+                    return;
+                }
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let dir = temp_dir("qpxd-forward-age-cap-sniff-e2e")?;
+    let cfg = dir.join("forward-age-cap-sniff.yaml");
+    let (port, _qpxd) =
+        spawn_qpxd_on_random_port(&cfg, dir.join("forward-age-cap-sniff.log"), |port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:{port}
+  default_action:
+    type: direct
+  rules: []
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 100
+  http_header_read_timeout_ms: 30000"#
+            )
+        })?;
+    let proxy_addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse()?;
+
+    // Immediate request is served.
+    let mut fast = timeout(Duration::from_secs(5), TcpStream::connect(proxy_addr))
+        .await
+        .context("fast connect timed out")??;
+    let fast_request = format!(
+        "GET http://{backend_addr}/ HTTP/1.1\r\nHost: {backend_addr}\r\nConnection: close\r\n\r\n"
+    );
+    fast.write_all(fast_request.as_bytes()).await?;
+    let (status, _, _) = timeout(Duration::from_secs(5), read_http1_head(&mut fast))
+        .await
+        .context("fast response timed out")??;
+    assert_eq!(status, 200);
+
+    // Delayed first bytes beyond the cap are NOT served: the connection
+    // closes without a response, well before the 30 s header timeout.
+    let mut slow = timeout(Duration::from_secs(5), TcpStream::connect(proxy_addr))
+        .await
+        .context("slow connect timed out")??;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let slow_request = format!(
+        "GET http://{backend_addr}/ HTTP/1.1\r\nHost: {backend_addr}\r\nConnection: close\r\n\r\n"
+    );
+    slow.write_all(slow_request.as_bytes()).await?;
+    let mut buf = [0u8; 4096];
+    let outcome = timeout(Duration::from_secs(5), slow.read(&mut buf))
+        .await
+        .context("delayed close timed out")?;
+    match outcome {
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Err(err) => return Err(err).context("unexpected delayed read error"),
+        Ok(0) => {}
+        Ok(n) => {
+            let text = String::from_utf8_lossy(&buf[..n]);
+            anyhow::bail!("delayed first bytes must not be served, got {n} bytes: {text:?}");
+        }
+    }
     Ok(())
 }

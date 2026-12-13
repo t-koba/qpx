@@ -220,12 +220,24 @@ where
     let mut response_head_buf = BytesMut::with_capacity(512);
 
     loop {
+        // Bound the idle wait for the next request head by the age cap so a
+        // silent keep-alive connection expires at the cap instead of waiting
+        // out the full header timeout. In-flight requests are unaffected: the
+        // cap still only bites between requests.
+        let effective_header_timeout = match age_limit {
+            Some(limit) => header_read_timeout.min(limit.remaining()),
+            None => header_read_timeout,
+        };
         let parsed =
-            match read_http1_request_head(&mut read_half, &mut read_buf, header_read_timeout).await
+            match read_http1_request_head(&mut read_half, &mut read_buf, effective_header_timeout)
+                .await
             {
                 Ok(Some(parsed)) => parsed,
                 Ok(None) => return Ok(()),
                 Err(err) => {
+                    if age_limit.is_some_and(|limit| limit.expired()) {
+                        return Ok(());
+                    }
                     let status = if err.downcast_ref::<RequestHeaderFieldsTooLarge>().is_some() {
                         StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
                     } else {

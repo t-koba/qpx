@@ -128,6 +128,9 @@ async fn run_forward_acceptor(
         let xdp_cfg = xdp_cfg.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            // Start the age clock at accept, before any awaited
+            // preparation/sniff, so pre-request waits count toward the cap.
+            let connection_started = std::time::Instant::now();
             let header_read_timeout = runtime
                 .state()
                 .plan
@@ -190,7 +193,6 @@ async fn run_forward_acceptor(
                 }
             };
             let (stream, preface) = stream.into_inner_with_leading_prefix(preface);
-            let connection_started = std::time::Instant::now();
             let access_cfg = runtime.state().resources.access_log.clone();
             let limits = runtime.state().plan.limits;
             let body_channel_capacity = limits.body.body_channel_capacity;

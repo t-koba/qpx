@@ -186,3 +186,71 @@ async fn reused_connection_retry_does_not_duplicate_incremental_interim() {
         }).await.expect("stale-connection retry must finish");
     }
 }
+
+#[tokio::test]
+async fn raw_http1_idle_keep_alive_expires_at_age_cap() {
+    // Same idle-expiry scenario as the H1 codec: cap ~100 ms, header timeout
+    // 30 s; serve one keep-alive request, send nothing more, and assert the
+    // server closes within ~2 s with EOF on the client.
+    timeout(Duration::from_secs(5), async {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let reverse = super::super::tests::build_reloadable_reverse(origin_addr);
+        let conn = ReverseConnInfo::plain(([127, 0, 0, 1], 12345).into(), 80);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (server, _) = listener.accept().await.unwrap();
+            serve_raw_or_fallback(
+                server,
+                Bytes::new(),
+                reverse,
+                conn,
+                Duration::from_secs(30),
+                Some(ConnectionAgeLimit {
+                    started: std::time::Instant::now(),
+                    max_duration: Duration::from_millis(100),
+                }),
+            )
+            .await
+            .expect("serve");
+        });
+        let upstream = tokio::spawn(async move {
+            let mut stream = accept_request(&origin).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK",
+                )
+                .await
+                .unwrap();
+            // Hold the upstream open; the downstream must still expire idle.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            drop(stream);
+        });
+        let mut client = tokio::net::TcpStream::connect(client_addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: reverse.test\r\nConnection: keep-alive\r\n\r\n")
+            .await
+            .unwrap();
+        let head = read_head(&mut client).await;
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        let mut body = [0u8; 2];
+        client.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"OK");
+        // No further request: the idle connection must expire at the cap,
+        // well before the 30 s header timeout.
+        timeout(Duration::from_secs(2), server)
+            .await
+            .expect("idle keep-alive must expire at the age cap")
+            .expect("server task");
+        let mut buf = [0u8; 1];
+        let n = timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("close read timed out")
+            .expect("read");
+        assert_eq!(n, 0, "idle connection must be closed at the cap");
+        upstream.abort();
+    })
+    .await
+    .expect("idle expiry must finish");
+}

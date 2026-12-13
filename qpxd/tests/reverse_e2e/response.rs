@@ -474,3 +474,68 @@ edges:
     expect_connection_closed(&mut conn).await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_request() -> Result<()>
+{
+    // Idle expiry: after one fast response, send nothing more. The server
+    // must close at the 100 ms cap on its own, well before any header
+    // timeout, so the client observes EOF without sending a second request.
+    let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
+    origin_listener.set_nonblocking(true)?;
+    let origin_addr = origin_listener.local_addr()?;
+    let slow = service_fn(|_req: Request<hyper::body::Incoming>| async move {
+        Ok::<_, Infallible>(Response::new(full_body("FAST")))
+    });
+    spawn_http1_service(origin_listener, slow).await;
+
+    let dir = temp_dir("qpxd-reverse-age-cap-idle-e2e")?;
+    let cfg = dir.join("reverse-age-cap-idle.yaml");
+    let (port, _qpxd) =
+        spawn_qpxd_on_random_port(&cfg, dir.join("reverse-age-cap-idle.log"), |port| {
+            format!(
+                r#"upstreams:
+- name: origin
+  url: http://{origin_addr}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 100
+edges:
+- kind: reverse
+  name: reverse
+  listen: 127.0.0.1:{port}
+  routes:
+  - match:
+      path:
+      - /fast
+    target:
+      type: local_response
+      response:
+        status: 200
+        body: FAST
+  - match:
+      path:
+      - /
+    target:
+      type: upstream
+      upstreams:
+      - origin"#
+            )
+        })?;
+
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let mut conn = timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .context("connect timed out")??;
+    conn.write_all(AGE_CAP_FAST_REQUEST).await?;
+    let (status, body) = read_raw_http1_response(&mut conn).await?;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"FAST");
+    // Send nothing more: expiry during the idle wait must close the
+    // connection without another request.
+    timeout(Duration::from_secs(5), expect_connection_closed(&mut conn))
+        .await
+        .context("idle close timed out")??;
+    Ok(())
+}

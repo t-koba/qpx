@@ -2900,3 +2900,48 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
         "expired connection must not serve another request: {raw:?}"
     );
 }
+
+#[tokio::test]
+async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
+    // Idle keep-alive must expire at the cap without any further client
+    // bytes: cap ~100 ms, header timeout 30 s, assert close within ~2 s.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        serve_http1_tcp_with_interim_and_capacity(
+            socket,
+            Bytes::new(),
+            PlainOkService,
+            Duration::from_secs(30),
+            16,
+            Some(ConnectionAgeLimit {
+                started: std::time::Instant::now(),
+                max_duration: Duration::from_millis(100),
+            }),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(b"GET /first HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write first");
+    let text = read_http1_response_text(&mut stream).await;
+    assert!(text.contains("HTTP/1.1 200"), "{text}");
+    // Send nothing more: the server must close on its own at the age cap,
+    // well before the 30 s header timeout.
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("idle keep-alive must expire at the age cap")
+        .expect("server task");
+    // The peer closed: further reads observe EOF.
+    let mut buf = [0u8; 1];
+    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .expect("close read timed out")
+        .expect("read");
+    assert_eq!(n, 0, "idle connection must be closed at the cap");
+}

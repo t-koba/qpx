@@ -90,15 +90,30 @@ pub(super) async fn serve_raw_or_fallback(
             // the next keep-alive request is already queued. Release only before actually
             // waiting on an idle downstream connection so admission capacity is never held
             // by an inactive client.
+            // Bound the idle wait by the age cap so a silent keep-alive
+            // connection expires at the cap instead of the header timeout.
+            let effective_header_timeout = match age_limit {
+                Some(limit) => header_read_timeout.min(limit.remaining()),
+                None => header_read_timeout,
+            };
             let mut limited_reader = (&mut stream).take(MAX_HEADER_BYTES as u64);
-            let read = pending_timeout
+            let read = match pending_timeout
                 .timeout_after_pending_with(
-                    header_read_timeout,
+                    effective_header_timeout,
                     limited_reader.read_buf(&mut read_buf),
                     || origin_session.release(),
                 )
                 .await
-                .map_err(|_| anyhow!("HTTP/1 request header read timed out"))??;
+            {
+                Ok(read) => read?,
+                Err(_) => {
+                    if age_limit.is_some_and(|limit| limit.expired()) {
+                        let _ = stream.shutdown().await;
+                        return Ok(());
+                    }
+                    return Err(anyhow!("HTTP/1 request header read timed out"));
+                }
+            };
             if read == 0 {
                 return Ok(());
             }
@@ -308,13 +323,28 @@ pub(super) async fn serve_raw_or_fallback(
             FastParse::Partial if read_buf.len() < MAX_HEADER_BYTES => {
                 let remaining = MAX_HEADER_BYTES - read_buf.len();
                 let mut limited_reader = (&mut stream).take(remaining as u64);
-                let read = pending_timeout
+                // Same age bound as the idle wait: expiry while completing
+                // the next head closes the connection.
+                let effective_header_timeout = match age_limit {
+                    Some(limit) => header_read_timeout.min(limit.remaining()),
+                    None => header_read_timeout,
+                };
+                let read = match pending_timeout
                     .timeout_after_pending(
-                        header_read_timeout,
+                        effective_header_timeout,
                         limited_reader.read_buf(&mut read_buf),
                     )
                     .await
-                    .map_err(|_| anyhow!("HTTP/1 request header read timed out"))??;
+                {
+                    Ok(read) => read?,
+                    Err(_) => {
+                        if age_limit.is_some_and(|limit| limit.expired()) {
+                            let _ = stream.shutdown().await;
+                            return Ok(());
+                        }
+                        return Err(anyhow!("HTTP/1 request header read timed out"));
+                    }
+                };
                 if read == 0 {
                     return Err(anyhow!("client connection closed mid-header"));
                 }
