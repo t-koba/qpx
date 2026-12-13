@@ -56,6 +56,7 @@ pub struct TimeoutLimits {
     pub http_header_read_timeout_ms: u64,
     pub upgrade_wait_timeout_ms: u64,
     pub tunnel_idle_timeout_ms: u64,
+    pub max_connection_duration_ms: Option<u64>,
     pub h3_read_timeout_ms: u64,
 }
 
@@ -66,6 +67,17 @@ impl TimeoutLimits {
 
     pub(crate) fn http_header_read_timeout(&self) -> Duration {
         Duration::from_millis(self.http_header_read_timeout_ms)
+    }
+
+    pub(crate) fn max_connection_age_limit(
+        &self,
+        started: std::time::Instant,
+    ) -> Option<crate::http::codec::conn_age::ConnectionAgeLimit> {
+        self.max_connection_duration_ms
+            .map(|ms| crate::http::codec::conn_age::ConnectionAgeLimit {
+                started,
+                max_duration: Duration::from_millis(ms),
+            })
     }
 }
 

@@ -291,11 +291,15 @@ where
                     &access_cfg,
                 );
 
+                // Uncapped on purpose: this re-serve carries the tunneled payload of
+                // the in-flight CONNECT request, whose outer request boundary
+                // already enforces `max_connection_duration_ms`.
                 crate::http::codec::h1::serve_http1_with_interim_and_capacity(
                     client_tls,
                     service,
                     header_read_timeout,
                     body_channel_capacity,
+                    None,
                 )
                 .await
                 .context("serve_connection failed")?;

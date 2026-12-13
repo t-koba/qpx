@@ -1,3 +1,4 @@
+use super::conn_age::ConnectionAgeLimit;
 use crate::http::codec::h2::{H2ServerTuning, send_h2_response_with_interim};
 use crate::upstream::raw_http1::InterimResponseHead;
 use anyhow::Result;
@@ -28,6 +29,7 @@ enum H2ConnectionEvent {
     Accepted,
     ConnectionClosed,
     IdleTimeout,
+    AgeExpired,
 }
 
 type AcceptedH2Stream =
@@ -62,6 +64,7 @@ where
         enable_connect_protocol,
         idle_timeout,
         H2ServerTuning::default(),
+        None,
     )
     .await
 }
@@ -72,6 +75,7 @@ pub(crate) async fn serve_h2_with_interim_and_capacity_and_tuning<I, S>(
     enable_connect_protocol: bool,
     idle_timeout: Duration,
     h2_tuning: H2ServerTuning,
+    age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -96,9 +100,15 @@ where
     let mut completions_since_admission = 0usize;
     let idle_timer = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_timer);
+    // The age cap is a one-shot deadline, not a recurring timer: nothing is
+    // armed when the cap is unset, and firing once only starts the graceful
+    // GOAWAY drain below.
+    let mut age_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> =
+        age_limit.map(|limit| Box::pin(tokio::time::sleep(limit.remaining())));
+    let mut age_drained = false;
     loop {
         let accept_backlog_available = concurrent_streams.len() < accept_backlog;
-        let drive_accepts = !connection_closed && accept_backlog_available;
+        let drive_accepts = !connection_closed && !age_drained && accept_backlog_available;
         // Keep the connection driven across the await below. h2's poll_accept calls
         // poll_closed internally, so one future both admits work when there is room
         // and keeps stream DATA, flow control and resets moving when the handler
@@ -128,6 +138,7 @@ where
         // burst, prefer a ready admission so multiplexed requests cannot starve.
         let mut accepted_stream = None;
         let mut closed_result = None;
+        let age_armed = age_deadline.is_some();
         let event = if prioritize_h2_admission(completions_since_admission) {
             tokio::select! {
                 biased;
@@ -149,6 +160,12 @@ where
                     H2ConnectionEvent::ConcurrentStreamCompleted
                 }
                 () = idle_timer.as_mut() => H2ConnectionEvent::IdleTimeout,
+                () = async {
+                    match age_deadline.as_mut() {
+                        Some(deadline) => deadline.as_mut().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if age_armed => H2ConnectionEvent::AgeExpired,
             }
         } else {
             tokio::select! {
@@ -171,6 +188,12 @@ where
                     }
                 },
                 () = idle_timer.as_mut() => H2ConnectionEvent::IdleTimeout,
+                () = async {
+                    match age_deadline.as_mut() {
+                        Some(deadline) => deadline.as_mut().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if age_armed => H2ConnectionEvent::AgeExpired,
             }
         };
         match event {
@@ -178,6 +201,9 @@ where
                 completions_since_admission = completions_since_admission.saturating_add(1);
                 drive_h2_connection_now(&mut conn).await?;
                 if primary_stream.is_none() && concurrent_streams.is_empty() {
+                    if age_drained {
+                        return Ok(());
+                    }
                     if connection_closed {
                         break;
                     }
@@ -190,6 +216,9 @@ where
                 completions_since_admission = completions_since_admission.saturating_add(1);
                 reusable_primary_stream = primary_stream.take();
                 drive_h2_connection_now(&mut conn).await?;
+                if age_drained && concurrent_streams.is_empty() {
+                    return Ok(());
+                }
                 if connection_closed && concurrent_streams.is_empty() {
                     break;
                 }
@@ -233,6 +262,20 @@ where
                 result?;
                 if primary_stream.is_none() && concurrent_streams.is_empty() {
                     break;
+                }
+            }
+            H2ConnectionEvent::AgeExpired => {
+                // Envoy-style drain: a graceful GOAWAY tells the peer to stop
+                // opening streams while in-flight streams run to completion.
+                // `graceful_shutdown` only queues the RFC 7540 GOAWAY
+                // sequence; the drives below keep flushing it while streams
+                // finish, and the completion arms close once they drain.
+                conn.graceful_shutdown();
+                age_deadline = None;
+                age_drained = true;
+                drive_h2_connection_now(&mut conn).await?;
+                if primary_stream.is_none() && concurrent_streams.is_empty() {
+                    return Ok(());
                 }
             }
             H2ConnectionEvent::IdleTimeout => {
@@ -441,6 +484,7 @@ mod tests {
                 false,
                 Duration::from_secs(5),
                 super::H2ServerTuning::from(plan.limits.h2),
+                None,
             ));
             // Observe the real listener's initial SETTINGS rather than a copy of
             // the tuning inputs or a Debug representation of the builder.
@@ -868,6 +912,7 @@ mod tests {
                     max_concurrent_streams: 2,
                     ..Default::default()
                 },
+                None,
             )
             .await
             .expect("serve h2");
@@ -1109,5 +1154,88 @@ mod tests {
         timeout(Duration::from_secs(1), dropped.notified())
             .await
             .expect("service future must be cancelled after connection close");
+    }
+}
+
+#[cfg(test)]
+mod age_cap_tests {
+    use super::super::conn_age::ConnectionAgeLimit;
+    use super::*;
+    use qpx_observability::handler_fn;
+    use std::convert::Infallible;
+    use tokio::io::duplex;
+
+    /// The age cap drains an H2 connection the Envoy way: a graceful GOAWAY
+    /// stops new streams while the in-flight stream runs to completion, then
+    /// the connection closes instead of lingering for the idle timeout.
+    #[tokio::test]
+    async fn h2_connection_age_cap_drains_gracefully_after_expiry() {
+        let service = handler_fn(|req: Request<Body>| async move {
+            if req.uri().path() == "/slow" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok::<_, Infallible>(OwnerResponse::new(Body::from("done")))
+        });
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let server = tokio::spawn(serve_h2_with_interim_and_capacity_and_tuning(
+            server_io,
+            service,
+            false,
+            Duration::from_secs(5),
+            H2ServerTuning::default(),
+            Some(ConnectionAgeLimit {
+                started: std::time::Instant::now(),
+                max_duration: Duration::from_millis(100),
+            }),
+        ));
+        let (mut client, connection) = h2::client::handshake(client_io).await.expect("handshake");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        // In flight when the 100 ms cap passes: still completes normally.
+        client = client.ready().await.expect("ready");
+        let slow = ::http::Request::builder()
+            .method("GET")
+            .uri("https://age.test/slow")
+            .body(())
+            .expect("slow request");
+        let (slow_response, _) = client.send_request(slow, true).expect("send slow");
+        assert_eq!(
+            slow_response.await.expect("slow response").status(),
+            ::http::StatusCode::OK
+        );
+
+        // Past the cap no new stream is processed: the peer either sees the
+        // closed connection or its stream is refused/never answered. The only
+        // failure is a real response, which would mean the cap did not bite.
+        match client.ready().await {
+            Err(_) => {}
+            Ok(mut client) => {
+                let next = ::http::Request::builder()
+                    .method("GET")
+                    .uri("https://age.test/next")
+                    .body(())
+                    .expect("next request");
+                match client.send_request(next, true) {
+                    Err(_) => {}
+                    Ok((response, _)) => match timeout(Duration::from_secs(2), response).await {
+                        Err(_) | Ok(Err(_)) => {}
+                        Ok(Ok(response)) => panic!(
+                            "expired H2 connection processed a new stream: {}",
+                            response.status()
+                        ),
+                    },
+                }
+            }
+        }
+
+        // The drain closes promptly once the in-flight stream finishes; it
+        // must not wait out the 5 s idle timeout.
+        timeout(Duration::from_secs(3), server)
+            .await
+            .expect("server must close after the drain")
+            .expect("server task")
+            .expect("serve h2");
     }
 }

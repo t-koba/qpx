@@ -190,10 +190,12 @@ async fn run_forward_acceptor(
                 }
             };
             let (stream, preface) = stream.into_inner_with_leading_prefix(preface);
+            let connection_started = std::time::Instant::now();
             let access_cfg = runtime.state().resources.access_log.clone();
             let limits = runtime.state().plan.limits;
             let body_channel_capacity = limits.body.body_channel_capacity;
             let h2_tuning = crate::http::codec::h2::H2ServerTuning::from(limits.h2);
+            let age_limit = limits.timeouts.max_connection_age_limit(connection_started);
             let access_name = Arc::<str>::from(listener_name.as_str());
             let request_runtime = runtime.clone();
             let service = handler_fn(move |req| {
@@ -222,6 +224,7 @@ async fn run_forward_acceptor(
                     true,
                     header_read_timeout,
                     h2_tuning,
+                    age_limit,
                 )
                 .await
             } else {
@@ -231,6 +234,7 @@ async fn run_forward_acceptor(
                     service,
                     header_read_timeout,
                     body_channel_capacity,
+                    age_limit,
                 )
                 .await
             };

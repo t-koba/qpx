@@ -58,6 +58,7 @@ async fn serve_terminated_http<I, S>(
     header_read_timeout: Duration,
     body_channel_capacity: usize,
     h2_tuning: crate::http::codec::h2::H2ServerTuning,
+    age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
 ) -> Result<()>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -74,6 +75,7 @@ where
             false,
             header_read_timeout,
             h2_tuning,
+            age_limit,
         )
         .await
     } else {
@@ -82,6 +84,7 @@ where
             service,
             header_read_timeout,
             body_channel_capacity,
+            age_limit,
         )
         .await
     }
@@ -90,6 +93,7 @@ where
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 struct ReverseTlsContext {
     reverse: ReloadableReverse,
+    connection_started: std::time::Instant,
 }
 
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
@@ -119,6 +123,7 @@ pub(crate) async fn run_reverse_tls_acceptor(
         let reverse_name = reverse.name.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let connection_started = std::time::Instant::now();
             let Some((stream, remote_addr, direct_remote, _header_read_timeout)) =
                 prepare_reverse_accepted_stream(
                     &reverse,
@@ -132,7 +137,10 @@ pub(crate) async fn run_reverse_tls_acceptor(
                 return;
             };
             let reverse_name_for_log = reverse_name.clone();
-            let ctx = ReverseTlsContext { reverse };
+            let ctx = ReverseTlsContext {
+                reverse,
+                connection_started,
+            };
             if let Err(err) =
                 handle_tls_connection(stream, remote_addr, direct_remote, local_port, ctx).await
             {
@@ -163,7 +171,7 @@ async fn prepare_reverse_tls_connection(
     local_port: u16,
     ctx: ReverseTlsContext,
 ) -> Result<Option<PreparedReverseTlsConnection>> {
-    let ReverseTlsContext { reverse } = ctx;
+    let ReverseTlsContext { reverse, .. } = ctx;
     let mut stream = stream;
     let peek_timeout = Duration::from_millis(
         reverse
@@ -274,6 +282,14 @@ async fn handle_tls_connection(
     local_port: u16,
     ctx: ReverseTlsContext,
 ) -> Result<()> {
+    let age_limit = ctx
+        .reverse
+        .runtime
+        .state()
+        .plan
+        .limits
+        .timeouts
+        .max_connection_age_limit(ctx.connection_started);
     let Some(PreparedReverseTlsConnection {
         reverse,
         stream,
@@ -337,6 +353,7 @@ async fn handle_tls_connection(
             header_read_timeout,
             body_channel_capacity,
             h2_tuning,
+            age_limit,
         )
         .await?;
     } else {
@@ -347,6 +364,7 @@ async fn handle_tls_connection(
             header_read_timeout,
             body_channel_capacity,
             h2_tuning,
+            age_limit,
         )
         .await?;
     }
@@ -361,6 +379,14 @@ async fn handle_tls_connection(
     local_port: u16,
     ctx: ReverseTlsContext,
 ) -> Result<()> {
+    let age_limit = ctx
+        .reverse
+        .runtime
+        .state()
+        .plan
+        .limits
+        .timeouts
+        .max_connection_age_limit(ctx.connection_started);
     let Some(PreparedReverseTlsConnection {
         reverse,
         stream,
@@ -415,6 +441,7 @@ async fn handle_tls_connection(
             header_read_timeout,
             body_channel_capacity,
             h2_tuning,
+            age_limit,
         )
         .await?;
     } else {
@@ -425,6 +452,7 @@ async fn handle_tls_connection(
             header_read_timeout,
             body_channel_capacity,
             h2_tuning,
+            age_limit,
         )
         .await?;
     }

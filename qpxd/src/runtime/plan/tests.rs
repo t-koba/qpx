@@ -467,6 +467,7 @@ fn upstream_body_read_timeout_clamps_zero_without_changing_nonzero_values() {
         http_header_read_timeout_ms: 0,
         upgrade_wait_timeout_ms: 0,
         tunnel_idle_timeout_ms: 0,
+        max_connection_duration_ms: None,
         h3_read_timeout_ms: 0,
     };
     assert_eq!(
@@ -491,6 +492,7 @@ fn http_header_read_timeout_uses_configured_milliseconds() {
         http_header_read_timeout_ms: 125,
         upgrade_wait_timeout_ms: 0,
         tunnel_idle_timeout_ms: 0,
+        max_connection_duration_ms: None,
         h3_read_timeout_ms: 0,
     };
     assert_eq!(

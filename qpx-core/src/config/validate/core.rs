@@ -220,6 +220,9 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.tunnel_idle_timeout_ms == 0 {
         return Err(anyhow!("runtime.tunnel_idle_timeout_ms must be >= 1"));
     }
+    if matches!(runtime.max_connection_duration_ms, Some(0)) {
+        return Err(anyhow!("runtime.max_connection_duration_ms must be >= 1"));
+    }
     if runtime.h3_read_timeout_ms == 0 {
         return Err(anyhow!("runtime.h3_read_timeout_ms must be >= 1"));
     }

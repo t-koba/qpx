@@ -1,4 +1,5 @@
 use super::{ReverseInterimService, reverse_body_channel_capacity};
+use crate::http::codec::conn_age::ConnectionAgeLimit;
 use crate::http::codec::h1::{
     send_http1_interim_response, send_http1_response_with_interim_tcp,
     send_raw_http1_response_relay_with_interim, send_static_http1_response,
@@ -53,6 +54,7 @@ pub(super) async fn serve_raw_or_fallback(
     reverse: ReloadableReverse,
     conn: ReverseConnInfo,
     header_read_timeout: Duration,
+    age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()> {
     let mut read_buf = prefix
         .try_into_mut()
@@ -105,6 +107,13 @@ pub(super) async fn serve_raw_or_fallback(
         match try_prepare_request(read_buf.as_ref(), &reverse, &conn, &mut request_cache) {
             FastParse::Prepared { consumed, request } => {
                 read_buf.advance(consumed);
+                if age_limit.is_some_and(|limit| limit.expired()) {
+                    // Same contract as the generic HTTP/1 codec: the cap
+                    // only bites between requests, so the response already
+                    // flushed and a plain close is the graceful shutdown.
+                    let _ = stream.shutdown().await;
+                    return Ok(());
+                }
                 let request_method = request.method();
                 let request_keep_alive = request.keep_alive();
                 let direct_log_started = request.raw_access_log_request().map(|_| Instant::now());
@@ -291,7 +300,7 @@ pub(super) async fn serve_raw_or_fallback(
                         .await?
                     }
                 };
-                if !keep_alive {
+                if !keep_alive || age_limit.is_some_and(|limit| limit.expired()) {
                     let _ = stream.shutdown().await;
                     return Ok(());
                 }
@@ -319,6 +328,7 @@ pub(super) async fn serve_raw_or_fallback(
                         service,
                         header_read_timeout,
                         body_channel_capacity,
+                        age_limit,
                     )
                     .await
                 } else {
@@ -328,6 +338,7 @@ pub(super) async fn serve_raw_or_fallback(
                         ReverseInterimService::new(reverse, conn),
                         header_read_timeout,
                         body_channel_capacity,
+                        age_limit,
                     )
                     .await
                 };

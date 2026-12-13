@@ -1,3 +1,4 @@
+use super::conn_age::ConnectionAgeLimit;
 use crate::http::codec::h1_common::{
     MAX_HEADER_BYTES, has_only_chunked_transfer_encoding, http1_keep_alive,
     parse_header_map_recycled, parse_version,
@@ -98,6 +99,7 @@ struct ServeHttp1PartsOptions<U> {
     header_read_timeout: Duration,
     body_channel_capacity: usize,
     zero_copy: Option<ZeroCopySocket>,
+    age_limit: Option<ConnectionAgeLimit>,
     reunite: U,
 }
 
@@ -114,7 +116,7 @@ where
         + Sync
         + 'static,
 {
-    serve_http1_with_interim_and_capacity(io, service, header_read_timeout, 16).await
+    serve_http1_with_interim_and_capacity(io, service, header_read_timeout, 16, None).await
 }
 
 pub(crate) async fn serve_http1_with_interim_and_capacity<I, S>(
@@ -122,6 +124,7 @@ pub(crate) async fn serve_http1_with_interim_and_capacity<I, S>(
     service: S,
     header_read_timeout: Duration,
     body_channel_capacity: usize,
+    age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()>
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -140,6 +143,7 @@ where
             header_read_timeout,
             body_channel_capacity,
             zero_copy: None,
+            age_limit,
             reunite: |read_half: tokio::io::ReadHalf<I>, write_half: tokio::io::WriteHalf<I>| {
                 Ok(read_half.unsplit(write_half))
             },
@@ -154,6 +158,7 @@ pub(crate) async fn serve_http1_tcp_with_interim_and_capacity<S>(
     service: S,
     header_read_timeout: Duration,
     body_channel_capacity: usize,
+    age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()>
 where
     S: RequestHandler<Request<Body>, Response = OwnerResponse<Body>, Error = Infallible>
@@ -175,6 +180,7 @@ where
             header_read_timeout,
             body_channel_capacity,
             zero_copy,
+            age_limit,
             reunite: |read_half: tokio::net::tcp::OwnedReadHalf,
                       write_half: tokio::net::tcp::OwnedWriteHalf| {
                 read_half
@@ -207,6 +213,7 @@ where
         header_read_timeout,
         body_channel_capacity,
         zero_copy,
+        age_limit,
         reunite,
     } = options;
     let mut reunite = Some(reunite);
@@ -239,6 +246,14 @@ where
             };
 
         read_buf.advance(parsed.consumed);
+        if age_limit.is_some_and(|limit| limit.expired()) {
+            // The cap only bites between requests: the in-flight request that
+            // just completed is untouched, but nothing new is processed on an
+            // expired connection. The response path already flushed, so a
+            // plain close is the graceful shutdown (existing Connection: close
+            // handling reuses this same return path).
+            return Ok(());
+        }
         let mut request = Request::new(Body::empty());
         *request.method_mut() = parsed.method.clone();
         *request.uri_mut() = parsed.uri;
@@ -298,6 +313,9 @@ where
             if !keep_alive {
                 return Ok(());
             }
+            if age_limit.is_some_and(|limit| limit.expired()) {
+                return Ok(());
+            }
             continue;
         }
 
@@ -337,6 +355,12 @@ where
         .await?;
 
         if !keep_alive {
+            if let RequestBodyRead::Spawned(body_task) = body_read {
+                body_task.abort();
+            }
+            return Ok(());
+        }
+        if age_limit.is_some_and(|limit| limit.expired()) {
             if let RequestBodyRead::Spawned(body_task) = body_read {
                 body_task.abort();
             }

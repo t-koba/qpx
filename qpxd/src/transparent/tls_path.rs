@@ -52,6 +52,10 @@ impl TransparentTlsOutcome {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "accept-time instant threads alongside the fixed connection tuple; a params struct would only rename the plumbing"
+)]
 pub(super) async fn handle_tls_connection<I>(
     stream: I,
     remote_addr: SocketAddr,
@@ -60,6 +64,7 @@ pub(super) async fn handle_tls_connection<I>(
     listener_name: &str,
     runtime: Runtime,
     client_hello: Option<TlsClientHelloInfo>,
+    connection_started: std::time::Instant,
 ) -> Result<TransparentTlsOutcome>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
@@ -68,6 +73,8 @@ where
     // parameter meaningful in builds that compile TLS without MITM.
     #[cfg(not(feature = "mitm"))]
     let _ = direct_remote;
+    #[cfg(not(feature = "mitm"))]
+    let _ = connection_started;
 
     let (connect_target, sni) = resolve_tls_connect_target(original_target, client_hello.as_ref())?;
 
@@ -355,6 +362,7 @@ where
                 listener_name: listener_name.to_string(),
                 remote_addr,
                 direct_remote,
+                connection_started,
                 sni: sni_host,
                 mitm,
                 verify_upstream,

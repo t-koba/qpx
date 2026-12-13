@@ -187,6 +187,7 @@ pub(super) async fn run_reverse_http_acceptor(
         let reverse_name = reverse.name.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let connection_started = std::time::Instant::now();
             let Some((stream, remote_addr, direct_remote, header_read_timeout)) =
                 prepare_reverse_accepted_stream(
                     &reverse,
@@ -210,6 +211,13 @@ pub(super) async fn run_reverse_http_acceptor(
             let (stream, preface) = stream.into_inner_with_leading_prefix(preface);
             let conn =
                 ReverseConnInfo::plain(remote_addr, local_port).with_direct_remote(direct_remote);
+            let age_limit = reverse
+                .runtime
+                .state()
+                .plan
+                .limits
+                .timeouts
+                .max_connection_age_limit(connection_started);
             if preface.as_ref() == H2_PREFACE {
                 let stream = crate::http::protocol::io_prefix::PrefixedIo::new(stream, preface);
                 let access_cfg = reverse.runtime.state().resources.access_log.clone();
@@ -231,6 +239,7 @@ pub(super) async fn run_reverse_http_acceptor(
                         false,
                         header_read_timeout,
                         h2_tuning,
+                        age_limit,
                     )
                     .await
                 } else {
@@ -240,6 +249,7 @@ pub(super) async fn run_reverse_http_acceptor(
                         false,
                         header_read_timeout,
                         h2_tuning,
+                        age_limit,
                     )
                     .await
                 };
@@ -257,6 +267,7 @@ pub(super) async fn run_reverse_http_acceptor(
                     reverse,
                     conn,
                     header_read_timeout,
+                    age_limit,
                 )
                 .await;
                 if let Err(err) = result {

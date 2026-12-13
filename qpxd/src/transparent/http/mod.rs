@@ -27,6 +27,7 @@ pub(super) async fn handle_http_connection<I>(
     original_target: Option<ConnectTarget>,
     listener_name: &str,
     runtime: Runtime,
+    connection_started: std::time::Instant,
 ) -> Result<()>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -35,6 +36,11 @@ where
     let state = runtime.state();
     let header_read_timeout = state.plan.limits.timeouts.http_header_read_timeout();
     let body_channel_capacity = state.plan.limits.body.body_channel_capacity;
+    let age_limit = state
+        .plan
+        .limits
+        .timeouts
+        .max_connection_age_limit(connection_started);
     let access_cfg = state.resources.access_log.clone();
     let access_name = Arc::<str>::from(listener_name.as_str());
 
@@ -98,6 +104,7 @@ where
             false,
             header_read_timeout,
             h2_tuning,
+            age_limit,
         )
         .await
         .context("transparent HTTP/2 serve_connection failed")?;
@@ -107,6 +114,7 @@ where
             service,
             header_read_timeout,
             body_channel_capacity,
+            age_limit,
         )
         .await
         .context("transparent HTTP/1 serve_connection failed")?;

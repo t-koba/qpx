@@ -262,6 +262,7 @@ async fn handle_connection(
             listener_name,
             runtime.clone(),
             client_hello,
+            started,
         )
         .await;
         match result {
@@ -293,6 +294,7 @@ async fn handle_connection(
         original_target,
         listener_name,
         runtime.clone(),
+        started,
     )
     .await;
     if result.is_ok() {

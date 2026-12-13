@@ -76,7 +76,9 @@ check_crate() {
 # Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
 # RuntimeConfig exposes upgrade_drain_deadline_secs (default unset = unbounded
 # graceful drain) for the opt-in seamless-upgrade drain deadline.
-check_crate qpx-core b330076b6cad94dd3cc5f69e45e9444e74bb52f694e4b6ce6f161bbe9033c0fe
+# RuntimeConfig also exposes max_connection_duration_ms (default unset =
+# unlimited downstream connection age).
+check_crate qpx-core 7bb735d062ec2a62b6a1cf49479313dc3af3ec40b4b3cfd968d2ea5f3b84c5e3
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

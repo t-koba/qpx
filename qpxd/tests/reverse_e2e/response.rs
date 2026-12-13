@@ -328,3 +328,149 @@ edges:
     assert!(origin_hits.load(Ordering::Relaxed) >= 2);
     Ok(())
 }
+
+const AGE_CAP_REQUEST: &[u8] =
+    b"GET / HTTP/1.1\r\nHost: age.local\r\nConnection: keep-alive\r\n\r\n";
+const AGE_CAP_FAST_REQUEST: &[u8] =
+    b"GET /fast HTTP/1.1\r\nHost: age.local\r\nConnection: keep-alive\r\n\r\n";
+
+async fn read_raw_http1_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>)> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        timeout(Duration::from_secs(5), stream.read_exact(&mut byte))
+            .await
+            .context("response head timed out")??;
+        head.push(byte[0]);
+        if head.len() >= 4 && head[head.len() - 4..] == *b"\r\n\r\n" {
+            break;
+        }
+        if head.len() > 128 * 1024 {
+            anyhow::bail!("response head exceeded 128 KiB");
+        }
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let status: u16 = text
+        .split_whitespace()
+        .nth(1)
+        .context("missing response status")?
+        .parse()
+        .context("invalid response status")?;
+    let content_length: usize = text
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())?
+        })
+        .context("missing content-length")?;
+    let mut body = vec![0u8; content_length];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut body))
+        .await
+        .context("response body timed out")??;
+    Ok((status, body))
+}
+
+async fn expect_connection_closed(stream: &mut TcpStream) -> Result<()> {
+    let mut buf = [0u8; 1024];
+    match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+        Err(_) => anyhow::bail!("connection neither responded nor closed after expiry"),
+        Ok(Err(err))
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Ok(())
+        }
+        Ok(Err(err)) => Err(err).context("unexpected read error after expiry"),
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(n)) => anyhow::bail!("expected connection close after expiry, got {n} bytes"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reverse_max_connection_duration_closes_keep_alive_after_expiry() -> Result<()> {
+    // Slow origin: the first response is still in flight when the 100 ms cap
+    // passes, so it must complete normally; later requests must not reuse the
+    // expired connection.
+    let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
+    origin_listener.set_nonblocking(true)?;
+    let origin_addr = origin_listener.local_addr()?;
+    let slow = service_fn(|_req: Request<hyper::body::Incoming>| async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok::<_, Infallible>(Response::new(full_body("SLOW")))
+    });
+    spawn_http1_service(origin_listener, slow).await;
+
+    let dir = temp_dir("qpxd-reverse-age-cap-e2e")?;
+    let cfg = dir.join("reverse-age-cap.yaml");
+    let (port, _qpxd) = spawn_qpxd_on_random_port(&cfg, dir.join("reverse-age-cap.log"), |port| {
+        format!(
+            r#"upstreams:
+- name: origin
+  url: http://{origin_addr}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 100
+edges:
+- kind: reverse
+  name: reverse
+  listen: 127.0.0.1:{port}
+  routes:
+  - match:
+      path:
+      - /fast
+    target:
+      type: local_response
+      response:
+        status: 200
+        body: FAST
+  - match:
+      path:
+      - /
+    target:
+      type: upstream
+      upstreams:
+      - origin"#
+        )
+    })?;
+
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let mut conn = timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .context("connect timed out")??;
+    conn.write_all(AGE_CAP_REQUEST).await?;
+    let (status, body) = read_raw_http1_response(&mut conn).await?;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"SLOW");
+
+    // The connection outlived the cap while the first response was in flight;
+    // the next request on the same connection must observe the close. The
+    // server may already have closed, in which case even the write fails.
+    if let Ok(Ok(())) = timeout(Duration::from_secs(5), conn.write_all(AGE_CAP_REQUEST)).await {
+        expect_connection_closed(&mut conn).await?;
+    }
+
+    // A fresh connection works, reuses keep-alive before the cap, and closes
+    // again once the cap passes.
+    let mut conn = timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .context("reconnect timed out")??;
+    for _ in 0..2 {
+        conn.write_all(AGE_CAP_FAST_REQUEST).await?;
+        let (status, body) = read_raw_http1_response(&mut conn).await?;
+        assert_eq!(status, 200);
+        assert_eq!(body, b"FAST");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    timeout(Duration::from_secs(5), conn.write_all(AGE_CAP_FAST_REQUEST))
+        .await
+        .context("write timed out")??;
+    expect_connection_closed(&mut conn).await?;
+    Ok(())
+}

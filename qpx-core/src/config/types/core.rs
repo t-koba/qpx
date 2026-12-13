@@ -269,6 +269,8 @@ pub struct RuntimeConfig {
     pub upgrade_drain_deadline_secs: Option<u64>,
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
     pub tunnel_idle_timeout_ms: u64,
+    #[serde(default)]
+    pub max_connection_duration_ms: Option<u64>,
     #[serde(default = "default_runtime_h3_read_timeout_ms")]
     pub h3_read_timeout_ms: u64,
     #[serde(default)]
@@ -341,6 +343,7 @@ impl Default for RuntimeConfig {
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
             upgrade_drain_deadline_secs: None,
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
+            max_connection_duration_ms: None,
             h3_read_timeout_ms: default_runtime_h3_read_timeout_ms(),
             h3_request_body_drain: H3RequestBodyDrainConfig::default(),
             body_channel_capacity: default_runtime_body_channel_capacity(),

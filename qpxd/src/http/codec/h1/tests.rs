@@ -371,6 +371,7 @@ async fn tcp_owned_halves_serve_prefetched_http1_request() {
             StaticInterimService,
             Duration::from_secs(1),
             16,
+            None,
         )
         .await
         .expect("serve");
@@ -2778,4 +2779,124 @@ async fn h1_chunked_response_drops_conflicting_content_length() {
             .contains("transfer-encoding: chunked")
     );
     assert!(text.ends_with("5\r\nhello\r\n0\r\n\r\n"), "{text:?}");
+}
+
+#[derive(Clone)]
+struct PlainOkService;
+
+impl RequestHandler<Request<Body>> for PlainOkService {
+    type Response = OwnerResponse<Body>;
+    type Error = Infallible;
+
+    async fn call(&self, _req: Request<Body>) -> Result<OwnerResponse<Body>, Infallible> {
+        Ok(OwnerResponse::from_http(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_LENGTH, "2")
+                .body(Body::from("OK"))
+                .expect("response"),
+        ))
+    }
+}
+
+async fn read_http1_response_text(stream: &mut TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut chunk = [0; 1024];
+    loop {
+        let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk))
+            .await
+            .expect("response read timed out")
+            .expect("response read");
+        assert_ne!(read, 0, "connection closed before a full response");
+        raw.extend_from_slice(&chunk[..read]);
+        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+    }
+    // PlainOkService always sends Content-Length: 2.
+    while !raw.ends_with(b"OK") {
+        let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk))
+            .await
+            .expect("response body timed out")
+            .expect("response body read");
+        assert_ne!(read, 0, "connection closed mid-body");
+        raw.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8(raw).expect("utf8")
+}
+
+#[tokio::test]
+async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
+    // An already-expired connection processes nothing: the first request head
+    // is parsed, then the connection closes without a single response byte.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        serve_http1_tcp_with_interim_and_capacity(
+            socket,
+            Bytes::new(),
+            PlainOkService,
+            Duration::from_secs(1),
+            16,
+            Some(ConnectionAgeLimit {
+                started: std::time::Instant::now() - Duration::from_secs(60),
+                max_duration: Duration::from_millis(1),
+            }),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read close");
+    assert!(raw.is_empty(), "expired connection must not respond");
+
+    // A live connection serves requests until the cap passes, then closes
+    // instead of looping: the in-flight request completes, the next one does
+    // not.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        serve_http1_tcp_with_interim_and_capacity(
+            socket,
+            Bytes::new(),
+            PlainOkService,
+            Duration::from_secs(1),
+            16,
+            Some(ConnectionAgeLimit {
+                started: std::time::Instant::now(),
+                max_duration: Duration::from_millis(50),
+            }),
+        )
+        .await
+        .expect("serve");
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(b"GET /first HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write first");
+    let text = read_http1_response_text(&mut stream).await;
+    assert!(text.contains("HTTP/1.1 200"), "{text}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Generous margin over the 50 ms cap; well under the 1 s idle timeout, so
+    // only the age cap can close this connection.
+    stream
+        .write_all(b"GET /second HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write second");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read close");
+    assert!(
+        !raw.windows(9).any(|window| window == b"HTTP/1.1 "),
+        "expired connection must not serve another request: {raw:?}"
+    );
 }

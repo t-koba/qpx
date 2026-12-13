@@ -553,6 +553,37 @@ fn load_config_rejects_invalid_h2_server_limits() {
 }
 
 #[test]
+fn load_config_max_connection_duration_defaults_opt_in_and_rejects_zero() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("max-connection-duration.yaml");
+    let edge = "edges:\n- kind: forward\n  name: forward\n  listen: 127.0.0.1:18080\n  default_action:\n    type: direct\n";
+    write_config(&cfg, edge).expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    assert_eq!(loaded.runtime.max_connection_duration_ms, None);
+
+    write_config(
+        &cfg,
+        &format!("runtime:\n  max_connection_duration_ms: 1\n{edge}"),
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    assert_eq!(loaded.runtime.max_connection_duration_ms, Some(1));
+
+    write_config(
+        &cfg,
+        &format!("runtime:\n  max_connection_duration_ms: 0\n{edge}"),
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("zero connection age cap must be rejected");
+    assert!(
+        format!("{err:#}").contains("runtime.max_connection_duration_ms must be >= 1"),
+        "{err:#}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn load_config_upgrade_drain_deadline_defaults_opt_in_and_rejects_zero() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");

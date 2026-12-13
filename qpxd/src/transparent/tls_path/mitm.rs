@@ -24,6 +24,7 @@ pub(super) struct TransparentMitmContext {
     pub(super) listener_name: String,
     pub(super) remote_addr: SocketAddr,
     pub(super) direct_remote: SocketAddr,
+    pub(super) connection_started: std::time::Instant,
     pub(super) sni: String,
     pub(super) mitm: qpx_core::tls::MitmConfig,
     pub(super) verify_upstream: bool,
@@ -42,6 +43,7 @@ where
         listener_name,
         remote_addr,
         direct_remote,
+        connection_started,
         sni,
         mitm,
         verify_upstream,
@@ -135,17 +137,19 @@ where
         &access_cfg,
     );
 
-    let header_read_timeout = runtime
-        .state()
+    let state = runtime.state();
+    let header_read_timeout = state.plan.limits.timeouts.http_header_read_timeout();
+    let age_limit = state
         .plan
         .limits
         .timeouts
-        .http_header_read_timeout();
+        .max_connection_age_limit(connection_started);
     serve_http1_with_interim_and_capacity(
         client_tls,
         service,
         header_read_timeout,
-        runtime.state().plan.limits.body.body_channel_capacity,
+        state.plan.limits.body.body_channel_capacity,
+        age_limit,
     )
     .await
     .context("transparent MITM serve_connection failed")?;
