@@ -30,7 +30,7 @@
 - The default Rustls/AWS-LC provider now prefers hybrid X25519+ML-KEM-768 key exchange when the peer offers it, while retaining classical fallback groups; certificate authentication remains as configured.
 - `start_metrics` now reports listener setup failures immediately. You can retry after a port conflict without restarting the process.
 - Seamless binary upgrades wait for in-flight and held connections to finish before the old process exits. Set `runtime.upgrade_drain_deadline_secs` (1 or more) to bound that wait: when the deadline passes after handoff, the old process exits and drops still-held connections. Unset (the default) keeps the unbounded wait.
-- The stock `qpxd run` closes inherited file descriptors above 2 at startup, except the seamless-upgrade handoff channels, so descriptors leaked by a launcher no longer accumulate in the daemon. `check`, `explain` and `match` keep caller descriptors, such as a configuration passed as `/proc/self/fd/N`.
+- On Linux, the stock `qpxd run` closes inherited file descriptors above 2 at startup (best effort, when `/proc/self/fd` is available), except the seamless-upgrade handoff channels, so descriptors leaked by a launcher no longer accumulate in the daemon. Non-Linux builds keep inherited descriptors, and `check`, `explain` and `match` keep caller descriptors on every platform, such as a configuration passed as `/proc/self/fd/N`.
 
 ## Security maintenance
 
