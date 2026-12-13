@@ -22,6 +22,7 @@ NOTICES = "THIRDPARTY.md"
 SAMPLE = "config/usecases/01-getting-started/forward-minimal.yaml"
 # The publisher expects every matrix target, not just the artifacts it received.
 RELEASE_TARGETS = (
+    "x86_64-unknown-linux-gnu",
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
     "aarch64-apple-darwin",

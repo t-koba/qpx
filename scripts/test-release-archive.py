@@ -132,6 +132,16 @@ class ReleaseArchiveTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             release_archive.verify_set(staging)
 
+    def test_release_targets_match_release_workflow_matrix(self):
+        workflow = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
+        text = workflow.read_text(encoding="utf-8")
+        start = text.index("\n  build:\n")
+        following = text.index("\n  smoke_arm64:", start)
+        block = text[start:following]
+        matrix_targets = set(re.findall(r"-\s*target:\s*(\S+)", block))
+        self.assertTrue(matrix_targets, "no build matrix targets found in release.yml")
+        self.assertEqual(matrix_targets, set(release_archive.RELEASE_TARGETS))
+
     def test_layout_rejects_archive_missing_sample_even_with_valid_checksum(self):
         asset, sidecar = self.package(WINDOWS, ".exe", "zip")
         original = asset.with_name("original.zip")

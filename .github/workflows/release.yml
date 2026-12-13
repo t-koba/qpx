@@ -73,7 +73,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             use_cross: false
-            smoke: false
+            smoke: true
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             use_cross: true

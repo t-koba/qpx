@@ -28,7 +28,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             use_cross: false
-            smoke: false
+            smoke: true
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             use_cross: true
@@ -85,6 +85,15 @@ jobs:
           else
             cargo build --workspace --release --locked --target ${{ matrix.target }}
           fi
+
+      - name: Apply startup layout (Linux gnu x86_64 only)
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        shell: bash
+        run: |
+          sudo apt-get install -y valgrind
+          rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
+          test -f target/perf/qpxd-startup-layout/qpxd
+          cp target/perf/qpxd-startup-layout/qpxd "target/${{ matrix.target }}/release/qpxd"
 
       - name: Package
         shell: bash
