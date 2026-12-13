@@ -8,6 +8,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::task::Poll;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tracing::warn;
@@ -28,6 +29,26 @@ const MAX_RETAINED_HTTP1_BUFFER_CAPACITY: usize = 64 * 1024;
 const INITIAL_HTTP1_BUFFER_CAPACITY: usize = 2 * 1024;
 const HTTP1_IDLE_POOL_SHARDS: usize = 8;
 const MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN: usize = 4;
+/// Sentinel for "no upstream pooled-connection age cap" (`None`).
+const MAX_CONNECTION_AGE_UNSET_MILLIS: u64 = u64::MAX;
+
+pub(super) fn max_connection_age_from_millis(stored: &AtomicU64) -> Option<Duration> {
+    let millis = stored.load(Ordering::Relaxed);
+    (millis != MAX_CONNECTION_AGE_UNSET_MILLIS).then(|| Duration::from_millis(millis))
+}
+
+fn store_max_connection_age(stored: &AtomicU64, max_age: Option<Duration>) {
+    let millis = max_age
+        .map(|age| u64::try_from(age.as_millis()).unwrap_or(MAX_CONNECTION_AGE_UNSET_MILLIS - 1));
+    stored.store(
+        millis.unwrap_or(MAX_CONNECTION_AGE_UNSET_MILLIS),
+        Ordering::Relaxed,
+    );
+}
+
+fn connection_birth_expired(birth: Instant, max_age: Option<Duration>) -> bool {
+    max_age.is_some_and(|max| birth.elapsed() >= max)
+}
 static DIRECT_ORIGIN_POOL_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 static NEXT_DIRECT_ORIGIN_POOL_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_HTTP1_IDLE_AFFINITY: AtomicU64 = AtomicU64::new(1);
@@ -68,6 +89,7 @@ pub(super) struct HttpsOriginPoolKey {
 pub(super) struct PlainHttpOriginSlot {
     idle: Http1IdleShards<PlainHttp1OriginConnection>,
     max_http1_idle: Arc<AtomicUsize>,
+    max_connection_age: Arc<AtomicU64>,
     active: Arc<Semaphore>,
 }
 
@@ -81,16 +103,27 @@ pub(super) struct PlainHttp1OriginConnection {
     pub(super) stream: TcpStream,
     pub(super) read_buf: BytesMut,
     pub(super) write_buf: BytesMut,
+    pub(super) birth: Instant,
     idle_epoch_second: u64,
     idle_affinity: Option<u64>,
 }
 
 impl PlainHttp1OriginConnection {
     pub(super) fn new(stream: TcpStream, read_buf: BytesMut, write_buf: BytesMut) -> Self {
+        Self::recycled(stream, read_buf, write_buf, Instant::now())
+    }
+
+    pub(super) fn recycled(
+        stream: TcpStream,
+        read_buf: BytesMut,
+        write_buf: BytesMut,
+        birth: Instant,
+    ) -> Self {
         Self {
             stream,
             read_buf,
             write_buf,
+            birth,
             idle_epoch_second: crate::http::protocol::l7::cached_epoch_second(),
             idle_affinity: None,
         }
@@ -111,12 +144,61 @@ pub(super) struct TlsHttp1OriginConnection {
     pub(super) read_buf: BytesMut,
     pub(super) write_buf: BytesMut,
     pub(super) upstream_cert: UpstreamCertificateInfo,
+    pub(super) birth: Instant,
+}
+
+impl TlsHttp1OriginConnection {
+    pub(super) fn new(
+        stream: qpx_http::tls::builder::BoxTlsStream,
+        read_buf: BytesMut,
+        write_buf: BytesMut,
+        upstream_cert: UpstreamCertificateInfo,
+    ) -> Self {
+        Self {
+            stream,
+            read_buf,
+            write_buf,
+            upstream_cert,
+            birth: Instant::now(),
+        }
+    }
 }
 
 pub(super) struct SharedTlsH2OriginConnection {
     pub(super) sender: SharedOriginH2Sender,
     pub(super) upstream_cert: UpstreamCertificateInfo,
     pub(super) inflight_streams: Arc<AtomicUsize>,
+    pub(super) created_at: Instant,
+}
+
+impl SharedTlsH2OriginConnection {
+    pub(super) fn new(
+        sender: SharedOriginH2Sender,
+        upstream_cert: UpstreamCertificateInfo,
+        inflight_streams: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            sender,
+            upstream_cert,
+            inflight_streams,
+            created_at: Instant::now(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_created_at(
+        sender: SharedOriginH2Sender,
+        upstream_cert: UpstreamCertificateInfo,
+        inflight_streams: Arc<AtomicUsize>,
+        created_at: Instant,
+    ) -> Self {
+        Self {
+            sender,
+            upstream_cert,
+            inflight_streams,
+            created_at,
+        }
+    }
 }
 
 pub(super) enum HttpsConnectionAcquisition {
@@ -142,6 +224,7 @@ struct H2PoolState {
 pub(super) struct HttpsOriginSlot {
     http1_idle: Http1IdleShards<TlsHttp1OriginConnection>,
     max_http1_idle: Arc<AtomicUsize>,
+    max_connection_age: Arc<AtomicU64>,
     h2: Mutex<H2PoolState>,
     h2_ready: Arc<Notify>,
     h2_rr: AtomicUsize,
@@ -261,13 +344,52 @@ pub(super) struct H2ConnectionReservation<'a> {
 }
 
 impl HttpsOriginSlot {
+    pub(super) fn max_connection_age(&self) -> Option<Duration> {
+        max_connection_age_from_millis(&self.max_connection_age)
+    }
+
+    fn http1_expired(&self, entry: &TlsHttp1OriginConnection) -> bool {
+        connection_birth_expired(entry.birth, self.max_connection_age())
+    }
+
+    fn h2_expired(&self, shared: &SharedTlsH2OriginConnection) -> bool {
+        connection_birth_expired(shared.created_at, self.max_connection_age())
+    }
+
     pub(super) fn pop_http1_idle(&self) -> Option<TlsHttp1OriginConnection> {
-        self.http1_idle.pop()
+        loop {
+            let entry = self.http1_idle.pop()?;
+            if self.http1_expired(&entry) {
+                continue;
+            }
+            return Some(entry);
+        }
     }
 
     pub(super) fn recycle_http1_idle(&self, mut entry: TlsHttp1OriginConnection) {
+        if self.http1_expired(&entry) {
+            return;
+        }
         trim_recycled_http1_buffers(&mut entry.read_buf, &mut entry.write_buf);
         self.http1_idle.push(entry, &self.max_http1_idle);
+    }
+
+    pub(super) fn prune_expired_h2_connections(&self) {
+        if self.max_connection_age().is_none() {
+            return;
+        }
+        let expired: Vec<Arc<SharedTlsH2OriginConnection>> = {
+            let guard = self.h2.lock();
+            guard
+                .connections
+                .iter()
+                .filter(|shared| self.h2_expired(shared))
+                .cloned()
+                .collect()
+        };
+        for shared in expired {
+            self.remove_h2_connection(&shared);
+        }
     }
 
     pub(super) fn has_h2_connections(&self) -> bool {
@@ -342,16 +464,37 @@ impl PlainHttpOriginSlot {
         }
     }
 
+    pub(super) fn max_connection_age(&self) -> Option<Duration> {
+        max_connection_age_from_millis(&self.max_connection_age)
+    }
+
+    fn http1_expired(&self, connection: &PlainHttp1OriginConnection) -> bool {
+        connection_birth_expired(connection.birth, self.max_connection_age())
+    }
+
     pub(super) fn pop_idle(&self) -> Option<PlainHttp1OriginConnection> {
         let preferred = HTTP1_IDLE_SHARD.with(Cell::get);
-        self.idle
-            .pop_matching(preferred, |connection| connection.idle_affinity.is_none())
+        loop {
+            let connection = self
+                .idle
+                .pop_matching(preferred, |connection| connection.idle_affinity.is_none())?;
+            if self.http1_expired(&connection) {
+                continue;
+            }
+            return Some(connection);
+        }
     }
 
     pub(super) fn pop_idle_affinity(&self, affinity: u64) -> Option<PlainHttp1OriginConnection> {
-        self.idle.pop_matching(affinity as usize, |connection| {
-            connection.idle_affinity == Some(affinity)
-        })
+        loop {
+            let connection = self.idle.pop_matching(affinity as usize, |connection| {
+                connection.idle_affinity == Some(affinity)
+            })?;
+            if self.http1_expired(&connection) {
+                continue;
+            }
+            return Some(connection);
+        }
     }
 
     pub(super) fn remove_idle_affinity(&self, affinity: u64) {
@@ -365,6 +508,9 @@ impl PlainHttpOriginSlot {
     }
 
     pub(super) fn recycle_idle(&self, mut connection: PlainHttp1OriginConnection) {
+        if self.http1_expired(&connection) {
+            return;
+        }
         trim_recycled_http1_buffers(&mut connection.read_buf, &mut connection.write_buf);
         connection.mark_idle();
         connection.idle_affinity = None;
@@ -376,6 +522,9 @@ impl PlainHttpOriginSlot {
         mut connection: PlainHttp1OriginConnection,
         affinity: u64,
     ) {
+        if self.http1_expired(&connection) {
+            return;
+        }
         trim_recycled_http1_buffers(&mut connection.read_buf, &mut connection.write_buf);
         connection.mark_idle();
         connection.idle_affinity = Some(affinity);
@@ -394,12 +543,6 @@ pub(super) fn trim_recycled_http1_buffers(read_buf: &mut BytesMut, write_buf: &m
     }
     if write_buf.capacity() > MAX_RETAINED_HTTP1_BUFFER_CAPACITY {
         *write_buf = BytesMut::with_capacity(INITIAL_HTTP1_BUFFER_CAPACITY);
-    }
-}
-
-impl crate::upstream::raw_http1::Http1RecycleTarget<TcpStream> for PlainHttpOriginSlot {
-    fn recycle(&self, stream: TcpStream, read_buf: BytesMut, write_buf: BytesMut) {
-        self.recycle_idle(PlainHttp1OriginConnection::new(stream, read_buf, write_buf));
     }
 }
 
@@ -430,6 +573,7 @@ pub(crate) struct DirectOriginPools {
     plain: Vec<PlainHttpOriginPoolShard>,
     https: Vec<HttpsOriginPoolShard>,
     http1_max_idle_per_origin: Arc<AtomicUsize>,
+    max_connection_age: Arc<AtomicU64>,
     h2_tuning: Arc<Mutex<H2TransportTuning>>,
 }
 
@@ -449,6 +593,7 @@ impl DirectOriginPools {
             plain: init_sharded_pool(),
             https: init_sharded_pool(),
             http1_max_idle_per_origin,
+            max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
             h2_tuning: Arc::new(Mutex::new(H2TransportTuning::default())),
         }
     }
@@ -463,6 +608,7 @@ impl DirectOriginPools {
         typed_pool_slot(&self.plain, key, || PlainHttpOriginSlot {
             idle: Http1IdleShards::new(),
             max_http1_idle: self.http1_max_idle_per_origin.clone(),
+            max_connection_age: self.max_connection_age.clone(),
             active: Arc::new(Semaphore::new(MAX_ACTIVE_HTTP1_CONNECTIONS_PER_ORIGIN)),
         })
     }
@@ -514,6 +660,7 @@ impl DirectOriginPools {
         typed_pool_slot(&self.https, key, || HttpsOriginSlot {
             http1_idle: Http1IdleShards::new(),
             max_http1_idle: self.http1_max_idle_per_origin.clone(),
+            max_connection_age: self.max_connection_age.clone(),
             h2: Mutex::new(H2PoolState::default()),
             h2_ready: Arc::new(Notify::new()),
             h2_rr: AtomicUsize::new(0),
@@ -528,6 +675,14 @@ impl DirectOriginPools {
 
     pub(crate) fn http1_max_idle_per_origin(&self) -> usize {
         self.http1_max_idle_per_origin.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_max_connection_age(&self, max_age: Option<Duration>) {
+        store_max_connection_age(&self.max_connection_age, max_age);
+    }
+
+    pub(crate) fn max_connection_age(&self) -> Option<Duration> {
+        max_connection_age_from_millis(&self.max_connection_age)
     }
 
     pub(crate) fn set_h2_tuning(&self, tuning: H2TransportTuning) {
@@ -716,6 +871,7 @@ pub(super) async fn try_take_ready_h2_sender(
     slot: &HttpsOriginSlot,
     upstream: &str,
 ) -> Option<(Arc<SharedTlsH2OriginConnection>, SharedOriginH2Sender)> {
+    slot.prune_expired_h2_connections();
     let snapshot = slot.h2_snapshot();
     if snapshot.is_empty() {
         return None;
@@ -783,6 +939,7 @@ pub(super) async fn wait_for_h2_sender(
     upstream: &str,
 ) -> Option<(Arc<SharedTlsH2OriginConnection>, SharedOriginH2Sender)> {
     loop {
+        slot.prune_expired_h2_connections();
         let snapshot = slot.h2_snapshot();
         if snapshot.is_empty() {
             return None;
@@ -840,11 +997,11 @@ pub(super) async fn acquire_https_connection(
                             .handshake(tls)
                             .await?;
                     spawn_origin_h2_connection_task(connection);
-                    let shared = Arc::new(SharedTlsH2OriginConnection {
-                        sender: sender.clone(),
-                        upstream_cert: upstream_cert.clone(),
-                        inflight_streams: Arc::new(AtomicUsize::new(0)),
-                    });
+                    let shared = Arc::new(SharedTlsH2OriginConnection::new(
+                        sender.clone(),
+                        upstream_cert.clone(),
+                        Arc::new(AtomicUsize::new(0)),
+                    ));
                     reservation.complete(shared.clone());
                     let ready = match sender.ready().await {
                         Ok(ready) => ready,
@@ -856,12 +1013,14 @@ pub(super) async fn acquire_https_connection(
                     return Ok(HttpsConnectionAcquisition::H2Ready { shared, ready });
                 }
                 drop(reservation);
-                return Ok(HttpsConnectionAcquisition::H1(TlsHttp1OriginConnection {
-                    stream: tls,
-                    read_buf: BytesMut::new(),
-                    write_buf: BytesMut::new(),
-                    upstream_cert,
-                }));
+                return Ok(HttpsConnectionAcquisition::H1(
+                    TlsHttp1OriginConnection::new(
+                        tls,
+                        BytesMut::new(),
+                        BytesMut::new(),
+                        upstream_cert,
+                    ),
+                ));
             }
             Err(err) => {
                 drop(reservation);
@@ -910,11 +1069,11 @@ pub(super) async fn acquire_https_connection(
             .handshake(tls)
             .await?;
         spawn_origin_h2_connection_task(connection);
-        let shared = Arc::new(SharedTlsH2OriginConnection {
-            sender: sender.clone(),
-            upstream_cert: upstream_cert.clone(),
-            inflight_streams: Arc::new(AtomicUsize::new(0)),
-        });
+        let shared = Arc::new(SharedTlsH2OriginConnection::new(
+            sender.clone(),
+            upstream_cert.clone(),
+            Arc::new(AtomicUsize::new(0)),
+        ));
         reservation.complete(shared.clone());
         let ready = match sender.ready().await {
             Ok(ready) => ready,
@@ -927,12 +1086,9 @@ pub(super) async fn acquire_https_connection(
     }
 
     drop(reservation);
-    Ok(HttpsConnectionAcquisition::H1(TlsHttp1OriginConnection {
-        stream: tls,
-        read_buf: BytesMut::new(),
-        write_buf: BytesMut::new(),
-        upstream_cert,
-    }))
+    Ok(HttpsConnectionAcquisition::H1(
+        TlsHttp1OriginConnection::new(tls, BytesMut::new(), BytesMut::new(), upstream_cert),
+    ))
 }
 
 async fn reserve_h2_slot_after_wait<'a>(

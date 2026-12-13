@@ -11,7 +11,7 @@
 - Forward and terminating reverse edges built with `http3-backend-qpx` can enable `http3.response_priority_enabled` for strict initial urgency on ordinary responses. New connections take priority and streaming limits from the same configuration snapshot. Rust struct literals for `Http3IngressEdgeConfig`, `ReverseHttp3Config` and `qpx_h3::Settings` now need `response_priority_enabled: false` to retain equal service; sustained higher urgency can starve lower levels in strict mode.
 - Fixed response-side EOF propagation for HTTP/2 extended CONNECT and hardened HTTP/1 framing against malformed heads and repeated chunked transfer coding.
 - Added resolved-destination CIDR restrictions for HTTP/3 CONNECT-UDP, configurable downstream HTTP/2 and HTTP/3 limits, and QUIC migration controls.
-- Added opt-in `runtime.max_connection_duration_ms` to bound total downstream connection lifetime: a connection older than the cap finishes its in-flight request, then closes instead of serving another one (graceful GOAWAY drain for HTTP/2). Connections stay unlimited unless the cap is set.
+- Added opt-in `runtime.max_connection_duration_ms` to bound total downstream connection lifetime: a connection older than the cap finishes its in-flight request, then closes instead of serving another one (graceful GOAWAY drain for HTTP/2). The same cap also rotates pooled upstream origin connections (plain/TLS HTTP/1, shared HTTP/2/HTTP/3) at checkout while in-flight streams finish. Connections stay unlimited unless the cap is set.
 
 ## Caching, TLS, and execution
 

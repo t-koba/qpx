@@ -83,17 +83,6 @@ impl Drop for PreparedPlainHttp1ConnectionAffinityTarget {
     }
 }
 
-impl crate::upstream::raw_http1::Http1RecycleTarget<TcpStream>
-    for PreparedPlainHttp1ConnectionAffinityTarget
-{
-    fn recycle(&self, stream: TcpStream, read_buf: bytes::BytesMut, write_buf: bytes::BytesMut) {
-        self.slot.recycle_idle_preferred(
-            pool::PlainHttp1OriginConnection::new(stream, read_buf, write_buf),
-            self.idle_affinity,
-        );
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct PreparedPlainHttp1Origin {
     slot: Arc<pool::PlainHttpOriginSlot>,
@@ -109,6 +98,7 @@ struct PreparedPlainHttp1SessionTarget {
     slot: Arc<pool::PlainHttpOriginSlot>,
     connection: Option<pool::PlainHttp1OriginConnection>,
     active_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    pending_birth: Option<std::time::Instant>,
 }
 
 impl PreparedPlainHttp1Session {
@@ -131,6 +121,7 @@ impl PreparedPlainHttp1Session {
             slot: Arc::clone(&origin.slot),
             connection: None,
             active_permit: Some(active_permit),
+            pending_birth: None,
         });
         Ok(())
     }
@@ -138,6 +129,13 @@ impl PreparedPlainHttp1Session {
     pub(crate) fn release(&mut self) {
         if let Some(target) = self.target.as_mut() {
             target.active_permit.take();
+            target.pending_birth.take();
+        }
+    }
+
+    fn set_pending_birth(&mut self, birth: std::time::Instant) {
+        if let Some(target) = self.target.as_mut() {
+            target.pending_birth = Some(birth);
         }
     }
 
@@ -155,8 +153,12 @@ impl PreparedPlainHttp1Session {
             read_buf,
             write_buf,
         } = connection;
-        target.connection = Some(pool::PlainHttp1OriginConnection::new(
-            stream, read_buf, write_buf,
+        let birth = target
+            .pending_birth
+            .take()
+            .unwrap_or_else(std::time::Instant::now);
+        target.connection = Some(pool::PlainHttp1OriginConnection::recycled(
+            stream, read_buf, write_buf, birth,
         ));
     }
 
@@ -168,9 +170,15 @@ impl PreparedPlainHttp1Session {
             return;
         };
         debug_assert!(response.recycler.is_none());
-        response.recycler = Some(Http1ConnectionRecycler::from_target(Arc::clone(
-            &target.slot,
-        )));
+        let slot = Arc::clone(&target.slot);
+        let birth = target.pending_birth.unwrap_or_else(std::time::Instant::now);
+        response.recycler = Some(Http1ConnectionRecycler::new(
+            move |stream, read_buf, write_buf| {
+                slot.recycle_idle(pool::PlainHttp1OriginConnection::recycled(
+                    stream, read_buf, write_buf, birth,
+                ));
+            },
+        ));
     }
 }
 
@@ -412,6 +420,40 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
         .await
 }
 
+fn plain_http1_recycler_for_slot(
+    slot: Arc<pool::PlainHttpOriginSlot>,
+    birth: std::time::Instant,
+) -> Http1ConnectionRecycler<TcpStream> {
+    Http1ConnectionRecycler::new(move |stream, read_buf, write_buf| {
+        slot.recycle_idle(pool::PlainHttp1OriginConnection::recycled(
+            stream, read_buf, write_buf, birth,
+        ));
+    })
+}
+
+fn plain_http1_recycler_for_affinity(
+    target: Arc<PreparedPlainHttp1ConnectionAffinityTarget>,
+    birth: std::time::Instant,
+) -> Http1ConnectionRecycler<TcpStream> {
+    Http1ConnectionRecycler::new(move |stream, read_buf, write_buf| {
+        target.slot.recycle_idle_preferred(
+            pool::PlainHttp1OriginConnection::recycled(stream, read_buf, write_buf, birth),
+            target.idle_affinity,
+        );
+    })
+}
+
+fn plain_http1_recycler(
+    slot: Arc<pool::PlainHttpOriginSlot>,
+    local_target: Option<Arc<PreparedPlainHttp1ConnectionAffinityTarget>>,
+    birth: std::time::Instant,
+) -> Http1ConnectionRecycler<TcpStream> {
+    match local_target {
+        Some(target) => plain_http1_recycler_for_affinity(target, birth),
+        None => plain_http1_recycler_for_slot(slot, birth),
+    }
+}
+
 async fn proxy_direct_plain_http1_with_interim_inner(
     pools: &crate::pool::PoolRegistry,
     mut req: OwnerRequest<Body>,
@@ -435,9 +477,7 @@ async fn proxy_direct_plain_http1_with_interim_inner(
         Some(connection) => connection,
         None => open_plain_http_origin_stream(connect_authority).await?,
     };
-    let recycler = local_target
-        .map(Http1ConnectionRecycler::from_target)
-        .unwrap_or_else(|| Http1ConnectionRecycler::from_target(slot));
+    let recycler = plain_http1_recycler(slot, local_target, connection.birth);
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;
     let mut response = send_http1_request_with_interim_reusable(
         connection.stream,
@@ -498,6 +538,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
         Some(connection) => connection,
         None => open_plain_http_origin_stream(connect_authority).await?,
     };
+    let recycler = plain_http1_recycler_for_slot(Arc::clone(&slot), connection.birth);
     let mut response = send_http1_request_with_interim_reusable_raw_response(
         connection.stream,
         connection.read_buf,
@@ -505,7 +546,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
         req,
         request_version,
         proxy_name,
-        Http1ConnectionRecycler::from_target(slot),
+        recycler,
     )
     .await?;
     retain_active_permit(response.response.body_mut(), Some(active_permit));
@@ -545,10 +586,11 @@ async fn proxy_bodyless_plain_http1_raw_response_with_interim(
             false,
         ),
     };
-    let recycler = local_target
-        .as_ref()
-        .map(|target| Http1ConnectionRecycler::from_target(Arc::clone(target)))
-        .unwrap_or_else(|| Http1ConnectionRecycler::from_target(Arc::clone(&slot)));
+    let recycler = plain_http1_recycler(
+        Arc::clone(&slot),
+        local_target.as_ref().map(Arc::clone),
+        connection.birth,
+    );
     let request_method = serialize_bodyless_http1_request(req, &mut connection.write_buf)?;
     let response = send_serialized_http1_head_with_interim_reusable_raw_response(
         connection.stream,
@@ -610,6 +652,7 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
             false,
         ),
     };
+    session.set_pending_birth(connection.birth);
     let response =
         send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
             connection.stream,

@@ -223,6 +223,82 @@ async fn proxy_plain_http_reuses_direct_origin_connection() -> Result<()> {
 }
 
 #[tokio::test]
+async fn proxy_plain_http_reuses_connection_below_age_cap() -> Result<()> {
+    let (origin, accepts) = spawn_counting_http1_origin("http").await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
+
+    for path in ["/one", "/two"] {
+        let response = proxy_http_with_interim(
+            &pools,
+            OwnerRequest::from_http(
+                Request::builder()
+                    .uri(format!("http://reverse_edges.test{path}"))
+                    .body(Body::empty())?,
+            ),
+            &origin,
+            "qpx-test",
+            None,
+        )
+        .await?;
+        assert_eq!(
+            to_bytes(response.response.into_head_and_body().1).await?,
+            "OK"
+        );
+        yield_now().await;
+    }
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_plain_http_rotates_connection_beyond_age_cap() -> Result<()> {
+    let (origin, accepts) = spawn_counting_http1_origin("http").await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
+
+    let first = proxy_http_with_interim(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("http://reverse_edges.test/one")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        None,
+    )
+    .await?;
+    assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let second = proxy_http_with_interim(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("http://reverse_edges.test/two")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        None,
+    )
+    .await?;
+    assert_eq!(
+        to_bytes(second.response.into_head_and_body().1).await?,
+        "OK"
+    );
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn connection_local_pool_keeps_reusable_origins_isolated() -> Result<()> {
     let (origin, accepts) = spawn_counting_http1_origin("http").await?;
     let pools = crate::pool::PoolRegistry::new();
@@ -687,6 +763,90 @@ async fn proxy_https_http1_reuses_direct_origin_connection() -> Result<()> {
 
 #[cfg(feature = "tls-rustls")]
 #[tokio::test]
+async fn proxy_https_http1_reuses_connection_below_age_cap() -> Result<()> {
+    let (origin, trust, accepts) = spawn_counting_https_http1_origin().await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
+
+    for path in ["/one", "/two"] {
+        let proxied = proxy_https_with_options(
+            &pools,
+            OwnerRequest::from_http(
+                Request::builder()
+                    .uri(format!("https://reverse_edges.test{path}"))
+                    .body(Body::empty())?,
+            ),
+            &origin,
+            "qpx-test",
+            Some(trust.as_ref()),
+            false,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        assert_eq!(
+            to_bytes(proxied.response.into_head_and_body().1).await?,
+            "OK"
+        );
+        yield_now().await;
+    }
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[cfg(feature = "tls-rustls")]
+#[tokio::test]
+async fn proxy_https_http1_rotates_connection_beyond_age_cap() -> Result<()> {
+    let (origin, trust, accepts) = spawn_counting_https_http1_origin().await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
+
+    let first = proxy_https_with_options(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("https://reverse_edges.test/one")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        Some(trust.as_ref()),
+        false,
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
+    assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let second = proxy_https_with_options(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("https://reverse_edges.test/two")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        Some(trust.as_ref()),
+        false,
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
+    assert_eq!(
+        to_bytes(second.response.into_head_and_body().1).await?,
+        "OK"
+    );
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[cfg(feature = "tls-rustls")]
+#[tokio::test]
 async fn proxy_https_h2_reuses_direct_origin_connection() -> Result<()> {
     let (origin, trust, accepts) = spawn_counting_https_h2_origin().await?;
 
@@ -742,6 +902,89 @@ async fn proxy_https_h2_reuses_direct_origin_connection() -> Result<()> {
     );
 
     assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[cfg(feature = "tls-rustls")]
+#[tokio::test]
+async fn proxy_https_h2_reuses_connection_below_age_cap() -> Result<()> {
+    let (origin, trust, accepts) = spawn_counting_https_h2_origin().await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
+
+    for path in ["/one", "/two"] {
+        let proxied = proxy_https_with_options(
+            &pools,
+            OwnerRequest::from_http(
+                Request::builder()
+                    .uri(format!("https://reverse_edges.test{path}"))
+                    .body(Body::empty())?,
+            ),
+            &origin,
+            "qpx-test",
+            Some(trust.as_ref()),
+            false,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        assert_eq!(
+            to_bytes(proxied.response.into_head_and_body().1).await?,
+            "OK"
+        );
+    }
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[cfg(feature = "tls-rustls")]
+#[tokio::test]
+async fn proxy_https_h2_rotates_connection_beyond_age_cap() -> Result<()> {
+    let (origin, trust, accepts) = spawn_counting_https_h2_origin().await?;
+    let pools = crate::pool::PoolRegistry::new();
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
+
+    let first = proxy_https_with_options(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("https://reverse_edges.test/one")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        Some(trust.as_ref()),
+        false,
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
+    assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let second = proxy_https_with_options(
+        &pools,
+        OwnerRequest::from_http(
+            Request::builder()
+                .uri("https://reverse_edges.test/two")
+                .body(Body::empty())?,
+        ),
+        &origin,
+        "qpx-test",
+        Some(trust.as_ref()),
+        false,
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
+    assert_eq!(
+        to_bytes(second.response.into_head_and_body().1).await?,
+        "OK"
+    );
+
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

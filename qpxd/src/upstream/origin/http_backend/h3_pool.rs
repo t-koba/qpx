@@ -14,7 +14,7 @@ use qpx_http::body::Body;
 use qpx_http::protocol::semantics::validate_request_trailers;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::net::lookup_host;
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -53,6 +53,7 @@ pub(crate) struct H3OriginPool {
     shards: Vec<H3OriginPoolShard>,
     max_connections_per_origin: AtomicUsize,
     max_inflight_streams_per_connection: AtomicUsize,
+    max_connection_age_ms: AtomicU64,
 }
 
 struct H3OriginPoolShard {
@@ -137,6 +138,18 @@ impl Drop for H3OpenQueueDepthGuard<'_> {
     }
 }
 
+/// Sentinel for "no upstream pooled-connection age cap" (`None`).
+pub(super) const H3_MAX_CONNECTION_AGE_UNSET_MILLIS: u64 = u64::MAX;
+
+pub(super) fn h3_max_connection_age(pool: &H3OriginPool) -> Option<Duration> {
+    let millis = pool.max_connection_age_ms.load(Ordering::Relaxed);
+    (millis != H3_MAX_CONNECTION_AGE_UNSET_MILLIS).then(|| Duration::from_millis(millis))
+}
+
+pub(super) fn h3_connection_expired(created_at: Instant, max_age: Option<Duration>) -> bool {
+    max_age.is_some_and(|max| created_at.elapsed() >= max)
+}
+
 impl H3OriginPool {
     pub(crate) fn set_limits(
         &self,
@@ -149,6 +162,20 @@ impl H3OriginPool {
             max_inflight_streams_per_connection.max(1),
             Ordering::Relaxed,
         );
+    }
+
+    pub(crate) fn set_max_connection_age(&self, max_age: Option<Duration>) {
+        let millis = max_age.map(|age| {
+            u64::try_from(age.as_millis()).unwrap_or(H3_MAX_CONNECTION_AGE_UNSET_MILLIS - 1)
+        });
+        self.max_connection_age_ms.store(
+            millis.unwrap_or(H3_MAX_CONNECTION_AGE_UNSET_MILLIS),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) fn max_connection_age(&self) -> Option<Duration> {
+        h3_max_connection_age(self)
     }
 
     pub(crate) fn max_connections_per_origin(&self) -> usize {

@@ -248,13 +248,6 @@ impl<S> Http1ConnectionRecycler<S> {
         }
     }
 
-    pub(crate) fn from_target<T>(target: Arc<T>) -> Self
-    where
-        T: Http1RecycleTarget<S> + 'static,
-    {
-        Self { target }
-    }
-
     pub(crate) fn recycle(&self, stream: S, read_buf: BytesMut, write_buf: BytesMut) {
         self.target.recycle(stream, read_buf, write_buf);
     }

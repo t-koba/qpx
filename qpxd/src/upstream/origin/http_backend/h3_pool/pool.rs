@@ -1,7 +1,8 @@
 use super::{
     DEFAULT_MAX_CONNECTIONS_PER_ORIGIN, DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
     H3_ORIGIN_POOL_SHARDS, H3OriginEntry, H3OriginPool, H3OriginPoolShard, H3PooledConnection,
-    MAX_H3_ORIGIN_POOL_KEYS, OriginKey, connect_h3_origin,
+    MAX_H3_ORIGIN_POOL_KEYS, OriginKey, connect_h3_origin, h3_connection_expired,
+    h3_max_connection_age,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
@@ -24,6 +25,9 @@ impl H3OriginPool {
             max_connections_per_origin: AtomicUsize::new(DEFAULT_MAX_CONNECTIONS_PER_ORIGIN),
             max_inflight_streams_per_connection: AtomicUsize::new(
                 DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
+            ),
+            max_connection_age_ms: std::sync::atomic::AtomicU64::new(
+                super::H3_MAX_CONNECTION_AGE_UNSET_MILLIS,
             ),
         }
     }
@@ -48,6 +52,8 @@ impl H3OriginPool {
             {
                 let mut connections = shard.connections.lock().await;
                 prune_h3_origin_pool(&mut connections);
+                let max_age = h3_max_connection_age(self);
+                prune_expired_h3_connections(&mut connections, &key, max_age);
                 if let Some(existing) = connections
                     .get_mut(&key)
                     .and_then(|entry| entry.next_available(max_inflight_streams_per_connection))
@@ -113,6 +119,7 @@ impl H3OriginPool {
         let shard = self.shard_for(&key);
         let mut connections = shard.connections.lock().await;
         prune_h3_origin_pool(&mut connections);
+        prune_expired_h3_connections(&mut connections, &key, h3_max_connection_age(self));
         evict_h3_origin_pool_if_full(&mut connections, &key, self.max_keys_per_shard());
         let entry = connections.entry(key.clone()).or_default();
         if entry.connections.len() < self.max_connections_per_origin.load(Ordering::Relaxed) {
@@ -215,6 +222,29 @@ fn prune_h3_origin_pool(connections: &mut HashMap<OriginKey, H3OriginEntry>) {
     });
 }
 
+fn prune_expired_h3_connections(
+    connections: &mut HashMap<OriginKey, H3OriginEntry>,
+    key: &OriginKey,
+    max_age: Option<Duration>,
+) {
+    let Some(max) = max_age else {
+        return;
+    };
+    let Some(entry) = connections.get_mut(key) else {
+        return;
+    };
+    let before = entry.connections.len();
+    entry
+        .connections
+        .retain(|conn| !h3_connection_expired(conn.created_at, Some(max)));
+    if entry.cursor >= entry.connections.len() {
+        entry.cursor = 0;
+    }
+    if entry.connections.len() != before && entry.connections.is_empty() {
+        connections.remove(key);
+    }
+}
+
 fn evict_h3_origin_pool_if_full(
     connections: &mut HashMap<OriginKey, H3OriginEntry>,
     inserting_key: &OriginKey,
@@ -231,7 +261,103 @@ fn evict_h3_origin_pool_if_full(
 
 #[cfg(test)]
 mod tests {
-    use super::h3_connection_stream_capacity_for_limits;
+    use super::{H3OriginEntry, H3PooledConnection, OriginKey};
+    use super::{
+        h3_connection_expired, h3_connection_stream_capacity_for_limits,
+        prune_expired_h3_connections,
+    };
+    use qpx_core::tls::UpstreamCertificateInfo;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::{Notify, mpsc};
+    use tokio::time::{Duration, Instant};
+
+    fn dummy_h3_connection(created_at: Instant) -> Arc<H3PooledConnection> {
+        let (tx, _rx) = mpsc::channel(1);
+        let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().expect("loopback bind"))
+            .expect("quinn client endpoint");
+        Arc::new(H3PooledConnection {
+            request_open_tx: tx,
+            open_queue_depth: Arc::new(AtomicUsize::new(0)),
+            open_queue_capacity: 128,
+            inflight_streams: AtomicUsize::new(0),
+            inflight_below_threshold: Notify::new(),
+            origin_label: String::from("test"),
+            created_at,
+            upstream_cert: UpstreamCertificateInfo::default(),
+            _endpoint: endpoint,
+            driver: tokio::spawn(async {}),
+            open_driver: tokio::spawn(async {}),
+        })
+    }
+
+    fn test_origin_key() -> OriginKey {
+        OriginKey {
+            connect_authority: String::from("127.0.0.1:443"),
+            server_name: String::from("example.test"),
+            trust_key: None,
+        }
+    }
+
+    #[test]
+    fn h3_connection_expiry_matches_configured_age_cap() {
+        let fresh = Instant::now();
+        let old = Instant::now() - Duration::from_secs(60);
+        assert!(!h3_connection_expired(fresh, None));
+        assert!(!h3_connection_expired(old, None));
+        assert!(!h3_connection_expired(fresh, Some(Duration::from_secs(60))));
+        assert!(h3_connection_expired(old, Some(Duration::from_millis(50))));
+    }
+
+    #[tokio::test]
+    async fn h3_origin_checkout_prunes_age_expired_connection() {
+        let key = test_origin_key();
+        let mut connections: HashMap<OriginKey, H3OriginEntry> = HashMap::new();
+        connections.insert(
+            key.clone(),
+            H3OriginEntry {
+                connections: vec![
+                    dummy_h3_connection(Instant::now() - Duration::from_secs(60)),
+                    dummy_h3_connection(Instant::now()),
+                ],
+                cursor: 0,
+            },
+        );
+
+        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_millis(50)));
+
+        let entry = connections.get(&key).expect("fresh connection survives");
+        assert_eq!(entry.connections.len(), 1);
+        assert!(!h3_connection_expired(
+            entry.connections[0].created_at,
+            Some(Duration::from_millis(50))
+        ));
+    }
+
+    #[tokio::test]
+    async fn h3_origin_checkout_keeps_fresh_connections_below_age_cap() {
+        let key = test_origin_key();
+        let mut connections: HashMap<OriginKey, H3OriginEntry> = HashMap::new();
+        connections.insert(
+            key.clone(),
+            H3OriginEntry {
+                connections: vec![dummy_h3_connection(Instant::now())],
+                cursor: 0,
+            },
+        );
+
+        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_secs(60)));
+
+        assert_eq!(
+            connections
+                .get(&key)
+                .expect("entry survives")
+                .connections
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn h3_origin_stream_capacity_is_capped_by_open_queue_capacity() {

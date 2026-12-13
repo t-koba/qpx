@@ -35,6 +35,7 @@ pub(crate) struct PoolLimits {
     pub(crate) upstream_proxy_max_concurrent_per_endpoint: usize,
     pub(crate) direct_origin_http1_max_idle_per_origin: usize,
     pub(crate) direct_origin_h2_tuning: H2TransportTuning,
+    pub(crate) upstream_max_connection_age: Option<std::time::Duration>,
     pub(crate) h3_origin_max_connections_per_origin: usize,
     pub(crate) h3_origin_max_inflight_streams_per_connection: usize,
 }
@@ -66,12 +67,18 @@ impl PoolRegistry {
         self.direct_origin
             .set_http1_max_idle_per_origin(limits.direct_origin_http1_max_idle_per_origin);
         self.direct_origin
+            .set_max_connection_age(limits.upstream_max_connection_age);
+        self.direct_origin
             .set_h2_tuning(limits.direct_origin_h2_tuning);
         #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-        self.h3_origin.set_limits(
-            limits.h3_origin_max_connections_per_origin,
-            limits.h3_origin_max_inflight_streams_per_connection,
-        );
+        {
+            self.h3_origin.set_limits(
+                limits.h3_origin_max_connections_per_origin,
+                limits.h3_origin_max_inflight_streams_per_connection,
+            );
+            self.h3_origin
+                .set_max_connection_age(limits.upstream_max_connection_age);
+        }
         #[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
         self.qpx_h3.set_limits(
             limits.h3_origin_max_connections_per_origin,
@@ -94,12 +101,18 @@ impl PoolRegistry {
         self.direct_origin
             .set_http1_max_idle_per_origin(other.direct_origin.http1_max_idle_per_origin());
         self.direct_origin
+            .set_max_connection_age(other.direct_origin.max_connection_age());
+        self.direct_origin
             .set_h2_tuning(other.direct_origin.h2_tuning());
         #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-        self.h3_origin.set_limits(
-            other.h3_origin.max_connections_per_origin(),
-            other.h3_origin.max_inflight_streams_per_connection(),
-        );
+        {
+            self.h3_origin.set_limits(
+                other.h3_origin.max_connections_per_origin(),
+                other.h3_origin.max_inflight_streams_per_connection(),
+            );
+            self.h3_origin
+                .set_max_connection_age(other.h3_origin.max_connection_age());
+        }
         #[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
         self.qpx_h3.set_limits(
             other.qpx_h3.max_sessions_per_key(),

@@ -83,6 +83,7 @@ pub(super) async fn send_tls_http1_with_recycle(
     req: OwnerRequest<Body>,
 ) -> Result<Http1ResponseWithInterim> {
     let upstream_cert = entry.upstream_cert.clone();
+    let birth = entry.birth;
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;
     let mut proxied = send_http1_request_with_interim_reusable(
         entry.stream,
@@ -98,6 +99,7 @@ pub(super) async fn send_tls_http1_with_recycle(
                     read_buf,
                     write_buf,
                     upstream_cert,
+                    birth,
                 });
             }
         }),

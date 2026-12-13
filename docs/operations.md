@@ -194,8 +194,12 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   GOAWAY on terminating HTTP/2 connections. It applies on forward,
   transparent and reverse TCP listeners, never interrupts CONNECT tunnels,
   upgrades or in-flight requests, and is distinct from idle timeouts (which
-  close quiet connections) and per-stream or per-route duration caps. Upstream
-  pool connections and HTTP/3 sessions are not affected.
+  close quiet connections) and per-stream or per-route duration caps. The same
+  cap also rotates pooled upstream origin connections (plain/TLS HTTP/1 and
+  shared HTTP/2/HTTP/3): a pooled connection older than the cap is dropped at
+  checkout so the next request dials a fresh connection, while in-flight
+  streams on shared connections run to completion. Downstream HTTP/3 sessions
+  are not affected.
 - `runtime.upstream_max_idle_connections_per_origin` caps reusable direct
   HTTP/1 origin connections per origin. Raise it for high-concurrency reverse
   routes that concentrate traffic on a small upstream set.
