@@ -34,11 +34,16 @@ fn build_runtime(worker_threads: usize, max_blocking_threads: usize) -> Result<R
 ///   see http3/quinn_socket/handoff.rs),
 /// - `QPX_INHERITED_TCP_BINDINGS` (per-group `fds`, single `fd`s; see
 ///   tcp_bindings/mod.rs),
-/// - `QPX_INHERITED_UDP_BINDINGS` (per-socket `fd`; see udp_bindings/mod.rs).
+/// - `QPX_INHERITED_UDP_BINDINGS` (per-socket `fd`; see udp_bindings/mod.rs),
+/// - `QPX_INHERITED_UDP_SESSIONS` (handoff file; see below).
 ///
-/// `QPX_INHERITED_UDP_SESSIONS` names a handoff *file*, not fds, so it needs
-/// no allowlist entry. Malformed values contribute nothing here; adoption
-/// still fails later exactly as today.
+/// `QPX_INHERITED_UDP_SESSIONS` names a handoff *file* listing duplicated
+/// session socket fds; see udp_session_handoff/types.rs
+/// `PersistedUdpSessionHandoff` with `transparent`/`reverse_passthrough`
+/// listener `sessions` each naming an `fd`.
+///
+/// Malformed values contribute nothing here; adoption still fails later
+/// exactly as today.
 mod inherited_fds {
     #[cfg(any(target_os = "linux", test))]
     use serde::Deserialize;
@@ -82,6 +87,22 @@ mod inherited_fds {
     struct UdpBindingsManifest {
         forward_edges: Vec<FdEntry>,
         reverse_edge: Vec<FdEntry>,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize)]
+    struct UdpSessionListener {
+        #[serde(default)]
+        sessions: Vec<FdEntry>,
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    #[derive(Deserialize, Default)]
+    struct UdpSessionHandoffManifest {
+        #[serde(default)]
+        transparent: Vec<UdpSessionListener>,
+        #[serde(default)]
+        reverse_passthrough: Vec<UdpSessionListener>,
     }
 
     /// Union of fd numbers named by the handoff env channels. `None` means
@@ -147,14 +168,36 @@ mod inherited_fds {
         allowlisted
     }
 
+    /// Fds named by UDP session handoff file contents. Read errors and
+    /// malformed JSON contribute nothing so adoption can still report them.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn parse_udp_session_handoff_fds(contents: &str) -> HashSet<i32> {
+        let Ok(manifest) = serde_json::from_str::<UdpSessionHandoffManifest>(contents) else {
+            return HashSet::new();
+        };
+        manifest
+            .transparent
+            .iter()
+            .chain(&manifest.reverse_passthrough)
+            .flat_map(|listener| &listener.sessions)
+            .map(|session| session.fd)
+            .collect()
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn allowlisted_fds() -> HashSet<i32> {
-        parse_allowlist(
+        let mut allowlisted = parse_allowlist(
             std::env::var_os("QPX_UPGRADE_READY_FD").as_deref(),
             std::env::var_os("QPX_INHERITED_QUIC_BROKERS").as_deref(),
             std::env::var_os("QPX_INHERITED_TCP_BINDINGS").as_deref(),
             std::env::var_os("QPX_INHERITED_UDP_BINDINGS").as_deref(),
-        )
+        );
+        if let Some(path) = std::env::var_os("QPX_INHERITED_UDP_SESSIONS")
+            && let Ok(contents) = std::fs::read_to_string(std::path::Path::new(&path))
+        {
+            allowlisted.extend(parse_udp_session_handoff_fds(&contents));
+        }
+        allowlisted
     }
 
     /// Close every fd above stderr that is not in the handoff allowlist.
@@ -246,19 +289,49 @@ mod inherited_fds {
             let allowlisted = parse_allowlist(Some(&ready), None, None, None);
             assert_eq!(allowlisted, HashSet::from([9]));
         }
+
+        #[test]
+        fn udp_session_handoff_file_contributes_session_fds() {
+            let contents = r#"{"transparent": [{"name": "t", "listen": "127.0.0.1:1", "sessions": [{"fd": 31}, {"fd": 32}]}], "reverse_passthrough": [{"name": "r", "listen": "127.0.0.1:2", "sessions": [{"fd": 33}]}]}"#;
+            assert_eq!(
+                parse_udp_session_handoff_fds(contents),
+                HashSet::from([31, 32, 33])
+            );
+        }
+
+        #[test]
+        fn udp_session_handoff_malformed_contributes_nothing() {
+            assert!(parse_udp_session_handoff_fds("{oops").is_empty());
+            assert!(parse_udp_session_handoff_fds("[]").is_empty());
+            assert!(parse_udp_session_handoff_fds("{}").is_empty());
+        }
     }
 }
+
+/// Process-wide startup hygiene for the `qpxd` binary entry point only.
+///
+/// Blocks the upgrade signal before any runtime thread exists so all threads
+/// inherit the mask, then sweeps launcher fds before anything opens new ones.
+/// Library embedders calling `run_with_runtime` (see docs/http-modules.md) must
+/// not inherit this: their threads are already running, so sweeping or changing
+/// the process signal mask here would be unsound.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_process_startup() {
+    crate::upgrade::block_upgrade_signal();
+    inherited_fds::close_unlisted_inherited_fds();
+}
+
+/// No-op on non-Linux so the binary entry point can call this unconditionally.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn prepare_process_startup() {}
 
 pub(crate) fn run_with_runtime(
     config_paths: Vec<PathBuf>,
     http_module_registry: Arc<crate::http::modules::HttpModuleRegistry>,
 ) -> Result<()> {
-    // Block the upgrade signal before any runtime thread exists so all threads
-    // inherit the mask, then sweep launcher fds before anything opens new ones.
-    #[cfg(target_os = "linux")]
-    crate::upgrade::block_upgrade_signal();
-    #[cfg(target_os = "linux")]
-    inherited_fds::close_unlisted_inherited_fds();
+    // NOTE: no signal blocking or fd sweep here; the binary entry point runs
+    // `prepare_process_startup()` before this so embedded users of
+    // `Daemon::run_with_runtime` keep their own threads and signal mask.
     let loaded = load_configs_with_sources(&config_paths)?;
     let config = &loaded.0;
     let worker_threads = crate::tcp_bindings::net::worker_threads(&config.runtime);

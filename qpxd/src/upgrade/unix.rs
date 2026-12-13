@@ -5,12 +5,22 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 const ENV_READY_FD: &str = "QPX_UPGRADE_READY_FD";
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-// Linux trigger is a single signalfd; other unix targets keep tokio's signal
-// handling, which needs the signal to stay unblocked.
+// Linux trigger is a signalfd when the process blocked SIGUSR2 at startup, or
+// a self-pipe with a sigaction handler when embedding threads left SIGUSR2
+// unblocked (its default disposition would kill the process). Other unix
+// targets keep tokio's signal handling, which needs the signal to stay
+// unblocked.
 #[cfg(target_os = "linux")]
 pub(crate) enum UpgradeTrigger {
     SignalFd(tokio::io::unix::AsyncFd<OwnedFd>),
+    SelfPipe(tokio::io::unix::AsyncFd<OwnedFd>),
 }
+
+#[cfg(target_os = "linux")]
+static SIGNAL_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+static SELF_PIPE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) enum UpgradeTrigger {
@@ -36,10 +46,29 @@ pub(crate) fn block_upgrade_signal() {
         libc::sigaddset(&mut set, libc::SIGUSR2);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
+    SIGNAL_BLOCKED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Async-signal-safe SIGUSR2 handler for the self-pipe fallback: a single
+/// `write` of one byte; the result is ignored.
+#[cfg(target_os = "linux")]
+extern "C" fn self_pipe_sigusr2_handler(_: libc::c_int) {
+    let fd = SELF_PIPE_WRITE_FD.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        let byte = [1u8; 1];
+        // SAFETY: `write` of a one-byte stack buffer to a pipe is
+        // async-signal-safe; the return value is intentionally ignored.
+        unsafe {
+            libc::write(fd, byte.as_ptr().cast(), 1);
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
+    if !SIGNAL_BLOCKED.load(std::sync::atomic::Ordering::SeqCst) {
+        return install_self_pipe_trigger();
+    }
     // SAFETY: signalfd creates a fresh nonblocking close-on-exec descriptor
     // watching SIGUSR2; ownership moves into OwnedFd exactly once. The caller
     // blocked SIGUSR2 via block_upgrade_signal before runtime threads existed.
@@ -63,6 +92,57 @@ pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
     Ok(Some(UpgradeTrigger::SignalFd(registered)))
 }
 
+/// Self-pipe fallback for embedded threads where SIGUSR2 was never blocked:
+/// installing a signalfd there would leave the default disposition (kill the
+/// process). Fails if a trigger was already installed on this path.
+#[cfg(target_os = "linux")]
+fn install_self_pipe_trigger() -> Result<Option<UpgradeTrigger>> {
+    if SELF_PIPE_WRITE_FD.load(std::sync::atomic::Ordering::SeqCst) != -1 {
+        return Err(anyhow!("upgrade trigger already installed"));
+    }
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe2 writes two fresh fds on success; O_NONBLOCK | O_CLOEXEC
+    // matches the signalfd semantics (nonblocking, close-on-exec).
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if rc != 0 {
+        return Err(anyhow!(
+            "failed to create upgrade self-pipe: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: pipe2 succeeded, so fds[0] is fresh and owned exactly once.
+    let read_owned = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    // SAFETY: pipe2 succeeded, so fds[1] is fresh and owned exactly once.
+    let write_owned = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    SELF_PIPE_WRITE_FD.store(write_owned.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    std::mem::forget(write_owned);
+    // SAFETY: sigaction installs an async-signal-safe handler (single write,
+    // result ignored) for SIGUSR2 with an empty mask; zeroed struct otherwise.
+    let installed = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = self_pipe_sigusr2_handler as *const () as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut()) == 0
+    };
+    if !installed {
+        let err = std::io::Error::last_os_error();
+        let fd = SELF_PIPE_WRITE_FD.swap(-1, std::sync::atomic::Ordering::SeqCst);
+        if fd >= 0 {
+            // SAFETY: fd is the leaked self-pipe write end, owned by us again.
+            unsafe {
+                libc::close(fd);
+            }
+        }
+        return Err(anyhow!("failed to install upgrade SIGUSR2 handler: {err}"));
+    }
+    // SAFETY: the read end is freshly created, owned, and never used elsewhere;
+    // only the AsyncFd reads it, so reactor registration is I/O-safe.
+    let registered =
+        unsafe { tokio::io::unix::AsyncFd::register(read_owned) }.map_err(std::io::Error::from)?;
+    Ok(Some(UpgradeTrigger::SelfPipe(registered)))
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
@@ -76,6 +156,18 @@ impl UpgradeTrigger {
             Self::SignalFd(registered) => loop {
                 let mut ready = registered.readable().await?;
                 match drain_available_siginfos(ready.get_inner().as_raw_fd()) {
+                    Ok(0) => ready.clear_ready(),
+                    Ok(_) => return Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        ready.clear_ready();
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            },
+            #[cfg(target_os = "linux")]
+            Self::SelfPipe(registered) => loop {
+                let mut ready = registered.readable().await?;
+                match drain_available_pipe_bytes(ready.get_inner().as_raw_fd()) {
                     Ok(0) => ready.clear_ready(),
                     Ok(_) => return Ok(()),
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -133,6 +225,36 @@ fn drain_available_siginfos(fd: std::os::fd::RawFd) -> std::io::Result<usize> {
 #[cfg(target_os = "linux")]
 fn count_siginfos(bytes: &[u8]) -> usize {
     bytes.len() / std::mem::size_of::<libc::signalfd_siginfo>()
+}
+
+/// Drain queued self-pipe bytes, returning how many bytes were consumed.
+/// A fabricated pipe (no signal delivery) exercises the same path in tests.
+#[cfg(target_os = "linux")]
+fn drain_available_pipe_bytes(fd: std::os::fd::RawFd) -> std::io::Result<usize> {
+    let mut consumed = 0usize;
+    let mut buf = [0u8; 64];
+    loop {
+        // SAFETY: fd is the live nonblocking pipe read end owned by the
+        // AsyncFd and buf is a valid writable byte buffer for the read.
+        let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if read < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock && consumed > 0 {
+                return Ok(consumed);
+            }
+            return Err(err);
+        }
+        if read == 0 {
+            return Ok(consumed);
+        }
+        // read is non-negative here, so the cast preserves the byte count.
+        let read = read as usize;
+        consumed += read;
+        if read < buf.len() {
+            break;
+        }
+    }
+    Ok(consumed)
 }
 
 pub(crate) fn request_upgrade(pid: u32) -> Result<()> {
@@ -407,6 +529,35 @@ mod tests {
             3
         );
         let err = super::drain_available_siginfos(reader.as_raw_fd()).expect_err("drained pipe");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn self_pipe_drain_counts_bytes_without_signal_delivery() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        // SAFETY: fd is borrowed from the live pipe reader; the change only
+        // adds O_NONBLOCK so the drain loop sees WouldBlock instead of
+        // blocking, matching the self-pipe read end.
+        unsafe {
+            let flags = libc::fcntl(reader.as_raw_fd(), libc::F_GETFL);
+            assert!(flags >= 0, "failed to read pipe flags");
+            assert!(
+                libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0,
+                "failed to set pipe nonblocking"
+            );
+        }
+        writer.write_all(&[1u8; 5]).expect("write pipe bytes");
+        // No signal is delivered here; the fabricated pipe exercises the same
+        // nonblocking drain the SelfPipe trigger uses in `recv`.
+        assert_eq!(
+            super::drain_available_pipe_bytes(reader.as_raw_fd()).expect("drain"),
+            5
+        );
+        let err = super::drain_available_pipe_bytes(reader.as_raw_fd()).expect_err("drained pipe");
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     }
 
