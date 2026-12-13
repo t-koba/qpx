@@ -689,38 +689,106 @@ async fn response_priority_orders_pending_data_under_constraint() -> anyhow::Res
         .await?;
         go.notify_waiters();
 
-        // Drain both bodies concurrently; snapshot bulk progress the moment
-        // urgent completes.
+        // Drain both bodies concurrently with one reader task per stream.
+        // Each reader owns its RequestStream and loops `recv_data` to
+        // completion without ever being dropped mid-read: dropping a
+        // `recv_data` future can strand bytes already consumed from the
+        // QUIC stream into local frame-header state (transport::
+        // read_next_frame_header, protocol::read_varint_after_first), so
+        // racing the two streams in `tokio::select!` misaligns the next
+        // read and flakes. Readers are never cancelled on the happy path;
+        // they run to completion and are joined below, so no reader task
+        // outlives the test (the server task keeps the existing abort).
+        // Progress (bytes received, completion) is reported to the observer
+        // below, which keeps the original snapshot assertions: bulk bytes
+        // seen when urgent completes.
+        #[derive(Clone, Copy, Debug)]
+        enum Side {
+            Urgent,
+            Bulk,
+        }
+        enum Progress {
+            Chunk(Side, usize),
+            Done(Side),
+        }
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<Progress>();
+        let spawn_reader =
+            |mut stream: crate::RequestStream,
+             side: Side,
+             expect: u8,
+             tx: tokio::sync::mpsc::UnboundedSender<Progress>| {
+                tokio::spawn(async move {
+                    let mut total = 0usize;
+                    loop {
+                        match timeout(TEST_TIMEOUT, stream.recv_data()).await?? {
+                            Some(data) => {
+                                if !data.iter().all(|b| *b == expect) {
+                                    anyhow::bail!("unexpected body byte on {side:?}");
+                                }
+                                total += data.len();
+                                tx.send(Progress::Chunk(side, data.len()))
+                                    .map_err(|_| anyhow::anyhow!("progress observer ended"))?;
+                            }
+                            None => {
+                                tx.send(Progress::Done(side))
+                                    .map_err(|_| anyhow::anyhow!("progress observer ended"))?;
+                                return Ok::<_, anyhow::Error>(total);
+                            }
+                        }
+                    }
+                })
+            };
+        let urgent_reader = spawn_reader(urgent, Side::Urgent, b'U', progress_tx.clone());
+        let bulk_reader = spawn_reader(bulk, Side::Bulk, b'B', progress_tx.clone());
+        drop(progress_tx);
+
+        // Snapshot bulk progress the moment urgent completes.
         let mut urgent_bytes = 0usize;
         let mut bulk_bytes = 0usize;
         let mut bulk_at_urgent_done = None::<usize>;
         let mut urgent_open = true;
         let mut bulk_open = true;
-        while urgent_open || bulk_open {
-            tokio::select! {
-                chunk = timeout(TEST_TIMEOUT, urgent.recv_data()), if urgent_open => {
-                    match chunk?? {
-                        Some(data) => {
-                            assert!(data.iter().all(|b| *b == b'U'));
-                            urgent_bytes += data.len();
-                        }
-                        None => {
-                            urgent_open = false;
-                            bulk_at_urgent_done = Some(bulk_bytes);
-                        }
+        let observed = async {
+            while urgent_open || bulk_open {
+                let progress = timeout(TEST_TIMEOUT, progress_rx.recv())
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("body readers ended before both streams completed")
+                    })?;
+                match progress {
+                    Progress::Chunk(Side::Urgent, len) => urgent_bytes += len,
+                    Progress::Chunk(Side::Bulk, len) => bulk_bytes += len,
+                    Progress::Done(Side::Urgent) => {
+                        urgent_open = false;
+                        bulk_at_urgent_done = Some(bulk_bytes);
                     }
-                }
-                chunk = timeout(TEST_TIMEOUT, bulk.recv_data()), if bulk_open => {
-                    match chunk?? {
-                        Some(data) => {
-                            assert!(data.iter().all(|b| *b == b'B'));
-                            bulk_bytes += data.len();
-                        }
-                        None => bulk_open = false,
-                    }
+                    Progress::Done(Side::Bulk) => bulk_open = false,
                 }
             }
+            Ok::<_, anyhow::Error>(())
         }
+        .await;
+        if let Err(err) = observed {
+            // Deterministic teardown: never leave readers (or the server
+            // task) running on the failure path either.
+            urgent_reader.abort();
+            bulk_reader.abort();
+            let _ = urgent_reader.await;
+            let _ = bulk_reader.await;
+            task.abort();
+            return Err(err);
+        }
+        // Both readers reported Done, so they hold no pending reads and the
+        // plain joins below cannot hang; they just prove no reader outlives
+        // the test and surface any reader-side failure.
+        let urgent_total = urgent_reader
+            .await
+            .map_err(|err| anyhow::anyhow!("urgent body reader join failed: {err}"))??;
+        let bulk_total = bulk_reader
+            .await
+            .map_err(|err| anyhow::anyhow!("bulk body reader join failed: {err}"))??;
+        assert_eq!(urgent_total, urgent_bytes);
+        assert_eq!(bulk_total, bulk_bytes);
         assert_eq!(urgent_bytes, TOTAL_BYTES);
         assert_eq!(bulk_bytes, TOTAL_BYTES);
         task.abort();
