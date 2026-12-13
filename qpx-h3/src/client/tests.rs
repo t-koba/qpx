@@ -524,3 +524,227 @@ async fn second_request_completes_while_first_handler_suspended() -> anyhow::Res
     })
     .await?
 }
+
+#[tokio::test]
+async fn response_priority_orders_pending_data_under_constraint() -> anyhow::Result<()> {
+    // Paired coverage for `Settings::response_priority_enabled`: both
+    // responses keep sendable bytes queued under a constrained sender, so any
+    // client-visible service difference is the Quinn priority scheduler's
+    // doing, not handler gating. Companion tests pin the priority *value*
+    // (`response_priority_is_set_before_handler_writes`) and independent
+    // stream progress (`second_request_completes_while_first_handler_suspended`);
+    // this one pins the *service order* with pending data on both streams.
+    //
+    // Constraint model: both handlers offer their full 1 MiB bodies at once
+    // (each fits inside the default stream flow-control window, so no handler
+    // ever blocks on credit and both streams keep deep sendable queues), far
+    // more than the congestion window can carry at once, so the two responses
+    // contend for sender capacity while the client drains them concurrently.
+    // Quinn sends larger priorities first (`-1` for `u=0` vs `-8` for `u=7`);
+    // with the flag off both streams stay at `0` and share round-robin.
+    // (Deliberately no shrunken receive windows: with tiny windows the
+    // handlers block on credit and each client read decides which handler
+    // refills next, so service follows the read pattern instead of priority.)
+    const CHUNK_BYTES: usize = 32 * 1024;
+    const CHUNKS: usize = 32; // 1 MiB per response
+    const TOTAL_BYTES: usize = CHUNK_BYTES * CHUNKS;
+    // Margins are wide on purpose: scheduling is packet-granular and the
+    // handlers race to queue first. With priority on, only bulk's
+    // pre-contention window can slip through before urgent takes over; with
+    // the flag off the responses interleave, so bulk is nearly done as well.
+    const STARVED_NUM: usize = 1;
+    const STARVED_DEN: usize = 4; // bulk < 25% when urgent completes
+    const SHARED_NUM: usize = 4;
+    const SHARED_DEN: usize = 10; // bulk >= 40% when urgent completes
+
+    #[derive(Clone)]
+    struct PriorityLoad {
+        enabled: bool,
+        arrived: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        go: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    impl crate::RequestHandler for PriorityLoad {
+        fn settings(&self) -> Settings {
+            Settings {
+                response_priority_enabled: self.enabled,
+                ..Settings::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            request: crate::Request,
+            _: crate::ConnectionInfo,
+            mut stream: crate::RequestStream,
+        ) -> crate::H3Result<()> {
+            let path = request.head.uri().path().to_owned();
+            let byte = match path.as_str() {
+                "/urgent" => b'U',
+                "/bulk" => b'B',
+                _ => {
+                    let response = http::Response::builder().status(404).body(())?;
+                    return stream.send_full_response(&response, b"", None).await;
+                }
+            };
+
+            let response = http::Response::builder().status(200).body(())?;
+            stream.send_response_head(&response).await?;
+            // Queue the first chunk, then wait: when both handlers are
+            // parked here, sendable bytes are pending on BOTH streams before
+            // the client drains any body, and both priorities are already set.
+            stream
+                .send_data(bytes::Bytes::from(vec![byte; CHUNK_BYTES]))
+                .await?;
+            self.arrived
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.go.notified().await;
+            for _ in 1..CHUNKS {
+                stream
+                    .send_data(bytes::Bytes::from(vec![byte; CHUNK_BYTES]))
+                    .await?;
+            }
+            stream.finish().await
+        }
+    }
+
+    async fn open_prioritized(
+        connection: &quinn::Connection,
+        qpack: &crate::qpack::QpackConnection,
+        path: &str,
+        priority: &str,
+    ) -> anyhow::Result<crate::RequestStream> {
+        let (send, recv) = connection.open_bi().await?;
+        let defaults = Settings::default();
+        let config = crate::transport::RequestStreamConfig {
+            read_timeout: TEST_TIMEOUT,
+            max_frame_payload_bytes: defaults.max_frame_payload_bytes,
+            max_non_data_frame_payload_bytes: defaults.max_control_frame_payload_bytes,
+            max_field_section_bytes: defaults.max_field_section_size.min(usize::MAX as u64)
+                as usize,
+            max_request_body_bytes: None,
+        };
+        let mut stream = crate::RequestStream::new_client_request(
+            send,
+            recv,
+            connection.clone(),
+            qpack.clone(),
+            config,
+            http::Method::GET,
+        );
+        let builder = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("https://localhost{path}"))
+            .header("priority", priority);
+        let head = crate::qpack::encode_request_head(&builder.body(())?, None)?;
+        stream.send_headers(&head).await?;
+        stream.finish().await?;
+        Ok(stream)
+    }
+
+    // Runs one side of the pair. Returns (urgent bytes, bulk bytes seen when
+    // urgent completed, bulk bytes total).
+    async fn run_case(enabled: bool) -> anyhow::Result<(usize, usize, usize)> {
+        let (client, server) = endpoints()?;
+        let addr = server.local_addr()?;
+        let arrived = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let go = std::sync::Arc::new(tokio::sync::Notify::new());
+        let handler = PriorityLoad {
+            enabled,
+            arrived: arrived.clone(),
+            go: go.clone(),
+        };
+        let connecting = client.connect(addr, "localhost")?;
+        let incoming = server.accept().await.unwrap();
+        let task = tokio::spawn(crate::serve_connection(incoming, addr.port(), handler));
+        let connection = connecting.await?;
+        let (_control, _encoder, decoder) =
+            open_critical_streams(&connection, &Settings::default()).await?;
+        let defaults = Settings::default();
+        let qpack = crate::qpack::QpackConnection::new(
+            decoder,
+            defaults.qpack_max_table_capacity,
+            defaults.qpack_max_blocked_streams,
+            defaults.max_field_section_size,
+            defaults.max_encoder_stream_buffer_bytes,
+        );
+
+        let mut urgent = open_prioritized(&connection, &qpack, "/urgent", "u=0").await?;
+        let mut bulk = open_prioritized(&connection, &qpack, "/bulk", "u=7").await?;
+        // Heads are tiny: receiving them proves both handlers are running
+        // and both priorities are set, well before the bodies contend.
+        for stream in [&mut urgent, &mut bulk] {
+            let head = timeout(TEST_TIMEOUT, stream.recv_response_head())
+                .await??
+                .ok_or_else(|| anyhow::anyhow!("missing response head"))?;
+            assert_eq!(head.status(), http::StatusCode::OK);
+        }
+        // Both handlers queued body bytes before the client reads any of
+        // them; release them together so contention is genuine.
+        timeout(TEST_TIMEOUT, async {
+            while arrived.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        go.notify_waiters();
+
+        // Drain both bodies concurrently; snapshot bulk progress the moment
+        // urgent completes.
+        let mut urgent_bytes = 0usize;
+        let mut bulk_bytes = 0usize;
+        let mut bulk_at_urgent_done = None::<usize>;
+        let mut urgent_open = true;
+        let mut bulk_open = true;
+        while urgent_open || bulk_open {
+            tokio::select! {
+                chunk = timeout(TEST_TIMEOUT, urgent.recv_data()), if urgent_open => {
+                    match chunk?? {
+                        Some(data) => {
+                            assert!(data.iter().all(|b| *b == b'U'));
+                            urgent_bytes += data.len();
+                        }
+                        None => {
+                            urgent_open = false;
+                            bulk_at_urgent_done = Some(bulk_bytes);
+                        }
+                    }
+                }
+                chunk = timeout(TEST_TIMEOUT, bulk.recv_data()), if bulk_open => {
+                    match chunk?? {
+                        Some(data) => {
+                            assert!(data.iter().all(|b| *b == b'B'));
+                            bulk_bytes += data.len();
+                        }
+                        None => bulk_open = false,
+                    }
+                }
+            }
+        }
+        assert_eq!(urgent_bytes, TOTAL_BYTES);
+        assert_eq!(bulk_bytes, TOTAL_BYTES);
+        task.abort();
+        Ok((
+            urgent_bytes,
+            bulk_at_urgent_done.unwrap_or(bulk_bytes),
+            bulk_bytes,
+        ))
+    }
+
+    timeout(TEST_TIMEOUT, async {
+        let (_, bulk_at_urgent_on, _) = run_case(true).await?;
+        assert!(
+            bulk_at_urgent_on * STARVED_DEN < TOTAL_BYTES * STARVED_NUM,
+            "priority on: expected bulk < {STARVED_NUM}/{STARVED_DEN} of {TOTAL_BYTES} \
+             when urgent completed, saw {bulk_at_urgent_on}"
+        );
+        let (_, bulk_at_urgent_off, _) = run_case(false).await?;
+        assert!(
+            bulk_at_urgent_off * SHARED_DEN >= TOTAL_BYTES * SHARED_NUM,
+            "priority off: expected bulk >= {SHARED_NUM}/{SHARED_DEN} of {TOTAL_BYTES} \
+             when urgent completed, saw {bulk_at_urgent_off}"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
