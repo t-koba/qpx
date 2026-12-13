@@ -100,10 +100,10 @@ h2 = "0.4.21"
 httparse = "1"
 libc = "0.2"
 quinn = "0.11"
-h3 = { version = "0.0.8", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+h3 = { version = "0.0.9", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 # Upstream h3-quinn; qpxd owns the stop-safe receive adapter (hyperium/h3#361).
-h3-quinn = { version = "0.0.10", features = ["datagram"] }
-h3-datagram = "0.0.2"
+h3-quinn = { version = "0.0.12", features = ["datagram"] }
+h3-datagram = "0.0.3"
 
 # Async runtime
 tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync", "fs"] }
