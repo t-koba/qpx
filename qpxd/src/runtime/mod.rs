@@ -266,7 +266,7 @@ impl RuntimeState {
             upstream_max_connection_age: resources
                 .operational
                 .runtime
-                .max_connection_duration_ms
+                .max_upstream_connection_duration_ms
                 .map(Duration::from_millis),
             direct_origin_h2_tuning: crate::http::codec::h2::H2TransportTuning {
                 initial_stream_window_size: resources

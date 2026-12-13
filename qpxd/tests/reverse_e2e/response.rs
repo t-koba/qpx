@@ -536,7 +536,7 @@ async fn reverse_upstream_rotation_uses_new_connection_after_max_age() -> Result
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 2000
+  max_upstream_connection_duration_ms: 2000
 edges:
 - kind: reverse
   name: reverse

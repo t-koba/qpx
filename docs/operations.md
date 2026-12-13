@@ -197,14 +197,22 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   including the decrypted inner chain of forward MITM inspections, never
   interrupts opaque CONNECT tunnels, upgrades or in-flight requests, and is
   distinct from idle timeouts (which close quiet connections) and per-stream
-  or per-route duration caps. The same
-  cap also rotates pooled upstream origin connections (plain/TLS HTTP/1 and
-  shared HTTP/2/HTTP/3): a pooled connection older than the cap is dropped at
-  checkout so the next request dials a fresh connection, while in-flight
-  streams on shared connections run to completion. On terminating HTTP/3
-  listeners (both backends) the cap stops new streams at the boundary and
-  closes the session once in-flight streams finish; opaque UDP passthrough
-  sessions are not affected.
+  or per-route duration caps. On terminating HTTP/3 listeners (both
+  backends) the cap stops new streams at the boundary and closes the session
+  once in-flight streams finish; opaque UDP passthrough sessions are not
+  affected. Upstream origin rotation is controlled separately (next bullet),
+  so client-session lifetime and origin-connection lifetime can be capped
+  independently.
+- `runtime.max_upstream_connection_duration_ms` is an opt-in cap on pooled
+  upstream origin connection age, unset by default (pooled connections are
+  reused indefinitely). A pooled connection older than the cap is dropped at
+  checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3) so the next request dials
+  a fresh connection, while in-flight streams on it run to completion; a
+  checkout already waiting for capacity on that connection is woken at the
+  boundary and reconsidered instead of failing saturated. This is the knob
+  for periodically refreshing origin connections (e.g. after DNS changes
+  move the origin); use `runtime.max_connection_duration_ms` when the goal is
+  instead to redistribute downstream clients.
 - `runtime.upstream_max_idle_connections_per_origin` caps reusable direct
   HTTP/1 origin connections per origin. Raise it for high-concurrency reverse
   routes that concentrate traffic on a small upstream set.

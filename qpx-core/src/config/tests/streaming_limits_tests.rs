@@ -561,6 +561,7 @@ fn load_config_max_connection_duration_defaults_opt_in_and_rejects_zero() {
     write_config(&cfg, edge).expect("write");
     let loaded = load_config(&cfg).expect("load config");
     assert_eq!(loaded.runtime.max_connection_duration_ms, None);
+    assert_eq!(loaded.runtime.max_upstream_connection_duration_ms, None);
 
     write_config(
         &cfg,
@@ -578,6 +579,28 @@ fn load_config_max_connection_duration_defaults_opt_in_and_rejects_zero() {
     let err = load_config(&cfg).expect_err("zero connection age cap must be rejected");
     assert!(
         format!("{err:#}").contains("runtime.max_connection_duration_ms must be >= 1"),
+        "{err:#}"
+    );
+
+    // Upstream rotation is independent: it can be set without the
+    // downstream cap, and zero is rejected the same way.
+    write_config(
+        &cfg,
+        &format!("runtime:\n  max_upstream_connection_duration_ms: 1\n{edge}"),
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    assert_eq!(loaded.runtime.max_connection_duration_ms, None);
+    assert_eq!(loaded.runtime.max_upstream_connection_duration_ms, Some(1));
+
+    write_config(
+        &cfg,
+        &format!("runtime:\n  max_upstream_connection_duration_ms: 0\n{edge}"),
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("zero upstream connection age cap must be rejected");
+    assert!(
+        format!("{err:#}").contains("runtime.max_upstream_connection_duration_ms must be >= 1"),
         "{err:#}"
     );
     fs::remove_dir_all(&dir).ok();
