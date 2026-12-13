@@ -222,13 +222,15 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         // Stop the parent before discovering its children: a live parent
         // could fork the replacement after the /proc scan has passed its
-        // pid, orphaning it when the parent dies. SIGSTOP freezes forking,
-        // so the scan below is complete; recorded pids are killed too.
+        // pid, orphaning it when the parent dies. Signal delivery is
+        // asynchronous, so wait until the parent is actually observed in
+        // stopped state before scanning; recorded pids are killed too.
         // SAFETY: SIGSTOP to this test's own spawned parent; ESRCH (already
         // exited) needs no handling.
         unsafe {
             libc::kill(self.pid(), libc::SIGSTOP);
         }
+        wait_parent_stopped(self.pid());
         let mut victims = std::mem::take(&mut self.extra);
         victims.extend(children_of(self.pid()));
         victims.dedup();
@@ -241,6 +243,31 @@ impl Drop for ChildGuard {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Poll `/proc/<pid>/stat` until the parent reaches stopped state (`T`), is
+/// gone, or a bounded deadline passes. Observing `T` establishes that no
+/// further fork can occur before the caller's child scan.
+fn wait_parent_stopped(pid: i32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return;
+        };
+        // comm is parenthesized and may contain spaces/parens; state is the
+        // first field after the closing paren.
+        let Some(after_comm) = stat.rsplit(')').next() else {
+            return;
+        };
+        let state = after_comm.trim_start().chars().next();
+        if state == Some('T') || state.is_none() {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
