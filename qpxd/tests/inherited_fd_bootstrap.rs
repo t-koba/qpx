@@ -44,9 +44,18 @@ fn inherit_fd_as(
     target: std::os::fd::RawFd,
 ) -> impl FnMut() -> std::io::Result<()> {
     move || {
-        // SAFETY: dup2 is async-signal-safe; both fds are valid here.
+        // SAFETY: dup2/fcntl are async-signal-safe; both fds are valid here.
         unsafe {
             if libc::dup2(fd, target) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // dup2(fd == target) is a no-op that keeps FD_CLOEXEC; clear it
+            // explicitly so the descriptor survives exec in every layout.
+            let flags = libc::fcntl(target, libc::F_GETFD);
+            if flags < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(target, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
