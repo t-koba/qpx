@@ -319,6 +319,61 @@ async fn try_take_ready_h2_sender_prefers_scale_out_for_saturated_connection() -
 }
 
 #[tokio::test]
+async fn wait_for_h2_sender_prunes_expired_connection_at_age_boundary() -> Result<()> {
+    // Regression (seq714): the waiter must prune connections that outlived
+    // the upstream age cap and select a replacement (or none) instead of
+    // assigning work to the expired connection. Note on mechanism: h2's
+    // SendRequest::clone() drops the pending-stream marker, so
+    // `ready().await` on the pooled clone resolves immediately rather than
+    // pending until capacity — the age race in wait_for_h2_sender is
+    // therefore defensive, and the prune/re-select loop exercised here is
+    // the boundary behavior that can actually occur today.
+    let slot = test_https_origin_slot();
+    slot.max_connection_age
+        .store(600, std::sync::atomic::Ordering::Relaxed);
+    let expired = Arc::new(SharedTlsH2OriginConnection::with_created_at(
+        spawn_test_h2_sender().await?,
+        UpstreamCertificateInfo::default(),
+        Arc::new(AtomicUsize::new(0)),
+        std::time::Instant::now() - std::time::Duration::from_secs(10),
+    ));
+    slot.add_h2_connection(expired);
+
+    let selected = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_h2_sender(&slot, "test-upstream"),
+    )
+    .await
+    .expect("wait must resolve promptly once the only connection is pruned");
+    assert!(
+        selected.is_none(),
+        "expired connection must be pruned, leaving nothing to select"
+    );
+    assert!(
+        slot.h2.lock().connections.is_empty(),
+        "expired connection must be pruned from the slot"
+    );
+
+    // A connection still below the cap is selected normally on the same slot.
+    let fresh = Arc::new(SharedTlsH2OriginConnection::with_created_at(
+        spawn_test_h2_sender().await?,
+        UpstreamCertificateInfo::default(),
+        Arc::new(AtomicUsize::new(0)),
+        std::time::Instant::now(),
+    ));
+    slot.add_h2_connection(fresh.clone());
+    let selected = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_h2_sender(&slot, "test-upstream"),
+    )
+    .await
+    .expect("bounded wait")
+    .expect("fresh connection must be selectable");
+    assert!(Arc::ptr_eq(&selected.0, &fresh));
+    Ok(())
+}
+
+#[tokio::test]
 async fn try_take_ready_h2_sender_prefers_reusable_connection_over_saturated_one() -> Result<()> {
     let slot = test_https_origin_slot();
     let saturated = Arc::new(SharedTlsH2OriginConnection::with_created_at(
