@@ -205,7 +205,7 @@ impl HttpConn {
 
 /// Owns the parent `qpxd` process plus any discovered child pid so every
 /// failure path still terminates both daemons. `pgid` is the test-private
-/// process group created by `spawn_qpxd` (`pgid == parent pid`); the upgrade
+/// process group created by `spawn_drain_qpxd` (`pgid == parent pid`); the upgrade
 /// replacement inherits it, so group kill reaches it even after it is
 /// reparented to init.
 struct ChildGuard {
@@ -336,7 +336,7 @@ fn write_config_with_deadline(
     fs::write(path, yaml).expect("write qpxd config");
 }
 
-fn spawn_qpxd(config: &Path, stdout_log: &Path, stderr_log: &Path) -> Child {
+fn spawn_drain_qpxd(config: &Path, stdout_log: &Path, stderr_log: &Path) -> Child {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_qpxd"));
     let out = fs::File::create(stdout_log).expect("create stdout log");
     let err = fs::File::create(stderr_log).expect("create stderr log");
@@ -523,7 +523,7 @@ async fn binary_upgrade_drains_inflight_request_and_keepalive() {
     for _ in 0..SPAWN_ATTEMPTS {
         edge_port = free_port();
         write_config(&config_path, &state_dir, edge_port, backend_port);
-        let child = spawn_qpxd(&config_path, &stdout_log, &stderr_log);
+        let child = spawn_drain_qpxd(&config_path, &stdout_log, &stderr_log);
         if wait_ready(edge_port).await {
             guard = Some(ChildGuard::new(child));
             break;
@@ -667,7 +667,7 @@ async fn binary_upgrade_drain_deadline_exits_parent_with_held_conn() {
             backend_port,
             Some(DRAIN_DEADLINE_SECS),
         );
-        let child = spawn_qpxd(&config_path, &stdout_log, &stderr_log);
+        let child = spawn_drain_qpxd(&config_path, &stdout_log, &stderr_log);
         if wait_ready(edge_port).await {
             guard = Some(ChildGuard::new(child));
             break;
