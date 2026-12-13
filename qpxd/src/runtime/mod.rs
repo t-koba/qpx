@@ -187,22 +187,33 @@ impl Runtime {
         new_state.pools = carried;
         // Track the incoming generation's connection semaphore: pre-reload
         // connections hold permits from older semaphores that a fresh full
-        // semaphore would otherwise hide from the upgrade drain. Pruning
-        // happens here, at swap time, which is sufficient: the upgrade path
-        // stops listeners before draining, so no new holders of an older
-        // generation can appear after a swap -- an entry observed fully idle
-        // stays idle and can never become busy again. (A reload racing the
-        // drain window re-prunes here as well, and the drain re-snapshots
-        // every poll, so generations swapped in mid-drain are still waited on.)
+        // semaphore would otherwise hide from the upgrade drain.
         let incoming = TrackedConnectionSemaphore::for_state(&new_state);
         let mut drain = self
             .connection_drain
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        drain.retain(|entry| !entry.is_idle());
+        // Publish the incoming generation before pruning: the replaced state's
+        // semaphore clone is released by the store, so afterwards the registry
+        // holds the last reference of a truly dead generation, while a
+        // generation that gains its first holder via the new state is already
+        // tracked (no untracked window between push and store).
         drain.push(incoming);
-        drop(drain);
         self.state.store(Arc::new(new_state));
+        // Prune here, at swap time only: drop an entry only when it is idle
+        // AND the registry holds its last strong reference
+        // (`strong_count == 1`). Every live acceptor clones its generation's
+        // semaphore for its whole lifetime (forward/transparent/reverse/H3
+        // accept loops) and every held connection permit owns one too, so a
+        // still-referenced semaphore can admit new permits -- even one that
+        // looks idle right now -- and must stay tracked for the upgrade drain.
+        // An unreferenced idle semaphore can never become busy again
+        // (acquiring needs an `Arc` clone nobody still holds), so dropping it
+        // is safe. (A reload racing the drain window re-prunes here as well,
+        // and the drain re-snapshots every poll, so generations swapped in
+        // mid-drain are still waited on.)
+        drain.retain(|entry| !(entry.is_idle() && Arc::strong_count(&entry.semaphore) == 1));
+        drop(drain);
     }
 }
 

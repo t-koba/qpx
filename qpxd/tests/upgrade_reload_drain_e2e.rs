@@ -22,6 +22,16 @@
 //! pre-reload keep-alive connection is still held, proving the deadline also
 //! accounts for old-generation permits expiring the wait.
 //!
+//! Idle-reload variant (`idle_reload_then_upgrade_drain_waits_for_post_reload_connection`):
+//! the in-place reload happens while IDLE (no held connection), so the old
+//! semaphore generation looks fully idle at swap time; only afterwards is a
+//! slow request accepted (on the still-running listener, which retains its
+//! generation's semaphore clone), and only then does `SIGUSR2` trigger the
+//! handoff. The parent must stay alive while that post-reload slow response
+//! is in flight and only exit once the connection is dropped. Before the
+//! strong-count prune fix, the idle swap pruned the old generation and the
+//! parent exited immediately with a truncated response.
+//!
 //! Design notes (mirroring `upgrade_drain_e2e.rs` with distinct names):
 //! - Raw `TcpStream` HTTP/1.1 clients pin each connection to one process.
 //! - The backend notifies the test the moment `/slow` arrives, so `SIGUSR2`
@@ -750,6 +760,141 @@ async fn reload_then_upgrade_drain_deadline_covers_pre_reload_connection() {
     let mut after = connect_reloadrain_retry(edge_port, "fresh conn after deadline exit").await;
     let after_body = get_reloadrain_ok(&mut after, "/", "GET after parent exit").await;
     assert_eq!(after_body, b"ok", "response body after parent exit");
+
+    terminate_reloadrain_pid(child_pid).await;
+    backend_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_reload_then_upgrade_drain_waits_for_post_reload_connection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stdout_log = dir.path().join("qpxd-idlereload.stdout.log");
+    let stderr_log = dir.path().join("qpxd-idlereload.stderr.log");
+    let logs = [stdout_log.as_path(), stderr_log.as_path()];
+
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind backend");
+    let backend_port = backend.local_addr().expect("backend addr").port();
+    let slow_seen = Arc::new(Notify::new());
+    let backend_task = tokio::spawn(run_reloadrain_backend(backend, slow_seen.clone()));
+
+    let config_path = dir.path().join("qpxd.yaml");
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    let mut marker = 0;
+    let mut guard: Option<ReloadDrainGuard> = None;
+    let mut edge_port = 0;
+    for _ in 0..RELOADRAIN_SPAWN_ATTEMPTS {
+        edge_port = free_reloadrain_port();
+        write_reloadrain_config(
+            &config_path,
+            &state_dir,
+            edge_port,
+            backend_port,
+            None,
+            marker,
+        );
+        let child = spawn_reloadrain_qpxd(&config_path, &stdout_log, &stderr_log);
+        if wait_reloadrain_ready(edge_port).await {
+            guard = Some(ReloadDrainGuard::new(child));
+            break;
+        }
+        let mut child = child;
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let mut guard = guard.unwrap_or_else(|| {
+        panic!(
+            "qpxd did not become ready; stdout:\n{}\nstderr:\n{}",
+            reloadrain_log_tail(&stdout_log),
+            reloadrain_log_tail(&stderr_log)
+        )
+    });
+    let parent_pid = guard.pid();
+
+    // 1. In-place reload while IDLE: no connection holds a permit, so the old
+    //    semaphore generation looks fully idle at swap time -- but the
+    //    still-running listener retains its generation's semaphore clone.
+    trigger_reloadrain_reload(
+        &config_path,
+        &logs,
+        &state_dir,
+        edge_port,
+        backend_port,
+        None,
+        &mut marker,
+    )
+    .await;
+
+    // 2. Only now open a slow request: the pre-reload listener accepts it on
+    //    the old semaphore generation.
+    let mut conn_b = connect_reloadrain_retry(edge_port, "conn B post-reload").await;
+    let slow_arrived = slow_seen.notified();
+    timeout(RELOADRAIN_OP_TIMEOUT, conn_b.get("/slow"))
+        .await
+        .expect("send /slow timed out")
+        .expect("send /slow failed");
+    timeout(RELOADRAIN_OP_TIMEOUT, slow_arrived)
+        .await
+        .expect("backend never saw /slow");
+
+    // 3. Upgrade handoff mid-flight.
+    // SAFETY: SIGUSR2 is qpxd's documented binary-upgrade trigger; the pid is
+    // the spawned parent daemon owned by this test's guard.
+    let kill_rc = unsafe { libc::kill(parent_pid, libc::SIGUSR2) };
+    assert_eq!(kill_rc, 0, "SIGUSR2 to parent failed");
+    let discovered_child = wait_reloadrain_child(parent_pid).await;
+    if let Some(pid) = discovered_child {
+        guard.track(pid);
+    }
+
+    // 4. The parent must still be draining (the post-reload slow response is
+    //    in flight on an old-generation permit), and the response must
+    //    complete fully despite the earlier idle reload.
+    assert!(
+        guard.child.try_wait().expect("poll parent").is_none(),
+        "parent exited while the post-reload slow response was still in flight"
+    );
+    let (status, body) = timeout(RELOADRAIN_OP_TIMEOUT, conn_b.read_response())
+        .await
+        .expect("post-reload in-flight /slow response timed out")
+        .expect("read post-reload in-flight /slow response failed");
+    assert_eq!(status, 200, "in-flight request status");
+    assert_eq!(body, b"slow-done", "in-flight request body");
+
+    // 5. The parent must still be draining (conn B holds an old permit), and
+    //    the held connection stays usable for a second request.
+    assert!(
+        guard.child.try_wait().expect("poll parent").is_none(),
+        "parent exited while the post-reload connection was still held"
+    );
+    let second = get_reloadrain_ok(&mut conn_b, "/", "second GET on draining conn").await;
+    assert_eq!(second, b"ok", "second response body");
+
+    // 6. While the parent drains, the upgraded child serves fresh connections.
+    let child_pid = discovered_child.unwrap_or_else(|| {
+        panic!(
+            "upgraded child never appeared; stdout:\n{}\nstderr:\n{}",
+            reloadrain_log_tail(&stdout_log),
+            reloadrain_log_tail(&stderr_log)
+        )
+    });
+    let mut conn_c = connect_reloadrain_retry(edge_port, "fresh conn while draining").await;
+    let fresh = get_reloadrain_ok(&mut conn_c, "/", "fresh GET while draining").await;
+    assert_eq!(fresh, b"ok", "fresh response body while draining");
+
+    // 7. Closing the held connection lets the parent exit; the child keeps
+    //    serving afterwards.
+    drop(conn_b);
+    assert!(
+        wait_reloadrain_parent_exit(&mut guard).await,
+        "parent did not exit within {RELOADRAIN_DRAIN_TIMEOUT:?} after held conn closed"
+    );
+    drop(conn_c);
+    let mut conn_d = connect_reloadrain_retry(edge_port, "fresh conn after drain").await;
+    let after = get_reloadrain_ok(&mut conn_d, "/", "GET after parent exit").await;
+    assert_eq!(after, b"ok", "response body after parent exit");
 
     terminate_reloadrain_pid(child_pid).await;
     backend_task.abort();

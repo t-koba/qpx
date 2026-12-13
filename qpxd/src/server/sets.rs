@@ -530,6 +530,7 @@ pub(crate) async fn wait_for_connection_drain(
             // drain are included. (The upgrade path stops listeners first,
             // so a reload racing this window cannot add holders to an
             // already-idle older generation -- swap-time pruning stays sound.)
+            // No pruning here: surplus idle entries still report all-idle, so swap-time pruning suffices.
             if runtime.connection_drain_idle() {
                 return;
             }
