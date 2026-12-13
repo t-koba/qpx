@@ -87,6 +87,13 @@ pub(crate) fn block_upgrade_signal() {
 /// `write` of one byte; the result is ignored.
 #[cfg(target_os = "linux")]
 extern "C" fn self_pipe_sigusr2_handler(_: libc::c_int) {
+    // Preserve the interrupted thread's errno: the nonblocking write below
+    // can fail with EAGAIN and must not clobber it.
+    // SAFETY: __errno_location returns the calling thread's errno slot
+    // (glibc and musl both provide it).
+    let errno_ptr = unsafe { libc::__errno_location() };
+    // SAFETY: the returned pointer is valid for the thread's errno.
+    let saved_errno = unsafe { *errno_ptr };
     // Entry is counted BEFORE the ACTIVE check (all SeqCst): a handler that
     // observes ACTIVE=true has its increment ordered before teardown's
     // store of false, so teardown's quiescence spin observes IN_FLIGHT>0
@@ -107,6 +114,10 @@ extern "C" fn self_pipe_sigusr2_handler(_: libc::c_int) {
         }
     }
     SELF_PIPE_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: same thread-local errno slot saved at handler entry.
+    unsafe {
+        *errno_ptr = saved_errno;
+    }
 }
 
 #[cfg(target_os = "linux")]

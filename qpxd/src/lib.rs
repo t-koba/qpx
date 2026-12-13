@@ -481,6 +481,15 @@ pub mod fuzz_support {
 }
 
 pub fn main_entry() -> anyhow::Result<()> {
-    crate::startup::prepare_process_startup();
+    // Stock-binary bootstrap: block SIGUSR2 and sweep inherited fds, but
+    // only for the `run` subcommand — non-run commands (check/explain/match)
+    // must retain launcher descriptors such as a config passed as
+    // /proc/self/fd/N. Parse errors/help fall through to run_cli's parse.
+    use clap::Parser as _;
+    if let Ok(cli) = crate::cli::Cli::try_parse()
+        && matches!(cli.command, crate::cli::Command::Run { .. })
+    {
+        crate::startup::prepare_process_startup();
+    }
     Daemon::default().run_cli()
 }
