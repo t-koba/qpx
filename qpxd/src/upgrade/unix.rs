@@ -13,7 +13,7 @@ const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(target_os = "linux")]
 pub(crate) enum UpgradeTrigger {
     SignalFd(tokio::io::unix::AsyncFd<OwnedFd>),
-    SelfPipe(tokio::io::unix::AsyncFd<OwnedFd>),
+    SelfPipe(SelfPipeTrigger),
 }
 
 #[cfg(target_os = "linux")]
@@ -21,6 +21,36 @@ static SIGNAL_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 #[cfg(target_os = "linux")]
 static SELF_PIPE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Owned self-pipe trigger state. Dropping (via `UpgradeTrigger`'s `Drop`
+/// impl) restores the SIGUSR2 disposition captured at install time so an
+/// embedding process can run the daemon again and never writes to a
+/// readerless pipe (which would raise SIGPIPE under a default disposition).
+#[cfg(target_os = "linux")]
+pub(crate) struct SelfPipeTrigger {
+    registered: tokio::io::unix::AsyncFd<OwnedFd>,
+    previous: libc::sigaction,
+}
+
+#[cfg(target_os = "linux")]
+impl SelfPipeTrigger {
+    fn uninstall(&mut self) {
+        // Silence our handler first, then restore the previous disposition,
+        // then close the write end the handler used.
+        let fd = SELF_PIPE_WRITE_FD.swap(-1, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `previous` is the sigaction captured at install time and
+        // has not been mutated since.
+        unsafe {
+            libc::sigaction(libc::SIGUSR2, &self.previous, std::ptr::null_mut());
+        }
+        if fd >= 0 {
+            // SAFETY: fd is the self-pipe write end owned by this trigger.
+            unsafe {
+                libc::close(fd);
+            }
+        }
+    }
+}
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) enum UpgradeTrigger {
@@ -112,41 +142,65 @@ fn install_self_pipe_trigger() -> Result<Option<UpgradeTrigger>> {
     }
     // SAFETY: pipe2 succeeded, so fds[0] is fresh and owned exactly once.
     let read_owned = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    // SAFETY: pipe2 succeeded, so fds[1] is fresh and owned exactly once.
+    // SAFETY: pipe2 succeeded, so fds[1] is fresh and owned exactly once; it
+    // stays owned here until registration succeeds, then is forgotten into
+    // the static the handler writes to (closed again by uninstall on drop).
     let write_owned = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     SELF_PIPE_WRITE_FD.store(write_owned.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
-    std::mem::forget(write_owned);
     // SAFETY: sigaction installs an async-signal-safe handler (single write,
     // result ignored) for SIGUSR2 with an empty mask; zeroed struct otherwise.
+    // `previous` captures the prior disposition for restoration on drop.
+    let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
     let installed = unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = self_pipe_sigusr2_handler as *const () as libc::sighandler_t;
         libc::sigemptyset(&mut action.sa_mask);
         action.sa_flags = libc::SA_RESTART;
-        libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut()) == 0
+        libc::sigaction(libc::SIGUSR2, &action, &mut previous) == 0
     };
     if !installed {
         let err = std::io::Error::last_os_error();
-        let fd = SELF_PIPE_WRITE_FD.swap(-1, std::sync::atomic::Ordering::SeqCst);
-        if fd >= 0 {
-            // SAFETY: fd is the leaked self-pipe write end, owned by us again.
-            unsafe {
-                libc::close(fd);
-            }
-        }
+        SELF_PIPE_WRITE_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
+        // write_owned/read_owned drop here, closing both ends; our handler
+        // was never installed, so nothing can write to the pipe.
         return Err(anyhow!("failed to install upgrade SIGUSR2 handler: {err}"));
     }
     // SAFETY: the read end is freshly created, owned, and never used elsewhere;
     // only the AsyncFd reads it, so reactor registration is I/O-safe.
-    let registered =
-        unsafe { tokio::io::unix::AsyncFd::register(read_owned) }.map_err(std::io::Error::from)?;
-    Ok(Some(UpgradeTrigger::SelfPipe(registered)))
+    let registered = unsafe { tokio::io::unix::AsyncFd::register(read_owned) };
+    match registered {
+        Ok(registered) => {
+            std::mem::forget(write_owned);
+            Ok(Some(UpgradeTrigger::SelfPipe(SelfPipeTrigger {
+                registered,
+                previous,
+            })))
+        }
+        Err(err) => {
+            // SAFETY: `previous` is the sigaction captured at install time.
+            unsafe {
+                libc::sigaction(libc::SIGUSR2, &previous, std::ptr::null_mut());
+            }
+            SELF_PIPE_WRITE_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
+            // write_owned drops here, closing the write end.
+            Err(err.into())
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn install_upgrade_trigger() -> Result<Option<UpgradeTrigger>> {
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
     Ok(Some(UpgradeTrigger::Signal(signal)))
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for UpgradeTrigger {
+    fn drop(&mut self) {
+        if let Self::SelfPipe(trigger) = self {
+            trigger.uninstall();
+        }
+    }
 }
 
 impl UpgradeTrigger {
@@ -165,8 +219,8 @@ impl UpgradeTrigger {
                 }
             },
             #[cfg(target_os = "linux")]
-            Self::SelfPipe(registered) => loop {
-                let mut ready = registered.readable().await?;
+            Self::SelfPipe(trigger) => loop {
+                let mut ready = trigger.registered.readable().await?;
                 match drain_available_pipe_bytes(ready.get_inner().as_raw_fd()) {
                     Ok(0) => ready.clear_ready(),
                     Ok(_) => return Ok(()),
@@ -559,6 +613,34 @@ mod tests {
         );
         let err = super::drain_available_pipe_bytes(reader.as_raw_fd()).expect_err("drained pipe");
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn self_pipe_trigger_drop_restores_and_frees_slot() {
+        // Fabricate a trigger over a real pipe (no signal is ever sent):
+        // dropping it must clear the static write fd so the slot is reusable
+        // for a later install in this process. Run the cycle twice to prove
+        // re-installation after teardown works.
+        for _ in 0..2 {
+            let mut fds = [0 as libc::c_int; 2];
+            let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+            assert_eq!(rc, 0, "pipe2: {}", std::io::Error::last_os_error());
+            SELF_PIPE_WRITE_FD.store(fds[1], std::sync::atomic::Ordering::SeqCst);
+            let registered =
+                unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(fds[0])) }
+                    .expect("register pipe read end");
+            let trigger = UpgradeTrigger::SelfPipe(SelfPipeTrigger {
+                registered,
+                previous: unsafe { std::mem::zeroed() },
+            });
+            drop(trigger);
+            assert_eq!(
+                SELF_PIPE_WRITE_FD.load(std::sync::atomic::Ordering::SeqCst),
+                -1,
+                "drop must free the installed slot"
+            );
+        }
     }
 
     #[tokio::test]
