@@ -75,6 +75,11 @@ case "$BYTECODE_CACHE_DIR" in
 esac
 export PYTHONPYCACHEPREFIX="$BYTECODE_CACHE_DIR"
 export PYTHONDONTWRITEBYTECODE=1
+# Own the cleanup state from the start: an inherited
+# LAYOUT_CARGO_TARGET_DIR must never be treated as a directory this
+# script created, or the EXIT trap would delete a caller-owned path
+# when an early guard fails before the mktemp assignment below.
+LAYOUT_CARGO_TARGET_DIR=""
 cleanup_diagnostic_temps() {
   rm -rf "$BYTECODE_CACHE_DIR"
   if [ -n "${LAYOUT_CARGO_TARGET_DIR:-}" ]; then

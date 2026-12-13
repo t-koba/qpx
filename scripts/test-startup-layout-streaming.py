@@ -219,6 +219,29 @@ class DiagnosticWorkflowTest(unittest.TestCase):
                 capture_output=True, text=True, env=iso_env, check=True,
             )
             self.assertEqual(isolated.stdout.strip(), "1")
+    def test_inherited_layout_target_dir_survives_guard_failure(self):
+        # Behavioral guard: with LAYOUT_CARGO_TARGET_DIR inherited from the
+        # caller and CARGO_TARGET_DIR set (an early guard that exits 2
+        # before the script's own mktemp), the EXIT trap must not delete
+        # the caller-owned directory.
+        script = ROOT / "scripts" / "perf-audit-startup-layout-streaming.sh"
+        with tempfile.TemporaryDirectory() as td:
+            sentinel_dir = Path(td) / "caller-owned"
+            sentinel_dir.mkdir()
+            sentinel = sentinel_dir / "keep.txt"
+            sentinel.write_text("do not delete\n", encoding="utf-8")
+            env = dict(os.environ)
+            env["LAYOUT_CARGO_TARGET_DIR"] = str(sentinel_dir)
+            env["CARGO_TARGET_DIR"] = str(Path(td) / "somewhere")
+            env.pop("QPXD_STARTUP_LAYOUT_STREAMING_OUT_DIR", None)
+            proc = subprocess.run(
+                ["bash", str(script), str(Path(td) / "out")],
+                capture_output=True, text=True, env=env, cwd=str(ROOT),
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertTrue(sentinel.is_file(), "caller-owned directory was deleted")
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "do not delete\n")
+
     def test_same_runner_builds_and_diagnostic_artifact(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("runs-on: ubuntu-24.04", text)
