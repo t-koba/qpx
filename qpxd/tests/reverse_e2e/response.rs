@@ -536,7 +536,7 @@ async fn reverse_upstream_rotation_uses_new_connection_after_max_age() -> Result
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 100
+  max_connection_duration_ms: 2000
 edges:
 - kind: reverse
   name: reverse
@@ -564,13 +564,25 @@ edges:
         assert_eq!(status, 200);
         assert_eq!(body, b"ROTATE");
     }
-    // Let the pre-warmed upstream connection settle in the global pool.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(
-        origin_conns.load(Ordering::Relaxed),
-        1,
-        "pre-warm must dial exactly one upstream connection"
-    );
+    // Synchronize on the pre-warm actually reaching the origin (and its
+    // connection returning to the global pool) instead of sleeping a fixed
+    // settle duration: the origin counters are the observable facts.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if origin_conns.load(Ordering::Relaxed) == 1 && origin_hits.load(Ordering::Relaxed) == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pre-warm did not reach the origin in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Age the pre-warmed upstream connection C1 well past halfway to the
+    // 2000 ms cap while keeping >= 800 ms of margin before it expires.
+    // Births are offset by this gap, which is what makes the rotation
+    // window below wide instead of a scheduling knife-edge.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
 
     // Persistent downstream: its first request reuses the pooled C1 (birth
     // older than this downstream), so no new accept yet.
@@ -588,10 +600,11 @@ edges:
         "first request on the persistent downstream must reuse the pooled upstream connection"
     );
 
-    // Wait until C1 is older than the 100 ms cap but this downstream (started
-    // ~50 ms after C1) is still alive: the window is the gap between the two
-    // births. 70 ms lands inside it with margin on both sides.
-    tokio::time::sleep(Duration::from_millis(70)).await;
+    // Wait until C1 is at least 500 ms past the 2000 ms cap at checkout
+    // while this downstream (born ~1200 ms after C1) still has >= 650 ms
+    // before its own expiry: every margin is hundreds of milliseconds, so
+    // ordinary CI scheduling delays cannot flip the outcome either way.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
     conn.write_all(AGE_CAP_REQUEST).await?;
     let (status, body) = read_raw_http1_response(&mut conn).await?;
     assert_eq!(status, 200);
