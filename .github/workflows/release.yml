@@ -127,7 +127,7 @@ jobs:
         if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
         shell: bash
         run: |
-          sudo apt-get install -y valgrind
+          sudo apt-get update && sudo apt-get -o Acquire::Retries=5 install -y valgrind
           rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
           test -f target/perf/qpxd-startup-layout/qpxd
           cp target/perf/qpxd-startup-layout/qpxd "target/${{ matrix.target }}/release/qpxd"
