@@ -2,7 +2,7 @@ use super::{
     DEFAULT_MAX_CONNECTIONS_PER_ORIGIN, DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
     H3_ORIGIN_POOL_SHARDS, H3OriginEntry, H3OriginPool, H3OriginPoolShard, H3PooledConnection,
     MAX_H3_ORIGIN_POOL_KEYS, OriginKey, connect_h3_origin, h3_connection_expired,
-    h3_max_connection_age,
+    h3_max_connection_age, h3_saturated_wait_duration,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
@@ -42,6 +42,10 @@ impl H3OriginPool {
         trust: Option<&CompiledUpstreamTlsTrust>,
         timeout_dur: Duration,
     ) -> Result<Arc<H3PooledConnection>> {
+        // Overall checkout deadline: every wait below (capacity or dial
+        // rendezvous) is bounded by what remains of it, so retries never
+        // extend the caller's timeout.
+        let overall_deadline = Instant::now() + timeout_dur;
         let connecting_guard = loop {
             let max_connections_per_origin =
                 self.max_connections_per_origin.load(Ordering::Relaxed);
@@ -73,14 +77,44 @@ impl H3OriginPool {
                         max_inflight_streams_per_connection,
                         &saturated,
                     );
-                    if saturated
-                        .wait_for_inflight_below(wait_threshold, timeout_dur)
-                        .await
-                    {
+                    // Bound the wait by what remains of the overall checkout
+                    // deadline and by the remaining age of the waited
+                    // connection: it may expire while capacity is still
+                    // full. On an age-bounded wake the loop prunes it and
+                    // dials a replacement instead of failing saturation.
+                    let now = Instant::now();
+                    let remaining_checkout = overall_deadline.saturating_duration_since(now);
+                    if remaining_checkout.is_zero() {
                         super::metrics::wait(&key, waited.elapsed());
+                        return Err(anyhow!(
+                            "HTTP/3 origin pool is saturated for {}",
+                            key.connect_authority
+                        ));
+                    }
+                    let wait_dur = h3_saturated_wait_duration(
+                        &saturated,
+                        h3_max_connection_age(self),
+                        overall_deadline,
+                        now,
+                    );
+                    if wait_dur.is_zero() {
+                        // Already aged out: prune on the next loop iteration
+                        // without waiting.
                         continue;
                     }
+                    let capacity_ready = saturated
+                        .wait_for_inflight_below(wait_threshold, wait_dur)
+                        .await;
                     super::metrics::wait(&key, waited.elapsed());
+                    if capacity_ready {
+                        continue;
+                    }
+                    if wait_dur < remaining_checkout && Instant::now() < overall_deadline {
+                        // Age-bounded wake with overall time left: the waited
+                        // connection just expired; prune/select again instead
+                        // of failing saturation.
+                        continue;
+                    }
                     return Err(anyhow!(
                         "HTTP/3 origin pool is saturated for {}",
                         key.connect_authority
@@ -90,8 +124,7 @@ impl H3OriginPool {
 
             match self.shard_for(&key).connecting.join(&key).await {
                 crate::pool::FlightRole::Follower(notified) => {
-                    let deadline = Instant::now() + timeout_dur;
-                    timeout_at(deadline, notified).await.map_err(|_| {
+                    timeout_at(overall_deadline, notified).await.map_err(|_| {
                         anyhow!(
                             "HTTP/3 origin pool connect wait timed out for {}",
                             key.connect_authority
@@ -107,8 +140,11 @@ impl H3OriginPool {
             .max_inflight_streams_per_connection
             .load(Ordering::Relaxed)
             .max(1);
+        // The waits above consumed part of the checkout budget; dial with
+        // what remains so the whole acquire stays within the deadline.
+        let dial_budget = overall_deadline.saturating_duration_since(Instant::now());
         let connection =
-            match connect_h3_origin(&key, trust, timeout_dur, open_queue_capacity).await {
+            match connect_h3_origin(&key, trust, dial_budget, open_queue_capacity).await {
                 Ok(connection) => Arc::new(connection),
                 Err(err) => {
                     connecting_guard.finish().await;
@@ -287,8 +323,8 @@ mod tests {
             created_at,
             upstream_cert: UpstreamCertificateInfo::default(),
             _endpoint: endpoint,
-            driver: tokio::spawn(async {}),
-            open_driver: tokio::spawn(async {}),
+            driver: tokio::spawn(std::future::pending::<()>()),
+            open_driver: tokio::spawn(std::future::pending::<()>()),
         })
     }
 
@@ -379,5 +415,164 @@ mod tests {
         let wait_threshold = h3_connection_stream_capacity_for_limits(512, 128);
 
         assert_eq!(wait_threshold, 128);
+    }
+
+    // Needs a runtime: dummy connections bind a real quinn UDP endpoint.
+    #[tokio::test]
+    async fn h3_saturated_wait_bound_is_min_of_checkout_and_age() {
+        use super::super::h3_saturated_wait_duration;
+
+        let now = Instant::now();
+        let fresh = dummy_h3_connection(now);
+        // Unset max age reduces to the remaining checkout timeout.
+        assert_eq!(
+            h3_saturated_wait_duration(&fresh, None, now + Duration::from_secs(5), now),
+            Duration::from_secs(5)
+        );
+        // A fresh connection with a generous cap waits out the checkout.
+        assert_eq!(
+            h3_saturated_wait_duration(
+                &fresh,
+                Some(Duration::from_secs(60)),
+                now + Duration::from_millis(200),
+                now,
+            ),
+            Duration::from_millis(200)
+        );
+        // A connection expiring before the checkout ends wakes at the age
+        // boundary.
+        let aging = dummy_h3_connection(now - Duration::from_millis(900));
+        assert_eq!(
+            h3_saturated_wait_duration(
+                &aging,
+                Some(Duration::from_secs(1)),
+                now + Duration::from_secs(5),
+                now,
+            ),
+            Duration::from_millis(100)
+        );
+        // An already-expired connection (or a spent checkout) waits zero.
+        let expired = dummy_h3_connection(now - Duration::from_secs(60));
+        assert!(
+            h3_saturated_wait_duration(
+                &expired,
+                Some(Duration::from_millis(50)),
+                now + Duration::from_secs(5),
+                now,
+            )
+            .is_zero()
+        );
+        assert!(
+            h3_saturated_wait_duration(
+                &fresh,
+                Some(Duration::from_secs(60)),
+                now - Duration::from_secs(1),
+                now,
+            )
+            .is_zero()
+        );
+    }
+
+    fn saturated_h3_connection(created_at: Instant) -> Arc<H3PooledConnection> {
+        let conn = dummy_h3_connection(created_at);
+        conn.inflight_streams
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        conn
+    }
+
+    async fn insert_h3_test_connection(
+        pool: &super::super::H3OriginPool,
+        key: &OriginKey,
+        conn: Arc<H3PooledConnection>,
+    ) {
+        let shard = pool.shard_for(key);
+        let mut connections = shard.connections.lock().await;
+        connections
+            .entry(key.clone())
+            .or_default()
+            .connections
+            .push(conn);
+    }
+
+    // A waiter stuck on a saturated connection whose age expires mid-wait
+    // must wake at the age boundary, prune it, and use a replacement that
+    // appears meanwhile — well before the overall checkout timeout.
+    // Pre-fix the wait spans the whole checkout timeout and the checkout
+    // fails with saturation.
+    #[tokio::test]
+    async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
+        use super::super::H3OriginPool;
+
+        let pool = Arc::new(H3OriginPool::new());
+        pool.set_limits(1, 1);
+        pool.set_max_connection_age(Some(Duration::from_millis(1000)));
+        let key = test_origin_key();
+        // Expires ~200 ms after the test starts; stays saturated forever.
+        let expiring = saturated_h3_connection(Instant::now() - Duration::from_millis(800));
+        insert_h3_test_connection(&pool, &key, expiring).await;
+
+        let started = Instant::now();
+        let checkout = tokio::spawn({
+            let pool = pool.clone();
+            let key = key.clone();
+            async move { pool.acquire(key, None, Duration::from_secs(15)).await }
+        });
+        // Replacement arrives while the waiter sleeps. It is saturated on
+        // arrival so the first loop iteration still waits; it frees capacity
+        // only after the aged-out connection's boundary has passed.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let replacement = saturated_h3_connection(Instant::now());
+        insert_h3_test_connection(&pool, &key, replacement.clone()).await;
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        replacement
+            .inflight_streams
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        replacement.inflight_below_threshold.notify_waiters();
+
+        let acquired = tokio::time::timeout(Duration::from_secs(10), checkout)
+            .await
+            .expect("checkout must finish before the overall timeout")
+            .expect("checkout task must not panic")
+            .expect("waiter must wake at the age boundary and use the replacement");
+        assert!(
+            Arc::ptr_eq(&acquired, &replacement),
+            "expired connection must be pruned, replacement checked out"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "age-bounded wake must not span the checkout timeout"
+        );
+    }
+
+    // The age wake never extends the checkout: with no replacement the
+    // waiter still fails with saturation once the overall deadline passes.
+    #[tokio::test]
+    async fn h3_origin_checkout_honors_overall_timeout() {
+        use super::super::H3OriginPool;
+
+        let pool = H3OriginPool::new();
+        pool.set_limits(1, 1);
+        pool.set_max_connection_age(Some(Duration::from_secs(60)));
+        let key = test_origin_key();
+        insert_h3_test_connection(&pool, &key, saturated_h3_connection(Instant::now())).await;
+
+        let started = Instant::now();
+        let err = match pool.acquire(key, None, Duration::from_millis(300)).await {
+            Ok(_) => panic!("saturated pool with no replacement must fail"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("saturated"),
+            "unexpected checkout error: {err:?}"
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(200),
+            "checkout must wait out its budget, not fail instantly: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "overall timeout must still be honored: {elapsed:?}"
+        );
     }
 }

@@ -232,6 +232,26 @@ impl H3PooledConnection {
     }
 }
 
+/// Capacity-wait bound for a saturated pooled connection: the sooner of
+/// the remaining checkout timeout and the remaining age of the waited
+/// connection. Zero when either budget is already spent. `None` max age
+/// reduces to the remaining checkout timeout.
+fn h3_saturated_wait_duration(
+    waited: &H3PooledConnection,
+    max_age: Option<Duration>,
+    overall_deadline: Instant,
+    now: Instant,
+) -> Duration {
+    let remaining_checkout = overall_deadline.saturating_duration_since(now);
+    match max_age {
+        Some(max) => {
+            let age_deadline = waited.created_at + max;
+            remaining_checkout.min(age_deadline.saturating_duration_since(now))
+        }
+        None => remaining_checkout,
+    }
+}
+
 async fn wait_until_notified(notify: &Notify, mut ready: impl FnMut() -> bool) {
     loop {
         // Install the wait first: a capacity release between the check and the

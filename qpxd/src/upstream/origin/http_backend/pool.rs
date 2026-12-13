@@ -947,7 +947,26 @@ pub(super) async fn wait_for_h2_sender(
         let shared = snapshot
             .into_iter()
             .min_by_key(|connection| connection.inflight_streams.load(Ordering::Relaxed))?;
-        match shared.sender.clone().ready().await {
+        // Bound the readiness wait by the waited connection's remaining
+        // age (same class as the H3 saturated-checkout wake): on expiry,
+        // loop back so prune_expired_h2_connections drops it and the
+        // caller dials a replacement instead of assigning a stream to an
+        // aged-out connection. Unset max age waits exactly as before.
+        let remaining_age = slot
+            .max_connection_age()
+            .map(|max_age| (shared.created_at + max_age).saturating_duration_since(Instant::now()));
+        if matches!(remaining_age, Some(remaining) if remaining.is_zero()) {
+            continue;
+        }
+        let ready_result = match remaining_age {
+            Some(remaining) => tokio::select! {
+                biased;
+                _ = tokio::time::sleep(remaining) => continue,
+                ready = shared.sender.clone().ready() => ready,
+            },
+            None => shared.sender.clone().ready().await,
+        };
+        match ready_result {
             Ok(ready) => return Some((shared, ready)),
             Err(err) => {
                 slot.remove_h2_connection(&shared);
