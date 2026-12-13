@@ -25,7 +25,7 @@ use crate::transport::{
     BidiStream, DatagramDispatch, OpenStreams, RequestStream, StreamDatagrams, UniRecvStream,
 };
 use helpers::{close_connection, extract_peer_certificates, extract_tls_sni, send_simple_response};
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -252,15 +252,31 @@ pub async fn serve_connection<H: RequestHandler>(
     handler: H,
 ) -> Result<()> {
     // Accept-side capture: start the age clock at entry, before the
-    // `connecting.await` handshake completes, so pre-handshake waits count
-    // toward the cap (mirrors the TCP accept-clock pattern). Unset stays
-    // unchanged: no timers are armed.
+    // handshake completes, so pre-handshake waits count toward the cap
+    // (mirrors the TCP accept-clock pattern). The deadline pin is created up
+    // front and reused for the post-handshake wait below, so a slow handshake
+    // plus setup never grants a second full cap. Unset stays unchanged: no
+    // timers are armed.
     let connection_started = std::time::Instant::now();
     let settings = handler.settings();
-    let age_remaining = settings
-        .max_connection_duration
-        .map(|max| max.saturating_sub(connection_started.elapsed()));
-    let connection = connecting.await?;
+    let mut age_deadline = settings.max_connection_duration.map(|max| {
+        Box::pin(tokio::time::sleep(
+            max.saturating_sub(connection_started.elapsed()),
+        )) as std::pin::Pin<Box<tokio::time::Sleep>>
+    });
+    // Race the handshake against the absolute deadline: a stalled handshake is
+    // bounded, and a handshake that outlasts the cap drops the Incoming
+    // (implicit refuse) and returns promptly without serving anything.
+    let connection = match age_deadline.as_mut() {
+        Some(deadline) => {
+            tokio::select! {
+                biased;
+                () = deadline.as_mut() => return Ok(()),
+                conn = connecting.into_future() => conn?,
+            }
+        }
+        None => connecting.await?,
+    };
     let conn_info = ConnectionInfo {
         remote_addr: connection.remote_address(),
         dst_port,
@@ -375,9 +391,8 @@ pub async fn serve_connection<H: RequestHandler>(
     // run to completion; idle connections close at expiry. Datagram and
     // WebTransport-associated handlers are independent streams and are ended
     // by the connection close, never awaited by the drain.
-    let mut age_deadline = age_remaining.map(|remaining| {
-        Box::pin(tokio::time::sleep(remaining)) as std::pin::Pin<Box<tokio::time::Sleep>>
-    });
+    // Reuses the absolute deadline armed before the handshake above: the
+    // post-handshake wait counts toward the same cap, not a fresh one.
     let age_armed = age_deadline.is_some();
     let mut age_expired = false;
     let mut next_seq: u64 = 0;

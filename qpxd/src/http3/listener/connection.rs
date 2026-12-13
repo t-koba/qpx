@@ -188,7 +188,27 @@ async fn serve_connection<H: H3RequestHandler>(
                 let Some(resolver) = accepted? else {
                     break;
                 };
-                let (req_head, req_stream) = resolver.resolve_request().await?;
+                // Resolution reads the request HEADERS and stalls when the
+                // client withholds bytes; race it against the same age
+                // deadline so a stalled header takes the expiry path instead
+                // of hanging the loop. Requests already handed to the
+                // scheduler are unaffected: only this resolution waits here.
+                let (req_head, req_stream) = tokio::select! {
+                    biased;
+                    () = async {
+                        match age_deadline.as_mut() {
+                            Some(deadline) => deadline.as_mut().await,
+                            None => pending::<()>().await,
+                        }
+                    }, if age_armed && age_deadline.is_some() => {
+                        age_expired = true;
+                        // Same expiry path as the loop's AgeExpired arm:
+                        // GOAWAY, stop accepting, drain in-flight, close.
+                        h3_conn.shutdown(0).await?;
+                        break;
+                    }
+                    resolved = resolver.resolve_request() => resolved?,
+                };
         let connect_kind = (req_head.method() == ::http::Method::CONNECT)
             .then(|| classify_h3_connect_kind(req_head.extensions().get().cloned()));
         let stream_id = req_stream.id();

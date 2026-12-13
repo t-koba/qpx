@@ -2389,11 +2389,8 @@ runtime:
         anyhow::Ok((response.status(), body))
     })
     .await;
-    match second {
-        Ok(Ok((status, _))) => {
-            anyhow::bail!("expired H3 connection accepted a new stream: {status}")
-        }
-        Ok(Err(_)) | Err(_) => {}
+    if let Ok(Ok((status, _))) = second {
+        anyhow::bail!("expired H3 connection accepted a new stream: {status}")
     }
     // The expired connection closes once in-flight work finishes.
     timeout(deadline, async {
@@ -2510,5 +2507,83 @@ runtime:
     .context("idle H3 connection did not close at the age cap")?;
     driver.abort();
     let _ = driver.await;
+    Ok(())
+}
+
+// Opt-in downstream H3 age cap (standard backend): a client that opens a
+// stream but withholds the request HEADERS stalls `resolve_request`; the age
+// deadline is also raced during resolution, so the connection still closes
+// instead of hanging.
+#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h3_standard_max_connection_duration_expires_stalled_header() -> Result<()> {
+    let deadline = Duration::from_secs(10);
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-h3-age-stalled.yaml"),
+        dir.path().join("forward-h3-age-stalled.log"),
+        |tcp_port, udp_port| {
+            format!(
+                r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules: []
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false
+  max_connection_duration_ms: 2000"#,
+            )
+        },
+    )?;
+    tokio::time::sleep(Duration::from_millis(200)).await; // listener startup grace
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let quinn_conn = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await
+    .context("connect to the forward HTTP/3 listener")??;
+
+    // Open a request stream but send only the HEADERS frame-type byte; the
+    // frame length and payload never arrive, so header resolution stalls.
+    // The stream must be accepted (not merely opened) for the test to cover
+    // the resolution race: the arriving STREAM frame makes it visible.
+    let opened = tokio::time::Instant::now();
+    let (mut send, _recv) = quinn_conn.open_bi().await?;
+    send.write_all(&[0x01]).await?;
+
+    // The stalled resolution must not hang the connection: the age cap fires
+    // and the server closes the connection.
+    timeout(deadline, async {
+        while quinn_conn.close_reason().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("stalled H3 header stream did not expire at the age cap")?;
+    // The close must wait for the cap rather than failing instantly: a
+    // generous one-sided lower bound guards against vacuous passes.
+    assert!(
+        opened.elapsed() >= Duration::from_secs(1),
+        "stalled H3 header stream closed before the age cap could fire"
+    );
+    endpoint.close(0u32.into(), b"done");
     Ok(())
 }

@@ -1,5 +1,8 @@
 use super::*;
 use anyhow::anyhow;
+use std::future::{Future, poll_fn};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mismatched_request_authority_is_reset_before_dispatch() -> Result<()> {
@@ -679,7 +682,9 @@ fn assert_graceful_no_error(err: quinn::ConnectionError) -> Result<()> {
             );
             Ok(())
         }
-        other => Err(anyhow!("expected graceful H3_NO_ERROR close, got {other:?}").into()),
+        other => Err(anyhow!(
+            "expected graceful H3_NO_ERROR close, got {other:?}"
+        )),
     }
 }
 
@@ -719,14 +724,10 @@ async fn connection_age_cap_drains_in_flight_then_closes() -> Result<()> {
                 read_frame_raw(&mut recv2, "post-expiry stream"),
             )
             .await;
-            match second {
-                Ok(Ok((frame_type, _))) => {
-                    return Err(anyhow!(
-                        "expired connection accepted a new stream (frame {frame_type:#x})"
-                    )
-                    .into());
-                }
-                Ok(Err(_)) | Err(_) => {}
+            if let Ok(Ok((frame_type, _))) = second {
+                return Err(anyhow!(
+                    "expired connection accepted a new stream (frame {frame_type:#x})"
+                ));
             }
         }
     }
@@ -772,5 +773,123 @@ async fn connection_age_cap_closes_idle() -> Result<()> {
         .await
         .map_err(|_| anyhow!("timed out waiting for idle age-cap server return"))?
         .map_err(|err| anyhow!("idle age-cap server task failed: {err}"))??;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct HandshakeStallHandler {
+    served: Arc<AtomicBool>,
+}
+
+impl RequestHandler for HandshakeStallHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            max_connection_duration: Some(CAP_HANDSHAKE_STALL),
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        self.served.store(true, Ordering::SeqCst);
+        let response = http::Response::builder()
+            .status(http::StatusCode::NO_CONTENT)
+            .body(())?;
+        stream.send_response_head(&response).await?;
+        stream.finish().await
+    }
+}
+
+const CAP_HANDSHAKE_STALL: Duration = Duration::from_secs(2);
+const STALL_HANDSHAKE: Duration = Duration::from_secs(4);
+
+// Opt-in `Settings::max_connection_duration`: a handshake stalled past the
+// cap grants no second full cap. The accept-side deadline fires first, so the
+// server drops the handshake and returns without serving anything.
+//
+// Determinism note: the QUIC handshake cannot be stalled deterministically
+// through this harness (no packet-control hooks; retransmit timing is
+// quinn-internal), so the stall is simulated by polling the server future
+// once -- capturing the accept-side start, arming the absolute deadline and
+// driving the handshake to pending -- then withholding further polls well
+// past the cap. Pre-fix code computes the remaining time up front but only
+// arms the timer after the handshake plus setup, so the stalled handshake
+// would grant another full cap and serve the waiting request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connection_age_cap_handshake_stall_serves_nothing() -> Result<()> {
+    let served = Arc::new(AtomicBool::new(false));
+    let handler = HandshakeStallHandler {
+        served: served.clone(),
+    };
+    // The constants must match the handler's `Settings::max_connection_duration`.
+    assert_eq!(
+        handler.settings().max_connection_duration,
+        Some(CAP_HANDSHAKE_STALL)
+    );
+    let (server_config, client_config) = build_tls_configs()?;
+    let endpoint = quinn::Endpoint::server(server_config, SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    let addr = endpoint.local_addr()?;
+
+    // The client starts the handshake immediately so its Initials are in
+    // flight before the server future is first polled.
+    let mut client_endpoint = quinn::Endpoint::client(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    client_endpoint.set_default_client_config(client_config);
+    let client_connecting = client_endpoint.connect(addr, "localhost")?;
+
+    let incoming = timeout(TEST_TIMEOUT, endpoint.accept())
+        .await
+        .map_err(|_| anyhow!("timed out waiting for inbound QUIC connection"))?
+        .ok_or_else(|| anyhow!("server endpoint closed before accept"))?;
+    let mut server_task = Box::pin(qpx_h3::serve_connection(incoming, addr.port(), handler));
+    // First poll only: captures the accept-side start, arms the absolute
+    // deadline and drives the handshake to pending.
+    poll_fn(|cx| {
+        let _ = server_task.as_mut().poll(cx);
+        Poll::Ready(())
+    })
+    .await;
+
+    // The client handshake completes against the single server flight while
+    // the server future sits unpolled; its request then waits server-side.
+    let connection = timeout(TEST_TIMEOUT, client_connecting)
+        .await
+        .map_err(|_| anyhow!("timed out establishing stalled QUIC client connection"))??;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+    let authority = format!("localhost:{}", addr.port());
+    let (_send, mut recv) = age_cap_head_request(&connection, &authority).await?;
+
+    // Stall the handshake well past the cap without polling the server.
+    tokio::time::sleep(STALL_HANDSHAKE).await;
+
+    // Resume: the expired deadline must win at once, and nothing may be
+    // served. The read runs concurrently so a regressed server that grants a
+    // fresh cap and answers the waiting request is observed.
+    let (server_outcome, read_outcome) = tokio::join!(
+        timeout(Duration::from_secs(10), server_task),
+        timeout(TEST_TIMEOUT, read_frame_raw(&mut recv, "post-stall stream")),
+    );
+    server_outcome
+        .map_err(|_| anyhow!("timed out waiting for stalled age-cap server return"))??;
+    assert!(
+        !served.load(Ordering::SeqCst),
+        "handshake stalled past the cap must serve nothing"
+    );
+    match read_outcome {
+        Err(_) | Ok(Err(_)) => {}
+        Ok(Ok((frame_type, _))) => {
+            return Err(anyhow!(
+                "handshake stalled past the cap was served (frame {frame_type:#x})"
+            ));
+        }
+    }
+
+    client_endpoint.close(0u32.into(), b"done");
+    endpoint.close(0u32.into(), b"done");
     Ok(())
 }
