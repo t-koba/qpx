@@ -1,6 +1,6 @@
 use crate::upstream::health::{
     AdaptiveEjection, EjectionReason, LatencyWindow, PassiveFailureCounters, PassiveFailureKind,
-    SuccessRatePolicy, SuccessRateWindow,
+    SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
 };
 use qpx_core::config::{EndpointLifecycleConfig, HealthCheckConfig, HttpHealthCheckConfig};
 use std::sync::Arc;
@@ -259,7 +259,7 @@ impl UpstreamEndpoint {
         lifecycle: &EndpointLifecycleRuntime,
         passive: Option<&PassiveHealthRuntime>,
     ) {
-        self.mark_passive_success_at(lifecycle, passive, now_millis());
+        self.mark_passive_success_at(lifecycle, passive, monotonic_now_ms());
     }
 
     pub(super) fn mark_passive_success_at(
@@ -305,7 +305,7 @@ impl UpstreamEndpoint {
         kind: PassiveFailureKind,
         peers: Option<&[Arc<UpstreamEndpoint>]>,
     ) {
-        self.mark_passive_failure_at(policy, kind, peers, now_millis());
+        self.mark_passive_failure_at(policy, kind, peers, monotonic_now_ms());
     }
 
     pub(super) fn mark_passive_failure_at(

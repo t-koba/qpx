@@ -4,6 +4,7 @@ use crate::runtime::now_millis;
 use crate::upstream::health::{
     AdaptiveEjection, EjectionReason, LATENCY_P95_DEFAULT_MIN_SAMPLES, LatencyWindow,
     PassiveFailureCounters, PassiveFailureKind, SuccessRatePolicy, SuccessRateWindow,
+    monotonic_now_ms,
 };
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use crate::upstream::origin::discover_origin_endpoints;
@@ -154,7 +155,7 @@ impl ManagedUpstreamEndpoint {
     /// Data-plane success: feeds the interval window (when enabled) and the
     /// always-on fixed 50% counters, then follows the existing recovery path.
     pub(super) fn mark_passive_success(&self, policy: Option<&PassiveHealthPolicy>) {
-        self.mark_passive_success_at(policy, now_millis());
+        self.mark_passive_success_at(policy, monotonic_now_ms());
     }
 
     pub(super) fn mark_passive_success_at(
@@ -194,7 +195,7 @@ impl ManagedUpstreamEndpoint {
         kind: PassiveFailureKind,
         peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
     ) {
-        self.mark_passive_failure_at(policy, kind, peers, now_millis());
+        self.mark_passive_failure_at(policy, kind, peers, monotonic_now_ms());
     }
 
     pub(super) fn mark_passive_failure_at(

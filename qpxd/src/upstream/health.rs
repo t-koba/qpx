@@ -1,7 +1,23 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 use tokio::time::Duration;
+
+static SUCCESS_RATE_CLOCK_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Monotonic milliseconds for success-rate interval buckets.
+///
+/// Production callers capture this timestamp before acquiring each endpoint's
+/// bucket mutex, so the values must distinguish an older concurrent outcome
+/// from a newer one without depending on SystemTime wall-clock adjustments.
+/// The deterministic `*_at` owner APIs remain available for tests.
+pub(crate) fn monotonic_now_ms() -> u64 {
+    SUCCESS_RATE_CLOCK_EPOCH
+        .elapsed()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
 
 /// Trailing per-endpoint latencies kept for the outlier p95. Bounded: one
 /// slow request must not eject while the empirical p95 stays fast.
