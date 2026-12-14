@@ -536,7 +536,7 @@ async fn reverse_upstream_rotation_uses_new_connection_after_max_age() -> Result
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_upstream_connection_duration_ms: 2000
+  max_upstream_connection_duration_ms: 5000
 edges:
 - kind: reverse
   name: reverse
@@ -578,8 +578,8 @@ edges:
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Age the pre-warmed upstream connection C1 well past halfway to the
-    // 2000 ms cap while keeping >= 800 ms of margin before it expires.
+    // Age the pre-warmed upstream connection C1 for 1200 ms of its
+    // 5000 ms cap, leaving 3800 ms before it expires.
     // Births are offset by this gap, which is what makes the rotation
     // window below wide instead of a scheduling knife-edge.
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -600,11 +600,10 @@ edges:
         "first request on the persistent downstream must reuse the pooled upstream connection"
     );
 
-    // Wait until C1 is at least 500 ms past the 2000 ms cap at checkout
-    // while this downstream (born ~1200 ms after C1) still has >= 650 ms
-    // before its own expiry: every margin is hundreds of milliseconds, so
-    // ordinary CI scheduling delays cannot flip the outcome either way.
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // Wait until C1 is at least 700 ms past the 5000 ms cap at checkout. The
+    // downstream connection has no age cap configured, so it can remain open
+    // while its pooled upstream is rotated.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
     conn.write_all(AGE_CAP_REQUEST).await?;
     let (status, body) = read_raw_http1_response(&mut conn).await?;
     assert_eq!(status, 200);
