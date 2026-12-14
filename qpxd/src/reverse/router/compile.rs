@@ -5,6 +5,8 @@ use qpx_core::config::{
     HttpResponseRuleConfig, ReverseRouteBackendConfig, UpstreamConfig, UpstreamDiscoveryConfig,
 };
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use tokio::time::Duration;
@@ -142,11 +144,36 @@ fn resolve_route_upstream(
 pub(super) async fn refresh_dynamic_upstreams(
     discovery: &[DynamicDiscovery],
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
+    refresh_dynamic_upstreams_with(discovery, |base, config| {
+        Box::pin(discover_origin_endpoints(base, config))
+    })
+    .await
+}
+
+/// Refresh every entry under its own `refresh_timeout_ms` attempt budget,
+/// matching the forward discovery scheduler: a stalled entry fails the
+/// refresh instead of holding later entries behind the resolver timeout.
+pub(super) async fn refresh_dynamic_upstreams_with<'a, F>(
+    discovery: &'a [DynamicDiscovery],
+    refresh_one: F,
+) -> Result<(Vec<OriginEndpoint>, Duration)>
+where
+    F: Fn(
+        &'a str,
+        &'a UpstreamDiscoveryConfig,
+    )
+        -> Pin<Box<dyn Future<Output = Result<(Vec<OriginEndpoint>, Duration)>> + Send + 'a>>,
+{
     let mut endpoints = Vec::new();
     let mut next_delay: Option<Duration> = None;
     for entry in discovery {
-        let (resolved, delay) =
-            discover_origin_endpoints(entry.base_upstream.as_ref(), &entry.config).await?;
+        let budget = Duration::from_millis(entry.config.refresh_timeout_ms.max(1));
+        let (resolved, delay) = tokio::time::timeout(
+            budget,
+            refresh_one(entry.base_upstream.as_ref(), &entry.config),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("upstream discovery refresh timed out after {budget:?}"))??;
         next_delay = Some(match next_delay {
             Some(current) => current.min(delay),
             None => delay,

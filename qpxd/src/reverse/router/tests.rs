@@ -1,4 +1,4 @@
-use super::compile::select_weighted_backend_idx;
+use super::compile::{refresh_dynamic_upstreams_with, select_weighted_backend_idx};
 use super::selection::{
     EndpointLifecycleState, count_candidates, endpoint_lifecycle_state, nth_candidate, scope_len,
     select_upstream_inner, select_upstream_inner_at, selection_scope,
@@ -1290,4 +1290,57 @@ fn power_of_two_preserves_draw_order_and_requires_both_ranks() {
     assert!(Arc::ptr_eq(&pick(1, 1), &pool[2]));
     assert!(Arc::ptr_eq(&pick(1, 0), &pool[0]));
     assert!(power_of_two(pool[..2].iter(), 3, |bound| Some(bound - 1)).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_discovery_refresh_is_bounded_by_refresh_timeout() {
+    use std::sync::{Arc as StdArc, Mutex};
+
+    fn config(refresh_timeout_ms: u64) -> qpx_core::config::UpstreamDiscoveryConfig {
+        qpx_core::config::UpstreamDiscoveryConfig {
+            kind: Default::default(),
+            name: None,
+            port: None,
+            interval_ms: 30_000,
+            min_ttl_ms: 1_000,
+            max_ttl_ms: 30_000,
+            stale_hold_ms: 30_000,
+            refresh_timeout_ms,
+        }
+    }
+
+    let calls = StdArc::new(Mutex::new(Vec::new()));
+    let entries = vec![
+        DynamicDiscovery {
+            base_upstream: Arc::<str>::from("stalled"),
+            config: config(25),
+        },
+        DynamicDiscovery {
+            base_upstream: Arc::<str>::from("later"),
+            config: config(10_000),
+        },
+    ];
+    let result = refresh_dynamic_upstreams_with(&entries, |base, _config| {
+        let calls = StdArc::clone(&calls);
+        Box::pin(async move {
+            calls.lock().expect("calls lock").push(base.to_string());
+            if base == "stalled" {
+                std::future::pending::<anyhow::Result<(Vec<OriginEndpoint>, std::time::Duration)>>()
+                    .await
+            } else {
+                Ok((Vec::new(), std::time::Duration::from_secs(5)))
+            }
+        })
+    })
+    .await;
+    let err = result.expect_err("stalled reverse refresh must hit its attempt budget");
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        calls.lock().expect("calls lock").as_slice(),
+        ["stalled".to_string()],
+        "later entries must not run behind a stalled refresh"
+    );
 }
