@@ -83,7 +83,9 @@ check_crate() {
 # the downstream cap. AdaptiveThresholdConfig exposes peer success-rate
 # interval, request-volume, host-count, deviation, local-failure and probe
 # recovery controls.
-check_crate qpx-core 3d1dcba30c7684a5d4dc23d5534c50bd5ef1c172a882a60c65db43efaebfb141
+# UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
+# long forward-proxy discovery keeps dynamic endpoints without a valid answer.
+check_crate qpx-core 39aa08c3bf7ff06fe74a6ec3f38bab94089b654fc2ce0e31ceab75a429364e72
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
