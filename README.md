@@ -28,10 +28,14 @@ qpx runs continuous performance regression tests. These CI results are used to d
   unrecognized `:protocol` tokens are still rejected by the `h3` parser.
   Packaged `x86_64-unknown-linux-gnu` release binaries are built with
   `http3-backend-qpx` instead (see `scripts/build-qpxd-layout.sh`). HTTP/3
-  CONNECT-UDP / MASQUE works with either backend; generic non-WebTransport
-  extended-CONNECT relay is provided by both backends. Opt-in CONNECT-TCP is available over HTTP/2 extended
-  CONNECT and, with `http3-backend-qpx`, over HTTP/3; it follows the capsule
-  framing in `draft-ietf-httpbis-connect-tcp-18`.
+  CONNECT-UDP / MASQUE works with either backend; RFC 9484 CONNECT-IP with
+  MTU/CIDR policy and chained relays is available only with `http3-backend-qpx`,
+  which also supports Linux TUN, macOS utun, and Windows Wintun devices. Other
+  targets can select it in source builds with the command below. Generic
+  non-WebTransport extended-CONNECT relay is provided by both backends. Opt-in
+  CONNECT-TCP is available over HTTP/2 extended CONNECT and, with
+  `http3-backend-qpx`, over HTTP/3; it follows the capsule framing in
+  `draft-ietf-httpbis-connect-tcp-18`.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
