@@ -13,8 +13,8 @@ use arc_swap::ArcSwap;
 use qpx_core::config::{ResilienceConfig, UpstreamConfig};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use tokio::time::Duration;
 use tracing::warn;
 
@@ -491,80 +491,123 @@ impl UpstreamProxyCluster {
             return;
         }
         let weak = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut delay = Duration::ZERO;
-            let mut hold = DiscoveryStaleHold::new();
-            loop {
-                tokio::time::sleep(delay).await;
-                let Some(cluster) = weak.upgrade() else {
-                    break;
+        let config = discovery.config.clone();
+        let d = discovery.clone();
+        tokio::spawn(Self::run_discovery_loop(
+            weak,
+            config,
+            move || {
+                let d = d.clone();
+                async move { refresh_dynamic_endpoints(&d).await }
+            },
+            monotonic_now_ms,
+        ));
+    }
+
+    pub(super) async fn run_discovery_loop<F, Fut, N>(
+        weak: Weak<UpstreamProxyCluster>,
+        config: qpx_core::config::UpstreamDiscoveryConfig,
+        mut refresh: F,
+        now: N,
+    ) -> ()
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<(Vec<UpstreamProxyEndpoint>, Duration)>>
+            + Send
+            + 'static,
+        N: Fn() -> u64 + Send + Sync + 'static,
+    {
+        let budget_ms = if config.stale_hold_ms > 0 {
+            config.stale_hold_ms
+        } else {
+            config.interval_ms.max(1)
+        };
+        let mut delay = Duration::ZERO;
+        let mut hold = DiscoveryStaleHold::new();
+        loop {
+            tokio::time::sleep(delay).await;
+            let Some(cluster) = weak.upgrade() else {
+                break;
+            };
+            if hold.withdraw_if_expired(now()) {
+                cluster.withdraw_dynamic_endpoints(config.stale_hold_ms);
+            }
+            let attempt_start_ms = now();
+            let mut refresh_future = Box::pin(refresh());
+            let outcome = loop {
+                let now1 = now();
+                let deadline_remaining = if hold.is_withdrawn() {
+                    None
+                } else {
+                    hold.remaining_ms(now1)
                 };
-                if hold.withdraw_if_expired(monotonic_now_ms()) {
-                    cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
+                let attempt_remaining =
+                    budget_ms.saturating_sub(now1.saturating_sub(attempt_start_ms));
+                let race_sleep_ms: Option<u64> = match (deadline_remaining, Some(attempt_remaining))
+                {
+                    (Some(deadline), Some(attempt)) => Some(deadline.min(attempt)),
+                    (Some(deadline), None) => Some(deadline),
+                    (None, Some(attempt)) => Some(attempt),
+                    (None, None) => None,
+                };
+                let Some(race_ms) = race_sleep_ms else {
+                    break refresh_future.as_mut().await;
+                };
+                tokio::select! {
+                    biased;
+                    result = refresh_future.as_mut() => break result,
+                    _ = tokio::time::sleep(Duration::from_millis(race_ms)) => {
+                        let now2 = now();
+                        if hold.withdraw_if_expired(now2) {
+                            cluster.withdraw_dynamic_endpoints(config.stale_hold_ms);
+                            continue;
+                        }
+                        if now2.saturating_sub(attempt_start_ms) >= budget_ms {
+                            break Err(anyhow!(
+                                "forward dynamic upstream proxy discovery refresh timed out"
+                            ));
+                        }
+                        continue;
+                    }
                 }
-                let mut refresh = Box::pin(refresh_dynamic_endpoints(&discovery));
-                let outcome = loop {
-                    if !hold.is_withdrawn() {
-                        if let Some(remaining) = hold.remaining_ms(monotonic_now_ms()) {
-                            tokio::select! {
-                                biased;
-                                _ = tokio::time::sleep(Duration::from_millis(remaining)) => {
-                                    let now_ms = monotonic_now_ms();
-                                    if hold.withdraw_if_expired(now_ms) {
-                                        cluster
-                                            .withdraw_dynamic_endpoints(
-                                                discovery.config.stale_hold_ms,
-                                            );
-                                    }
-                                    continue;
-                                }
-                                result = refresh.as_mut() => break result,
-                            }
-                        } else {
-                            break refresh.as_mut().await;
-                        }
+            };
+            match outcome {
+                Ok((resolved, next_delay)) => {
+                    if !resolved.is_empty() {
+                        // One clock reading for the valid instant and the
+                        // delay computation, so a deschedule between them
+                        // cannot silently expire a positive hold.
+                        let now_ms = now();
+                        hold.on_valid(now_ms);
+                        let combined = cluster.reconcile_dynamic_endpoints(resolved);
+                        cluster.endpoints.store(Arc::new(combined));
+                        delay = hold.delay(next_delay, now_ms, config.stale_hold_ms);
                     } else {
-                        break refresh.as_mut().await;
-                    }
-                };
-                match outcome {
-                    Ok((resolved, next_delay)) => {
-                        if !resolved.is_empty() {
-                            // One clock reading for the valid instant and the
-                            // delay computation, so a deschedule between them
-                            // cannot silently expire a positive hold.
-                            let now_ms = monotonic_now_ms();
-                            hold.on_valid(now_ms);
-                            let combined = cluster.reconcile_dynamic_endpoints(resolved);
-                            cluster.endpoints.store(Arc::new(combined));
-                            delay = hold.delay(next_delay, now_ms, discovery.config.stale_hold_ms);
-                        } else {
-                            let now_ms = monotonic_now_ms();
-                            if hold.on_failure(now_ms, discovery.config.stale_hold_ms) {
-                                cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                            }
-                            delay = hold.delay(next_delay, now_ms, discovery.config.stale_hold_ms);
+                        let now_ms = now();
+                        if hold.on_failure(now_ms, config.stale_hold_ms) {
+                            cluster.withdraw_dynamic_endpoints(config.stale_hold_ms);
                         }
+                        delay = hold.delay(next_delay, now_ms, config.stale_hold_ms);
                     }
-                    Err(err) => {
-                        warn!(
-                            error = ?err,
-                            upstream = %cluster.key,
-                            "forward dynamic upstream proxy discovery failed"
-                        );
-                        let now_ms = monotonic_now_ms();
-                        if hold.on_failure(now_ms, discovery.config.stale_hold_ms) {
-                            cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                        }
-                        delay = hold.delay(
-                            Duration::from_millis(discovery.config.interval_ms.max(1)),
-                            now_ms,
-                            discovery.config.stale_hold_ms,
-                        );
+                }
+                Err(err) => {
+                    warn!(
+                        error = ?err,
+                        upstream = %cluster.key,
+                        "forward dynamic upstream proxy discovery failed"
+                    );
+                    let now_ms = now();
+                    if hold.on_failure(now_ms, config.stale_hold_ms) {
+                        cluster.withdraw_dynamic_endpoints(config.stale_hold_ms);
                     }
+                    delay = hold.delay(
+                        Duration::from_millis(config.interval_ms.max(1)),
+                        now_ms,
+                        config.stale_hold_ms,
+                    );
                 }
             }
-        });
+        }
     }
 
     fn withdraw_dynamic_endpoints(&self, stale_hold_ms: u64) {

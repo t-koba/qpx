@@ -9,8 +9,12 @@ use crate::upstream::health::{PassiveFailureKind, SuccessRateCohort};
 use crate::upstream::http1::parse_upstream_proxy_endpoint;
 use arc_swap::ArcSwap;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::time::Duration;
 
 fn policy() -> PassiveHealthPolicy {
@@ -1001,4 +1005,268 @@ fn discovery_before_first_valid_failure_retains_seeds() {
     assert_eq!(hold.remaining_ms(1_000_000), None);
     assert!(!hold.withdraw_if_expired(1_000_000));
     assert_eq!(hold.delay(normal, 1_000_000, 30_000), normal);
+}
+
+// ---- Forward discovery scheduler scenarios (through run_discovery_loop) ----
+
+type SchedOutcome = anyhow::Result<(Vec<crate::upstream::http1::UpstreamProxyEndpoint>, Duration)>;
+
+enum SchedStub {
+    Ready(SchedOutcome),
+    Hang,
+}
+
+fn discovery_sched_cluster(
+    interval_ms: u64,
+    stale_hold_ms: u64,
+) -> (
+    Arc<UpstreamProxyCluster>,
+    qpx_core::config::UpstreamDiscoveryConfig,
+) {
+    let cfg = qpx_core::config::UpstreamConfig {
+        name: "discovery-sched".to_string(),
+        url: "http://127.0.0.1:3128".to_string(),
+        tls_trust_profile: None,
+        tls_trust: None,
+        discovery: Some(qpx_core::config::UpstreamDiscoveryConfig {
+            kind: Default::default(),
+            name: None,
+            port: None,
+            interval_ms,
+            min_ttl_ms: 1_000,
+            max_ttl_ms: 300_000,
+            stale_hold_ms,
+        }),
+        resilience: None,
+    };
+    let config = cfg.discovery.clone().expect("discovery config");
+    let cluster = UpstreamProxyCluster::from_config(&cfg).expect("cluster");
+    (cluster, config)
+}
+
+fn sched_endpoint(url: &str) -> crate::upstream::http1::UpstreamProxyEndpoint {
+    parse_upstream_proxy_endpoint(url).expect("endpoint")
+}
+
+fn sched_authorities(cluster: &Arc<UpstreamProxyCluster>) -> Vec<String> {
+    cluster
+        .endpoints
+        .load_full()
+        .iter()
+        .map(|managed| managed.endpoint.authority.clone())
+        .collect()
+}
+
+async fn sched_pump() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn sched_advance(clock_ms: &Arc<AtomicU64>, ms: u64) {
+    clock_ms.fetch_add(ms, Ordering::Relaxed);
+    tokio::time::advance(Duration::from_millis(ms)).await;
+    sched_pump().await;
+}
+
+fn sched_script(stubs: Vec<SchedStub>) -> Arc<Mutex<VecDeque<SchedStub>>> {
+    Arc::new(Mutex::new(VecDeque::from(stubs)))
+}
+
+fn sched_refresh(
+    script: Arc<Mutex<VecDeque<SchedStub>>>,
+) -> impl FnMut() -> Pin<Box<dyn Future<Output = SchedOutcome> + Send>> + Send + 'static {
+    move || {
+        let next =
+            script.lock().expect("script lock").pop_front().expect(
+                "scripted refresh exhausted: advance/pump drove more attempts than stubbed",
+            );
+        match next {
+            SchedStub::Ready(outcome) => Box::pin(async move { outcome })
+                as Pin<Box<dyn Future<Output = SchedOutcome> + Send>>,
+            SchedStub::Hang => {
+                Box::pin(async move { std::future::pending::<SchedOutcome>().await })
+                    as Pin<Box<dyn Future<Output = SchedOutcome> + Send>>
+            }
+        }
+    }
+}
+
+fn sched_now(clock_ms: Arc<AtomicU64>) -> impl Fn() -> u64 + Send + Sync + 'static {
+    move || clock_ms.load(Ordering::Relaxed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_sched_healthy_wait_never_withdraws() {
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
+    let authority_a = endpoint_a.authority.clone();
+    let script = sched_script(vec![
+        SchedStub::Ready(Ok((
+            vec![endpoint_a.clone()],
+            Duration::from_millis(300_000),
+        ))),
+        SchedStub::Ready(Ok((
+            vec![endpoint_a.clone()],
+            Duration::from_millis(300_000),
+        ))),
+    ]);
+    let clock_ms = Arc::new(AtomicU64::new(0));
+    let task = tokio::spawn(UpstreamProxyCluster::run_discovery_loop(
+        Arc::downgrade(&cluster),
+        config,
+        sched_refresh(script),
+        sched_now(clock_ms.clone()),
+    ));
+    sched_pump().await;
+    assert_eq!(sched_authorities(&cluster), vec![authority_a.clone()]);
+
+    sched_advance(&clock_ms, 299_999).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "healthy wait below the scheduled refresh must not withdraw"
+    );
+
+    sched_advance(&clock_ms, 1).await;
+    sched_pump().await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "second scheduled refresh keeps the healthy set"
+    );
+
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_sched_expiry_while_retry_pending_then_recovers() {
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
+    let endpoint_b = sched_endpoint("http://127.0.0.11:3128");
+    let authority_a = endpoint_a.authority.clone();
+    let authority_b = endpoint_b.authority.clone();
+    let script = sched_script(vec![
+        SchedStub::Ready(Ok((
+            vec![endpoint_a.clone()],
+            Duration::from_millis(10_000),
+        ))),
+        SchedStub::Ready(Err(anyhow::anyhow!("boom"))),
+        SchedStub::Hang,
+        SchedStub::Ready(Ok((
+            vec![endpoint_b.clone()],
+            Duration::from_millis(10_000),
+        ))),
+    ]);
+    let clock_ms = Arc::new(AtomicU64::new(0));
+    let task = tokio::spawn(UpstreamProxyCluster::run_discovery_loop(
+        Arc::downgrade(&cluster),
+        config,
+        sched_refresh(script),
+        sched_now(clock_ms.clone()),
+    ));
+    sched_pump().await;
+    assert_eq!(sched_authorities(&cluster), vec![authority_a.clone()]);
+
+    // t=10s: failed refresh arms the deadline at t=30s, retry capped to 10s.
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "armed hold retains endpoints before the deadline"
+    );
+
+    // t=20s: hanging retry starts (budget would expire at t=50s).
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(sched_authorities(&cluster), vec![authority_a.clone()]);
+
+    // t=29s: still before the armed deadline.
+    sched_advance(&clock_ms, 9_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "endpoints survive until the armed deadline while the retry is pending"
+    );
+
+    // t=30s: armed deadline expires mid-retry and withdraws.
+    sched_advance(&clock_ms, 1_000).await;
+    assert!(
+        sched_authorities(&cluster).is_empty(),
+        "armed deadline withdraws dynamic endpoints while the refresh is still hanging"
+    );
+
+    // t=40s: attempt budget (t=50s) not yet exhausted, still hanging.
+    sched_advance(&clock_ms, 10_000).await;
+    assert!(
+        sched_authorities(&cluster).is_empty(),
+        "hung refresh stays withdrawn until the attempt budget converts it to a failure"
+    );
+
+    // t=50s: attempt budget expires into a synthetic failure; t=60s recovers.
+    sched_advance(&clock_ms, 10_000).await;
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_b.clone()],
+        "next scheduled refresh after the timed-out attempt recovers"
+    );
+
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_sched_stalled_first_refresh_bounded_then_recovers() {
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
+    let endpoint_b = sched_endpoint("http://127.0.0.11:3128");
+    let authority_a = endpoint_a.authority.clone();
+    let authority_b = endpoint_b.authority.clone();
+    let script = sched_script(vec![
+        SchedStub::Ready(Ok((
+            vec![endpoint_a.clone()],
+            Duration::from_millis(300_000),
+        ))),
+        SchedStub::Hang,
+        SchedStub::Ready(Ok((
+            vec![endpoint_b.clone()],
+            Duration::from_millis(10_000),
+        ))),
+    ]);
+    let clock_ms = Arc::new(AtomicU64::new(0));
+    let task = tokio::spawn(UpstreamProxyCluster::run_discovery_loop(
+        Arc::downgrade(&cluster),
+        config,
+        sched_refresh(script),
+        sched_now(clock_ms.clone()),
+    ));
+    sched_pump().await;
+    assert_eq!(sched_authorities(&cluster), vec![authority_a.clone()]);
+
+    // t=300s: stalled refresh starts with a 30s attempt budget.
+    sched_advance(&clock_ms, 300_000).await;
+    assert_eq!(sched_authorities(&cluster), vec![authority_a.clone()]);
+
+    sched_advance(&clock_ms, 29_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "stalled refresh within budget retains endpoints"
+    );
+
+    // Budget exhausted: synthetic failure arms from the last valid answer
+    // (already past) and withdraws immediately.
+    sched_advance(&clock_ms, 1_000).await;
+    assert!(
+        sched_authorities(&cluster).is_empty(),
+        "attempt-budget expiry withdraws the stalled set"
+    );
+
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_b.clone()],
+        "refresh after the timed-out attempt recovers"
+    );
+
+    task.abort();
 }
