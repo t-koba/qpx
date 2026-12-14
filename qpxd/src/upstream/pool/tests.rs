@@ -279,6 +279,121 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
 }
 
 #[test]
+fn stale_selection_snapshot_does_not_consume_completed_cohort() {
+    use crate::upstream::health::SuccessRatePolicy;
+
+    fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
+        Arc::new(ManagedUpstreamEndpoint::new(
+            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
+        ))
+    }
+
+    let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..4).map(|_| endpoint()).collect();
+    let failing = endpoint();
+    // Membership at selection time: three healthy peers plus the target.
+    let mut old_peers = healthy[..3].to_vec();
+    old_peers.push(failing.clone());
+    let mut all_peers = healthy.clone();
+    all_peers.push(failing.clone());
+    let cohort = Arc::new(SuccessRateCohort::new());
+    let policy = PassiveHealthPolicy {
+        consecutive_5xx: 100,
+        consecutive_timeouts: 100,
+        consecutive_connect_errors: 100,
+        consecutive_resets: 100,
+        max_ejection: Duration::from_secs(30),
+        latency_threshold: None,
+        latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+        success_rate: Some(SuccessRatePolicy {
+            min_requests: 8,
+            min_hosts: 5,
+            stdev_factor_milli: 1_900,
+            interval_ms: 1_000,
+            include_local_failures: true,
+            allow_probe_uneject: false,
+        }),
+    };
+    let cluster = Arc::new(UpstreamProxyCluster {
+        key: Arc::<str>::from("discovery-growth"),
+        static_endpoints: Arc::new(old_peers.clone()),
+        endpoints: ArcSwap::from_pointee(old_peers.clone()),
+        discovery: None,
+        trust: None,
+        discovery_started: AtomicBool::new(false),
+        passive_health: Some(policy.clone()),
+        success_rate_cohort: cohort.clone(),
+        max_concurrency: None,
+        // Start selection at the failing endpoint (last of the old set).
+        rr_counter: AtomicUsize::new(3),
+    });
+    let resolved = cluster.select().expect("target selection");
+    assert!(
+        Arc::ptr_eq(&resolved.endpoint, &failing),
+        "selection must return the failing endpoint"
+    );
+    assert_eq!(
+        resolved.peers.as_ref().expect("snapshot").len(),
+        4,
+        "selection snapshot holds the old four-endpoint membership"
+    );
+
+    // Seed the completed interval: every host reaches 10 requests; the
+    // target stands at 8 successes / 2 failures.
+    let start = 1_000_000u64;
+    for peer in &healthy {
+        for _ in 0..10 {
+            peer.mark_passive_success_at_with_cohort(
+                Some(&policy),
+                Some(all_peers.as_slice()),
+                Some(&cohort),
+                start,
+            );
+        }
+    }
+    for _ in 0..8 {
+        failing.mark_passive_success_at_with_cohort(
+            Some(&policy),
+            Some(all_peers.as_slice()),
+            Some(&cohort),
+            start,
+        );
+    }
+    for _ in 0..2 {
+        failing.mark_passive_failure_at_with_cohort(
+            Some(&policy),
+            PassiveFailureKind::Http5xx,
+            Some(all_peers.as_slice()),
+            Some(&cohort),
+            start + 10,
+        );
+    }
+    assert!(
+        failing.is_healthy(now_millis()),
+        "open cohort is not compared"
+    );
+
+    // Discovery adds the fourth healthy peer before the interval closes
+    // and before the in-flight attempt completes.
+    cluster.endpoints.store(Arc::new(all_peers.clone()));
+
+    // The first outcome after the boundary resolves peers at recording
+    // time, so the current five-endpoint membership performs the scan
+    // instead of the stale four-endpoint selection snapshot.
+    let peers = resolved.record_peers().expect("record peers");
+    assert_eq!(peers.len(), 5, "recording sees the grown membership");
+    failing.mark_passive_success_at_with_cohort(
+        Some(&policy),
+        Some(peers.as_slice()),
+        Some(&cohort),
+        start + 1_000,
+    );
+    assert!(
+        !failing.is_healthy(now_millis()),
+        "the completed cohort must eject the outlier through the current membership"
+    );
+}
+
+#[test]
 fn cluster_adaptive_failure_rate_ejects_endpoint() {
     let endpoint = Arc::new(ManagedUpstreamEndpoint::new(
         parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),

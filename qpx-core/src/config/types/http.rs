@@ -1,9 +1,11 @@
 use super::super::defaults::*;
 use super::{HeaderControl, LocalResponseConfig, MatchConfig};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, Visitor};
 use serde_yaml::Value;
 use std::collections::HashMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,98 @@ impl HttpModuleConfig {
     }
 }
 
+/// Conversion target for [`deserialize_integral`]: accepts unsigned and
+/// signed integers in range plus integral-valued floats.
+trait IntegralValue: Sized {
+    fn from_integral_u64(value: u64) -> Option<Self>;
+    fn from_integral_i64(value: i64) -> Option<Self>;
+    fn from_integral_f64(value: f64) -> Option<Self>;
+}
+
+impl IntegralValue for usize {
+    fn from_integral_u64(value: u64) -> Option<Self> {
+        usize::try_from(value).ok()
+    }
+
+    fn from_integral_i64(value: i64) -> Option<Self> {
+        usize::try_from(value).ok()
+    }
+
+    fn from_integral_f64(value: f64) -> Option<Self> {
+        if value >= 0.0 && value.fract() == 0.0 && value <= usize::MAX as f64 {
+            Some(value as usize)
+        } else {
+            None
+        }
+    }
+}
+
+impl IntegralValue for u16 {
+    fn from_integral_u64(value: u64) -> Option<Self> {
+        u16::try_from(value).ok()
+    }
+
+    fn from_integral_i64(value: i64) -> Option<Self> {
+        u16::try_from(value).ok()
+    }
+
+    fn from_integral_f64(value: f64) -> Option<Self> {
+        if value >= 0.0 && value.fract() == 0.0 && value <= f64::from(u16::MAX) {
+            Some(value as u16)
+        } else {
+            None
+        }
+    }
+}
+
+struct IntegralVisitor<T>(PhantomData<T>);
+
+impl<'de, T> Visitor<'de> for IntegralVisitor<T>
+where
+    T: IntegralValue,
+{
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an integral number")
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<T, E>
+    where
+        E: de::Error,
+    {
+        T::from_integral_u64(value)
+            .ok_or_else(|| de::Error::invalid_value(de::Unexpected::Unsigned(value), &self))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<T, E>
+    where
+        E: de::Error,
+    {
+        T::from_integral_i64(value)
+            .ok_or_else(|| de::Error::invalid_value(de::Unexpected::Signed(value), &self))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<T, E>
+    where
+        E: de::Error,
+    {
+        T::from_integral_f64(value)
+            .ok_or_else(|| de::Error::invalid_value(de::Unexpected::Float(value), &self))
+    }
+}
+
+/// Deserializes an integer field that also accepts integral decimal
+/// notation (`200.0`, `1.0`), matching JSON Schema `type: integer`
+/// semantics; fractional and out-of-range values still fail.
+fn deserialize_integral<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: IntegralValue,
+{
+    deserializer.deserialize_any(IntegralVisitor(PhantomData))
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseCompressionModuleConfig {
@@ -53,7 +147,10 @@ pub struct ResponseCompressionModuleConfig {
     pub brotli_level: u32,
     #[serde(default = "default_http_compression_zstd_level")]
     pub zstd_level: i32,
-    #[serde(default = "default_http_compression_worker_count")]
+    #[serde(
+        default = "default_http_compression_worker_count",
+        deserialize_with = "deserialize_integral"
+    )]
     pub worker_count: usize,
     #[serde(default)]
     pub low_latency_flush: bool,
@@ -141,7 +238,10 @@ pub struct CachePurgeModuleConfig {
     pub require_identity: bool,
     #[serde(default)]
     pub allowed_peers: Vec<String>,
-    #[serde(default = "default_http_cache_purge_response_status")]
+    #[serde(
+        default = "default_http_cache_purge_response_status",
+        deserialize_with = "deserialize_integral"
+    )]
     pub response_status: u16,
     #[serde(default)]
     pub response_body: String,

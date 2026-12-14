@@ -513,10 +513,14 @@ impl UpstreamProxyCluster {
                     trust: self.trust.clone(),
                     passive_health: self.passive_health.clone(),
                     success_rate_cohort: self.success_rate_cohort.clone(),
-                    // Snapshot the cluster membership at selection time so
-                    // failure recording can compare against live peers. The
-                    // snapshot is per attempt; membership changes apply to
-                    // later selections.
+                    cluster: Some(Arc::downgrade(self)),
+                    // Selection-time membership snapshot, kept only as a
+                    // fallback for an endpoint that later leaves the
+                    // cluster. Recording resolves the current membership
+                    // (see ResolvedUpstreamProxy::record_peers) so a
+                    // discovery update during an in-flight attempt cannot
+                    // consume the completed-cohort comparison with a stale
+                    // peer set.
                     peers: Some(endpoints.clone()),
                     _permit: Some(EndpointConcurrencyPermit { endpoint }),
                 });

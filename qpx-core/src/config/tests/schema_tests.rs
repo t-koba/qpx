@@ -2534,6 +2534,28 @@ fn canonical_schema_http_module_settings_match_loader() {
             false,
             "worker_count=257",
         ),
+        // Integral decimals satisfy the schema's integer type and must
+        // load identically; range validation still applies.
+        (
+            serde_json::json!({"worker_count": 1.0}),
+            true,
+            "worker_count=1.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 256.0}),
+            true,
+            "worker_count=256.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 257.0}),
+            false,
+            "worker_count=257.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 0.0}),
+            false,
+            "worker_count=0.0",
+        ),
     ] {
         let config = config_with("response_compression", settings);
         assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
@@ -2662,6 +2684,32 @@ fn canonical_schema_http_module_settings_match_loader() {
         assert!(!validator.is_valid(&config), "schema accepted {config}");
         let loaded = load_via_loader(&config);
         assert!(loaded.is_err(), "loader accepted {config}: {loaded:?}");
+    }
+    // Integral decimals (200.0) satisfy the schema's integer type and
+    // must load identically for the u16 status; fractions, negatives and
+    // out-of-range values stay rejected on both sides.
+    for (status, valid) in [
+        (200.0_f64, true),
+        (599.0_f64, true),
+        (199.0_f64, false),
+        (600.0_f64, false),
+        (-200.0_f64, false),
+    ] {
+        let config = config_with(
+            "cache_purge",
+            serde_json::json!({"response_status": status}),
+        );
+        assert_eq!(
+            validator.is_valid(&config),
+            valid,
+            "response_status={status} in {config}"
+        );
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "response_status={status} loader agreement: {loaded:?}"
+        );
     }
     for settings in [
         serde_json::json!({}),
