@@ -70,14 +70,25 @@ def needs_confirmation(result, diagnostic):
 
 
 def _pooled_confirmation_verdict(first, confirmation, limits):
-    """Pooled-median verdict over candidate + confirmation rounds, or None.
+    """Pooled verdict over candidate + confirmation rounds, or None.
 
-    Returns (ratios, pooled_rounds, misses) when both samples carry
-    per-round ratios for every paired metric and limits are known;
-    otherwise None so the caller falls back to the option-A verdict.
-    The pooled median classifies the same thresholds with twice the
-    rounds, which is what makes a borderline median-of-3 result
-    reproducible instead of a coin flip on runner noise.
+    Returns (ratios, pooled_rounds, misses, beyond_counts) when both
+    samples carry per-round ratios for every paired metric and limits
+    are known; otherwise None so the caller falls back to the
+    option-A verdict. A metric misses only when the pooled median
+    misses, at least all-but-two pooled rounds lie beyond the limit,
+    and either at least all-but-one rounds lie beyond the limit or
+    the median's excess beyond the limit exceeds the worst round's
+    shortfall inside it. Both extra conditions are what make the
+    rule sound under conditional sampling: the confirmation sample
+    is drawn only after a first miss, so the pooled median alone is
+    biased by the selected first sample (in an exhaustive
+    symmetric-noise enumeration centered at the limit it rejects
+    more often than the two-sample median rule it replaced). The
+    pervasiveness path keeps sustained misses at full sensitivity,
+    and the magnitude path keeps a reproducible severe median
+    regression visible even when two rounds fall inside the limit,
+    while a borderline split of rounds still clears.
     """
     metrics = (("throughput_ratio", "min_throughput_ratio", "min"),
                ("cpu_efficiency_ratio", "min_cpu_efficiency_ratio", "min"),
@@ -93,28 +104,41 @@ def _pooled_confirmation_verdict(first, confirmation, limits):
     for rounds in (first_rounds, conf_rounds):
         pooled_rounds.extend(rounds)
     misses = []
+    beyond_counts = {}
     for metric, limit_field, direction in metrics:
         try:
             limit = float(limits[limit_field])
             values = [float(round_[metric]) for round_ in pooled_rounds]
         except (KeyError, TypeError, ValueError):
             return None
+        if direction == "min":
+            beyond = sum(1 for value in values if value + 1e-12 < limit)
+        else:
+            beyond = sum(1 for value in values if value > limit + 1e-12)
+        beyond_counts[metric] = beyond
         values.sort()
         mid = len(values) // 2
         median = values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
         ratios[metric] = median
-        if (direction == "min" and median + 1e-12 < limit) or (direction == "max" and median > limit + 1e-12):
+        median_misses = ((direction == "min" and median + 1e-12 < limit)
+                         or (direction == "max" and median > limit + 1e-12))
+        if direction == "min":
+            magnitude_misses = (limit - median) > (values[-1] - limit)
+        else:
+            magnitude_misses = (median - limit) > (limit - values[0])
+        if median_misses and beyond >= len(values) - 2 and (beyond >= len(values) - 1 or magnitude_misses):
             misses.append(f"{metric} {median:.6f} {'<' if direction == 'min' else '>'} {limit:.6f}")
-    return ratios, pooled_rounds, misses
+    return ratios, pooled_rounds, misses, beyond_counts
 
 
 def resolve_paired_confirmation(first, confirmation, limits=None):
     """Apply the confirmation verdict without changing thresholds.
 
     When limits are known and both samples carry per-round ratios, the
-    verdict is the pooled median of all candidate + confirmation rounds
-    against the same paired limits: REGRESSED only when a pooled miss
-    remains, otherwise PASSED with the candidate misses kept visible as
+    verdict pools all candidate + confirmation rounds against the same
+    paired limits: REGRESSED only when a metric's pooled median
+    misses pervasively (see _pooled_confirmation_verdict), otherwise
+    PASSED with the candidate misses kept visible as
     ``unconfirmed_misses``. Without pooled data the option-A rule
     applies: REGRESSED is final only when the same metric misses in
     both samples, and a PASSED or disjoint-metric confirmation clears
@@ -135,7 +159,7 @@ def resolve_paired_confirmation(first, confirmation, limits=None):
     if limits is not None and status in ("PASSED", "REGRESSED"):
         pooled = _pooled_confirmation_verdict(first, confirmation, limits)
     if pooled is not None:
-        ratios, pooled_rounds, pooled_misses = pooled
+        ratios, pooled_rounds, pooled_misses, beyond_counts = pooled
         pooled_metrics = sorted({metric_of(m) for m in pooled_misses})
         confirmation_obj = {
             "status": status,
@@ -147,6 +171,7 @@ def resolve_paired_confirmation(first, confirmation, limits=None):
             "per_round_ratios": confirmation.get("per_round_ratios"),
             "pooled_ratios": ratios,
             "pooled_per_round_ratios": pooled_rounds,
+            "pooled_beyond_limit_rounds": beyond_counts,
         }
         if pooled_misses:
             return {**first, "status": "REGRESSED", "misses": pooled_misses,
