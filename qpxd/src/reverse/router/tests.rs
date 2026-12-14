@@ -259,7 +259,7 @@ edges:
         "defaults must match AdaptiveThresholdConfig"
     );
     let selected = route.select_upstream(0, 0).expect("selected");
-    let peers = route
+    let (peers, _) = route
         .peer_success_rate_endpoints(&selected)
         .expect("sibling set");
     assert_eq!(peers.len(), 6);

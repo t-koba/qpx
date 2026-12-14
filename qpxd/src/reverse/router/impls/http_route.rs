@@ -8,6 +8,7 @@ use super::super::{
 };
 use crate::ipc_client::IpcUpstream;
 use crate::reverse::health::UpstreamEndpoint;
+use crate::upstream::health::SuccessRateCohort;
 use anyhow::Result;
 use qpx_core::config::WebDavOriginConfig;
 use qpx_core::config::{ReverseRouteConfig, ReverseRouteTargetConfig, UpstreamConfig};
@@ -18,6 +19,8 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+type PeerSuccessRateContext = (Arc<Vec<Arc<UpstreamEndpoint>>>, Arc<SuccessRateCohort>);
 
 impl HttpRoute {
     pub(in crate::reverse) fn from_config(
@@ -378,7 +381,7 @@ impl HttpRoute {
     pub(in crate::reverse) fn peer_success_rate_endpoints(
         &self,
         target: &UpstreamEndpoint,
-    ) -> Option<Arc<Vec<Arc<UpstreamEndpoint>>>> {
+    ) -> Option<PeerSuccessRateContext> {
         let target_ptr = target as *const UpstreamEndpoint;
         for backend in &self.backends {
             let endpoints = backend.upstreams.endpoints();
@@ -386,7 +389,7 @@ impl HttpRoute {
                 .iter()
                 .any(|endpoint| Arc::as_ptr(endpoint) == target_ptr)
             {
-                return Some(endpoints);
+                return Some((endpoints, backend.upstreams.success_rate_cohort.clone()));
             }
         }
         None

@@ -17,7 +17,7 @@ use crate::reverse::health::{
     EndpointLifecycleRuntime, HealthCheckRuntime, PassiveHealthRuntime, UpstreamEndpoint,
     now_millis,
 };
-use crate::upstream::health::SuccessRatePolicy;
+use crate::upstream::health::{SuccessRateCohort, SuccessRatePolicy};
 use crate::upstream::origin::OriginEndpoint;
 use anyhow::Result;
 use arc_swap::ArcSwap;
@@ -226,6 +226,7 @@ impl UpstreamEndpointSet {
         Arc::new(Self {
             static_endpoints: Arc::new(static_endpoints),
             endpoints: ArcSwap::from_pointee(seed_endpoints),
+            success_rate_cohort: Arc::new(SuccessRateCohort::new()),
             discovery,
             fixed,
             lifecycle,

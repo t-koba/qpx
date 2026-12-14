@@ -3,7 +3,7 @@ use super::send::upstream_proxy_pool_key;
 use super::sender_pool::UpstreamProxyPool;
 use crate::runtime::now_millis;
 use crate::upstream::health::LATENCY_P95_DEFAULT_MIN_SAMPLES;
-use crate::upstream::health::PassiveFailureKind;
+use crate::upstream::health::{PassiveFailureKind, SuccessRateCohort};
 use crate::upstream::http1::parse_upstream_proxy_endpoint;
 use arc_swap::ArcSwap;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
@@ -40,6 +40,7 @@ fn cluster_skips_ejected_endpoint() {
         trust: None,
         discovery_started: AtomicBool::new(false),
         passive_health: Some(policy()),
+        success_rate_cohort: Arc::new(crate::upstream::health::SuccessRateCohort::new()),
         max_concurrency: None,
         rr_counter: AtomicUsize::new(0),
     });
@@ -105,6 +106,7 @@ fn cluster_respects_max_concurrency() {
         trust: None,
         discovery_started: AtomicBool::new(false),
         passive_health: None,
+        success_rate_cohort: Arc::new(crate::upstream::health::SuccessRateCohort::new()),
         max_concurrency: Some(1),
         rr_counter: AtomicUsize::new(0),
     });
@@ -128,6 +130,7 @@ fn dynamic_discovery_refresh_reuses_existing_endpoint_state() {
         trust: None,
         discovery_started: AtomicBool::new(false),
         passive_health: Some(policy()),
+        success_rate_cohort: Arc::new(crate::upstream::health::SuccessRateCohort::new()),
         max_concurrency: None,
         rr_counter: AtomicUsize::new(0),
     });
@@ -181,63 +184,98 @@ fn pooled_endpoint_outlier_does_not_trip_p95() {
 }
 
 #[test]
-fn cluster_peer_success_rate_ejects_failing_endpoint() {
+fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
     use crate::upstream::health::SuccessRatePolicy;
 
-    fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
-        Arc::new(ManagedUpstreamEndpoint::new(
-            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
-        ))
-    }
-    let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
-    let failing = endpoint();
-    let mut peers = healthy.clone();
-    peers.push(failing.clone());
-    let policy = PassiveHealthPolicy {
-        consecutive_5xx: 100,
-        consecutive_timeouts: 100,
-        consecutive_connect_errors: 100,
-        consecutive_resets: 100,
-        max_ejection: Duration::from_secs(30),
-        latency_threshold: None,
-        latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
-        success_rate: Some(SuccessRatePolicy {
-            min_requests: 8,
-            min_hosts: 5,
-            stdev_factor_milli: 1_900,
-            interval_ms: 10_000,
-            include_local_failures: true,
-            allow_probe_uneject: false,
-        }),
-    };
-    for peer in &healthy {
-        for _ in 0..20 {
-            peer.mark_passive_success(Some(&policy));
+    fn scenario(incomplete: bool) -> bool {
+        fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
+            Arc::new(ManagedUpstreamEndpoint::new(
+                parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
+            ))
         }
-    }
-    for _ in 0..9 {
-        failing.mark_passive_success(Some(&policy));
-    }
-    assert!(failing.is_healthy(now_millis()));
-    // Nine successes keep the fixed 50% rule quiet (failures < successes);
-    // only the peer comparison can eject here.
-    for _ in 0..8 {
-        failing.mark_passive_failure(
-            Some(&policy),
-            PassiveFailureKind::ConnectError,
-            Some(peers.as_slice()),
-        );
-    }
-    assert!(
-        !failing.is_healthy(now_millis()),
-        "a host far below its peers must eject"
-    );
-    for peer in &healthy {
+        let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..4).map(|_| endpoint()).collect();
+        let failing = endpoint();
+        let mut peers = healthy.clone();
+        peers.push(failing.clone());
+        let cohort = SuccessRateCohort::new();
+        let policy = PassiveHealthPolicy {
+            consecutive_5xx: 100,
+            consecutive_timeouts: 100,
+            consecutive_connect_errors: 100,
+            consecutive_resets: 100,
+            max_ejection: Duration::from_secs(30),
+            latency_threshold: None,
+            latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: Some(SuccessRatePolicy {
+                min_requests: 8,
+                min_hosts: 5,
+                stdev_factor_milli: 1_900,
+                interval_ms: 1_000,
+                include_local_failures: true,
+                allow_probe_uneject: false,
+            }),
+        };
+        let start = 1_000_000u64;
+        for peer in &healthy {
+            for _ in 0..7 {
+                peer.mark_passive_success_at_with_cohort(
+                    Some(&policy),
+                    Some(peers.as_slice()),
+                    Some(&cohort),
+                    start,
+                );
+            }
+        }
+        for _ in 0..8 {
+            failing.mark_passive_success_at_with_cohort(
+                Some(&policy),
+                Some(peers.as_slice()),
+                Some(&cohort),
+                start,
+            );
+        }
+        for _ in 0..2 {
+            failing.mark_passive_failure_at_with_cohort(
+                Some(&policy),
+                PassiveFailureKind::Http5xx,
+                Some(peers.as_slice()),
+                Some(&cohort),
+                start + 10,
+            );
+        }
         assert!(
-            peer.is_healthy(now_millis()),
-            "healthy peers must stay selectable"
+            failing.is_healthy(now_millis()),
+            "open cohort is not compared"
         );
+
+        for (index, peer) in healthy.iter().enumerate() {
+            let late_successes = if incomplete && index == 3 { 0 } else { 3 };
+            for _ in 0..late_successes {
+                peer.mark_passive_success_at_with_cohort(
+                    Some(&policy),
+                    Some(peers.as_slice()),
+                    Some(&cohort),
+                    start + 20,
+                );
+            }
+        }
+        healthy[0].mark_passive_success_at_with_cohort(
+            Some(&policy),
+            Some(peers.as_slice()),
+            Some(&cohort),
+            start + 1_000,
+        );
+        failing.is_healthy(now_millis())
     }
+
+    assert!(
+        !scenario(false),
+        "the 8/2 target must eject after four peers finish 10/0 without another target failure"
+    );
+    assert!(
+        scenario(true),
+        "four eligible hosts do not meet the configured five-host minimum"
+    );
 }
 
 #[test]
@@ -343,89 +381,6 @@ async fn repeated_limit_reloads_do_not_overshoot_or_panic() {
 }
 
 #[test]
-fn forward_interval_expiry_stops_outlier_without_new_traffic() {
-    use crate::upstream::health::SuccessRatePolicy;
-    fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
-        Arc::new(ManagedUpstreamEndpoint::new(
-            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
-        ))
-    }
-    let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
-    let failing = endpoint();
-    let mut peers = healthy.clone();
-    peers.push(failing.clone());
-    let policy = PassiveHealthPolicy {
-        consecutive_5xx: 100,
-        consecutive_timeouts: 100,
-        consecutive_connect_errors: 100,
-        consecutive_resets: 100,
-        max_ejection: Duration::from_secs(30),
-        latency_threshold: None,
-        latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
-        success_rate: Some(SuccessRatePolicy {
-            min_requests: 8,
-            min_hosts: 5,
-            stdev_factor_milli: 1_900,
-            interval_ms: 1_000,
-            include_local_failures: true,
-            allow_probe_uneject: false,
-        }),
-    };
-    let start = 1_000_000u64;
-    for peer in &healthy {
-        for _ in 0..10 {
-            peer.mark_passive_success_at(Some(&policy), start);
-        }
-        // Touch the failing host's window start so every peer shares one
-        // coherent interval; the failing host itself records below.
-    }
-    for _ in 0..8 {
-        failing.mark_passive_success_at(Some(&policy), start);
-    }
-    // Eight data-plane failures in the same interval eject the outlier.
-    for _ in 0..8 {
-        failing.mark_passive_failure_at(
-            Some(&policy),
-            PassiveFailureKind::Http5xx,
-            Some(peers.as_slice()),
-            start + 10,
-        );
-    }
-    assert!(
-        !failing.is_healthy(start + 10),
-        "interval outlier must eject within its window"
-    );
-    // After a full idle interval every window expires: a fresh host with the
-    // same shape but an expired window must not eject on one more failure
-    // because the volume floor no longer qualifies.
-    let idle = start + 1_000 + 10;
-    let fresh = endpoint();
-    let mut peers2 = healthy.clone();
-    peers2.push(fresh.clone());
-    for _ in 0..8 {
-        fresh.mark_passive_success_at(Some(&policy), idle);
-    }
-    // Healthy peers are also stale now, so fewer than min_hosts qualify.
-    fresh.mark_passive_failure_at(
-        Some(&policy),
-        PassiveFailureKind::Http5xx,
-        Some(peers2.as_slice()),
-        idle,
-    );
-    assert!(
-        fresh.is_healthy(idle),
-        "stale windows must not carry volume into a new interval"
-    );
-    for peer in &healthy {
-        assert_eq!(
-            peer.success_snapshot(&policy, idle),
-            (0, 0),
-            "idle hosts expire even without new records"
-        );
-    }
-}
-
-#[test]
 fn forward_local_failures_follow_include_flag() {
     use crate::upstream::health::SuccessRatePolicy;
     fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
@@ -458,33 +413,52 @@ fn forward_local_failures_follow_include_flag() {
         let failing = endpoint();
         let mut peers = healthy.clone();
         peers.push(failing.clone());
+        let cohort = SuccessRateCohort::new();
         let policy = policy_with(include_local);
         for peer in &healthy {
             for _ in 0..10 {
-                peer.mark_passive_success_at(Some(&policy), now);
+                peer.mark_passive_success_at_with_cohort(
+                    Some(&policy),
+                    Some(peers.as_slice()),
+                    Some(&cohort),
+                    now,
+                );
             }
         }
         for _ in 0..9 {
-            failing.mark_passive_success_at(Some(&policy), now);
-        }
-        // Eight local-origin timeouts: counted when included, ignored when not.
-        for _ in 0..8 {
-            failing.mark_passive_failure_at(
+            failing.mark_passive_success_at_with_cohort(
                 Some(&policy),
-                PassiveFailureKind::Timeout,
                 Some(peers.as_slice()),
+                Some(&cohort),
                 now,
             );
         }
+        // Eight local-origin timeouts: counted when included, ignored when not.
+        for _ in 0..8 {
+            failing.mark_passive_failure_at_with_cohort(
+                Some(&policy),
+                PassiveFailureKind::Timeout,
+                Some(peers.as_slice()),
+                Some(&cohort),
+                now + 1,
+            );
+        }
+        assert!(failing.is_healthy(now_millis()), "the cohort is still open");
+        healthy[0].mark_passive_success_at_with_cohort(
+            Some(&policy),
+            Some(peers.as_slice()),
+            Some(&cohort),
+            now + 10_000,
+        );
         if include_local {
             assert!(
-                !failing.is_healthy(now),
+                !failing.is_healthy(now_millis()),
                 "local failures must eject when included"
             );
         } else {
             assert!(
-                failing.is_healthy(now),
-                "local failures must not eject when excluded"
+                failing.is_healthy(now_millis()),
+                "local failures must not affect the completed success rate"
             );
             assert_eq!(
                 failing.success_snapshot(&policy, now),

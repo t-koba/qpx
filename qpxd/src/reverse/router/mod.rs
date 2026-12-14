@@ -5,6 +5,7 @@ use super::health::{
 use crate::http::modules::HttpModuleRegistry;
 use crate::http::policy::response_policy::HttpResponseRuleEngine;
 use crate::runtime::{CompiledReverseEdge, CompiledReverseRouteTarget, ExecutionPlan};
+use crate::upstream::health::SuccessRateCohort;
 use anyhow::{Result, anyhow};
 use arc_swap::ArcSwap;
 use qpx_core::config::{
@@ -109,6 +110,7 @@ pub(super) struct RetryBudgetRuntime {
 struct UpstreamEndpointSet {
     static_endpoints: Arc<Vec<Arc<UpstreamEndpoint>>>,
     endpoints: ArcSwap<Vec<Arc<UpstreamEndpoint>>>,
+    success_rate_cohort: Arc<SuccessRateCohort>,
     discovery: Vec<DynamicDiscovery>,
     fixed: bool,
     lifecycle: EndpointLifecycleRuntime,

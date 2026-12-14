@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::Instant;
 use tokio::time::Duration;
 
@@ -229,11 +229,11 @@ impl SuccessRatePolicy {
         })
     }
 
-    /// Convenience for the shared peer decision over a policy.
-    pub(crate) fn is_outlier(&self, counters: &[(u32, u32)], target: usize) -> bool {
-        success_rate_is_outlier(
+    /// Outlier indices for one peer cohort; the peer rates are calculated
+    /// once regardless of the number of eligible targets.
+    pub(crate) fn outliers(&self, counters: &[(u32, u32)]) -> Vec<usize> {
+        success_rate_outlier_indices(
             counters,
-            target,
             self.min_requests,
             self.min_hosts,
             self.stdev_factor_milli,
@@ -243,18 +243,24 @@ impl SuccessRatePolicy {
 
 /// Bounded per-host interval counters for the success-rate comparison.
 ///
-/// One small bucket per endpoint: the aligned start of the current interval
-/// plus upstream (`Http5xx`) and local-origin (`Timeout`/`ConnectError`/`Reset`)
-/// failure splits. No per-request storage; recording rotates at a shared
-/// epoch-aligned interval boundary, and snapshots outside that boundary report
-/// `(0, 0)` so idle hosts stop qualifying. Callers pass one timestamp for every
-/// peer so the whole comparison uses the same sample interval.
+/// Two bounded buckets per endpoint: the current aligned interval and the
+/// immediately preceding one, plus upstream (`Http5xx`) and local-origin
+/// (`Timeout`/`ConnectError`/`Reset`) failure splits. The prior bucket remains
+/// available for the one close-time comparison, then ages out at the next
+/// boundary. Current-window snapshots outside their boundary report `(0, 0)`;
+/// no per-request storage is retained.
 #[derive(Debug)]
 pub(crate) struct SuccessRateWindow {
-    bucket: Mutex<SuccessRateBucket>,
+    buckets: Mutex<SuccessRateBuckets>,
 }
 
 #[derive(Debug, Default)]
+struct SuccessRateBuckets {
+    current: SuccessRateBucket,
+    previous: Option<SuccessRateBucket>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
 struct SuccessRateBucket {
     start_ms: Option<u64>,
     successes: u32,
@@ -262,20 +268,204 @@ struct SuccessRateBucket {
     local_failures: u32,
 }
 
+/// Exact-once gate for comparing the completed interval of one peer group.
+/// Owners share one gate per endpoint set, so a cohort is scanned only once
+/// even when many endpoints receive outcomes after the same boundary.
+#[derive(Debug, Default)]
+pub(crate) struct SuccessRateCohort {
+    outcomes: RwLock<()>,
+    last_completed_start_plus_one: AtomicU64,
+}
+
+impl SuccessRateCohort {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one data-plane success and, when this outcome closes an
+    /// interval, compares that completed cohort exactly once while still
+    /// holding the exclusive gate.
+    ///
+    /// The record and the close-time comparison are atomic with respect to
+    /// later interval rollovers: a second boundary cannot replace the
+    /// retained prior bucket between them. Ordinary outcomes in an already
+    /// compared interval keep the shared fast path; only a still-pending
+    /// completed interval takes the exclusive path. Returns
+    /// `(accepted, comparison)`, where `accepted` is false for delayed or
+    /// out-of-order outcomes that entered neither bucket, and `comparison`
+    /// is `Some` only for the single scan of each completed interval.
+    pub(crate) fn record_success_and_compare<T, F>(
+        &self,
+        window: &SuccessRateWindow,
+        now_ms: u64,
+        interval_ms: u64,
+        compare: Option<F>,
+    ) -> (bool, Option<T>)
+    where
+        F: FnOnce(u64) -> T,
+    {
+        self.record_and_compare(window, None, now_ms, interval_ms, compare)
+    }
+
+    /// Records one data-plane failure (split into upstream vs local origin)
+    /// and, when this outcome closes an interval, compares that completed
+    /// cohort exactly once while still holding the exclusive gate.
+    ///
+    /// Same atomicity and fast-path contract as
+    /// [`Self::record_success_and_compare`].
+    pub(crate) fn record_failure_and_compare<T, F>(
+        &self,
+        window: &SuccessRateWindow,
+        kind: PassiveFailureKind,
+        now_ms: u64,
+        interval_ms: u64,
+        compare: Option<F>,
+    ) -> (bool, Option<T>)
+    where
+        F: FnOnce(u64) -> T,
+    {
+        self.record_and_compare(window, Some(kind), now_ms, interval_ms, compare)
+    }
+
+    fn record_and_compare<T, F>(
+        &self,
+        window: &SuccessRateWindow,
+        failure: Option<PassiveFailureKind>,
+        now_ms: u64,
+        interval_ms: u64,
+        compare: Option<F>,
+    ) -> (bool, Option<T>)
+    where
+        F: FnOnce(u64) -> T,
+    {
+        let interval_ms = interval_ms.max(1);
+        let current_start = now_ms - now_ms % interval_ms;
+        let Some(completed_start) = current_start.checked_sub(interval_ms) else {
+            // No completed interval exists yet (first bucket). Record only;
+            // there is nothing to compare.
+            let _gate = self
+                .outcomes
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut buckets = window
+                .buckets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !SuccessRateWindow::rotate_if_needed(&mut buckets, now_ms, interval_ms) {
+                return (false, None);
+            }
+            Self::record_locked(&mut buckets, failure);
+            return (true, None);
+        };
+        let completed_start_plus_one = completed_start.saturating_add(1);
+        // Fast-path check only; re-checked under the exclusive gate. A stale
+        // relaxed read may take the slow path unnecessarily, never skip a
+        // pending comparison.
+        let pending = compare.is_some()
+            && self.last_completed_start_plus_one.load(Ordering::Relaxed)
+                < completed_start_plus_one;
+        if !pending {
+            let _gate = self
+                .outcomes
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut buckets = window
+                .buckets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !SuccessRateWindow::rotate_if_needed(&mut buckets, now_ms, interval_ms) {
+                return (false, None);
+            }
+            Self::record_locked(&mut buckets, failure);
+            return (true, None);
+        }
+        // Boundary-only exclusive path: close the interval and run its
+        // exact-once comparison while holding the write gate, so a later
+        // rollover cannot replace the retained prior bucket in between.
+        let Some(compare) = compare else {
+            let _gate = self
+                .outcomes
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut buckets = window
+                .buckets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let accepted = SuccessRateWindow::rotate_if_needed(&mut buckets, now_ms, interval_ms);
+            if accepted {
+                Self::record_locked(&mut buckets, failure);
+            }
+            return (accepted, None);
+        };
+        let _gate = self
+            .outcomes
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut buckets = window
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let accepted = SuccessRateWindow::rotate_if_needed(&mut buckets, now_ms, interval_ms);
+        if accepted {
+            Self::record_locked(&mut buckets, failure);
+        }
+        // If this outcome jumps over an idle interval, the retained prior
+        // bucket is older than the immediately preceding aligned interval.
+        // Compare that retained cohort first; a later outcome can then
+        // compare the empty intervening interval exactly once. A stale
+        // outcome whose own interval was rolled past can likewise trigger
+        // the still-pending retained cohort.
+        let last_completed = self.last_completed_start_plus_one.load(Ordering::Relaxed);
+        let scan_start = buckets
+            .previous
+            .and_then(|previous| previous.start_ms)
+            .filter(|&start_ms| {
+                start_ms <= completed_start && start_ms.saturating_add(1) > last_completed
+            })
+            .unwrap_or(completed_start);
+        // Release this window before snapshotting peers: the peer scan
+        // re-locks each window (including this one) while still holding the
+        // cohort write gate, which is what keeps later rollovers out. Holding
+        // this window across that scan would risk locking windows in a
+        // different order.
+        drop(buckets);
+        let scan_start_plus_one = scan_start.saturating_add(1);
+        if self.last_completed_start_plus_one.load(Ordering::Relaxed) >= scan_start_plus_one {
+            return (accepted, None);
+        }
+        let result = compare(scan_start);
+        self.last_completed_start_plus_one
+            .store(scan_start_plus_one, Ordering::Relaxed);
+        (accepted, Some(result))
+    }
+
+    fn record_locked(buckets: &mut SuccessRateBuckets, failure: Option<PassiveFailureKind>) {
+        if let Some(kind) = failure {
+            if kind.is_local_origin() {
+                buckets.current.local_failures = buckets.current.local_failures.saturating_add(1);
+            } else {
+                buckets.current.http_failures = buckets.current.http_failures.saturating_add(1);
+            }
+        } else {
+            buckets.current.successes = buckets.current.successes.saturating_add(1);
+        }
+    }
+}
+
 impl SuccessRateWindow {
     pub(crate) fn new() -> Self {
         Self {
-            bucket: Mutex::new(SuccessRateBucket::default()),
+            buckets: Mutex::new(SuccessRateBuckets::default()),
         }
     }
 
-    fn rotate_if_needed(bucket: &mut SuccessRateBucket, now_ms: u64, interval_ms: u64) -> bool {
+    fn rotate_if_needed(buckets: &mut SuccessRateBuckets, now_ms: u64, interval_ms: u64) -> bool {
         let interval_ms = interval_ms.max(1);
         // Use a shared epoch-aligned interval boundary, rather than starting
         // each host's window at its first request. This keeps peer rates on
         // the same sample even when their traffic arrives at different times.
         let start_ms = now_ms - now_ms % interval_ms;
-        match bucket.start_ms {
+        match buckets.current.start_ms {
             // Callers capture timestamps before taking this mutex, so an older
             // request may arrive after a newer interval has already been
             // recorded. Ignore that stale outcome rather than rotating back
@@ -283,59 +473,103 @@ impl SuccessRateWindow {
             Some(current) if start_ms < current => false,
             Some(current) if start_ms == current => true,
             _ => {
-                bucket.start_ms = Some(start_ms);
-                bucket.successes = 0;
-                bucket.http_failures = 0;
-                bucket.local_failures = 0;
+                buckets.previous = buckets.current.start_ms.map(|_| buckets.current);
+                buckets.current = SuccessRateBucket {
+                    start_ms: Some(start_ms),
+                    ..SuccessRateBucket::default()
+                };
                 true
             }
         }
     }
 
-    /// Records one data-plane success in the current interval.
-    pub(crate) fn record_success(&self, now_ms: u64, interval_ms: u64) {
-        let mut bucket = self
-            .bucket
+    /// Records one data-plane success in the current interval. Returns false
+    /// for an out-of-order outcome that did not enter either bucket.
+    pub(crate) fn record_success(&self, now_ms: u64, interval_ms: u64) -> bool {
+        let mut buckets = self
+            .buckets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if Self::rotate_if_needed(&mut bucket, now_ms, interval_ms) {
-            bucket.successes = bucket.successes.saturating_add(1);
+        if Self::rotate_if_needed(&mut buckets, now_ms, interval_ms) {
+            buckets.current.successes = buckets.current.successes.saturating_add(1);
+            true
+        } else {
+            false
         }
     }
 
     /// Records one data-plane failure, split into upstream vs local origin.
-    pub(crate) fn record_failure(&self, kind: PassiveFailureKind, now_ms: u64, interval_ms: u64) {
-        let mut bucket = self
-            .bucket
+    /// Returns false for an out-of-order outcome that did not enter either
+    /// bucket.
+    pub(crate) fn record_failure(
+        &self,
+        kind: PassiveFailureKind,
+        now_ms: u64,
+        interval_ms: u64,
+    ) -> bool {
+        let mut buckets = self
+            .buckets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if Self::rotate_if_needed(&mut bucket, now_ms, interval_ms) {
+        if Self::rotate_if_needed(&mut buckets, now_ms, interval_ms) {
             if kind.is_local_origin() {
-                bucket.local_failures = bucket.local_failures.saturating_add(1);
+                buckets.current.local_failures = buckets.current.local_failures.saturating_add(1);
             } else {
-                bucket.http_failures = bucket.http_failures.saturating_add(1);
+                buckets.current.http_failures = buckets.current.http_failures.saturating_add(1);
             }
+            true
+        } else {
+            false
         }
     }
 
     /// Interval-filtered `(successes, failures)` for the peer comparison.
     /// Stale windows (never written or idle for a full interval) report
     /// `(0, 0)` and never qualify for `min_requests`.
+    #[cfg(test)]
     pub(crate) fn snapshot(
         &self,
         now_ms: u64,
         interval_ms: u64,
         include_local: bool,
     ) -> (u32, u32) {
-        let bucket = self
-            .bucket
+        let buckets = self
+            .buckets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let interval_ms = interval_ms.max(1);
         let start_ms = now_ms - now_ms % interval_ms;
-        if bucket.start_ms != Some(start_ms) {
+        if buckets.current.start_ms != Some(start_ms) {
             return (0, 0);
         }
+        let failures = buckets
+            .current
+            .http_failures
+            .saturating_add(if include_local {
+                buckets.current.local_failures
+            } else {
+                0
+            });
+        (buckets.current.successes, failures)
+    }
+
+    /// Snapshot an exact interval whether it is still current on an idle host
+    /// or has just moved into the retained previous bucket.
+    pub(crate) fn snapshot_interval(&self, start_ms: u64, include_local: bool) -> (u32, u32) {
+        let buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bucket = if buckets.current.start_ms == Some(start_ms) {
+            Some(buckets.current)
+        } else {
+            buckets
+                .previous
+                .filter(|previous| previous.start_ms == Some(start_ms))
+        };
+        let Some(bucket) = bucket else {
+            return (0, 0);
+        };
         let failures = bucket.http_failures.saturating_add(if include_local {
             bucket.local_failures
         } else {
@@ -357,6 +591,7 @@ impl SuccessRateWindow {
 /// host shares the same rate, so the target equals the mean and `rate <
 /// mean` is false. A target that does not qualify itself never ejects, no
 /// matter how bad its thin sample looks.
+#[cfg(test)]
 pub(crate) fn success_rate_is_outlier(
     counters: &[(u32, u32)],
     target: usize,
@@ -364,32 +599,37 @@ pub(crate) fn success_rate_is_outlier(
     min_hosts: u32,
     stdev_factor_milli: u32,
 ) -> bool {
-    let Some(&(target_successes, target_failures)) = counters.get(target) else {
-        return false;
-    };
-    let target_total = target_successes.saturating_add(target_failures);
-    if target_total < min_requests.max(1) {
-        return false;
-    }
+    success_rate_outlier_indices(counters, min_requests, min_hosts, stdev_factor_milli)
+        .contains(&target)
+}
+
+fn success_rate_outlier_indices(
+    counters: &[(u32, u32)],
+    min_requests: u32,
+    min_hosts: u32,
+    stdev_factor_milli: u32,
+) -> Vec<usize> {
     let mut rates = Vec::with_capacity(counters.len());
-    for &(successes, failures) in counters {
+    for (index, &(successes, failures)) in counters.iter().enumerate() {
         let total = successes.saturating_add(failures);
         if total >= min_requests.max(1) {
-            rates.push(f64::from(successes) / f64::from(total.max(1)));
+            rates.push((index, f64::from(successes) / f64::from(total.max(1))));
         }
     }
     if (rates.len() as u64) < u64::from(min_hosts.max(2)) {
-        return false;
+        return Vec::new();
     }
-    let mean = rates.iter().sum::<f64>() / rates.len() as f64;
+    let mean = rates.iter().map(|(_, rate)| rate).sum::<f64>() / rates.len() as f64;
     let variance = rates
         .iter()
-        .map(|rate| (rate - mean) * (rate - mean))
+        .map(|(_, rate)| (rate - mean) * (rate - mean))
         .sum::<f64>()
         / rates.len() as f64;
-    let sigma = variance.sqrt();
-    let target_rate = f64::from(target_successes) / f64::from(target_total.max(1));
-    target_rate < mean - (f64::from(stdev_factor_milli) / 1000.0) * sigma
+    let threshold = mean - (f64::from(stdev_factor_milli) / 1000.0) * variance.sqrt();
+    rates
+        .into_iter()
+        .filter_map(|(index, rate)| (rate < threshold).then_some(index))
+        .collect()
 }
 
 /// Why an endpoint was ejected.
@@ -901,6 +1141,56 @@ mod tests {
         // the new outcome; the old interval never leaks into the new one.
         window.record_success(start + 1_000, 1_000);
         assert_eq!(window.snapshot(start + 1_000, 1_000, true), (1, 0));
+        assert_eq!(window.snapshot_interval(start, true), (1, 1));
+    }
+
+    #[test]
+    fn success_rate_cohort_compares_each_closed_interval_once() {
+        let cohort = SuccessRateCohort::new();
+        let window = SuccessRateWindow::new();
+        let mut comparisons = 0;
+        for (now_ms, expected) in [
+            (999, None),
+            (1_000, Some(())),
+            (1_999, None),
+            (2_000, Some(())),
+        ] {
+            let (_, comparison) = cohort.record_success_and_compare(
+                &window,
+                now_ms,
+                1_000,
+                Some(|_| comparisons += 1),
+            );
+            assert_eq!(comparison, expected, "at {now_ms}ms");
+        }
+        assert_eq!(comparisons, 2);
+    }
+
+    #[test]
+    fn success_rate_cohort_scans_retained_interval_after_idle_gap() {
+        let cohort = SuccessRateCohort::new();
+        let window = SuccessRateWindow::new();
+        assert_eq!(
+            cohort.record_success_and_compare(
+                &window,
+                0,
+                1_000,
+                None::<fn(u64) -> (u64, (u32, u32))>,
+            ),
+            (true, None)
+        );
+        // No outcome arrives in the interval starting at 1_000; the next
+        // outcome two boundaries later must still compare the retained
+        // interval starting at 0, not the empty interval starting at 1_000.
+        assert_eq!(
+            cohort.record_success_and_compare(
+                &window,
+                2_000,
+                1_000,
+                Some(|start_ms| (start_ms, window.snapshot_interval(start_ms, true))),
+            ),
+            (true, Some((0, (1, 0))))
+        );
     }
 
     #[test]

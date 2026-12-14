@@ -68,7 +68,9 @@ pub(super) fn record_reverse_upstream_status(
     started: Option<Instant>,
 ) {
     let policy = &route.policy;
-    let peers = route.peer_success_rate_endpoints(upstream);
+    let peer_context = route.peer_success_rate_endpoints(upstream);
+    let peers = peer_context.as_ref().map(|(peers, _)| peers.as_slice());
+    let cohort = peer_context.as_ref().map(|(_, cohort)| cohort.as_ref());
     let Some(passive) = policy.passive_health.as_ref() else {
         if status.is_server_error() {
             upstream.mark_failure(&policy.health);
@@ -81,17 +83,18 @@ pub(super) fn record_reverse_upstream_status(
         return;
     };
     if status.is_server_error() {
-        upstream.mark_passive_failure(
+        upstream.mark_passive_failure_with_cohort(
             Some(passive),
             PassiveFailureKind::Http5xx,
-            peers.as_deref().map(Vec::as_slice),
+            peers,
+            cohort,
         );
         return;
     }
     if policy.retry_attempts > 1 {
         policy.retry_budget.record_success();
     }
-    upstream.mark_passive_success(&policy.lifecycle, Some(passive));
+    upstream.mark_passive_success_with_cohort(&policy.lifecycle, Some(passive), peers, cohort);
     if passive.latency_threshold.is_some()
         && let Some(started) = started
     {
@@ -105,7 +108,9 @@ pub(super) fn record_reverse_upstream_error(
     err: &Error,
 ) {
     let policy = &route.policy;
-    let peers = route.peer_success_rate_endpoints(upstream);
+    let peer_context = route.peer_success_rate_endpoints(upstream);
+    let peers = peer_context.as_ref().map(|(peers, _)| peers.as_slice());
+    let cohort = peer_context.as_ref().map(|(_, cohort)| cohort.as_ref());
     let Some(passive) = policy.passive_health.as_ref() else {
         upstream.mark_failure(&policy.health);
         return;
@@ -116,17 +121,20 @@ pub(super) fn record_reverse_upstream_error(
     } else {
         PassiveFailureKind::ConnectError
     };
-    upstream.mark_passive_failure(Some(passive), kind, peers.as_deref().map(Vec::as_slice));
+    upstream.mark_passive_failure_with_cohort(Some(passive), kind, peers, cohort);
 }
 
 pub(super) fn record_reverse_upstream_timeout(upstream: &UpstreamEndpoint, route: &HttpRoute) {
     let policy = &route.policy;
     if policy.passive_health.is_some() {
-        let peers = route.peer_success_rate_endpoints(upstream);
-        upstream.mark_passive_failure(
+        let peer_context = route.peer_success_rate_endpoints(upstream);
+        let peers = peer_context.as_ref().map(|(peers, _)| peers.as_slice());
+        let cohort = peer_context.as_ref().map(|(_, cohort)| cohort.as_ref());
+        upstream.mark_passive_failure_with_cohort(
             policy.passive_health.as_ref(),
             PassiveFailureKind::Timeout,
-            peers.as_deref().map(Vec::as_slice),
+            peers,
+            cohort,
         );
     } else {
         upstream.mark_failure(&policy.health);
