@@ -1,6 +1,7 @@
 use super::cluster::UpstreamProxyCluster;
 use super::cluster::{ManagedUpstreamEndpoint, PassiveHealthPolicy};
-use crate::upstream::health::{PassiveFailureKind, SuccessRateCohort};
+use crate::runtime::now_millis;
+use crate::upstream::health::{EjectionReason, PassiveFailureKind, SuccessRateCohort};
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use anyhow::Result;
 use hyper::StatusCode;
@@ -28,7 +29,6 @@ pub(crate) struct ResolvedUpstreamProxy {
     pub(super) trust: Option<Arc<CompiledUpstreamTlsTrust>>,
     pub(super) passive_health: Option<PassiveHealthPolicy>,
     pub(super) success_rate_cohort: Arc<SuccessRateCohort>,
-    pub(super) peers: Option<Arc<Vec<Arc<ManagedUpstreamEndpoint>>>>,
     pub(super) cluster: Option<Weak<UpstreamProxyCluster>>,
     pub(super) _permit: Option<EndpointConcurrencyPermit>,
 }
@@ -43,7 +43,6 @@ impl ResolvedUpstreamProxy {
             trust: None,
             passive_health: None,
             success_rate_cohort: Arc::new(SuccessRateCohort::new()),
-            peers: None,
             cluster: None,
             _permit: None,
         })
@@ -66,61 +65,80 @@ impl ResolvedUpstreamProxy {
         self.trust.as_deref()
     }
 
-    /// Peers for the success-rate comparison, resolved at recording time.
+    /// Comparison closure for the completed cohort, resolved only inside the
+    /// boundary closure from the cluster's current membership.
     ///
-    /// The selection-time snapshot goes stale when discovery replaces the
-    /// cluster membership while an attempt is in flight; using it for the
-    /// completed-cohort comparison could consume that interval's one scan
-    /// with a peer set that never met `min_hosts`, leaving the current
-    /// membership unable to rescan. Prefer the cluster's current membership
-    /// when it still contains this endpoint, and keep the snapshot only as
-    /// a fallback for an endpoint that has since left the cluster.
-    pub(super) fn record_peers(&self) -> Option<Arc<Vec<Arc<ManagedUpstreamEndpoint>>>> {
-        if let Some(cluster) = self.cluster.as_ref().and_then(Weak::upgrade) {
-            let current = cluster.endpoints.load_full();
-            if current.iter().any(|peer| Arc::ptr_eq(peer, &self.endpoint)) {
-                return Some(current);
-            }
-        }
-        self.peers.clone()
-    }
-
-    /// Outcome peers, resolved only when a success-rate comparison can
-    /// use them. Without a configured success-rate policy the owners
-    /// build no comparison closure, so skip the membership scan entirely
-    /// and keep the ordinary recording path O(1).
-    pub(super) fn record_peers_for_outcome(
+    /// Returns `None` without touching cluster membership when no
+    /// peer-relative scan is configured, keeping ordinary recording O(1).
+    /// The returned closure declines (`None`) when the cluster is gone or
+    /// this endpoint has left the current set, so a removed endpoint's
+    /// late outcome never consumes the live cluster's one scan. Otherwise
+    /// it picks the completed interval from group state — the maximum
+    /// sampled start in `[cursor, completed_start]` across current peers,
+    /// falling back to `completed_start` — snapshots that interval, ejects
+    /// healthy outliers, and returns it for the exact-once cursor.
+    pub(super) fn success_rate_compare(
         &self,
-    ) -> Option<Arc<Vec<Arc<ManagedUpstreamEndpoint>>>> {
-        self.passive_health.as_ref()?.success_rate.as_ref()?;
-        self.record_peers()
+    ) -> Option<impl FnOnce(u64, u64) -> Option<(u64, ())>> {
+        let policy = self.passive_health.clone()?;
+        let success_rate = policy.success_rate?;
+        let weak = self.cluster.clone()?;
+        let own = self.endpoint.clone();
+        Some(
+            move |completed_start: u64, cursor: u64| -> Option<(u64, ())> {
+                let cluster = weak.upgrade()?;
+                let current = cluster.endpoints.load_full();
+                if !current.iter().any(|peer| Arc::ptr_eq(peer, &own)) {
+                    return None;
+                }
+                let mut scan_start = completed_start;
+                let mut best: Option<u64> = None;
+                for peer in current.iter() {
+                    if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
+                        best = Some(best.map_or(sampled, |current| current.max(sampled)));
+                    }
+                }
+                if let Some(candidate) = best {
+                    scan_start = candidate;
+                }
+                let counters: Vec<(u32, u32)> = current
+                    .iter()
+                    .map(|peer| peer.completed_success_snapshot(&policy, scan_start))
+                    .collect();
+                for index in success_rate.outliers(&counters) {
+                    let endpoint = &current[index];
+                    if endpoint.is_healthy(now_millis()) {
+                        endpoint.eject(policy.max_ejection, EjectionReason::SuccessRate);
+                    }
+                }
+                Some((scan_start, ()))
+            },
+        )
     }
 
     pub(crate) fn mark_success(&self) {
         if self.passive_health.is_some() {
-            let peers = self.record_peers_for_outcome();
             self.endpoint.mark_passive_success_with_cohort(
                 self.passive_health.as_ref(),
-                peers.as_deref().map(Vec::as_slice),
+                self.success_rate_compare(),
                 Some(&self.success_rate_cohort),
             );
         }
     }
 
     pub(crate) fn mark_http_response(&self, status: StatusCode, elapsed: Duration) {
-        let peers = self.record_peers_for_outcome();
         if status.is_server_error() {
             self.endpoint.mark_passive_failure_with_cohort(
                 self.passive_health.as_ref(),
                 PassiveFailureKind::Http5xx,
-                peers.as_deref().map(Vec::as_slice),
+                self.success_rate_compare(),
                 Some(&self.success_rate_cohort),
             );
             return;
         }
         self.endpoint.mark_passive_success_with_cohort(
             self.passive_health.as_ref(),
-            peers.as_deref().map(Vec::as_slice),
+            self.success_rate_compare(),
             Some(&self.success_rate_cohort),
         );
         self.endpoint
@@ -128,33 +146,65 @@ impl ResolvedUpstreamProxy {
     }
 
     pub(crate) fn mark_timeout(&self) {
-        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::Timeout,
-            peers.as_deref().map(Vec::as_slice),
+            self.success_rate_compare(),
             Some(&self.success_rate_cohort),
         );
     }
 
     pub(crate) fn mark_connect_error(&self) {
-        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::ConnectError,
-            peers.as_deref().map(Vec::as_slice),
+            self.success_rate_compare(),
             Some(&self.success_rate_cohort),
         );
     }
 
     pub(crate) fn mark_reset(&self) {
-        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::Reset,
-            peers.as_deref().map(Vec::as_slice),
+            self.success_rate_compare(),
             Some(&self.success_rate_cohort),
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_success_at(&self, now_ms: u64) {
+        if self.passive_health.is_some() {
+            self.endpoint.mark_passive_success_at_with_cohort(
+                self.passive_health.as_ref(),
+                self.success_rate_compare(),
+                Some(&self.success_rate_cohort),
+                now_ms,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(super) fn mark_http_response_at(&self, status: StatusCode, elapsed: Duration, now_ms: u64) {
+        if status.is_server_error() {
+            self.endpoint.mark_passive_failure_at_with_cohort(
+                self.passive_health.as_ref(),
+                PassiveFailureKind::Http5xx,
+                self.success_rate_compare(),
+                Some(&self.success_rate_cohort),
+                now_ms,
+            );
+            return;
+        }
+        self.endpoint.mark_passive_success_at_with_cohort(
+            self.passive_health.as_ref(),
+            self.success_rate_compare(),
+            Some(&self.success_rate_cohort),
+            now_ms,
+        );
+        self.endpoint
+            .mark_passive_latency(self.passive_health.as_ref(), elapsed);
     }
 }
 

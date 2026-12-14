@@ -323,7 +323,7 @@ impl UpstreamEndpoint {
                 &self.success_window,
                 now_ms,
                 success_rate.interval_ms,
-                None::<fn(u64)>,
+                None::<fn(u64, u64) -> Option<(u64, ())>>,
             );
             return;
         };
@@ -335,19 +335,31 @@ impl UpstreamEndpoint {
                 &self.success_window,
                 now_ms,
                 success_rate.interval_ms,
-                None::<fn(u64)>,
+                None::<fn(u64, u64) -> Option<(u64, ())>>,
             );
             return;
         }
         // Atomically close the interval and run its exact-once peer scan.
+        // The completed interval is chosen from group state: the maximum
+        // sampled start across peers in `[cursor, completed_start]`.
         let _: (bool, Option<()>) = cohort.record_success_and_compare(
             &self.success_window,
             now_ms,
             success_rate.interval_ms,
-            Some(|start_ms| {
+            Some(|completed_start: u64, cursor: u64| {
+                let mut scan_start = completed_start;
+                let mut best: Option<u64> = None;
+                for peer in peers.iter() {
+                    if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
+                        best = Some(best.map_or(sampled, |current| current.max(sampled)));
+                    }
+                }
+                if let Some(candidate) = best {
+                    scan_start = candidate;
+                }
                 let counters: Vec<(u32, u32)> = peers
                     .iter()
-                    .map(|peer| peer.completed_success_snapshot(passive, start_ms))
+                    .map(|peer| peer.completed_success_snapshot(passive, scan_start))
                     .collect();
                 for index in success_rate.outliers(&counters) {
                     let endpoint = &peers[index];
@@ -360,6 +372,7 @@ impl UpstreamEndpoint {
                         );
                     }
                 }
+                Some((scan_start, ()))
             }),
         );
     }
@@ -379,6 +392,10 @@ impl UpstreamEndpoint {
             success_rate.interval_ms,
             success_rate.include_local_failures,
         )
+    }
+
+    pub(super) fn latest_sampled_start(&self, lo: u64, hi: u64) -> Option<u64> {
+        self.success_window.latest_sampled_start(lo, hi)
     }
 
     fn completed_success_snapshot(
@@ -479,7 +496,7 @@ impl UpstreamEndpoint {
                 kind,
                 now_ms,
                 success_rate.interval_ms,
-                None::<fn(u64)>,
+                None::<fn(u64, u64) -> Option<(u64, ())>>,
             );
             return;
         };
@@ -492,20 +509,32 @@ impl UpstreamEndpoint {
                 kind,
                 now_ms,
                 success_rate.interval_ms,
-                None::<fn(u64)>,
+                None::<fn(u64, u64) -> Option<(u64, ())>>,
             );
             return;
         }
         // Atomically close the interval and run its exact-once peer scan.
+        // The completed interval is chosen from group state: the maximum
+        // sampled start across peers in `[cursor, completed_start]`.
         let _: (bool, Option<()>) = cohort.record_failure_and_compare(
             &self.success_window,
             kind,
             now_ms,
             success_rate.interval_ms,
-            Some(|start_ms| {
+            Some(|completed_start: u64, cursor: u64| {
+                let mut scan_start = completed_start;
+                let mut best: Option<u64> = None;
+                for peer in peers.iter() {
+                    if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
+                        best = Some(best.map_or(sampled, |current| current.max(sampled)));
+                    }
+                }
+                if let Some(candidate) = best {
+                    scan_start = candidate;
+                }
                 let counters: Vec<(u32, u32)> = peers
                     .iter()
-                    .map(|peer| peer.completed_success_snapshot(policy, start_ms))
+                    .map(|peer| peer.completed_success_snapshot(policy, scan_start))
                     .collect();
                 for index in success_rate.outliers(&counters) {
                     let endpoint = &peers[index];
@@ -518,6 +547,7 @@ impl UpstreamEndpoint {
                         );
                     }
                 }
+                Some((scan_start, ()))
             }),
         );
     }
@@ -1052,6 +1082,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unsampled_peer_triggers_group_chosen_cohort_scan() {
+        fn endpoint() -> Arc<UpstreamEndpoint> {
+            Arc::new(UpstreamEndpoint::new("http://example".to_string()))
+        }
+        let lifecycle = EndpointLifecycleRuntime::default();
+        let healthy: Vec<Arc<UpstreamEndpoint>> = (0..4).map(|_| endpoint()).collect();
+        let failing = endpoint();
+        let unsampled = endpoint();
+        let mut peers = healthy.clone();
+        peers.push(failing.clone());
+        peers.push(unsampled.clone());
+        assert_eq!(peers.len(), 6);
+        let cohort = SuccessRateCohort::new();
+        let policy = success_policy_with(|policy| {
+            policy.interval_ms = 1_000;
+        });
+        // Seed interval zero: four peers at 10/0, the target at 8/2, the
+        // sixth peer idle.
+        let start = 1_000_000u64;
+        for peer in &healthy {
+            for _ in 0..10 {
+                peer.mark_passive_success_at_with_cohort(
+                    &lifecycle,
+                    Some(&policy),
+                    Some(peers.as_slice()),
+                    Some(&cohort),
+                    start,
+                );
+            }
+        }
+        for _ in 0..8 {
+            failing.mark_passive_success_at_with_cohort(
+                &lifecycle,
+                Some(&policy),
+                Some(peers.as_slice()),
+                Some(&cohort),
+                start,
+            );
+        }
+        for _ in 0..2 {
+            failing.mark_passive_failure_at_with_cohort(
+                Some(&policy),
+                PassiveFailureKind::Http5xx,
+                Some(peers.as_slice()),
+                Some(&cohort),
+                start + 10,
+            );
+        }
+        assert!(failing.is_healthy(start + 10));
+        // Idle gap of a full interval, then the never-sampled sixth peer's
+        // success closes the next boundary. Group state still points at the
+        // sampled interval zero, so the target ejects even though the
+        // recording host never sampled it.
+        unsampled.mark_passive_success_at_with_cohort(
+            &lifecycle,
+            Some(&policy),
+            Some(peers.as_slice()),
+            Some(&cohort),
+            start + 2_000,
+        );
+        assert!(
+            !failing.is_healthy(start + 2_000),
+            "group-chosen scan must eject the interval-zero outlier"
+        );
+        // A repeat boundary trigger must not re-scan the consumed interval.
+        healthy[0].mark_passive_success_at_with_cohort(
+            &lifecycle,
+            Some(&policy),
+            Some(peers.as_slice()),
+            Some(&cohort),
+            start + 2_000,
+        );
+        for peer in &healthy {
+            assert!(
+                peer.is_healthy(start + 2_000),
+                "repeat trigger must not eject healthy peers"
+            );
+        }
+        assert!(!failing.is_healthy(start + 2_000));
     }
 
     fn bounded_policy() -> PassiveHealthRuntime {

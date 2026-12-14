@@ -283,8 +283,16 @@ impl SuccessRateCohort {
     }
 
     /// Records one data-plane success and, when this outcome closes an
-    /// interval, compares that completed cohort exactly once while still
-    /// holding the exclusive gate.
+    /// interval, compares the group-chosen completed interval exactly once
+    /// while still holding the exclusive gate.
+    ///
+    /// The `compare` closure chooses the completed interval from group
+    /// state: it receives `(completed_start, cursor)` where `completed_start`
+    /// is the aligned interval immediately preceding the recording outcome
+    /// and `cursor` is the exclusive lower bound (`last_completed_start + 1`)
+    /// of still-unscanned intervals. It returns `Some((scan_start, result))`
+    /// to run one scan, or `None` to decline (no scan runs, the cursor is
+    /// unchanged, and this call returns `(accepted, None)`).
     ///
     /// The record and the close-time comparison are atomic with respect to
     /// later interval rollovers: a second boundary cannot replace the
@@ -302,16 +310,17 @@ impl SuccessRateCohort {
         compare: Option<F>,
     ) -> (bool, Option<T>)
     where
-        F: FnOnce(u64) -> T,
+        F: FnOnce(u64, u64) -> Option<(u64, T)>,
     {
         self.record_and_compare(window, None, now_ms, interval_ms, compare)
     }
 
     /// Records one data-plane failure (split into upstream vs local origin)
-    /// and, when this outcome closes an interval, compares that completed
-    /// cohort exactly once while still holding the exclusive gate.
+    /// and, when this outcome closes an interval, compares the group-chosen
+    /// completed interval exactly once while still holding the exclusive
+    /// gate.
     ///
-    /// Same atomicity and fast-path contract as
+    /// Same atomicity, fast-path, and decline contract as
     /// [`Self::record_success_and_compare`].
     pub(crate) fn record_failure_and_compare<T, F>(
         &self,
@@ -322,7 +331,7 @@ impl SuccessRateCohort {
         compare: Option<F>,
     ) -> (bool, Option<T>)
     where
-        F: FnOnce(u64) -> T,
+        F: FnOnce(u64, u64) -> Option<(u64, T)>,
     {
         self.record_and_compare(window, Some(kind), now_ms, interval_ms, compare)
     }
@@ -336,7 +345,7 @@ impl SuccessRateCohort {
         compare: Option<F>,
     ) -> (bool, Option<T>)
     where
-        F: FnOnce(u64) -> T,
+        F: FnOnce(u64, u64) -> Option<(u64, T)>,
     {
         let interval_ms = interval_ms.max(1);
         let current_start = now_ms - now_ms % interval_ms;
@@ -409,33 +418,27 @@ impl SuccessRateCohort {
         if accepted {
             Self::record_locked(&mut buckets, failure);
         }
-        // If this outcome jumps over an idle interval, the retained prior
-        // bucket is older than the immediately preceding aligned interval.
-        // Compare that retained cohort first; a later outcome can then
-        // compare the empty intervening interval exactly once. A stale
-        // outcome whose own interval was rolled past can likewise trigger
-        // the still-pending retained cohort.
-        let last_completed = self.last_completed_start_plus_one.load(Ordering::Relaxed);
-        let scan_start = buckets
-            .previous
-            .and_then(|previous| previous.start_ms)
-            .filter(|&start_ms| {
-                start_ms <= completed_start && start_ms.saturating_add(1) > last_completed
-            })
-            .unwrap_or(completed_start);
         // Release this window before snapshotting peers: the peer scan
         // re-locks each window (including this one) while still holding the
         // cohort write gate, which is what keeps later rollovers out. Holding
         // this window across that scan would risk locking windows in a
         // different order.
         drop(buckets);
-        let scan_start_plus_one = scan_start.saturating_add(1);
-        if self.last_completed_start_plus_one.load(Ordering::Relaxed) >= scan_start_plus_one {
+        // Re-load the cursor after recording: a concurrent boundary may have
+        // scanned while this outcome waited on the write gate.
+        let cursor = self.last_completed_start_plus_one.load(Ordering::Relaxed);
+        if cursor >= completed_start_plus_one {
             return (accepted, None);
         }
-        let result = compare(scan_start);
+        let Some((scan_start, result)) = compare(completed_start, cursor) else {
+            return (accepted, None);
+        };
+        let scan_start_plus_one = scan_start.saturating_add(1);
+        // Owners guarantee `scan_start + 1 > cursor`; clamp defensively so a
+        // buggy closure cannot move the cursor backwards.
+        let cursor_now = self.last_completed_start_plus_one.load(Ordering::Relaxed);
         self.last_completed_start_plus_one
-            .store(scan_start_plus_one, Ordering::Relaxed);
+            .store(cursor_now.max(scan_start_plus_one), Ordering::Relaxed);
         (accepted, Some(result))
     }
 
@@ -551,6 +554,35 @@ impl SuccessRateWindow {
                 0
             });
         (buckets.current.successes, failures)
+    }
+
+    /// Latest sampled interval start in `[lo, hi]` from the current and
+    /// previous buckets. A bucket counts only when it holds at least one
+    /// data-plane outcome. Returns the maximum qualifying start, if any.
+    pub(crate) fn latest_sampled_start(&self, lo: u64, hi: u64) -> Option<u64> {
+        let buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut best: Option<u64> = None;
+        for bucket in [buckets.current, buckets.previous.unwrap_or_default()] {
+            let Some(start) = bucket.start_ms else {
+                continue;
+            };
+            if start < lo || start > hi {
+                continue;
+            }
+            if bucket
+                .successes
+                .saturating_add(bucket.http_failures)
+                .saturating_add(bucket.local_failures)
+                == 0
+            {
+                continue;
+            }
+            best = Some(best.map_or(start, |current: u64| current.max(start)));
+        }
+        best
     }
 
     /// Snapshot an exact interval whether it is still current on an idle host
@@ -1159,7 +1191,10 @@ mod tests {
                 &window,
                 now_ms,
                 1_000,
-                Some(|_| comparisons += 1),
+                Some(|completed_start: u64, _cursor: u64| {
+                    comparisons += 1;
+                    Some((completed_start, ()))
+                }),
             );
             assert_eq!(comparison, expected, "at {now_ms}ms");
         }
@@ -1175,21 +1210,27 @@ mod tests {
                 &window,
                 0,
                 1_000,
-                None::<fn(u64) -> (u64, (u32, u32))>,
+                None::<fn(u64, u64) -> Option<(u64, (u32, u32))>>,
             ),
             (true, None)
         );
         // No outcome arrives in the interval starting at 1_000; the next
         // outcome two boundaries later must still compare the retained
         // interval starting at 0, not the empty interval starting at 1_000.
+        // The closure picks the interval from group state, as owners do.
         assert_eq!(
             cohort.record_success_and_compare(
                 &window,
                 2_000,
                 1_000,
-                Some(|start_ms| (start_ms, window.snapshot_interval(start_ms, true))),
+                Some(|completed_start: u64, cursor: u64| {
+                    let scan_start = window
+                        .latest_sampled_start(cursor, completed_start)
+                        .unwrap_or(completed_start);
+                    Some((scan_start, window.snapshot_interval(scan_start, true)))
+                }),
             ),
-            (true, Some((0, (1, 0))))
+            (true, Some((1, 0)))
         );
     }
 

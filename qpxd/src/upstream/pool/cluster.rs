@@ -163,27 +163,38 @@ impl ManagedUpstreamEndpoint {
         policy: Option<&PassiveHealthPolicy>,
         now_ms: u64,
     ) {
-        self.mark_passive_success_at_with_cohort(policy, None, None, now_ms);
+        self.mark_passive_success_at_with_cohort(
+            policy,
+            None::<fn(u64, u64) -> Option<(u64, ())>>,
+            None,
+            now_ms,
+        );
     }
 
     /// Data-plane success: records interval evidence, follows the existing
     /// recovery path, then evaluates a newly completed peer cohort once.
-    pub(super) fn mark_passive_success_with_cohort(
+    /// The completed interval is chosen by the `compare` closure from group
+    /// state; `None` declines a pending scan without consuming it.
+    pub(super) fn mark_passive_success_with_cohort<F>(
         &self,
         policy: Option<&PassiveHealthPolicy>,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
-    ) {
-        self.mark_passive_success_at_with_cohort(policy, peers, cohort, monotonic_now_ms());
+    ) where
+        F: FnOnce(u64, u64) -> Option<(u64, ())>,
+    {
+        self.mark_passive_success_at_with_cohort(policy, compare, cohort, monotonic_now_ms());
     }
 
-    pub(super) fn mark_passive_success_at_with_cohort(
+    pub(super) fn mark_passive_success_at_with_cohort<F>(
         &self,
         policy: Option<&PassiveHealthPolicy>,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
-    ) {
+    ) where
+        F: FnOnce(u64, u64) -> Option<(u64, ())>,
+    {
         // Recover before closing any cohort: the close-time scan checks
         // `is_healthy` and must see this recovery. Recording and scanning
         // happen atomically below, so the order between recovery and the
@@ -205,47 +216,16 @@ impl ManagedUpstreamEndpoint {
                 .record_success(now_ms, success_rate.interval_ms);
             return;
         };
-        let Some(peers) = peers else {
-            let _: (bool, Option<()>) = cohort.record_success_and_compare(
-                &self.success_window,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64)>,
-            );
-            return;
-        };
-        if !peers
-            .iter()
-            .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
-        {
-            let _: (bool, Option<()>) = cohort.record_success_and_compare(
-                &self.success_window,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64)>,
-            );
-            return;
-        }
         // Atomically close the interval and run its exact-once peer scan:
         // a later rollover cannot replace the retained prior bucket between
         // the record and the comparison. Same-interval outcomes without a
         // pending cohort stay on the shared fast path inside the cohort.
+        // The completed interval is chosen by `compare` from group state.
         let _: (bool, Option<()>) = cohort.record_success_and_compare(
             &self.success_window,
             now_ms,
             success_rate.interval_ms,
-            Some(|start_ms| {
-                let counters: Vec<(u32, u32)> = peers
-                    .iter()
-                    .map(|peer| peer.completed_success_snapshot(policy, start_ms))
-                    .collect();
-                for index in success_rate.outliers(&counters) {
-                    let endpoint = &peers[index];
-                    if endpoint.is_healthy(now_millis()) {
-                        endpoint.eject(policy.max_ejection, EjectionReason::SuccessRate);
-                    }
-                }
-            }),
+            compare,
         );
     }
 
@@ -262,7 +242,11 @@ impl ManagedUpstreamEndpoint {
         )
     }
 
-    fn completed_success_snapshot(
+    pub(super) fn latest_sampled_start(&self, lo: u64, hi: u64) -> Option<u64> {
+        self.success_window.latest_sampled_start(lo, hi)
+    }
+
+    pub(super) fn completed_success_snapshot(
         &self,
         policy: &PassiveHealthPolicy,
         start_ms: u64,
@@ -279,9 +263,8 @@ impl ManagedUpstreamEndpoint {
         &self,
         policy: Option<&PassiveHealthPolicy>,
         kind: PassiveFailureKind,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
     ) {
-        self.mark_passive_failure_at(policy, kind, peers, monotonic_now_ms());
+        self.mark_passive_failure_at(policy, kind, monotonic_now_ms());
     }
 
     #[cfg(test)]
@@ -289,30 +272,39 @@ impl ManagedUpstreamEndpoint {
         &self,
         policy: Option<&PassiveHealthPolicy>,
         kind: PassiveFailureKind,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
         now_ms: u64,
     ) {
-        self.mark_passive_failure_at_with_cohort(policy, kind, peers, None, now_ms);
+        self.mark_passive_failure_at_with_cohort(
+            policy,
+            kind,
+            None::<fn(u64, u64) -> Option<(u64, ())>>,
+            None,
+            now_ms,
+        );
     }
 
-    pub(super) fn mark_passive_failure_with_cohort(
+    pub(super) fn mark_passive_failure_with_cohort<F>(
         &self,
         policy: Option<&PassiveHealthPolicy>,
         kind: PassiveFailureKind,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
-    ) {
-        self.mark_passive_failure_at_with_cohort(policy, kind, peers, cohort, monotonic_now_ms());
+    ) where
+        F: FnOnce(u64, u64) -> Option<(u64, ())>,
+    {
+        self.mark_passive_failure_at_with_cohort(policy, kind, compare, cohort, monotonic_now_ms());
     }
 
-    pub(super) fn mark_passive_failure_at_with_cohort(
+    pub(super) fn mark_passive_failure_at_with_cohort<F>(
         &self,
         policy: Option<&PassiveHealthPolicy>,
         kind: PassiveFailureKind,
-        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
-    ) {
+    ) where
+        F: FnOnce(u64, u64) -> Option<(u64, ())>,
+    {
         let Some(policy) = policy else {
             return;
         };
@@ -351,47 +343,14 @@ impl ManagedUpstreamEndpoint {
                 .record_failure(kind, now_ms, success_rate.interval_ms);
             return;
         };
-        let Some(peers) = peers else {
-            let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-                &self.success_window,
-                kind,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64)>,
-            );
-            return;
-        };
-        if !peers
-            .iter()
-            .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
-        {
-            let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-                &self.success_window,
-                kind,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64)>,
-            );
-            return;
-        }
         // Atomically close the interval and run its exact-once peer scan.
+        // The completed interval is chosen by `compare` from group state.
         let _: (bool, Option<()>) = cohort.record_failure_and_compare(
             &self.success_window,
             kind,
             now_ms,
             success_rate.interval_ms,
-            Some(|start_ms| {
-                let counters: Vec<(u32, u32)> = peers
-                    .iter()
-                    .map(|peer| peer.completed_success_snapshot(policy, start_ms))
-                    .collect();
-                for index in success_rate.outliers(&counters) {
-                    let endpoint = &peers[index];
-                    if endpoint.is_healthy(now_millis()) {
-                        endpoint.eject(policy.max_ejection, EjectionReason::SuccessRate);
-                    }
-                }
-            }),
+            compare,
         );
     }
 
@@ -514,14 +473,6 @@ impl UpstreamProxyCluster {
                     passive_health: self.passive_health.clone(),
                     success_rate_cohort: self.success_rate_cohort.clone(),
                     cluster: Some(Arc::downgrade(self)),
-                    // Selection-time membership snapshot, kept only as a
-                    // fallback for an endpoint that later leaves the
-                    // cluster. Recording resolves the current membership
-                    // (see ResolvedUpstreamProxy::record_peers) so a
-                    // discovery update during an in-flight attempt cannot
-                    // consume the completed-cohort comparison with a stale
-                    // peer set.
-                    peers: Some(endpoints.clone()),
                     _permit: Some(EndpointConcurrencyPermit { endpoint }),
                 });
             }

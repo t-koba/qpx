@@ -26,6 +26,42 @@ fn policy() -> PassiveHealthPolicy {
     }
 }
 
+/// Group-state comparison for endpoint-level tests: picks the completed
+/// interval from group state and ejects healthy outliers, mirroring the
+/// production `ResolvedUpstreamProxy::success_rate_compare` closure.
+fn group_compare<'a>(
+    peers: &'a [Arc<ManagedUpstreamEndpoint>],
+    policy: &'a PassiveHealthPolicy,
+) -> impl FnOnce(u64, u64) -> Option<(u64, ())> + 'a {
+    move |completed_start: u64, cursor: u64| {
+        let mut scan_start = completed_start;
+        let mut best: Option<u64> = None;
+        for peer in peers.iter() {
+            if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
+                best = Some(best.map_or(sampled, |current| current.max(sampled)));
+            }
+        }
+        if let Some(candidate) = best {
+            scan_start = candidate;
+        }
+        let success_rate = policy.success_rate.expect("success policy");
+        let counters: Vec<(u32, u32)> = peers
+            .iter()
+            .map(|peer| peer.completed_success_snapshot(policy, scan_start))
+            .collect();
+        for index in success_rate.outliers(&counters) {
+            let endpoint = &peers[index];
+            if endpoint.is_healthy(now_millis()) {
+                endpoint.eject(
+                    policy.max_ejection,
+                    crate::upstream::health::EjectionReason::SuccessRate,
+                );
+            }
+        }
+        Some((scan_start, ()))
+    }
+}
+
 #[test]
 fn cluster_skips_ejected_endpoint() {
     let first = Arc::new(ManagedUpstreamEndpoint::new(
@@ -140,7 +176,6 @@ fn dynamic_discovery_refresh_reuses_existing_endpoint_state() {
     endpoint.mark_passive_failure(
         cluster.passive_health.as_ref(),
         PassiveFailureKind::ConnectError,
-        None,
     );
     assert!(!endpoint.is_healthy(now_millis()));
 
@@ -222,7 +257,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
             for _ in 0..7 {
                 peer.mark_passive_success_at_with_cohort(
                     Some(&policy),
-                    Some(peers.as_slice()),
+                    Some(group_compare(&peers, &policy)),
                     Some(&cohort),
                     start,
                 );
@@ -231,7 +266,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
         for _ in 0..8 {
             failing.mark_passive_success_at_with_cohort(
                 Some(&policy),
-                Some(peers.as_slice()),
+                Some(group_compare(&peers, &policy)),
                 Some(&cohort),
                 start,
             );
@@ -240,7 +275,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
             failing.mark_passive_failure_at_with_cohort(
                 Some(&policy),
                 PassiveFailureKind::Http5xx,
-                Some(peers.as_slice()),
+                Some(group_compare(&peers, &policy)),
                 Some(&cohort),
                 start + 10,
             );
@@ -255,7 +290,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
             for _ in 0..late_successes {
                 peer.mark_passive_success_at_with_cohort(
                     Some(&policy),
-                    Some(peers.as_slice()),
+                    Some(group_compare(&peers, &policy)),
                     Some(&cohort),
                     start + 20,
                 );
@@ -263,7 +298,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
         }
         healthy[0].mark_passive_success_at_with_cohort(
             Some(&policy),
-            Some(peers.as_slice()),
+            Some(group_compare(&peers, &policy)),
             Some(&cohort),
             start + 1_000,
         );
@@ -333,20 +368,16 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
         Arc::ptr_eq(&resolved.endpoint, &failing),
         "selection must return the failing endpoint"
     );
-    assert_eq!(
-        resolved.peers.as_ref().expect("snapshot").len(),
-        4,
-        "selection snapshot holds the old four-endpoint membership"
-    );
 
-    // Seed the completed interval: every host reaches 10 requests; the
-    // target stands at 8 successes / 2 failures.
+    // Seed the completed interval without scanning: every host reaches 10
+    // requests; the target stands at 8 successes / 2 failures.
     let start = 1_000_000u64;
+    type CompareNone = fn(u64, u64) -> Option<(u64, ())>;
     for peer in &healthy {
         for _ in 0..10 {
             peer.mark_passive_success_at_with_cohort(
                 Some(&policy),
-                Some(all_peers.as_slice()),
+                None::<CompareNone>,
                 Some(&cohort),
                 start,
             );
@@ -355,7 +386,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     for _ in 0..8 {
         failing.mark_passive_success_at_with_cohort(
             Some(&policy),
-            Some(all_peers.as_slice()),
+            None::<CompareNone>,
             Some(&cohort),
             start,
         );
@@ -364,7 +395,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
         failing.mark_passive_failure_at_with_cohort(
             Some(&policy),
             PassiveFailureKind::Http5xx,
-            Some(all_peers.as_slice()),
+            None::<CompareNone>,
             Some(&cohort),
             start + 10,
         );
@@ -378,31 +409,276 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     // and before the in-flight attempt completes.
     cluster.endpoints.store(Arc::new(all_peers.clone()));
 
-    // The first outcome after the boundary resolves peers at recording
-    // time, so the current five-endpoint membership performs the scan
-    // instead of the stale four-endpoint selection snapshot.
-    let peers = resolved.record_peers_for_outcome().expect("record peers");
-    assert_eq!(peers.len(), 5, "recording sees the grown membership");
-    failing.mark_passive_success_at_with_cohort(
-        Some(&policy),
-        Some(peers.as_slice()),
-        Some(&cohort),
-        start + 1_000,
-    );
+    // The production recorder resolves the current five-endpoint
+    // membership inside the boundary closure, so the grown set performs
+    // the scan even though selection happened before the growth.
+    resolved.mark_success_at(start + 1_000);
     assert!(
         !failing.is_healthy(now_millis()),
         "the completed cohort must eject the outlier through the current membership"
     );
 
-    // With success-rate disabled the outcome path must not resolve (scan)
-    // cluster membership at all.
+    // With success-rate disabled the outcome path builds no comparison and
+    // records without scanning cluster membership.
     let mut disabled = policy.clone();
     disabled.success_rate = None;
     resolved.passive_health = Some(disabled);
     assert!(
-        resolved.record_peers_for_outcome().is_none(),
-        "no peer resolution without a configured success-rate policy"
+        resolved.success_rate_compare().is_none(),
+        "no peer comparison without a configured success-rate policy"
     );
+    // Recording through the disabled policy stays O(1) and does not eject.
+    let survivor = healthy[0].clone();
+    assert!(survivor.is_healthy(now_millis()));
+    resolved.mark_success_at(start + 1_000);
+    assert!(
+        survivor.is_healthy(now_millis()),
+        "disabled success-rate must not scan"
+    );
+}
+
+#[test]
+fn removed_forward_endpoint_late_outcome_does_not_consume_live_scan() {
+    use crate::upstream::health::SuccessRatePolicy;
+
+    fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
+        Arc::new(ManagedUpstreamEndpoint::new(
+            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
+        ))
+    }
+
+    let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..3).map(|_| endpoint()).collect();
+    let failing = endpoint();
+    let removed = endpoint();
+    let replacements: Vec<Arc<ManagedUpstreamEndpoint>> = (0..2).map(|_| endpoint()).collect();
+    // Old set holds the endpoint that is about to leave; the new set swaps
+    // it for two fresh peers so the live set still qualifies.
+    let mut old_peers = healthy.clone();
+    old_peers.push(failing.clone());
+    old_peers.push(removed.clone());
+    let mut new_peers = healthy.clone();
+    new_peers.push(failing.clone());
+    new_peers.extend(replacements.iter().cloned());
+    assert_eq!(new_peers.len(), 6);
+    let cohort = Arc::new(SuccessRateCohort::new());
+    let policy = PassiveHealthPolicy {
+        consecutive_5xx: 100,
+        consecutive_timeouts: 100,
+        consecutive_connect_errors: 100,
+        consecutive_resets: 100,
+        max_ejection: Duration::from_secs(30),
+        latency_threshold: None,
+        latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+        success_rate: Some(SuccessRatePolicy {
+            min_requests: 8,
+            min_hosts: 5,
+            stdev_factor_milli: 1_900,
+            interval_ms: 1_000,
+            include_local_failures: true,
+            allow_probe_uneject: false,
+        }),
+    };
+    let cluster = Arc::new(UpstreamProxyCluster {
+        key: Arc::<str>::from("discovery-shrink"),
+        static_endpoints: Arc::new(old_peers.clone()),
+        endpoints: ArcSwap::from_pointee(old_peers.clone()),
+        discovery: None,
+        trust: None,
+        discovery_started: AtomicBool::new(false),
+        passive_health: Some(policy.clone()),
+        success_rate_cohort: cohort.clone(),
+        max_concurrency: None,
+        // Select the endpoint that is about to leave (last of the old set).
+        rr_counter: AtomicUsize::new(old_peers.len() - 1),
+    });
+    let removed_resolved = cluster.select().expect("removed selection");
+    assert!(
+        Arc::ptr_eq(&removed_resolved.endpoint, &removed),
+        "selection must return the endpoint that later leaves"
+    );
+
+    // Seed the completed interval without scanning: healthy hosts at 10/0,
+    // the target at 8/2.
+    let start = 1_000_000u64;
+    type CompareNone = fn(u64, u64) -> Option<(u64, ())>;
+    for peer in healthy.iter().chain(replacements.iter()) {
+        for _ in 0..10 {
+            peer.mark_passive_success_at_with_cohort(
+                Some(&policy),
+                None::<CompareNone>,
+                Some(&cohort),
+                start,
+            );
+        }
+    }
+    for _ in 0..10 {
+        removed.mark_passive_success_at_with_cohort(
+            Some(&policy),
+            None::<CompareNone>,
+            Some(&cohort),
+            start,
+        );
+    }
+    for _ in 0..8 {
+        failing.mark_passive_success_at_with_cohort(
+            Some(&policy),
+            None::<CompareNone>,
+            Some(&cohort),
+            start,
+        );
+    }
+    for _ in 0..2 {
+        failing.mark_passive_failure_at_with_cohort(
+            Some(&policy),
+            PassiveFailureKind::Http5xx,
+            None::<CompareNone>,
+            Some(&cohort),
+            start + 10,
+        );
+    }
+    assert!(failing.is_healthy(now_millis()));
+
+    // Membership drops the selected endpoint before its in-flight attempt
+    // completes; replacements keep the live set eligible.
+    cluster.endpoints.store(Arc::new(new_peers.clone()));
+
+    // The removed endpoint's late outcome after the boundary must decline
+    // without consuming the live cluster's one scan.
+    removed_resolved.mark_success_at(start + 1_000);
+    assert!(
+        failing.is_healthy(now_millis()),
+        "removed endpoint must not consume the live scan"
+    );
+
+    // A current member's outcome then performs the scan and ejects the
+    // outlier, proving the cursor was still pending.
+    let trigger = cluster.select().expect("live selection");
+    assert!(
+        new_peers
+            .iter()
+            .any(|peer| Arc::ptr_eq(peer, &trigger.endpoint)),
+        "trigger must come from the live set"
+    );
+    trigger.mark_success_at(start + 1_000);
+    assert!(
+        !failing.is_healthy(now_millis()),
+        "live member must still scan and eject the outlier"
+    );
+}
+
+#[test]
+fn unsampled_peer_triggers_group_chosen_cohort_scan() {
+    use crate::upstream::health::SuccessRatePolicy;
+
+    fn endpoint() -> Arc<ManagedUpstreamEndpoint> {
+        Arc::new(ManagedUpstreamEndpoint::new(
+            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
+        ))
+    }
+
+    let healthy: Vec<Arc<ManagedUpstreamEndpoint>> = (0..4).map(|_| endpoint()).collect();
+    let failing = endpoint();
+    let unsampled = endpoint();
+    let mut members = healthy.clone();
+    members.push(failing.clone());
+    members.push(unsampled.clone());
+    assert_eq!(members.len(), 6);
+    let cohort = Arc::new(SuccessRateCohort::new());
+    let policy = PassiveHealthPolicy {
+        consecutive_5xx: 100,
+        consecutive_timeouts: 100,
+        consecutive_connect_errors: 100,
+        consecutive_resets: 100,
+        max_ejection: Duration::from_secs(30),
+        latency_threshold: None,
+        latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+        success_rate: Some(SuccessRatePolicy {
+            min_requests: 8,
+            min_hosts: 5,
+            stdev_factor_milli: 1_900,
+            interval_ms: 1_000,
+            include_local_failures: true,
+            allow_probe_uneject: false,
+        }),
+    };
+    let cluster = Arc::new(UpstreamProxyCluster {
+        key: Arc::<str>::from("idle-gap"),
+        static_endpoints: Arc::new(members.clone()),
+        endpoints: ArcSwap::from_pointee(members.clone()),
+        discovery: None,
+        trust: None,
+        discovery_started: AtomicBool::new(false),
+        passive_health: Some(policy.clone()),
+        success_rate_cohort: cohort.clone(),
+        max_concurrency: None,
+        rr_counter: AtomicUsize::new(0),
+    });
+    // Seed interval zero: four peers at 10/0, the target at 8/2, the sixth
+    // peer idle. Record without scanning so the boundary chooses.
+    let start = 1_000_000u64;
+    type CompareNone = fn(u64, u64) -> Option<(u64, ())>;
+    for peer in &healthy {
+        for _ in 0..10 {
+            peer.mark_passive_success_at_with_cohort(
+                Some(&policy),
+                None::<CompareNone>,
+                Some(&cohort),
+                start,
+            );
+        }
+    }
+    for _ in 0..8 {
+        failing.mark_passive_success_at_with_cohort(
+            Some(&policy),
+            None::<CompareNone>,
+            Some(&cohort),
+            start,
+        );
+    }
+    for _ in 0..2 {
+        failing.mark_passive_failure_at_with_cohort(
+            Some(&policy),
+            PassiveFailureKind::Http5xx,
+            None::<CompareNone>,
+            Some(&cohort),
+            start + 10,
+        );
+    }
+    assert!(failing.is_healthy(now_millis()));
+
+    // Idle gap of a full interval, then the never-sampled sixth peer's
+    // success closes the next boundary. Group state still points at the
+    // sampled interval zero, so the target ejects even though the
+    // recording host never sampled it.
+    cluster
+        .endpoints
+        .load_full()
+        .iter()
+        .find(|peer| Arc::ptr_eq(peer, &unsampled))
+        .expect("unsampled member");
+    // Select the unsampled peer deterministically: rotate until it is picked.
+    let unsampled_resolved = loop {
+        let candidate = cluster.select().expect("selection");
+        if Arc::ptr_eq(&candidate.endpoint, &unsampled) {
+            break candidate;
+        }
+    };
+    unsampled_resolved.mark_success_at(start + 2_000);
+    assert!(
+        !failing.is_healthy(now_millis()),
+        "group-chosen scan must eject the interval-zero outlier"
+    );
+
+    // A repeat boundary trigger must not re-scan the consumed interval.
+    let repeat = cluster.select().expect("repeat selection");
+    repeat.mark_success_at(start + 2_000);
+    for peer in &healthy {
+        assert!(
+            peer.is_healthy(now_millis()),
+            "repeat trigger must not eject healthy peers"
+        );
+    }
+    assert!(!failing.is_healthy(now_millis()), "target stays ejected");
 }
 
 #[test]
@@ -424,7 +700,7 @@ fn cluster_adaptive_failure_rate_ejects_endpoint() {
         endpoint.mark_passive_success(Some(&policy));
     }
     for _ in 0..4 {
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::ConnectError, None);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::ConnectError);
     }
     assert!(!endpoint.is_healthy(now_millis()));
 }
@@ -546,7 +822,7 @@ fn forward_local_failures_follow_include_flag() {
             for _ in 0..10 {
                 peer.mark_passive_success_at_with_cohort(
                     Some(&policy),
-                    Some(peers.as_slice()),
+                    Some(group_compare(&peers, &policy)),
                     Some(&cohort),
                     now,
                 );
@@ -555,7 +831,7 @@ fn forward_local_failures_follow_include_flag() {
         for _ in 0..9 {
             failing.mark_passive_success_at_with_cohort(
                 Some(&policy),
-                Some(peers.as_slice()),
+                Some(group_compare(&peers, &policy)),
                 Some(&cohort),
                 now,
             );
@@ -565,7 +841,7 @@ fn forward_local_failures_follow_include_flag() {
             failing.mark_passive_failure_at_with_cohort(
                 Some(&policy),
                 PassiveFailureKind::Timeout,
-                Some(peers.as_slice()),
+                Some(group_compare(&peers, &policy)),
                 Some(&cohort),
                 now + 1,
             );
@@ -573,7 +849,7 @@ fn forward_local_failures_follow_include_flag() {
         assert!(failing.is_healthy(now_millis()), "the cohort is still open");
         healthy[0].mark_passive_success_at_with_cohort(
             Some(&policy),
-            Some(peers.as_slice()),
+            Some(group_compare(&peers, &policy)),
             Some(&cohort),
             now + 10_000,
         );
@@ -612,15 +888,15 @@ fn unconfigured_failure_kind_breaks_forward_consecutive_streaks() {
         success_rate: None,
     };
 
-    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
-    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset, None);
-    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
+    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset);
+    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
     assert!(
         endpoint.is_healthy(now_millis()),
         "an unconfigured reset interrupts the 5xx streak"
     );
 
-    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
+    endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
     assert!(
         !endpoint.is_healthy(now_millis()),
         "two adjacent 5xx failures still eject"
