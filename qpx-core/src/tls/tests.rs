@@ -16,6 +16,11 @@ fn qpx_default_rustls_provider_prefers_hybrid_post_quantum_key_exchange() {
         Some(rustls::NamedGroup::X25519MLKEM768),
         "the default TLS profile should prefer hybrid X25519+ML-KEM-768"
     );
+    assert_eq!(
+        provider.kx_groups.get(1).map(|group| group.name()),
+        Some(rustls::NamedGroup::secp384r1),
+        "the TLS 1.3 client should offer its preferred classical share after the hybrid share"
+    );
 }
 
 #[test]
