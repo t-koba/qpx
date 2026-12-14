@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(feature = "http3")]
 use tokio::net::lookup_host;
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::watch;
 use tokio::time::{Duration, Instant, timeout};
 
 use super::{OriginEndpoint, dispatch::default_port_for_scheme, parse_origin_target};
@@ -28,7 +29,34 @@ struct CachedSystemNameservers {
     nameservers: Vec<SocketAddr>,
 }
 
-static SYSTEM_NAMESERVER_CACHE: OnceLock<Mutex<Option<CachedSystemNameservers>>> = OnceLock::new();
+/// Loader-owned state for the shared system-nameserver cache.
+///
+/// The in-flight slot lets concurrent callers join a single blocking load
+/// instead of queueing one load each. The load itself is owned by a detached
+/// publisher task (see [`publish_system_nameservers`]), so dropping or timing
+/// out a waiting caller neither cancels the load nor loses its result.
+struct SystemNameserverState {
+    cache: Option<CachedSystemNameservers>,
+    in_flight: Option<(u64, watch::Receiver<Option<SystemNameserverOutcome>>)>,
+    next_load_id: u64,
+}
+
+/// Shared outcome of one system-nameserver load generation. Failures cross the
+/// single-flight boundary as strings because [`anyhow::Error`] is not `Clone`;
+/// they are never cached, so the next caller retries with a fresh load.
+type SystemNameserverOutcome = Result<Vec<SocketAddr>, String>;
+
+static SYSTEM_NAMESERVER_STATE: OnceLock<Mutex<SystemNameserverState>> = OnceLock::new();
+
+fn system_nameserver_state() -> &'static Mutex<SystemNameserverState> {
+    SYSTEM_NAMESERVER_STATE.get_or_init(|| {
+        Mutex::new(SystemNameserverState {
+            cache: None,
+            in_flight: None,
+            next_load_id: 0,
+        })
+    })
+}
 
 pub(crate) async fn discover_origin_endpoints(
     base_upstream: &str,
@@ -588,29 +616,127 @@ use self::parser::{
 pub(super) use self::parser::{dns_response_matches_query, encode_dns_name, parse_dns_name};
 
 async fn system_nameservers() -> Result<Vec<SocketAddr>> {
-    let now = Instant::now();
-    let cache = SYSTEM_NAMESERVER_CACHE.get_or_init(|| Mutex::new(None));
-    if let Some(cached) = cache
-        .lock()
-        .map_err(|_| anyhow!("system nameserver cache lock poisoned"))?
-        .as_ref()
-        .filter(|cached| now.duration_since(cached.loaded_at) < SYSTEM_NAMESERVER_CACHE_TTL)
-        .cloned()
-    {
-        return Ok(cached.nameservers);
-    }
+    let state = system_nameserver_state();
+    let (load_id, receiver) = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| anyhow!("system nameserver cache lock poisoned"))?;
+        let now = Instant::now();
+        if let Some(cached) = guard
+            .cache
+            .as_ref()
+            .filter(|cached| now.duration_since(cached.loaded_at) < SYSTEM_NAMESERVER_CACHE_TTL)
+            .cloned()
+        {
+            return Ok(cached.nameservers);
+        }
+        if let Some((load_id, receiver)) = guard.in_flight.as_ref() {
+            (*load_id, receiver.clone())
+        } else {
+            let (sender, receiver) = watch::channel(None);
+            let load_id = guard.next_load_id;
+            guard.next_load_id = guard.next_load_id.wrapping_add(1);
+            guard.in_flight = Some((load_id, receiver.clone()));
+            tokio::spawn(publish_system_nameservers(load_id, sender));
+            (load_id, receiver)
+        }
+    };
+    await_system_nameserver_load(state, load_id, receiver).await
+}
 
-    let nameservers = tokio::task::spawn_blocking(parse_system_nameservers)
-        .await
-        .map_err(|err| anyhow!("system nameserver loader task failed: {err}"))??;
-    *cache
+async fn await_system_nameserver_load(
+    state: &'static Mutex<SystemNameserverState>,
+    load_id: u64,
+    mut receiver: watch::Receiver<Option<SystemNameserverOutcome>>,
+) -> Result<Vec<SocketAddr>> {
+    if receiver.wait_for(|slot| slot.is_some()).await.is_err() {
+        // The publisher went away without publishing (it must send on every
+        // path below, so this is a last-resort guard). Drop our generation so
+        // a later caller retries instead of observing the dead channel.
+        clear_system_nameserver_load(state, load_id);
+        return Err(anyhow!("system nameserver loader went away"));
+    }
+    match receiver.borrow().clone() {
+        Some(Ok(nameservers)) => Ok(nameservers),
+        Some(Err(err)) => Err(anyhow!("{err}")),
+        None => Err(anyhow!("system nameserver loader went away")),
+    }
+}
+
+fn clear_system_nameserver_load(state: &'static Mutex<SystemNameserverState>, load_id: u64) {
+    if let Ok(mut guard) = state.lock()
+        && guard
+            .in_flight
+            .as_ref()
+            .is_some_and(|(id, _)| *id == load_id)
+    {
+        guard.in_flight = None;
+    }
+}
+
+/// Owns one system-nameserver load generation: runs the blocking file read to
+/// completion even if every waiting caller has timed out, publishes a success
+/// to the cache, wakes the joiners, and only then releases the in-flight slot
+/// so a later caller either observes this result or starts a fresh load.
+/// Failures are published to the joiners but never cached.
+async fn publish_system_nameservers(
+    load_id: u64,
+    sender: watch::Sender<Option<SystemNameserverOutcome>>,
+) {
+    let outcome: SystemNameserverOutcome =
+        match tokio::task::spawn_blocking(load_system_nameservers_blocking).await {
+            Ok(Ok(nameservers)) => Ok(nameservers),
+            Ok(Err(err)) => Err(format!("{err:#}")),
+            Err(err) => Err(format!("system nameserver loader task failed: {err}")),
+        };
+    if let Ok(mut guard) = system_nameserver_state().lock() {
+        if let Ok(nameservers) = outcome.as_ref() {
+            guard.cache = Some(CachedSystemNameservers {
+                loaded_at: Instant::now(),
+                nameservers: nameservers.clone(),
+            });
+        }
+        // Wake the joiners before releasing the slot: a caller arriving in
+        // between still observes the published value instead of starting a
+        // duplicate load.
+        let _ = sender.send(Some(outcome));
+        if guard
+            .in_flight
+            .as_ref()
+            .is_some_and(|(id, _)| *id == load_id)
+        {
+            guard.in_flight = None;
+        }
+        return;
+    }
+    let _ = sender.send(Some(outcome));
+}
+
+fn load_system_nameservers_blocking() -> Result<Vec<SocketAddr>> {
+    #[cfg(test)]
+    if let Some(loader) = test_system_nameserver_loader() {
+        return loader();
+    }
+    parse_system_nameservers()
+}
+
+#[cfg(test)]
+use std::sync::Arc;
+
+#[cfg(test)]
+type TestSystemNameserverLoader = Arc<dyn Fn() -> Result<Vec<SocketAddr>> + Send + Sync + 'static>;
+
+#[cfg(test)]
+static TEST_SYSTEM_NAMESERVER_LOADER: OnceLock<Mutex<Option<TestSystemNameserverLoader>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+fn test_system_nameserver_loader() -> Option<TestSystemNameserverLoader> {
+    TEST_SYSTEM_NAMESERVER_LOADER
+        .get_or_init(|| Mutex::new(None))
         .lock()
-        .map_err(|_| anyhow!("system nameserver cache lock poisoned"))? =
-        Some(CachedSystemNameservers {
-            loaded_at: Instant::now(),
-            nameservers: nameservers.clone(),
-        });
-    Ok(nameservers)
+        .ok()?
+        .clone()
 }
 
 fn parse_system_nameservers() -> Result<Vec<SocketAddr>> {
@@ -637,4 +763,130 @@ fn parse_system_nameservers() -> Result<Vec<SocketAddr>> {
         return Err(anyhow!("no DNS nameservers found in /etc/resolv.conf"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod system_nameserver_tests {
+    use super::*;
+    use std::sync::{
+        Condvar,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// A controllable stand-in for the blocking `/etc/resolv.conf` read: it
+    /// blocks until the test releases it and counts how often it was entered.
+    struct HeldSystemNameserverLoader {
+        entries: AtomicUsize,
+        gate: Mutex<bool>,
+        release: Condvar,
+        nameservers: Vec<SocketAddr>,
+    }
+
+    impl HeldSystemNameserverLoader {
+        fn load(&self) -> Result<Vec<SocketAddr>> {
+            self.entries.fetch_add(1, Ordering::SeqCst);
+            let mut released = self.gate.lock().expect("test gate lock");
+            while !*released {
+                released = self.release.wait(released).expect("test gate wait");
+            }
+            Ok(self.nameservers.clone())
+        }
+
+        fn release(&self) {
+            *self.gate.lock().expect("test gate lock") = true;
+            self.release.notify_all();
+        }
+
+        fn entries(&self) -> usize {
+            self.entries.load(Ordering::SeqCst)
+        }
+    }
+
+    fn reset_system_nameserver_state_for_tests() {
+        if let Ok(mut guard) = system_nameserver_state().lock() {
+            guard.cache = None;
+            guard.in_flight = None;
+        }
+        if let Ok(mut hook) = TEST_SYSTEM_NAMESERVER_LOADER
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+        {
+            hook.take();
+        }
+    }
+
+    async fn join_system_nameservers(
+        handle: tokio::task::JoinHandle<Result<Vec<SocketAddr>>>,
+    ) -> Result<Vec<SocketAddr>> {
+        timeout(Duration::from_secs(5), handle)
+            .await
+            .map_err(|_| anyhow!("timed out waiting for joined load"))?
+            .map_err(|err| anyhow!("joined load task failed: {err}"))?
+    }
+
+    #[tokio::test]
+    async fn system_nameserver_load_is_single_flight_under_caller_timeout() -> Result<()> {
+        reset_system_nameserver_state_for_tests();
+        let expected: Vec<SocketAddr> = vec!["127.0.0.1:53".parse()?];
+        let held = Arc::new(HeldSystemNameserverLoader {
+            entries: AtomicUsize::new(0),
+            gate: Mutex::new(false),
+            release: Condvar::new(),
+            nameservers: expected.clone(),
+        });
+        {
+            let held = held.clone();
+            let loader: TestSystemNameserverLoader = Arc::new(move || held.load());
+            *TEST_SYSTEM_NAMESERVER_LOADER
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .expect("test loader lock") = Some(loader);
+        }
+
+        // Caller A starts the load and stays held inside the blocking read.
+        let initiator = tokio::spawn(system_nameservers());
+        timeout(Duration::from_secs(5), async {
+            while held.entries() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("system nameserver load was not entered"))?;
+
+        // Caller A times out: dropping (aborting) its future must neither
+        // cancel the detached load nor lose its eventual result.
+        initiator.abort();
+        let _ = initiator.await;
+
+        // Callers B and C arrive while the load is held and must join it
+        // instead of starting additional blocking loads.
+        let joiner_b = tokio::spawn(system_nameservers());
+        let joiner_c = tokio::spawn(system_nameservers());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            held.entries(),
+            1,
+            "concurrent callers must join the in-flight load"
+        );
+
+        held.release();
+        assert_eq!(join_system_nameservers(joiner_b).await?, expected);
+        assert_eq!(join_system_nameservers(joiner_c).await?, expected);
+        assert_eq!(
+            held.entries(),
+            1,
+            "the held load must have run exactly once"
+        );
+
+        // A later caller observes the published cache without a second load.
+        assert_eq!(system_nameservers().await?, expected);
+        assert_eq!(
+            held.entries(),
+            1,
+            "the cached value must be served without reloading"
+        );
+
+        reset_system_nameserver_state_for_tests();
+        Ok(())
+    }
 }
