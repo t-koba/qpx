@@ -544,6 +544,10 @@ pub(super) fn default_upstream_discovery_max_ttl_ms() -> u64 {
     300_000
 }
 
+pub(super) fn default_upstream_discovery_stale_hold_ms() -> u64 {
+    30_000
+}
+
 pub(super) fn default_rate_limit_key() -> String {
     "src_ip".to_string()
 }

@@ -394,6 +394,7 @@ fn discovery_config(kind: UpstreamDiscoveryKind) -> UpstreamDiscoveryConfig {
         interval_ms: 30_000,
         min_ttl_ms: 1_000,
         max_ttl_ms: 30_000,
+        stale_hold_ms: 30_000,
     }
 }
 

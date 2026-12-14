@@ -670,7 +670,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
             },
             "upstreamConfig": {
                 // Loader (validate/upstreams.rs): discovery limits are >= 1
-                // whenever discovery is present (port is u16, hence 65535);
+                // whenever discovery is present (port is u16, hence 65535),
+                // except stale_hold_ms which may be 0 to withdraw immediately;
                 // min_ttl <= max_ttl is cross-field and stays loader-only.
                 // resilience shares the route-level rules.
                 "type": "object",
@@ -681,6 +682,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "interval_ms": {"type": "integer", "minimum": 1},
                             "min_ttl_ms": {"type": "integer", "minimum": 1},
                             "max_ttl_ms": {"type": "integer", "minimum": 1},
+                            "stale_hold_ms": {"type": "integer", "minimum": 0},
                             "port": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535}
                         }
                     },

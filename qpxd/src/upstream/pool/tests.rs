@@ -1,4 +1,7 @@
-use super::cluster::{ManagedUpstreamEndpoint, PassiveHealthPolicy, UpstreamProxyCluster};
+use super::cluster::{
+    ManagedUpstreamEndpoint, PassiveHealthPolicy, UpstreamProxyCluster, discovery_hold_expired,
+    discovery_refresh_delay, stale_hold_remaining_ms,
+};
 use super::send::upstream_proxy_pool_key;
 use super::sender_pool::UpstreamProxyPool;
 use crate::runtime::now_millis;
@@ -622,5 +625,59 @@ fn unconfigured_failure_kind_breaks_forward_consecutive_streaks() {
     assert!(
         !endpoint.is_healthy(now_millis()),
         "two adjacent 5xx failures still eject"
+    );
+}
+
+#[test]
+fn discovery_stale_hold_expires_only_after_valid_answer() {
+    assert_eq!(stale_hold_remaining_ms(Some(0), 300_000, 30_000), Some(0));
+    assert!(!discovery_hold_expired(None, 1_000_000, 30_000));
+    assert!(!discovery_hold_expired(Some(1000), 1000 + 29_999, 30_000));
+    assert!(discovery_hold_expired(Some(1000), 1000 + 30_000, 30_000));
+    assert!(discovery_hold_expired(Some(1000), u64::MAX, 30_000));
+    assert!(discovery_hold_expired(Some(1000), 1000, 0));
+    assert!(!discovery_hold_expired(Some(5000), 1000, 30_000));
+}
+
+#[test]
+fn discovery_refresh_delay_caps_sleep_at_hold_expiry() {
+    assert_eq!(stale_hold_remaining_ms(None, 1_000_000, 30_000), None);
+    assert_eq!(
+        stale_hold_remaining_ms(Some(0), 10_000, 30_000),
+        Some(20_000)
+    );
+    assert_eq!(stale_hold_remaining_ms(Some(0), 35_000, 30_000), Some(0));
+    assert_eq!(
+        stale_hold_remaining_ms(Some(5_000), 1_000, 30_000),
+        Some(30_000)
+    );
+
+    let normal = Duration::from_secs(300);
+    assert_eq!(
+        discovery_refresh_delay(normal, Some(0), 10_000, 30_000, false),
+        Duration::from_secs(20)
+    );
+    // Already expired positive hold: wake immediately so withdrawal is not
+    // delayed by a full refresh interval.
+    assert_eq!(
+        discovery_refresh_delay(normal, Some(0), 35_000, 30_000, false),
+        Duration::ZERO
+    );
+    assert_eq!(
+        discovery_refresh_delay(normal, Some(0), 0, 0, false),
+        normal,
+        "zero hold right after a valid answer keeps the normal cadence"
+    );
+    assert_eq!(
+        discovery_refresh_delay(normal, Some(0), 10_000, 30_000, true),
+        normal
+    );
+    assert_eq!(
+        discovery_refresh_delay(normal, None, 10_000, 30_000, false),
+        normal
+    );
+    assert_eq!(
+        discovery_refresh_delay(Duration::from_secs(5), Some(0), 10_000, 30_000, false),
+        Duration::from_secs(5)
     );
 }
