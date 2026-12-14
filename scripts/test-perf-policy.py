@@ -385,7 +385,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(DRIVER.needs_confirmation(first, True))
         confirmation, _ = self.measure(lane, [pair(lane)], "confirm-cleared-confirm")
         self.assertEqual(confirmation["status"], "PASSED")
-        final = DRIVER.resolve_paired_confirmation(first, confirmation)
+        final = DRIVER.resolve_paired_confirmation(first, confirmation, lane["policy"]["paired_regression"])
         self.assertEqual(final["status"], "PASSED")
         self.assertEqual(final["misses"], [])
         self.assertEqual(final["unconfirmed_misses"], first["misses"])
@@ -393,9 +393,10 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(final["confirmation"]["confirmed_metrics"], [])
         self.assertEqual(final["confirmation"]["attempt"], confirmation["attempt"])
         self.assertEqual(final["confirmation"]["different_metric_misses"], [])
-        self.assertEqual(final["ratios"], confirmation["ratios"])
+        self.assertEqual(final["ratios"]["p99_latency_ratio"], 1.1)
         self.assertEqual(final["candidate_ratios"], first["ratios"])
         self.assertEqual(final["confirmation"]["ratios"], confirmation["ratios"])
+        self.assertEqual(final["confirmation"]["pooled_ratios"], final["ratios"])
         self.assertEqual(exit_code([final]), 0)
 
     def test_paired_confirmation_same_metric_stays_regressed(self):
@@ -403,48 +404,50 @@ class PolicyTests(unittest.TestCase):
         first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-same-first")
         confirmation, _ = self.measure(lane, [pair(lane, p99=1.3)], "confirm-same-confirm")
         self.assertEqual((first["status"], confirmation["status"]), ("REGRESSED", "REGRESSED"))
-        final = DRIVER.resolve_paired_confirmation(first, confirmation)
+        final = DRIVER.resolve_paired_confirmation(first, confirmation, lane["policy"]["paired_regression"])
         self.assertEqual(final["status"], "REGRESSED")
         self.assertEqual(final["confirmation"]["confirmed_metrics"], ["p99_latency_ratio"])
         self.assertEqual(final["confirmation"]["status"], "REGRESSED")
         self.assertEqual(final["confirmation"]["attempt"], confirmation["attempt"])
-        self.assertEqual(final["ratios"], first["ratios"])
+        self.assertEqual(final["ratios"]["p99_latency_ratio"], 1.25)
+        self.assertEqual(final["candidate_ratios"], first["ratios"])
         self.assertEqual(final["confirmation"]["ratios"], confirmation["ratios"])
-        # Only the reproduced metric stays in misses; nothing else is confirmed.
+        # Only the pooled-miss metric stays in misses, at its pooled median.
         self.assertTrue(all(m.split()[0] == "p99_latency_ratio" for m in final["misses"]))
-        self.assertEqual(final["misses"], first["misses"])
+        self.assertEqual(final["misses"], ["p99_latency_ratio 1.250000 > 1.100000"])
         self.assertEqual(exit_code([final]), 1)
         # A multi-miss first run keeps only the reproduced metric as a miss.
         multi = dict(first)
         multi["misses"] = list(first["misses"]) + ["throughput_ratio 0.100000 < 0.950000"]
-        cleared_part = DRIVER.resolve_paired_confirmation(multi, confirmation)
+        cleared_part = DRIVER.resolve_paired_confirmation(multi, confirmation, lane["policy"]["paired_regression"])
         self.assertEqual(cleared_part["status"], "REGRESSED")
-        self.assertEqual(cleared_part["misses"], first["misses"])
+        self.assertEqual(cleared_part["misses"], ["p99_latency_ratio 1.250000 > 1.100000"])
         self.assertEqual(cleared_part["unconfirmed_misses"], ["throughput_ratio 0.100000 < 0.950000"])
         self.assertEqual(cleared_part["confirmation"]["different_metric_misses"], [])
 
     def test_paired_confirmation_invalid_or_different_metric_never_confirms(self):
         lane = self.pair_lanes[0]
         first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-invalid-first")
-        # Different-metric regression is not a reproduction: final PASSED.
+        # Pooled verdict: a severe miss in three of six rounds on any metric
+        # remains a pooled miss, so the candidate stays REGRESSED on it
+        # while the first sample's p99 miss becomes unconfirmed.
         different, _ = self.measure(lane, [pair(lane, throughput=0.5)], "confirm-different-confirm")
         self.assertEqual(different["status"], "REGRESSED")
-        final = DRIVER.resolve_paired_confirmation(first, different)
-        self.assertEqual(final["status"], "PASSED")
-        self.assertEqual(final["misses"], [])
+        final = DRIVER.resolve_paired_confirmation(first, different, lane["policy"]["paired_regression"])
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["confirmed_metrics"], ["throughput_ratio"])
+        self.assertTrue(all(m.split()[0] == "throughput_ratio" for m in final["misses"]))
         self.assertEqual(final["unconfirmed_misses"], first["misses"])
-        self.assertEqual(final["confirmation"]["confirmed_metrics"], [])
         self.assertEqual(final["confirmation"]["different_metric_misses"], different["misses"])
-        self.assertEqual(final["ratios"], different["ratios"])
         self.assertEqual(final["candidate_ratios"], first["ratios"])
-        self.assertEqual(exit_code([final]), 0)
+        self.assertEqual(exit_code([final]), 1)
         # Invalid confirmations never clear a valid first regression.
         for invalid in ({"lane": lane["name"], "assessment": "paired", "mode": "shared",
                          "status": "INCONCLUSIVE", "reasons": ["pinned reference missing"], "attempt": 1},
                         {"lane": lane["name"], "assessment": "paired", "mode": "shared",
                          "status": "ERROR", "error": "sampler crashed", "attempt": 1}):
             with self.subTest(status=invalid["status"]):
-                kept = DRIVER.resolve_paired_confirmation(first, invalid)
+                kept = DRIVER.resolve_paired_confirmation(first, invalid, lane["policy"]["paired_regression"])
                 self.assertEqual(kept["status"], "REGRESSED")
                 self.assertEqual(kept["misses"], first["misses"])
                 self.assertNotIn("unconfirmed_misses", kept)
@@ -453,6 +456,34 @@ class PolicyTests(unittest.TestCase):
                 self.assertTrue(kept["confirmation"]["reasons"])
                 self.assertEqual(kept["ratios"], first["ratios"])
                 self.assertEqual(exit_code([kept]), 1)
+
+    def test_pooled_confirmation_borderline_rounds_decide_by_pooled_median(self):
+        lane = self.pair_lanes[0]
+        limits = lane["policy"]["paired_regression"]
+
+        def sample(p99_rounds, misses):
+            return {"status": "REGRESSED" if misses else "PASSED",
+                    "misses": misses,
+                    "ratios": {"throughput_ratio": 1.0, "cpu_efficiency_ratio": 1.0,
+                               "p99_latency_ratio": sorted(p99_rounds)[1]},
+                    "per_round_ratios": [{"throughput_ratio": 1.0, "cpu_efficiency_ratio": 1.0,
+                                           "p99_latency_ratio": value} for value in p99_rounds],
+                    "attempt": 1}
+
+        # Candidate median-of-3 misses (1.104), confirmation median passes
+        # (1.08): pooled median of six rounds is 1.09, inside the limit.
+        first = sample([1.104, 1.09, 1.12], ["p99_latency_ratio 1.104000 > 1.100000"])
+        confirmation = sample([1.08, 1.09, 1.07], [])
+        final = DRIVER.resolve_paired_confirmation(first, confirmation, limits)
+        self.assertEqual(final["status"], "PASSED")
+        self.assertAlmostEqual(final["ratios"]["p99_latency_ratio"], 1.09)
+        self.assertEqual(final["unconfirmed_misses"], first["misses"])
+        # Sustained miss in both samples: pooled median 1.13 still misses.
+        sustained = sample([1.15, 1.16, 1.14], ["p99_latency_ratio 1.150000 > 1.100000"])
+        final = DRIVER.resolve_paired_confirmation(first, sustained, limits)
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertAlmostEqual(final["ratios"]["p99_latency_ratio"], 1.13)
+        self.assertEqual(final["confirmation"]["confirmed_metrics"], ["p99_latency_ratio"])
 
     def test_confirm_paired_lane_writes_confirmation_and_switches_verdict(self):
         lane = self.pair_lanes[0]
@@ -468,7 +499,11 @@ class PolicyTests(unittest.TestCase):
         final, confirmation = DRIVER.confirm_paired_lane(
             lane, first, confirm_measure, "shared", lane_dir)
         self.assertEqual((final["status"], confirmation["status"]), ("PASSED", "PASSED"))
-        self.assertEqual(final["ratios"], confirmation["ratios"])
+        # Final ratios are the pooled median over candidate + confirmation
+        # rounds (p99: median of 1.2 x3 and 1.0 x3 is exactly the 1.10 limit).
+        self.assertEqual(final["ratios"]["p99_latency_ratio"], 1.1)
+        self.assertEqual(final["candidate_ratios"], first["ratios"])
+        self.assertEqual(len(final["per_round_ratios"]), 6)
         self.assertEqual(len(calls), 1)
         evidence = lane_dir / "paired-confirmation" / "confirmation.json"
         self.assertTrue(evidence.is_file())

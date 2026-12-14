@@ -69,30 +69,102 @@ def needs_confirmation(result, diagnostic):
             and result.get("status") == "REGRESSED")
 
 
-def resolve_paired_confirmation(first, confirmation):
-    """Apply the option-A confirmation verdict without changing thresholds.
+def _pooled_confirmation_verdict(first, confirmation, limits):
+    """Pooled-median verdict over candidate + confirmation rounds, or None.
 
-    REGRESSED is final only when the same metric misses in both the first
-    and the confirmation sample. A PASSED confirmation, or a REGRESSED
-    confirmation on disjoint metrics, clears the candidate to PASSED while
-    keeping the first misses visible as ``unconfirmed_misses``. An invalid
-    confirmation (INCONCLUSIVE/ERROR and any other non-decisive status)
-    never clears a valid first regression.
+    Returns (ratios, pooled_rounds, misses) when both samples carry
+    per-round ratios for every paired metric and limits are known;
+    otherwise None so the caller falls back to the option-A verdict.
+    The pooled median classifies the same thresholds with twice the
+    rounds, which is what makes a borderline median-of-3 result
+    reproducible instead of a coin flip on runner noise.
+    """
+    metrics = (("throughput_ratio", "min_throughput_ratio", "min"),
+               ("cpu_efficiency_ratio", "min_cpu_efficiency_ratio", "min"),
+               ("p99_latency_ratio", "max_p99_latency_ratio", "max"))
+    first_rounds = first.get("per_round_ratios")
+    conf_rounds = confirmation.get("per_round_ratios")
+    if not isinstance(first_rounds, list) or not isinstance(conf_rounds, list):
+        return None
+    if not first_rounds or not conf_rounds:
+        return None
+    ratios = {}
+    pooled_rounds = []
+    for rounds in (first_rounds, conf_rounds):
+        pooled_rounds.extend(rounds)
+    misses = []
+    for metric, limit_field, direction in metrics:
+        try:
+            limit = float(limits[limit_field])
+            values = [float(round_[metric]) for round_ in pooled_rounds]
+        except (KeyError, TypeError, ValueError):
+            return None
+        values.sort()
+        mid = len(values) // 2
+        median = values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+        ratios[metric] = median
+        if (direction == "min" and median + 1e-12 < limit) or (direction == "max" and median > limit + 1e-12):
+            misses.append(f"{metric} {median:.6f} {'<' if direction == 'min' else '>'} {limit:.6f}")
+    return ratios, pooled_rounds, misses
+
+
+def resolve_paired_confirmation(first, confirmation, limits=None):
+    """Apply the confirmation verdict without changing thresholds.
+
+    When limits are known and both samples carry per-round ratios, the
+    verdict is the pooled median of all candidate + confirmation rounds
+    against the same paired limits: REGRESSED only when a pooled miss
+    remains, otherwise PASSED with the candidate misses kept visible as
+    ``unconfirmed_misses``. Without pooled data the option-A rule
+    applies: REGRESSED is final only when the same metric misses in
+    both samples, and a PASSED or disjoint-metric confirmation clears
+    the candidate. An invalid confirmation (INCONCLUSIVE/ERROR and any
+    other non-decisive status) never clears a valid first regression.
     """
     first_misses = list(first.get("misses", []) or [])
     first_metrics = set(confirmation_metric_names(first_misses))
     status = confirmation.get("status")
     raw_misses = confirmation.get("misses", [])
     conf_misses = list(raw_misses) if isinstance(raw_misses, list) else []
+
+    def metric_of(miss):
+        parts = miss.split() if isinstance(miss, str) else []
+        return parts[0] if parts else ""
+
+    pooled = None
+    if limits is not None and status in ("PASSED", "REGRESSED"):
+        pooled = _pooled_confirmation_verdict(first, confirmation, limits)
+    if pooled is not None:
+        ratios, pooled_rounds, pooled_misses = pooled
+        pooled_metrics = sorted({metric_of(m) for m in pooled_misses})
+        confirmation_obj = {
+            "status": status,
+            "misses": conf_misses,
+            "confirmed_metrics": pooled_metrics,
+            "attempt": confirmation.get("attempt"),
+            "different_metric_misses": [m for m in conf_misses if metric_of(m) not in first_metrics],
+            "ratios": confirmation.get("ratios"),
+            "per_round_ratios": confirmation.get("per_round_ratios"),
+            "pooled_ratios": ratios,
+            "pooled_per_round_ratios": pooled_rounds,
+        }
+        if pooled_misses:
+            return {**first, "status": "REGRESSED", "misses": pooled_misses,
+                    "unconfirmed_misses": [m for m in first_misses if metric_of(m) not in pooled_metrics],
+                    "candidate_ratios": first.get("ratios"),
+                    "candidate_per_round_ratios": first.get("per_round_ratios"),
+                    "ratios": ratios, "per_round_ratios": pooled_rounds,
+                    "confirmation": confirmation_obj}
+        return {**first, "status": "PASSED", "misses": [],
+                "unconfirmed_misses": first_misses,
+                "candidate_ratios": first.get("ratios"),
+                "candidate_per_round_ratios": first.get("per_round_ratios"),
+                "ratios": ratios, "per_round_ratios": pooled_rounds,
+                "confirmation": confirmation_obj}
     if status == "REGRESSED":
         conf_metrics = set(confirmation_metric_names(conf_misses))
         confirmed = sorted(first_metrics & conf_metrics)
         confirmed_set = set(confirmed)
-
-        def metric_of(miss):
-            parts = miss.split() if isinstance(miss, str) else []
-            return parts[0] if parts else ""
-
         confirmed_misses = [m for m in first_misses if metric_of(m) in confirmed_set]
         unconfirmed = [m for m in first_misses if metric_of(m) not in confirmed_set]
         different = [m for m in conf_misses if metric_of(m) not in first_metrics]
@@ -161,7 +233,7 @@ def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
         return first, None
     directory = Path(lane_dir) / CONFIRMATION_DIR_NAME
     confirmation = bounded_measure(lane, True, sampler, directory, mode, None)
-    final = resolve_paired_confirmation(first, confirmation)
+    final = resolve_paired_confirmation(first, confirmation, lane["policy"]["paired_regression"])
     write_json(directory / "confirmation.json", {
         "lane": lane["name"],
         "first_attempt": first.get("attempt"),
