@@ -326,7 +326,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
         // Start selection at the failing endpoint (last of the old set).
         rr_counter: AtomicUsize::new(3),
     });
-    let resolved = cluster.select().expect("target selection");
+    let mut resolved = cluster.select().expect("target selection");
     assert!(
         Arc::ptr_eq(&resolved.endpoint, &failing),
         "selection must return the failing endpoint"
@@ -379,7 +379,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     // The first outcome after the boundary resolves peers at recording
     // time, so the current five-endpoint membership performs the scan
     // instead of the stale four-endpoint selection snapshot.
-    let peers = resolved.record_peers().expect("record peers");
+    let peers = resolved.record_peers_for_outcome().expect("record peers");
     assert_eq!(peers.len(), 5, "recording sees the grown membership");
     failing.mark_passive_success_at_with_cohort(
         Some(&policy),
@@ -390,6 +390,16 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     assert!(
         !failing.is_healthy(now_millis()),
         "the completed cohort must eject the outlier through the current membership"
+    );
+
+    // With success-rate disabled the outcome path must not resolve (scan)
+    // cluster membership at all.
+    let mut disabled = policy.clone();
+    disabled.success_rate = None;
+    resolved.passive_health = Some(disabled);
+    assert!(
+        resolved.record_peers_for_outcome().is_none(),
+        "no peer resolution without a configured success-rate policy"
     );
 }
 

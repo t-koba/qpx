@@ -85,9 +85,20 @@ impl ResolvedUpstreamProxy {
         self.peers.clone()
     }
 
+    /// Outcome peers, resolved only when a success-rate comparison can
+    /// use them. Without a configured success-rate policy the owners
+    /// build no comparison closure, so skip the membership scan entirely
+    /// and keep the ordinary recording path O(1).
+    pub(super) fn record_peers_for_outcome(
+        &self,
+    ) -> Option<Arc<Vec<Arc<ManagedUpstreamEndpoint>>>> {
+        self.passive_health.as_ref()?.success_rate.as_ref()?;
+        self.record_peers()
+    }
+
     pub(crate) fn mark_success(&self) {
         if self.passive_health.is_some() {
-            let peers = self.record_peers();
+            let peers = self.record_peers_for_outcome();
             self.endpoint.mark_passive_success_with_cohort(
                 self.passive_health.as_ref(),
                 peers.as_deref().map(Vec::as_slice),
@@ -97,7 +108,7 @@ impl ResolvedUpstreamProxy {
     }
 
     pub(crate) fn mark_http_response(&self, status: StatusCode, elapsed: Duration) {
-        let peers = self.record_peers();
+        let peers = self.record_peers_for_outcome();
         if status.is_server_error() {
             self.endpoint.mark_passive_failure_with_cohort(
                 self.passive_health.as_ref(),
@@ -117,7 +128,7 @@ impl ResolvedUpstreamProxy {
     }
 
     pub(crate) fn mark_timeout(&self) {
-        let peers = self.record_peers();
+        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::Timeout,
@@ -127,7 +138,7 @@ impl ResolvedUpstreamProxy {
     }
 
     pub(crate) fn mark_connect_error(&self) {
-        let peers = self.record_peers();
+        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::ConnectError,
@@ -137,7 +148,7 @@ impl ResolvedUpstreamProxy {
     }
 
     pub(crate) fn mark_reset(&self) {
-        let peers = self.record_peers();
+        let peers = self.record_peers_for_outcome();
         self.endpoint.mark_passive_failure_with_cohort(
             self.passive_health.as_ref(),
             PassiveFailureKind::Reset,
