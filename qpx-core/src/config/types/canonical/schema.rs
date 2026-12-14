@@ -605,6 +605,17 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                     "p95_ms": {"type": ["integer", "null"], "minimum": 1},
                                     "min_requests": {"type": ["integer", "null"], "minimum": 1}
                                 }
+                            },
+                            "success_rate": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "min_requests": {"type": ["integer", "null"], "minimum": 1},
+                                    "stdev_factor_milli": {"type": ["integer", "null"], "minimum": 1},
+                                    "min_hosts": {"type": ["integer", "null"], "minimum": 2},
+                                    "interval_ms": {"type": ["integer", "null"], "minimum": 1},
+                                    "include_local_failures": {"type": ["boolean", "null"]},
+                                    "allow_probe_uneject": {"type": ["boolean", "null"]}
+                                }
                             }
                         }
                     },

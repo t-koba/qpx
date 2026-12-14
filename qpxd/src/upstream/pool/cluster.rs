@@ -3,7 +3,7 @@ use super::resolved::{EndpointConcurrencyPermit, ResolvedUpstreamProxy};
 use crate::runtime::now_millis;
 use crate::upstream::health::{
     AdaptiveEjection, EjectionReason, LATENCY_P95_DEFAULT_MIN_SAMPLES, LatencyWindow,
-    PassiveFailureCounters, PassiveFailureKind,
+    PassiveFailureCounters, PassiveFailureKind, SuccessRatePolicy, SuccessRateWindow,
 };
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use crate::upstream::origin::discover_origin_endpoints;
@@ -26,6 +26,7 @@ pub(super) struct PassiveHealthPolicy {
     pub(super) max_ejection: Duration,
     pub(super) latency_threshold: Option<Duration>,
     pub(super) latency_min_samples: u64,
+    pub(super) success_rate: Option<SuccessRatePolicy>,
 }
 
 impl PassiveHealthPolicy {
@@ -40,6 +41,10 @@ impl PassiveHealthPolicy {
             .as_ref()
             .and_then(|policy| policy.latency.as_ref());
         let ejection = cfg.ejection.as_ref();
+        let success_rate = cfg
+            .outlier_detection
+            .as_ref()
+            .and_then(|policy| policy.success_rate.as_ref());
         let derived = Self {
             consecutive_5xx: consecutive
                 .and_then(|policy| policy.http_5xx)
@@ -67,12 +72,14 @@ impl PassiveHealthPolicy {
                 .map(u64::from)
                 .unwrap_or(LATENCY_P95_DEFAULT_MIN_SAMPLES)
                 .max(1),
+            success_rate: SuccessRatePolicy::from_config(success_rate),
         };
         if derived.consecutive_5xx == 0
             && derived.consecutive_timeouts == 0
             && derived.consecutive_connect_errors == 0
             && derived.consecutive_resets == 0
             && derived.latency_threshold.is_none()
+            && derived.success_rate.is_none()
         {
             return None;
         }
@@ -92,6 +99,7 @@ pub(super) struct ManagedUpstreamEndpoint {
     unhealthy_until_ms: AtomicU64,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
+    success_window: SuccessRateWindow,
     latency_window: LatencyWindow,
     pub(super) inflight: AtomicUsize,
 }
@@ -103,6 +111,7 @@ impl ManagedUpstreamEndpoint {
             unhealthy_until_ms: AtomicU64::new(0),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
+            success_window: SuccessRateWindow::new(),
             latency_window: LatencyWindow::new(),
             inflight: AtomicUsize::new(0),
         }
@@ -142,7 +151,21 @@ impl ManagedUpstreamEndpoint {
         }
     }
 
-    pub(super) fn mark_passive_success(&self) {
+    /// Data-plane success: feeds the interval window (when enabled) and the
+    /// always-on fixed 50% counters, then follows the existing recovery path.
+    pub(super) fn mark_passive_success(&self, policy: Option<&PassiveHealthPolicy>) {
+        self.mark_passive_success_at(policy, now_millis());
+    }
+
+    pub(super) fn mark_passive_success_at(
+        &self,
+        policy: Option<&PassiveHealthPolicy>,
+        now_ms: u64,
+    ) {
+        if let Some(success_rate) = policy.and_then(|policy| policy.success_rate) {
+            self.success_window
+                .record_success(now_ms, success_rate.interval_ms);
+        }
         let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
@@ -151,14 +174,45 @@ impl ManagedUpstreamEndpoint {
         }
     }
 
+    /// Interval-filtered `(successes, failures)` for the peer comparison.
+    /// Returns `(0, 0)` without a success-rate policy so the host never
+    /// qualifies; stale windows also report `(0, 0)` via the window itself.
+    pub(super) fn success_snapshot(&self, policy: &PassiveHealthPolicy, now_ms: u64) -> (u32, u32) {
+        let Some(success_rate) = policy.success_rate else {
+            return (0, 0);
+        };
+        self.success_window.snapshot(
+            now_ms,
+            success_rate.interval_ms,
+            success_rate.include_local_failures,
+        )
+    }
+
     pub(super) fn mark_passive_failure(
         &self,
         policy: Option<&PassiveHealthPolicy>,
         kind: PassiveFailureKind,
+        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+    ) {
+        self.mark_passive_failure_at(policy, kind, peers, now_millis());
+    }
+
+    pub(super) fn mark_passive_failure_at(
+        &self,
+        policy: Option<&PassiveHealthPolicy>,
+        kind: PassiveFailureKind,
+        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        now_ms: u64,
     ) {
         let Some(policy) = policy else {
             return;
         };
+        // Data-plane outcome for the interval comparison, recorded before the
+        // consecutive/adaptive decisions so the current failure participates.
+        if let Some(success_rate) = policy.success_rate {
+            self.success_window
+                .record_failure(kind, now_ms, success_rate.interval_ms);
+        }
         let threshold = match kind {
             PassiveFailureKind::Http5xx => policy.consecutive_5xx,
             PassiveFailureKind::Timeout => policy.consecutive_timeouts,
@@ -169,6 +223,13 @@ impl ManagedUpstreamEndpoint {
         // that kind has no configured threshold of its own.
         self.passive.reset_except(kind);
         if threshold == 0 {
+            // Without consecutive tracking this kind records nothing, but a
+            // peer-relative policy still needs the interval failure above to
+            // compare rates. Latency-only policies keep the old return.
+            if policy.success_rate.is_some() {
+                self.note_adaptive_failure(policy.max_ejection);
+                self.check_peer_success_rate_at(policy, peers, now_ms);
+            }
             return;
         }
         let count = self.passive.increment(kind);
@@ -177,6 +238,43 @@ impl ManagedUpstreamEndpoint {
         if count >= threshold {
             self.eject(policy.max_ejection, reason);
             self.passive.reset_all();
+            return;
+        }
+        self.check_peer_success_rate_at(policy, peers, now_ms);
+    }
+
+    /// Peer-relative success-rate ejection on failure recording. Snapshots
+    /// every cluster endpoint's interval window at one `now_ms` (including
+    /// the current failure, already recorded above) and ejects through the
+    /// existing backoff path when the pure decision fires. No peer list, no
+    /// policy, or too few qualifying hosts all skip silently; the always-on
+    /// fixed 50% rule in [`Self::note_adaptive_failure`] is independent.
+    /// The interval window is time-based and never reset by ejection; only
+    /// the fixed counters reset in [`Self::eject`].
+    fn check_peer_success_rate_at(
+        &self,
+        policy: &PassiveHealthPolicy,
+        peers: Option<&[Arc<ManagedUpstreamEndpoint>]>,
+        now_ms: u64,
+    ) {
+        let Some(success_rate) = policy.success_rate else {
+            return;
+        };
+        let Some(peers) = peers else {
+            return;
+        };
+        let Some(target) = peers
+            .iter()
+            .position(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
+        else {
+            return;
+        };
+        let counters: Vec<(u32, u32)> = peers
+            .iter()
+            .map(|peer| peer.success_snapshot(policy, now_ms))
+            .collect();
+        if success_rate.is_outlier(&counters, target) {
+            self.eject(policy.max_ejection, EjectionReason::SuccessRate);
         }
     }
 
@@ -201,7 +299,7 @@ impl ManagedUpstreamEndpoint {
         }
     }
 
-    fn eject(&self, duration: Duration, reason: EjectionReason) {
+    pub(super) fn eject(&self, duration: Duration, reason: EjectionReason) {
         let shift = self.adaptive.next_backoff_shift();
         let scaled_ms = (duration.as_millis() as u64).saturating_mul(1u64 << shift);
         let until = now_millis().saturating_add(scaled_ms);
@@ -295,6 +393,11 @@ impl UpstreamProxyCluster {
                     endpoint: endpoint.clone(),
                     trust: self.trust.clone(),
                     passive_health: self.passive_health.clone(),
+                    // Snapshot the cluster membership at selection time so
+                    // failure recording can compare against live peers. The
+                    // snapshot is per attempt; membership changes apply to
+                    // later selections.
+                    peers: Some(endpoints.clone()),
                     _permit: Some(EndpointConcurrencyPermit { endpoint }),
                 });
             }

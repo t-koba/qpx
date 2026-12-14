@@ -126,15 +126,15 @@ pub(super) async fn dispatch_plain_reverse_http(
             response.response_finalized,
         ),
         Ok(Err(err)) => {
-            record_reverse_upstream_error(selected_upstream, &route.policy, &err);
+            record_reverse_upstream_error(selected_upstream, route, &err);
             return Err(err);
         }
         Err(_) => {
-            record_reverse_upstream_timeout(selected_upstream, &route.policy);
+            record_reverse_upstream_timeout(selected_upstream, route);
             return Err(anyhow!("upstream timeout"));
         }
     };
-    record_reverse_upstream_status(selected_upstream, &route.policy, response.status(), started);
+    record_reverse_upstream_status(selected_upstream, route, response.status(), started);
     let mut response = response;
     crate::http::capture::stream::limit_response_body_for_plan_in_place(&mut response, &route.plan);
     if !response_finalized {

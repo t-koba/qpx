@@ -48,12 +48,7 @@ pub(super) async fn reverse_continue_response_rule(
                 && consume_reverse_retry_budget(state, route)
             {
                 if let Some(upstream) = selected_upstream {
-                    record_reverse_upstream_status(
-                        upstream,
-                        &route.policy,
-                        response.status(),
-                        started,
-                    );
+                    record_reverse_upstream_status(upstream, route, response.status(), started);
                 }
                 let retry_reason = format!("upstream returned {}", response.status());
                 http_modules

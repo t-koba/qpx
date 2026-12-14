@@ -334,6 +334,85 @@ pub struct ConsecutiveFailuresConfig {
 pub struct AdaptiveThresholdConfig {
     #[serde(default)]
     pub min_requests: Option<u32>,
+    #[serde(default)]
+    pub stdev_factor_milli: Option<u32>,
+    #[serde(default)]
+    pub min_hosts: Option<u32>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+    #[serde(default)]
+    pub include_local_failures: Option<bool>,
+    #[serde(default)]
+    pub allow_probe_uneject: Option<bool>,
+}
+
+impl AdaptiveThresholdConfig {
+    /// Requests observed on one host before its rate counts. Matches the
+    /// adaptive fixed-sampling floor (`ADAPTIVE_MIN_SAMPLES` in
+    /// `qpxd/src/upstream/health.rs`); a thinner sample cannot carry a rate.
+    pub const DEFAULT_MIN_REQUESTS: u32 = 8;
+    /// Standard-deviation factor in milli units. Envoy's default is 1.9, so
+    /// 1900 keeps the threshold `mean - 1.9 * sigma`.
+    pub const DEFAULT_STDEV_FACTOR_MILLI: u32 = 1900;
+    /// Hosts (including the target) that must meet the per-host volume before
+    /// any comparison runs. Five keeps the mean and deviation meaningful for
+    /// typical pools while leaving single- or dual-host routes to the
+    /// per-endpoint rules; below two hosts a peer comparison is meaningless.
+    pub const DEFAULT_MIN_HOSTS: u32 = 5;
+    /// Interval over which per-host data-plane outcomes are counted. Only
+    /// requests inside the current interval feed the peer comparison; an idle
+    /// host's window expires and stops qualifying. Envoy defaults this to
+    /// 10s, so qpx matches it.
+    pub const DEFAULT_INTERVAL_MS: u64 = 10_000;
+    /// Whether transport failures that never produced an upstream status
+    /// (`timeouts`, `connect_errors`, `resets`) count as failures in the
+    /// success-rate comparison. `true` treats them like `http_5xx`; `false`
+    /// ignores them for volume and rate so only upstream 5xx responses can
+    /// eject. Documented explicitly so local and upstream failures are never
+    /// silently mixed.
+    pub const DEFAULT_INCLUDE_LOCAL_FAILURES: bool = true;
+    /// Whether an active health-check probe success may clear an ejection
+    /// while `success_rate` is enabled. `false` keeps ejected hosts out until
+    /// data-plane traffic recovers them; set `true` to let probes uneject.
+    /// Probe outcomes never feed the interval counters either way.
+    pub const DEFAULT_ALLOW_PROBE_UNEJECT: bool = false;
+
+    /// The per-host request volume that counts, defaulting to
+    /// [`Self::DEFAULT_MIN_REQUESTS`].
+    pub fn resolved_min_requests(&self) -> u32 {
+        self.min_requests.unwrap_or(Self::DEFAULT_MIN_REQUESTS)
+    }
+
+    /// The deviation factor in milli units, defaulting to
+    /// [`Self::DEFAULT_STDEV_FACTOR_MILLI`].
+    pub fn resolved_stdev_factor_milli(&self) -> u32 {
+        self.stdev_factor_milli
+            .unwrap_or(Self::DEFAULT_STDEV_FACTOR_MILLI)
+    }
+
+    /// The qualifying-host floor, defaulting to [`Self::DEFAULT_MIN_HOSTS`].
+    pub fn resolved_min_hosts(&self) -> u32 {
+        self.min_hosts.unwrap_or(Self::DEFAULT_MIN_HOSTS)
+    }
+
+    /// The counting interval, defaulting to [`Self::DEFAULT_INTERVAL_MS`].
+    pub fn resolved_interval_ms(&self) -> u64 {
+        self.interval_ms.unwrap_or(Self::DEFAULT_INTERVAL_MS)
+    }
+
+    /// Whether local-origin failures count, defaulting to
+    /// [`Self::DEFAULT_INCLUDE_LOCAL_FAILURES`].
+    pub fn resolved_include_local_failures(&self) -> bool {
+        self.include_local_failures
+            .unwrap_or(Self::DEFAULT_INCLUDE_LOCAL_FAILURES)
+    }
+
+    /// Whether probe success may uneject, defaulting to
+    /// [`Self::DEFAULT_ALLOW_PROBE_UNEJECT`].
+    pub fn resolved_allow_probe_uneject(&self) -> bool {
+        self.allow_probe_uneject
+            .unwrap_or(Self::DEFAULT_ALLOW_PROBE_UNEJECT)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]

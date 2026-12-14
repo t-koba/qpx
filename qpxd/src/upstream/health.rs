@@ -26,7 +26,7 @@ pub(crate) struct AdaptiveEjection {
 }
 
 /// Requests observed before the success rate can eject.
-const ADAPTIVE_MIN_SAMPLES: u32 = 8;
+pub(crate) const ADAPTIVE_MIN_SAMPLES: u32 = 8;
 /// Failures per request that count as a falling success rate.
 const ADAPTIVE_FAILURE_RATE_NUM: u32 = 1;
 const ADAPTIVE_FAILURE_RATE_DEN: u32 = 2;
@@ -177,6 +177,194 @@ fn maybe_trim_adaptive_window(
     latency_total_ms.store(new_total, Ordering::Relaxed);
 }
 
+/// Peer-relative success-rate policy resolved from
+/// `outlier_detection.success_rate`. `None` means the knob is unset and no
+/// peer comparison runs; the always-on fixed 50% rule in
+/// [`AdaptiveEjection::note_failure`] is independent and unaffected.
+///
+/// The peer comparison counts only data-plane outcomes inside
+/// [`Self::interval_ms`]. Probe and mirror outcomes never feed the interval.
+/// Local-origin transport failures (`Timeout`, `ConnectError`, `Reset`) are
+/// tracked separately from upstream `Http5xx` and counted only when
+/// [`Self::include_local_failures`] holds; [`Self::allow_probe_uneject`]
+/// gates whether an active probe success may clear an ejection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SuccessRatePolicy {
+    pub(crate) min_requests: u32,
+    pub(crate) min_hosts: u32,
+    pub(crate) stdev_factor_milli: u32,
+    pub(crate) interval_ms: u64,
+    pub(crate) include_local_failures: bool,
+    pub(crate) allow_probe_uneject: bool,
+}
+
+impl SuccessRatePolicy {
+    pub(crate) fn from_config(
+        config: Option<&qpx_core::config::AdaptiveThresholdConfig>,
+    ) -> Option<Self> {
+        let config = config?;
+        Some(Self {
+            min_requests: config.resolved_min_requests().max(1),
+            min_hosts: config.resolved_min_hosts().max(2),
+            stdev_factor_milli: config.resolved_stdev_factor_milli().max(1),
+            interval_ms: config.resolved_interval_ms().max(1),
+            include_local_failures: config.resolved_include_local_failures(),
+            allow_probe_uneject: config.resolved_allow_probe_uneject(),
+        })
+    }
+
+    /// Convenience for the shared peer decision over a policy.
+    pub(crate) fn is_outlier(&self, counters: &[(u32, u32)], target: usize) -> bool {
+        success_rate_is_outlier(
+            counters,
+            target,
+            self.min_requests,
+            self.min_hosts,
+            self.stdev_factor_milli,
+        )
+    }
+}
+
+/// Bounded per-host interval counters for the success-rate comparison.
+///
+/// One small bucket per endpoint: the aligned start of the current interval
+/// plus upstream (`Http5xx`) and local-origin (`Timeout`/`ConnectError`/`Reset`)
+/// failure splits. No per-request storage; recording rotates at a shared
+/// epoch-aligned interval boundary, and snapshots outside that boundary report
+/// `(0, 0)` so idle hosts stop qualifying. Callers pass one timestamp for every
+/// peer so the whole comparison uses the same sample interval.
+#[derive(Debug)]
+pub(crate) struct SuccessRateWindow {
+    bucket: Mutex<SuccessRateBucket>,
+}
+
+#[derive(Debug, Default)]
+struct SuccessRateBucket {
+    start_ms: Option<u64>,
+    successes: u32,
+    http_failures: u32,
+    local_failures: u32,
+}
+
+impl SuccessRateWindow {
+    pub(crate) fn new() -> Self {
+        Self {
+            bucket: Mutex::new(SuccessRateBucket::default()),
+        }
+    }
+
+    fn rotate_if_needed(bucket: &mut SuccessRateBucket, now_ms: u64, interval_ms: u64) {
+        let interval_ms = interval_ms.max(1);
+        // Use a shared epoch-aligned interval boundary, rather than starting
+        // each host's window at its first request. This keeps peer rates on
+        // the same sample even when their traffic arrives at different times.
+        let start_ms = now_ms - now_ms % interval_ms;
+        if bucket.start_ms != Some(start_ms) {
+            bucket.start_ms = Some(start_ms);
+            bucket.successes = 0;
+            bucket.http_failures = 0;
+            bucket.local_failures = 0;
+        }
+    }
+
+    /// Records one data-plane success in the current interval.
+    pub(crate) fn record_success(&self, now_ms: u64, interval_ms: u64) {
+        let mut bucket = self
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::rotate_if_needed(&mut bucket, now_ms, interval_ms);
+        bucket.successes = bucket.successes.saturating_add(1);
+    }
+
+    /// Records one data-plane failure, split into upstream vs local origin.
+    pub(crate) fn record_failure(&self, kind: PassiveFailureKind, now_ms: u64, interval_ms: u64) {
+        let mut bucket = self
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::rotate_if_needed(&mut bucket, now_ms, interval_ms);
+        if kind.is_local_origin() {
+            bucket.local_failures = bucket.local_failures.saturating_add(1);
+        } else {
+            bucket.http_failures = bucket.http_failures.saturating_add(1);
+        }
+    }
+
+    /// Interval-filtered `(successes, failures)` for the peer comparison.
+    /// Stale windows (never written or idle for a full interval) report
+    /// `(0, 0)` and never qualify for `min_requests`.
+    pub(crate) fn snapshot(
+        &self,
+        now_ms: u64,
+        interval_ms: u64,
+        include_local: bool,
+    ) -> (u32, u32) {
+        let bucket = self
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let interval_ms = interval_ms.max(1);
+        let start_ms = now_ms - now_ms % interval_ms;
+        if bucket.start_ms != Some(start_ms) {
+            return (0, 0);
+        }
+        let failures = bucket.http_failures.saturating_add(if include_local {
+            bucket.local_failures
+        } else {
+            0
+        });
+        (bucket.successes, failures)
+    }
+}
+
+/// Whether the target host is a success-rate outlier against its peers.
+///
+/// `counters` holds `(successes, failures)` per host and `target` is the
+/// index of the host that just failed. Only hosts with at least
+/// `min_requests` total requests qualify; if fewer than `min_hosts` qualify,
+/// the calculation is skipped (`false`). Otherwise the target ejects iff it
+/// qualifies and its rate is below `mean - k * sigma` over the qualifying
+/// hosts' rates, with `k = stdev_factor_milli / 1000`. `sigma` is the
+/// population standard deviation. A zero deviation means every qualifying
+/// host shares the same rate, so the target equals the mean and `rate <
+/// mean` is false. A target that does not qualify itself never ejects, no
+/// matter how bad its thin sample looks.
+pub(crate) fn success_rate_is_outlier(
+    counters: &[(u32, u32)],
+    target: usize,
+    min_requests: u32,
+    min_hosts: u32,
+    stdev_factor_milli: u32,
+) -> bool {
+    let Some(&(target_successes, target_failures)) = counters.get(target) else {
+        return false;
+    };
+    let target_total = target_successes.saturating_add(target_failures);
+    if target_total < min_requests.max(1) {
+        return false;
+    }
+    let mut rates = Vec::with_capacity(counters.len());
+    for &(successes, failures) in counters {
+        let total = successes.saturating_add(failures);
+        if total >= min_requests.max(1) {
+            rates.push(f64::from(successes) / f64::from(total.max(1)));
+        }
+    }
+    if (rates.len() as u64) < u64::from(min_hosts.max(2)) {
+        return false;
+    }
+    let mean = rates.iter().sum::<f64>() / rates.len() as f64;
+    let variance = rates
+        .iter()
+        .map(|rate| (rate - mean) * (rate - mean))
+        .sum::<f64>()
+        / rates.len() as f64;
+    let sigma = variance.sqrt();
+    let target_rate = f64::from(target_successes) / f64::from(target_total.max(1));
+    target_rate < mean - (f64::from(stdev_factor_milli) / 1000.0) * sigma
+}
+
 /// Why an endpoint was ejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EjectionReason {
@@ -231,6 +419,15 @@ pub(crate) enum PassiveFailureKind {
     Timeout,
     ConnectError,
     Reset,
+}
+
+impl PassiveFailureKind {
+    /// Whether the failure originated locally (transport) rather than as an
+    /// upstream HTTP status. `Http5xx` is the only upstream-status kind;
+    /// timeouts, connect errors and resets never produced a status.
+    pub(crate) fn is_local_origin(self) -> bool {
+        !matches!(self, Self::Http5xx)
+    }
 }
 
 /// Per-endpoint consecutive passive-failure counters. Each owner keeps one
@@ -518,6 +715,64 @@ mod tests {
     }
 
     #[test]
+    fn peer_success_rate_ejects_clear_outlier() {
+        // Five healthy hosts at 100% over 10 requests each, one failing host
+        // at 0% over 10 requests: the failing host sits far below
+        // mean - 1.9 * sigma.
+        let counters = vec![(10, 0), (10, 0), (10, 0), (10, 0), (10, 0), (0, 10)];
+        assert!(success_rate_is_outlier(&counters, 5, 8, 5, 1_900));
+        for healthy in 0..5 {
+            assert!(
+                !success_rate_is_outlier(&counters, healthy, 8, 5, 1_900),
+                "healthy host {healthy} must stay"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_success_rate_skips_thin_samples() {
+        // The failing host has only 3 requests, below the 8-request floor.
+        let counters = vec![(10, 0), (10, 0), (10, 0), (10, 0), (10, 0), (0, 3)];
+        assert!(!success_rate_is_outlier(&counters, 5, 8, 5, 1_900));
+    }
+
+    #[test]
+    fn peer_success_rate_skips_small_populations() {
+        // Only two hosts qualify, below the five-host floor.
+        let counters = vec![(10, 0), (0, 10)];
+        assert!(!success_rate_is_outlier(&counters, 1, 8, 5, 1_900));
+        // ... but the same pair is decided when the floor allows two hosts.
+        // With k = 0.1 the threshold is 0.45: the failing host ejects.
+        assert!(success_rate_is_outlier(&counters, 1, 8, 2, 100));
+        assert!(!success_rate_is_outlier(&counters, 0, 8, 2, 100));
+    }
+
+    #[test]
+    fn peer_success_rate_keeps_hosts_at_or_above_threshold() {
+        // All hosts share the same rate: nobody is below the mean.
+        let counters = vec![(5, 5), (5, 5), (5, 5), (5, 5), (5, 5)];
+        for target in 0..5 {
+            assert!(!success_rate_is_outlier(&counters, target, 8, 5, 1_900));
+        }
+        // A middling host inside the band stays even while a worse sibling
+        // would eject: spread keeps the threshold below it.
+        let counters = vec![(10, 0), (10, 0), (10, 0), (10, 0), (9, 1), (0, 10)];
+        assert!(!success_rate_is_outlier(&counters, 4, 8, 5, 1_900));
+        assert!(success_rate_is_outlier(&counters, 5, 8, 5, 1_900));
+    }
+
+    #[test]
+    fn peer_success_rate_zero_deviation_ejects_nobody() {
+        // Identical rates give sigma = 0, so rate < mean - 0 is false for
+        // every host, including out-of-range targets.
+        let counters = vec![(8, 2), (8, 2), (8, 2), (8, 2), (8, 2)];
+        for target in 0..5 {
+            assert!(!success_rate_is_outlier(&counters, target, 8, 5, 1_900));
+        }
+        assert!(!success_rate_is_outlier(&counters, 5, 8, 5, 1_900));
+    }
+
+    #[test]
     fn passive_counters_track_kinds_independently() {
         let counters = PassiveFailureCounters::new();
         assert_eq!(counters.increment(PassiveFailureKind::Http5xx), 1);
@@ -543,5 +798,86 @@ mod tests {
                 "constant 100ms latency ejected on response {response}"
             );
         }
+    }
+
+    #[test]
+    fn success_window_splits_local_and_upstream_failures() {
+        let window = SuccessRateWindow::new();
+        let now = 1_000_000u64;
+        window.record_success(now, 10_000);
+        window.record_failure(PassiveFailureKind::Http5xx, now, 10_000);
+        window.record_failure(PassiveFailureKind::ConnectError, now, 10_000);
+        window.record_failure(PassiveFailureKind::Timeout, now, 10_000);
+        window.record_failure(PassiveFailureKind::Reset, now, 10_000);
+        // One success, one upstream failure, three local failures.
+        assert_eq!(window.snapshot(now, 10_000, true), (1, 4));
+        // Excluding local origin leaves only the 5xx failure.
+        assert_eq!(window.snapshot(now, 10_000, false), (1, 1));
+        assert!(!PassiveFailureKind::Http5xx.is_local_origin());
+        assert!(PassiveFailureKind::Timeout.is_local_origin());
+        assert!(PassiveFailureKind::ConnectError.is_local_origin());
+        assert!(PassiveFailureKind::Reset.is_local_origin());
+    }
+
+    #[test]
+    fn success_window_expires_after_idle_interval() {
+        let window = SuccessRateWindow::new();
+        let start = 1_000_000u64;
+        for _ in 0..10 {
+            window.record_success(start, 1_000);
+        }
+        assert_eq!(window.snapshot(start + 999, 1_000, true), (10, 0));
+        // A full idle interval expires the bucket: the host stops qualifying.
+        assert_eq!(window.snapshot(start + 1_000, 1_000, true), (0, 0));
+        assert_eq!(window.snapshot(start + 60_000, 1_000, true), (0, 0));
+    }
+
+    #[test]
+    fn success_windows_share_epoch_aligned_interval_boundaries() {
+        let first = SuccessRateWindow::new();
+        let second = SuccessRateWindow::new();
+        // The records arrive at opposite ends of the same one-second bucket.
+        first.record_success(1_001, 1_000);
+        second.record_failure(PassiveFailureKind::Http5xx, 1_999, 1_000);
+        assert_eq!(first.snapshot(1_999, 1_000, true), (1, 0));
+        assert_eq!(second.snapshot(1_999, 1_000, true), (0, 1));
+        // Both become stale at the same boundary, independent of when their
+        // last request arrived in the preceding bucket.
+        assert_eq!(first.snapshot(2_000, 1_000, true), (0, 0));
+        assert_eq!(second.snapshot(2_000, 1_000, true), (0, 0));
+    }
+
+    #[test]
+    fn success_window_rotates_on_next_record_after_interval() {
+        let window = SuccessRateWindow::new();
+        let start = 5_000u64;
+        window.record_success(start, 1_000);
+        window.record_failure(PassiveFailureKind::Http5xx, start, 1_000);
+        assert_eq!(window.snapshot(start + 500, 1_000, true), (1, 1));
+        // The next record after the interval starts a fresh bucket with only
+        // the new outcome; the old interval never leaks into the new one.
+        window.record_success(start + 1_000, 1_000);
+        assert_eq!(window.snapshot(start + 1_000, 1_000, true), (1, 0));
+    }
+
+    #[test]
+    fn success_rate_policy_resolves_new_defaults() {
+        let policy = SuccessRatePolicy::from_config(Some(
+            &qpx_core::config::AdaptiveThresholdConfig::default(),
+        ))
+        .expect("defaults");
+        assert_eq!(
+            policy.interval_ms,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_INTERVAL_MS
+        );
+        assert_eq!(
+            policy.include_local_failures,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_INCLUDE_LOCAL_FAILURES
+        );
+        assert_eq!(
+            policy.allow_probe_uneject,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_ALLOW_PROBE_UNEJECT
+        );
+        assert!(policy.interval_ms >= 1);
     }
 }

@@ -17,6 +17,7 @@ use crate::reverse::health::{
     EndpointLifecycleRuntime, HealthCheckRuntime, PassiveHealthRuntime, UpstreamEndpoint,
     now_millis,
 };
+use crate::upstream::health::SuccessRatePolicy;
 use crate::upstream::origin::OriginEndpoint;
 use anyhow::Result;
 use arc_swap::ArcSwap;
@@ -515,6 +516,10 @@ fn resilience_to_passive_health(
         .outlier_detection
         .as_ref()
         .and_then(|cfg| cfg.latency.as_ref());
+    let success_rate = resilience
+        .outlier_detection
+        .as_ref()
+        .and_then(|cfg| cfg.success_rate.as_ref());
     let ejection = resilience.ejection.as_ref();
     PassiveHealthRuntime {
         consecutive_5xx: consecutive.and_then(|cfg| cfg.http_5xx).unwrap_or_default(),
@@ -543,6 +548,7 @@ fn resilience_to_passive_health(
             .map(u64::from)
             .unwrap_or(crate::upstream::health::LATENCY_P95_DEFAULT_MIN_SAMPLES)
             .max(1),
+        success_rate: SuccessRatePolicy::from_config(success_rate),
     }
 }
 

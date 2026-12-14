@@ -111,7 +111,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         .await?
     {
         if let Some(upstream) = selected_upstream {
-            record_reverse_upstream_status(upstream, &route.policy, resp.status(), started);
+            record_reverse_upstream_status(upstream, route, resp.status(), started);
         }
         let stale = crate::http::capture::stream::emit_optional_response_for_export(
             R::from_finalized_owner(stale),
@@ -125,7 +125,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         ))));
     }
     if let Some(upstream) = selected_upstream {
-        record_reverse_upstream_status(upstream, &route.policy, resp.status(), started);
+        record_reverse_upstream_status(upstream, route, resp.status(), started);
     }
     record_reverse_success_metrics(state, started);
     let resp = finalize_reverse_dispatch_response::<R>(ReverseFinalizeResponseInput {

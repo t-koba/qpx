@@ -340,12 +340,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
     match response {
         Ok(Ok(mut resp)) => {
             if let Some(upstream) = selected_upstream.as_ref() {
-                record_reverse_upstream_status(
-                    upstream,
-                    &route.policy,
-                    resp.status(),
-                    Some(started),
-                );
+                record_reverse_upstream_status(upstream, route, resp.status(), Some(started));
             }
             if qpx_observability::metrics_enabled() {
                 super::super::metrics::upstream_latency(state, started.elapsed());
@@ -378,7 +373,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
         Ok(Err(err)) => {
             http_modules.on_error(&err).await;
             if let Some(upstream) = selected_upstream.as_ref() {
-                record_reverse_upstream_error(upstream, &route.policy, &err);
+                record_reverse_upstream_error(upstream, route, &err);
             }
             super::super::metrics::reverse_result(
                 state,
@@ -390,7 +385,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
             let err = anyhow!("upstream timeout");
             http_modules.on_error(&err).await;
             if let Some(upstream) = selected_upstream.as_ref() {
-                record_reverse_upstream_timeout(upstream, &route.policy);
+                record_reverse_upstream_timeout(upstream, route);
             }
             super::super::metrics::reverse_result(
                 state,

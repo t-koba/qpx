@@ -595,15 +595,15 @@ pub(in crate::reverse) async fn dispatch_prepared_raw_http1_request(
     let mut proxied = match response {
         Ok(Ok(proxied)) => proxied,
         Ok(Err(error)) => {
-            record_reverse_upstream_error(selected_upstream, &route.policy, &error);
+            record_reverse_upstream_error(selected_upstream, route, &error);
             return Err(error);
         }
         Err(_) => {
-            record_reverse_upstream_timeout(selected_upstream, &route.policy);
+            record_reverse_upstream_timeout(selected_upstream, route);
             return Err(anyhow!("upstream timeout"));
         }
     };
-    record_reverse_upstream_status(selected_upstream, &route.policy, proxied.status(), started);
+    record_reverse_upstream_status(selected_upstream, route, proxied.status(), started);
     if proxied.supports_direct_relay(route.plan.streaming.max_response_body_bytes) {
         proxied.finalize(prepared.state.plan.identity.proxy_name.as_ref());
         proxied.response_body_read_timeout =

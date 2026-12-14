@@ -80,8 +80,10 @@ check_crate() {
 # unlimited downstream connection age).
 # RuntimeConfig also exposes max_upstream_connection_duration_ms (default
 # unset = pooled upstream connections reused indefinitely), independent of
-# the downstream cap.
-check_crate qpx-core 02032b78f84c8c3114019fc6b8a7e8e22a20a148fd0aca928000dcc0c4d5e211
+# the downstream cap. AdaptiveThresholdConfig exposes peer success-rate
+# interval, request-volume, host-count, deviation, local-failure and probe
+# recovery controls.
+check_crate qpx-core 3d1dcba30c7684a5d4dc23d5534c50bd5ef1c172a882a60c65db43efaebfb141
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

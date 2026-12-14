@@ -27,6 +27,7 @@ pub(crate) struct ResolvedUpstreamProxy {
     pub(super) endpoint: Arc<ManagedUpstreamEndpoint>,
     pub(super) trust: Option<Arc<CompiledUpstreamTlsTrust>>,
     pub(super) passive_health: Option<PassiveHealthPolicy>,
+    pub(super) peers: Option<Arc<Vec<Arc<ManagedUpstreamEndpoint>>>>,
     pub(super) _permit: Option<EndpointConcurrencyPermit>,
 }
 
@@ -39,6 +40,7 @@ impl ResolvedUpstreamProxy {
             )?)),
             trust: None,
             passive_health: None,
+            peers: None,
             _permit: None,
         })
     }
@@ -62,36 +64,48 @@ impl ResolvedUpstreamProxy {
 
     pub(crate) fn mark_success(&self) {
         if self.passive_health.is_some() {
-            self.endpoint.mark_passive_success();
+            self.endpoint
+                .mark_passive_success(self.passive_health.as_ref());
         }
     }
 
     pub(crate) fn mark_http_response(&self, status: StatusCode, elapsed: Duration) {
         if status.is_server_error() {
-            self.endpoint
-                .mark_passive_failure(self.passive_health.as_ref(), PassiveFailureKind::Http5xx);
+            self.endpoint.mark_passive_failure(
+                self.passive_health.as_ref(),
+                PassiveFailureKind::Http5xx,
+                self.peers.as_deref().map(Vec::as_slice),
+            );
             return;
         }
-        self.endpoint.mark_passive_success();
+        self.endpoint
+            .mark_passive_success(self.passive_health.as_ref());
         self.endpoint
             .mark_passive_latency(self.passive_health.as_ref(), elapsed);
     }
 
     pub(crate) fn mark_timeout(&self) {
-        self.endpoint
-            .mark_passive_failure(self.passive_health.as_ref(), PassiveFailureKind::Timeout);
+        self.endpoint.mark_passive_failure(
+            self.passive_health.as_ref(),
+            PassiveFailureKind::Timeout,
+            self.peers.as_deref().map(Vec::as_slice),
+        );
     }
 
     pub(crate) fn mark_connect_error(&self) {
         self.endpoint.mark_passive_failure(
             self.passive_health.as_ref(),
             PassiveFailureKind::ConnectError,
+            self.peers.as_deref().map(Vec::as_slice),
         );
     }
 
     pub(crate) fn mark_reset(&self) {
-        self.endpoint
-            .mark_passive_failure(self.passive_health.as_ref(), PassiveFailureKind::Reset);
+        self.endpoint.mark_passive_failure(
+            self.passive_health.as_ref(),
+            PassiveFailureKind::Reset,
+            self.peers.as_deref().map(Vec::as_slice),
+        );
     }
 }
 

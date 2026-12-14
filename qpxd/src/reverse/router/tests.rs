@@ -194,6 +194,79 @@ fn route_policy_uses_lifecycle_values() {
 }
 
 #[test]
+fn success_rate_config_maps_to_peer_policy_and_sibling_lookup() {
+    let config = qpx_core::config::load_config_value(
+        serde_yaml::from_str::<serde_yaml::Value>(
+            r#"upstreams:
+- name: a
+  url: http://127.0.0.1:1
+- name: b
+  url: http://127.0.0.1:2
+- name: c
+  url: http://127.0.0.1:3
+- name: d
+  url: http://127.0.0.1:4
+- name: e
+  url: http://127.0.0.1:5
+- name: f
+  url: http://127.0.0.1:6
+edges:
+- kind: reverse
+  name: test
+  listen: 127.0.0.1:0
+  routes:
+  - name: route
+    match: {}
+    resilience:
+      outlier_detection:
+        success_rate: {}
+    target: {type: upstream, upstreams: [a, b, c, d, e, f]}
+"#,
+        )
+        .expect("yaml"),
+        "peer success-rate test",
+    )
+    .expect("success_rate loads");
+    let edge = config.reverse_edges().next().expect("edge").clone();
+    let registry = crate::http::modules::default_http_module_registry();
+    let router = ReverseRouter::new(edge, &config.upstreams, registry.as_ref()).expect("router");
+    let route = router.route_at(0).expect("route");
+    // Empty `success_rate: {}` must resolve to the documented defaults.
+    let success_rate = route
+        .policy
+        .passive_health
+        .as_ref()
+        .expect("success_rate alone enables passive health")
+        .success_rate
+        .expect("success_rate maps to runtime policy");
+    assert_eq!(
+        (
+            success_rate.min_requests,
+            success_rate.min_hosts,
+            success_rate.stdev_factor_milli,
+            success_rate.interval_ms,
+            success_rate.include_local_failures,
+            success_rate.allow_probe_uneject
+        ),
+        (
+            8,
+            5,
+            1_900,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_INTERVAL_MS,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_INCLUDE_LOCAL_FAILURES,
+            qpx_core::config::AdaptiveThresholdConfig::DEFAULT_ALLOW_PROBE_UNEJECT
+        ),
+        "defaults must match AdaptiveThresholdConfig"
+    );
+    let selected = route.select_upstream(0, 0).expect("selected");
+    let peers = route
+        .peer_success_rate_endpoints(&selected)
+        .expect("sibling set");
+    assert_eq!(peers.len(), 6);
+    assert!(peers.iter().any(|peer| Arc::ptr_eq(peer, &selected)));
+}
+
+#[test]
 fn draining_endpoint_is_not_selected_while_healthy_peers_exist() {
     let policy = RoutePolicy {
         retry_attempts: 1,
@@ -292,7 +365,7 @@ fn recovered_endpoint_enters_warmup_then_slow_start() {
     endpoint.mark_failure(&health);
     endpoint.mark_failure(&health);
     endpoint.mark_failure(&health);
-    endpoint.mark_success(&lifecycle);
+    endpoint.mark_success(&lifecycle, None);
 
     let now_ms = now_millis();
     assert!(matches!(

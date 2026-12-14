@@ -369,6 +369,29 @@ impl HttpRoute {
         )
     }
 
+    /// Sibling endpoints of the backend set containing `target`, for
+    /// peer-relative success-rate ejection. Returns the set whose current
+    /// snapshot holds `target`, so the failure recorder compares against
+    /// the hosts `target` actually shares load with. Mirror targets live
+    /// outside the backends and unknown endpoints yield `None`, both of
+    /// which skip the peer check silently.
+    pub(in crate::reverse) fn peer_success_rate_endpoints(
+        &self,
+        target: &UpstreamEndpoint,
+    ) -> Option<Arc<Vec<Arc<UpstreamEndpoint>>>> {
+        let target_ptr = target as *const UpstreamEndpoint;
+        for backend in &self.backends {
+            let endpoints = backend.upstreams.endpoints();
+            if endpoints
+                .iter()
+                .any(|endpoint| Arc::as_ptr(endpoint) == target_ptr)
+            {
+                return Some(endpoints);
+            }
+        }
+        None
+    }
+
     pub(in crate::reverse) fn select_mirror_upstreams(
         &self,
         request_seed: u64,

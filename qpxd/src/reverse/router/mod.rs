@@ -390,6 +390,7 @@ impl ReverseRouter {
                          trust: Option<Arc<CompiledUpstreamTlsTrust>>,
                          policy: HealthCheckRuntime,
                          lifecycle: EndpointLifecycleRuntime,
+                         passive: Option<crate::reverse::health::PassiveHealthRuntime>,
                          reverse_name: Arc<str>,
                          unhealthy_metric: Arc<str>,
                          mut shutdown: watch::Receiver<()>| {
@@ -436,7 +437,7 @@ impl ReverseRouter {
                             Ok(Ok(_))
                         );
                         if healthy {
-                            upstream.mark_success(&lifecycle);
+                            upstream.mark_success(&lifecycle, passive.as_ref());
                         } else {
                             upstream.mark_failure(&policy);
                         }
@@ -464,6 +465,7 @@ impl ReverseRouter {
                 route.upstream_trust.clone(),
                 route.policy.health.clone(),
                 route.policy.lifecycle.clone(),
+                route.policy.passive_health.clone(),
                 reverse_name.clone(),
                 unhealthy_metric.clone(),
                 self.health_shutdown.subscribe(),
@@ -483,6 +485,7 @@ impl ReverseRouter {
                     None,
                     route.policy.health.clone(),
                     route.policy.lifecycle.clone(),
+                    route.policy.passive_health.clone(),
                     reverse_name.clone(),
                     unhealthy_metric.clone(),
                     self.health_shutdown.subscribe(),

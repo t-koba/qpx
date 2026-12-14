@@ -1,5 +1,6 @@
 use crate::upstream::health::{
     AdaptiveEjection, EjectionReason, LatencyWindow, PassiveFailureCounters, PassiveFailureKind,
+    SuccessRatePolicy, SuccessRateWindow,
 };
 use qpx_core::config::{EndpointLifecycleConfig, HealthCheckConfig, HttpHealthCheckConfig};
 use std::sync::Arc;
@@ -39,6 +40,7 @@ pub(super) struct PassiveHealthRuntime {
     pub(super) ejection_max: Duration,
     pub(super) latency_threshold: Option<Duration>,
     pub(super) latency_min_samples: u64,
+    pub(super) success_rate: Option<SuccessRatePolicy>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -131,6 +133,7 @@ pub(super) struct UpstreamEndpoint {
     pub(super) inflight: AtomicUsize,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
+    success_window: SuccessRateWindow,
     latency_window: LatencyWindow,
     recovery_start_ms: AtomicU64,
     warmup_until_ms: AtomicU64,
@@ -152,6 +155,7 @@ impl UpstreamEndpoint {
             inflight: AtomicUsize::new(0),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
+            success_window: SuccessRateWindow::new(),
             latency_window: LatencyWindow::new(),
             recovery_start_ms: AtomicU64::new(0),
             warmup_until_ms: AtomicU64::new(0),
@@ -194,11 +198,28 @@ impl UpstreamEndpoint {
         self.admission_state_active.store(active, Ordering::Release);
     }
 
-    pub(super) fn mark_success(&self, lifecycle: &EndpointLifecycleRuntime) {
-        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
+    /// Active health-check probe success. Probe outcomes never feed the
+    /// interval window or the fixed adaptive counters; they only reset the
+    /// active consecutive-failure count. Unejection follows
+    /// `success_rate.allow_probe_uneject`: without a success-rate policy, or
+    /// when the knob allows it, the endpoint recovers as before; otherwise
+    /// an ejected host stays out until data-plane traffic recovers it.
+    pub(super) fn mark_success(
+        &self,
+        lifecycle: &EndpointLifecycleRuntime,
+        passive: Option<&PassiveHealthRuntime>,
+    ) {
+        let allow = passive
+            .and_then(|policy| policy.success_rate)
+            .is_none_or(|success_rate| success_rate.allow_probe_uneject);
+        // Active streak always resets: a passing probe means the prober saw
+        // the host alive, even while a passive ejection holds the host out.
         self.failures.store(0, Ordering::Relaxed);
+        if !allow {
+            return;
+        }
+        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
         self.passive.reset_all();
-        self.adaptive.note_success_and_maybe_trim();
         if recovered {
             self.begin_recovery_window(lifecycle);
             super::metrics::upstream_probe_success();
@@ -231,7 +252,26 @@ impl UpstreamEndpoint {
         }
     }
 
-    pub(super) fn mark_passive_success(&self, lifecycle: &EndpointLifecycleRuntime) {
+    /// Data-plane success: feeds the interval window (when enabled) and the
+    /// always-on fixed 50% counters, then follows the existing recovery path.
+    pub(super) fn mark_passive_success(
+        &self,
+        lifecycle: &EndpointLifecycleRuntime,
+        passive: Option<&PassiveHealthRuntime>,
+    ) {
+        self.mark_passive_success_at(lifecycle, passive, now_millis());
+    }
+
+    pub(super) fn mark_passive_success_at(
+        &self,
+        lifecycle: &EndpointLifecycleRuntime,
+        passive: Option<&PassiveHealthRuntime>,
+        now_ms: u64,
+    ) {
+        if let Some(success_rate) = passive.and_then(|policy| policy.success_rate) {
+            self.success_window
+                .record_success(now_ms, success_rate.interval_ms);
+        }
         let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
@@ -241,14 +281,49 @@ impl UpstreamEndpoint {
         }
     }
 
+    /// Interval-filtered `(successes, failures)` for the peer comparison.
+    /// Returns `(0, 0)` without a success-rate policy so the host never
+    /// qualifies; stale windows also report `(0, 0)` via the window itself.
+    pub(super) fn success_snapshot(
+        &self,
+        policy: &PassiveHealthRuntime,
+        now_ms: u64,
+    ) -> (u32, u32) {
+        let Some(success_rate) = policy.success_rate else {
+            return (0, 0);
+        };
+        self.success_window.snapshot(
+            now_ms,
+            success_rate.interval_ms,
+            success_rate.include_local_failures,
+        )
+    }
+
     pub(super) fn mark_passive_failure(
         &self,
         policy: Option<&PassiveHealthRuntime>,
         kind: PassiveFailureKind,
+        peers: Option<&[Arc<UpstreamEndpoint>]>,
+    ) {
+        self.mark_passive_failure_at(policy, kind, peers, now_millis());
+    }
+
+    pub(super) fn mark_passive_failure_at(
+        &self,
+        policy: Option<&PassiveHealthRuntime>,
+        kind: PassiveFailureKind,
+        peers: Option<&[Arc<UpstreamEndpoint>]>,
+        now_ms: u64,
     ) {
         let Some(policy) = policy else {
             return;
         };
+        // Data-plane outcome for the interval comparison, recorded before the
+        // consecutive/adaptive decisions so the current failure participates.
+        if let Some(success_rate) = policy.success_rate {
+            self.success_window
+                .record_failure(kind, now_ms, success_rate.interval_ms);
+        }
         let threshold = match kind {
             PassiveFailureKind::Http5xx => policy.consecutive_5xx,
             PassiveFailureKind::Timeout => policy.consecutive_timeouts,
@@ -259,6 +334,17 @@ impl UpstreamEndpoint {
         // that kind has no configured threshold of its own.
         self.passive.reset_except(kind);
         if threshold == 0 {
+            // Without consecutive tracking this kind records nothing, but a
+            // peer-relative policy still needs the interval failure above to
+            // compare rates. Latency-only policies keep the old return.
+            if policy.success_rate.is_some() {
+                self.note_adaptive_failure(
+                    policy.ejection_base,
+                    policy.ejection_max,
+                    EjectionReason::from_passive_failure(kind),
+                );
+                self.check_peer_success_rate_at(policy, peers, now_ms);
+            }
             return;
         }
         let count = self.passive.increment(kind);
@@ -267,6 +353,47 @@ impl UpstreamEndpoint {
         if count >= threshold {
             self.eject(policy.ejection_base, Some(policy.ejection_max), reason);
             self.passive.reset_all();
+            return;
+        }
+        self.check_peer_success_rate_at(policy, peers, now_ms);
+    }
+
+    /// Peer-relative success-rate ejection on failure recording. Snapshots
+    /// every sibling endpoint's interval window at one `now_ms` (including
+    /// the current failure, already recorded above) and ejects through the
+    /// existing backoff path when the pure decision fires. No peer list, no
+    /// policy, or too few qualifying hosts all skip silently; the always-on
+    /// fixed 50% rule in [`Self::note_adaptive_failure`] is independent.
+    /// The interval window is time-based and never reset by ejection; only
+    /// the fixed counters reset in [`Self::eject_at`].
+    fn check_peer_success_rate_at(
+        &self,
+        policy: &PassiveHealthRuntime,
+        peers: Option<&[Arc<UpstreamEndpoint>]>,
+        now_ms: u64,
+    ) {
+        let Some(success_rate) = policy.success_rate else {
+            return;
+        };
+        let Some(peers) = peers else {
+            return;
+        };
+        let Some(target) = peers
+            .iter()
+            .position(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
+        else {
+            return;
+        };
+        let counters: Vec<(u32, u32)> = peers
+            .iter()
+            .map(|peer| peer.success_snapshot(policy, now_ms))
+            .collect();
+        if success_rate.is_outlier(&counters, target) {
+            self.eject(
+                policy.ejection_base,
+                Some(policy.ejection_max),
+                EjectionReason::SuccessRate,
+            );
         }
     }
 
@@ -459,6 +586,7 @@ mod tests {
             ejection_max: Duration::from_secs(30),
             latency_threshold: Some(Duration::from_millis(10)),
             latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: None,
         }
     }
 
@@ -467,12 +595,72 @@ mod tests {
         let endpoint = UpstreamEndpoint::new("http://example".to_string());
         let policy = passive_policy();
         for _ in 0..4 {
-            endpoint.mark_passive_success(&EndpointLifecycleRuntime::default());
+            endpoint.mark_passive_success(&EndpointLifecycleRuntime::default(), Some(&policy));
         }
         for _ in 0..4 {
-            endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::ConnectError);
+            endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::ConnectError, None);
         }
         assert!(!endpoint.is_healthy(now_millis()));
+    }
+
+    #[test]
+    fn peer_success_rate_ejects_failing_sibling() {
+        use crate::upstream::health::SuccessRatePolicy;
+
+        fn endpoint() -> Arc<UpstreamEndpoint> {
+            Arc::new(UpstreamEndpoint::new("http://example".to_string()))
+        }
+        let healthy: Vec<Arc<UpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
+        let failing = endpoint();
+        let mut peers = healthy.clone();
+        peers.push(failing.clone());
+        let policy = PassiveHealthRuntime {
+            consecutive_5xx: 100,
+            consecutive_timeouts: 100,
+            consecutive_connect_errors: 100,
+            consecutive_resets: 100,
+            ejection_base: Duration::from_secs(30),
+            ejection_max: Duration::from_secs(30),
+            latency_threshold: None,
+            latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: Some(SuccessRatePolicy {
+                min_requests: 8,
+                min_hosts: 5,
+                stdev_factor_milli: 1_900,
+                interval_ms: 10_000,
+                include_local_failures: true,
+                allow_probe_uneject: false,
+            }),
+        };
+        let lifecycle = EndpointLifecycleRuntime::default();
+        for peer in &healthy {
+            for _ in 0..20 {
+                peer.mark_passive_success(&lifecycle, Some(&policy));
+            }
+        }
+        for _ in 0..9 {
+            failing.mark_passive_success(&lifecycle, Some(&policy));
+        }
+        assert!(failing.is_healthy(now_millis()));
+        // Nine successes keep the fixed 50% rule quiet (failures <
+        // successes); only the peer comparison can eject here.
+        for _ in 0..8 {
+            failing.mark_passive_failure(
+                Some(&policy),
+                PassiveFailureKind::ConnectError,
+                Some(peers.as_slice()),
+            );
+        }
+        assert!(
+            !failing.is_healthy(now_millis()),
+            "a sibling far below its peers must eject"
+        );
+        for peer in &healthy {
+            assert!(
+                peer.is_healthy(now_millis()),
+                "healthy siblings must stay selectable"
+            );
+        }
     }
 
     #[test]
@@ -480,10 +668,248 @@ mod tests {
         let endpoint = UpstreamEndpoint::new("http://example".to_string());
         let policy = passive_policy();
         for _ in 0..8 {
-            endpoint.mark_passive_success(&EndpointLifecycleRuntime::default());
+            endpoint.mark_passive_success(&EndpointLifecycleRuntime::default(), Some(&policy));
             endpoint.mark_passive_latency(Some(&policy), Duration::from_millis(25));
         }
         assert!(!endpoint.is_healthy(now_millis()));
+    }
+
+    fn success_policy_with(now_opts: impl FnOnce(&mut SuccessRatePolicy)) -> PassiveHealthRuntime {
+        use crate::upstream::health::SuccessRatePolicy;
+        let mut success_rate = SuccessRatePolicy {
+            min_requests: 8,
+            min_hosts: 5,
+            stdev_factor_milli: 1_900,
+            interval_ms: 10_000,
+            include_local_failures: true,
+            allow_probe_uneject: false,
+        };
+        now_opts(&mut success_rate);
+        PassiveHealthRuntime {
+            consecutive_5xx: 100,
+            consecutive_timeouts: 100,
+            consecutive_connect_errors: 100,
+            consecutive_resets: 100,
+            ejection_base: Duration::from_secs(30),
+            ejection_max: Duration::from_secs(30),
+            latency_threshold: None,
+            latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: Some(success_rate),
+        }
+    }
+
+    #[test]
+    fn interval_expiry_stops_outlier_without_new_traffic() {
+        fn endpoint() -> Arc<UpstreamEndpoint> {
+            Arc::new(UpstreamEndpoint::new("http://example".to_string()))
+        }
+        let healthy: Vec<Arc<UpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
+        let failing = endpoint();
+        let mut peers = healthy.clone();
+        peers.push(failing.clone());
+        let policy = success_policy_with(|policy| {
+            policy.interval_ms = 1_000;
+        });
+        let lifecycle = EndpointLifecycleRuntime::default();
+        let start = 1_000_000u64;
+        for peer in &healthy {
+            for _ in 0..10 {
+                peer.mark_passive_success_at(&lifecycle, Some(&policy), start);
+            }
+        }
+        for _ in 0..8 {
+            failing.mark_passive_success_at(&lifecycle, Some(&policy), start);
+        }
+        for _ in 0..8 {
+            failing.mark_passive_failure_at(
+                Some(&policy),
+                PassiveFailureKind::Http5xx,
+                Some(peers.as_slice()),
+                start + 10,
+            );
+        }
+        assert!(
+            !failing.is_healthy(start + 10),
+            "interval outlier must eject within its window"
+        );
+        // After a full idle interval every window expires without new writes.
+        let idle = start + 1_000 + 10;
+        for peer in &healthy {
+            assert_eq!(
+                peer.success_snapshot(&policy, idle),
+                (0, 0),
+                "idle hosts expire even without new records"
+            );
+        }
+        assert_eq!(
+            failing.success_snapshot(&policy, idle),
+            (0, 0),
+            "ejected host's window also expires by time, not by reset"
+        );
+    }
+
+    #[test]
+    fn probe_success_does_not_feed_interval_or_uneject_by_default() {
+        fn endpoint() -> Arc<UpstreamEndpoint> {
+            Arc::new(UpstreamEndpoint::new("http://example".to_string()))
+        }
+        let healthy: Vec<Arc<UpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
+        let failing = endpoint();
+        let mut peers = healthy.clone();
+        peers.push(failing.clone());
+        let policy = success_policy_with(|_| {});
+        let lifecycle = EndpointLifecycleRuntime::default();
+        let now = 2_000_000u64;
+        for peer in &healthy {
+            for _ in 0..10 {
+                peer.mark_passive_success_at(&lifecycle, Some(&policy), now);
+            }
+        }
+        for _ in 0..8 {
+            failing.mark_passive_success_at(&lifecycle, Some(&policy), now);
+        }
+        for _ in 0..8 {
+            failing.mark_passive_failure_at(
+                Some(&policy),
+                PassiveFailureKind::Http5xx,
+                Some(peers.as_slice()),
+                now,
+            );
+        }
+        assert!(
+            !failing.is_healthy(now),
+            "setup must eject the outlier before probing"
+        );
+        let before = failing.success_snapshot(&policy, now);
+        // Active probe success must neither feed the interval nor clear the
+        // passive ejection when the knob is at its default (false).
+        failing.mark_success(&lifecycle, Some(&policy));
+        assert!(
+            !failing.is_healthy(now),
+            "probe success must not uneject a success-rate ejection by default"
+        );
+        assert_eq!(
+            failing.success_snapshot(&policy, now),
+            before,
+            "probe success must not feed interval counters"
+        );
+        // Data-plane recovery still unejects through the normal path.
+        failing.mark_passive_success_at(&lifecycle, Some(&policy), now);
+        assert!(
+            failing.is_healthy(now),
+            "data-plane success must still recover the host"
+        );
+    }
+
+    #[test]
+    fn probe_success_unejects_only_when_explicitly_allowed() {
+        let endpoint = UpstreamEndpoint::new("http://example".to_string());
+        let lifecycle = EndpointLifecycleRuntime::default();
+        let denied = success_policy_with(|_| {});
+        let allowed = success_policy_with(|policy| {
+            policy.allow_probe_uneject = true;
+        });
+        let denied_policy = PassiveHealthRuntime {
+            consecutive_5xx: 100,
+            consecutive_timeouts: 100,
+            consecutive_connect_errors: 100,
+            consecutive_resets: 100,
+            ejection_base: Duration::from_secs(30),
+            ejection_max: Duration::from_secs(30),
+            latency_threshold: None,
+            latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: denied.success_rate,
+        };
+        let allowed_policy = PassiveHealthRuntime {
+            success_rate: allowed.success_rate,
+            ..denied_policy.clone()
+        };
+        // Eject via the consecutive path so the test does not need peers.
+        let eject_policy = PassiveHealthRuntime {
+            consecutive_5xx: 1,
+            consecutive_timeouts: 100,
+            consecutive_connect_errors: 100,
+            consecutive_resets: 100,
+            ejection_base: Duration::from_secs(30),
+            ejection_max: Duration::from_secs(30),
+            latency_threshold: None,
+            latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: denied_policy.success_rate,
+        };
+        endpoint.mark_passive_failure(Some(&eject_policy), PassiveFailureKind::Http5xx, None);
+        assert!(!endpoint.is_healthy(now_millis()));
+        endpoint.mark_success(&lifecycle, Some(&denied_policy));
+        assert!(
+            !endpoint.is_healthy(now_millis()),
+            "default must keep the ejection"
+        );
+        let allowed_eject_policy = PassiveHealthRuntime {
+            consecutive_5xx: 1,
+            ..allowed_policy.clone()
+        };
+        // Re-eject under the allowing policy, then let the probe clear it.
+        endpoint.mark_passive_failure(
+            Some(&allowed_eject_policy),
+            PassiveFailureKind::Http5xx,
+            None,
+        );
+        assert!(!endpoint.is_healthy(now_millis()));
+        endpoint.mark_success(&lifecycle, Some(&allowed_policy));
+        assert!(
+            endpoint.is_healthy(now_millis()),
+            "allow_probe_uneject=true must let probes recover"
+        );
+    }
+
+    #[test]
+    fn local_failures_follow_include_flag_on_reverse() {
+        fn endpoint() -> Arc<UpstreamEndpoint> {
+            Arc::new(UpstreamEndpoint::new("http://example".to_string()))
+        }
+        let lifecycle = EndpointLifecycleRuntime::default();
+        let now = 3_000_000u64;
+        for include_local in [true, false] {
+            let healthy: Vec<Arc<UpstreamEndpoint>> = (0..5).map(|_| endpoint()).collect();
+            let failing = endpoint();
+            let mut peers = healthy.clone();
+            peers.push(failing.clone());
+            let policy = success_policy_with(|policy| {
+                policy.stdev_factor_milli = 100;
+                policy.include_local_failures = include_local;
+            });
+            for peer in &healthy {
+                for _ in 0..10 {
+                    peer.mark_passive_success_at(&lifecycle, Some(&policy), now);
+                }
+            }
+            for _ in 0..9 {
+                failing.mark_passive_success_at(&lifecycle, Some(&policy), now);
+            }
+            for _ in 0..8 {
+                failing.mark_passive_failure_at(
+                    Some(&policy),
+                    PassiveFailureKind::Timeout,
+                    Some(peers.as_slice()),
+                    now,
+                );
+            }
+            if include_local {
+                assert!(
+                    !failing.is_healthy(now),
+                    "local failures must eject when included"
+                );
+            } else {
+                assert!(
+                    failing.is_healthy(now),
+                    "local failures must not eject when excluded"
+                );
+                assert_eq!(
+                    failing.success_snapshot(&policy, now),
+                    (9, 0),
+                    "excluded local failures contribute neither volume nor rate"
+                );
+            }
+        }
     }
 
     fn bounded_policy() -> PassiveHealthRuntime {
@@ -496,6 +922,7 @@ mod tests {
             ejection_max: Duration::from_millis(5_000),
             latency_threshold: None,
             latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: None,
         }
     }
 
@@ -509,6 +936,7 @@ mod tests {
             ejection_max: Duration::from_millis(5_000),
             latency_threshold: Some(Duration::from_millis(100)),
             latency_min_samples: LATENCY_P95_DEFAULT_MIN_SAMPLES,
+            success_rate: None,
         }
     }
 
@@ -565,20 +993,20 @@ mod tests {
     fn passive_ejection_starts_at_base_and_never_exceeds_max() {
         let endpoint = UpstreamEndpoint::new("http://example".to_string());
         let policy = bounded_policy();
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         let first = ejection_span_ms(&endpoint);
         assert!(
             first <= 1_000,
             "first ejection {first}ms exceeds base_ms 1000"
         );
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         let second = ejection_span_ms(&endpoint);
         assert!(
             second > first,
             "backoff stalled: first {first}ms second {second}ms"
         );
         for _ in 0..8 {
-            endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+            endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         }
         let worst = ejection_span_ms(&endpoint);
         assert!(worst <= 5_000, "ejection {worst}ms exceeds max_ms 5000");
@@ -648,16 +1076,16 @@ mod tests {
         policy.consecutive_5xx = 2;
         policy.consecutive_resets = 0;
 
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset);
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset, None);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_eq!(
             endpoint.unhealthy_until_ms.load(Ordering::Relaxed),
             0,
             "an unconfigured reset interrupts the 5xx streak"
         );
 
-        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_ne!(
             endpoint.unhealthy_until_ms.load(Ordering::Relaxed),
             0,

@@ -121,7 +121,7 @@ pub(super) async fn record_reverse_http_loop_error(
 ) -> anyhow::Error {
     http_modules.on_error(&err).await;
     if let Some(upstream) = selected_upstream {
-        record_reverse_upstream_error(upstream, &route.policy, &err);
+        record_reverse_upstream_error(upstream, route, &err);
     }
     super::super::metrics::reverse_result(state, super::super::metrics::ReverseResult::Error);
     err
@@ -136,7 +136,7 @@ pub(super) async fn record_reverse_http_loop_timeout(
     let err = anyhow!("upstream timeout");
     http_modules.on_error(&err).await;
     if let Some(upstream) = selected_upstream {
-        record_reverse_upstream_timeout(upstream, &route.policy);
+        record_reverse_upstream_timeout(upstream, route);
     }
     super::super::metrics::reverse_result(state, super::super::metrics::ReverseResult::Timeout);
     err

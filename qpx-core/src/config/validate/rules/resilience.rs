@@ -181,10 +181,30 @@ fn validate_resilience_fields(resilience: &ResilienceConfig, context: &str) -> R
                 }
             }
         }
-        if outlier.success_rate.is_some() {
-            return Err(anyhow!(
-                "{context} resilience.outlier_detection.success_rate is not supported: adaptive health uses fixed sampling"
-            ));
+        if let Some(success_rate) = outlier.success_rate.as_ref() {
+            if matches!(success_rate.min_requests, Some(0)) {
+                return Err(anyhow!(
+                    "{context} resilience.outlier_detection.success_rate.min_requests must be >= 1"
+                ));
+            }
+            if matches!(success_rate.stdev_factor_milli, Some(0)) {
+                return Err(anyhow!(
+                    "{context} resilience.outlier_detection.success_rate.stdev_factor_milli must be >= 1"
+                ));
+            }
+            // One host has no peer to be relative to; the pure decision in
+            // `qpxd/src/upstream/health.rs` needs at least two rates to form
+            // a mean and a deviation.
+            if matches!(success_rate.min_hosts, Some(0) | Some(1)) {
+                return Err(anyhow!(
+                    "{context} resilience.outlier_detection.success_rate.min_hosts must be >= 2"
+                ));
+            }
+            if matches!(success_rate.interval_ms, Some(0)) {
+                return Err(anyhow!(
+                    "{context} resilience.outlier_detection.success_rate.interval_ms must be >= 1"
+                ));
+            }
         }
         if let Some(latency) = outlier.latency.as_ref() {
             if matches!(latency.p95_ms, Some(0)) {
@@ -512,19 +532,94 @@ mod unsupported_knob_tests {
     };
 
     #[test]
-    fn discarded_resilience_knobs_are_rejected() {
-        let success_rate = ResilienceConfig {
+    fn success_rate_bounds_are_rejected() {
+        for success_rate in [
+            AdaptiveThresholdConfig {
+                min_requests: Some(0),
+                ..Default::default()
+            },
+            AdaptiveThresholdConfig {
+                stdev_factor_milli: Some(0),
+                ..Default::default()
+            },
+            AdaptiveThresholdConfig {
+                min_hosts: Some(0),
+                ..Default::default()
+            },
+            AdaptiveThresholdConfig {
+                min_hosts: Some(1),
+                ..Default::default()
+            },
+            AdaptiveThresholdConfig {
+                interval_ms: Some(0),
+                ..Default::default()
+            },
+        ] {
+            let config = ResilienceConfig {
+                outlier_detection: Some(OutlierDetectionConfig {
+                    success_rate: Some(success_rate),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let err = validate_resilience_fields(&config, "test").expect_err("success_rate bound");
+            assert!(err.to_string().contains("must be >="), "{err}");
+        }
+    }
+
+    #[test]
+    fn success_rate_valid_config_is_accepted() {
+        let config = ResilienceConfig {
             outlier_detection: Some(OutlierDetectionConfig {
                 success_rate: Some(AdaptiveThresholdConfig {
                     min_requests: Some(100),
+                    stdev_factor_milli: Some(1900),
+                    min_hosts: Some(5),
+                    interval_ms: Some(10_000),
+                    include_local_failures: Some(false),
+                    allow_probe_uneject: Some(true),
                 }),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let err = validate_resilience_fields(&success_rate, "test").expect_err("success_rate");
-        assert!(err.to_string().contains("not supported"), "{err}");
+        validate_resilience_fields(&config, "test").expect("success_rate valid");
+        let unset = ResilienceConfig {
+            outlier_detection: Some(OutlierDetectionConfig {
+                success_rate: Some(AdaptiveThresholdConfig::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        validate_resilience_fields(&unset, "test").expect("success_rate defaults");
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_min_requests(),
+            AdaptiveThresholdConfig::DEFAULT_MIN_REQUESTS
+        );
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_stdev_factor_milli(),
+            AdaptiveThresholdConfig::DEFAULT_STDEV_FACTOR_MILLI
+        );
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_min_hosts(),
+            AdaptiveThresholdConfig::DEFAULT_MIN_HOSTS
+        );
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_interval_ms(),
+            AdaptiveThresholdConfig::DEFAULT_INTERVAL_MS
+        );
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_include_local_failures(),
+            AdaptiveThresholdConfig::DEFAULT_INCLUDE_LOCAL_FAILURES
+        );
+        assert_eq!(
+            AdaptiveThresholdConfig::default().resolved_allow_probe_uneject(),
+            AdaptiveThresholdConfig::DEFAULT_ALLOW_PROBE_UNEJECT
+        );
+    }
 
+    #[test]
+    fn discarded_resilience_knobs_are_rejected() {
         let latency_floor = ResilienceConfig {
             outlier_detection: Some(OutlierDetectionConfig {
                 latency: Some(LatencyThresholdConfig {

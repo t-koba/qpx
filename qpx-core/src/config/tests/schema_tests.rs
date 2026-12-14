@@ -2170,8 +2170,11 @@ fn canonical_schema_resilience_retry_bounds_match_loader() {
 #[test]
 fn canonical_schema_outlier_ejection_bounds_match_loader() {
     // Loader (validate/rules/resilience.rs): each present
-    // consecutive_failures/latency/ejection limit must be >= 1; absent fields
-    // pass. ejection max_ms >= base_ms is cross-field and stays loader-only.
+    // consecutive_failures/latency/ejection limit must be >= 1, as must
+    // success_rate min_requests/stdev_factor_milli/interval_ms;
+    // success_rate min_hosts must be >= 2 (one host has no peer). Absent
+    // fields pass. ejection max_ms >= base_ms is cross-field and stays
+    // loader-only.
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
     let config_with = |resilience: serde_json::Value| {
@@ -2219,6 +2222,41 @@ fn canonical_schema_outlier_ejection_bounds_match_loader() {
             serde_json::json!({"outlier_detection": {"latency": {"p95_ms": 1, "min_requests": 1}}}),
             true,
             "latency valid",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"min_requests": 0}}}),
+            false,
+            "success_rate.min_requests=0",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"stdev_factor_milli": 0}}}),
+            false,
+            "success_rate.stdev_factor_milli=0",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"min_hosts": 1}}}),
+            false,
+            "success_rate.min_hosts=1",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"min_requests": 8, "stdev_factor_milli": 1900, "min_hosts": 5}}}),
+            true,
+            "success_rate valid",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"interval_ms": 0}}}),
+            false,
+            "success_rate.interval_ms=0",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {"interval_ms": 10_000, "include_local_failures": false, "allow_probe_uneject": true}}}),
+            true,
+            "success_rate interval/flags valid",
+        ),
+        (
+            serde_json::json!({"outlier_detection": {"success_rate": {}}}),
+            true,
+            "success_rate defaults",
         ),
         (
             serde_json::json!({"ejection": {"base_ms": 0}}),
