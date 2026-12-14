@@ -1,6 +1,5 @@
 use super::cluster::{
-    ManagedUpstreamEndpoint, PassiveHealthPolicy, UpstreamProxyCluster, discovery_hold_expired,
-    discovery_refresh_delay, discovery_stale_deadline_ms, stale_hold_remaining_ms,
+    DiscoveryStaleHold, ManagedUpstreamEndpoint, PassiveHealthPolicy, UpstreamProxyCluster,
 };
 use super::send::upstream_proxy_pool_key;
 use super::sender_pool::UpstreamProxyPool;
@@ -629,82 +628,101 @@ fn unconfigured_failure_kind_breaks_forward_consecutive_streaks() {
 }
 
 #[test]
-fn discovery_stale_deadline_arms_from_last_valid_answer() {
-    // No deadline is armed without a valid answer, so seed endpoints are
-    // retained and an unarmed deadline never expires.
-    assert_eq!(discovery_stale_deadline_ms(None, 30_000), None);
-    assert_eq!(stale_hold_remaining_ms(None, 1_000_000), None);
-    assert!(!discovery_hold_expired(None, 1_000_000));
-    // Deadline is measured from the last valid answer.
+fn discovery_healthy_cadence_never_withdraws_without_failure() {
+    let mut hold = DiscoveryStaleHold::new();
+    hold.on_valid(1_000);
+    assert_eq!(hold.last_valid_ms(), Some(1_000));
+    assert_eq!(hold.deadline_ms(), None);
+    assert!(!hold.is_withdrawn());
+    // A healthy cadence never arms the hold: no deadline, no withdrawal, no
+    // sleep cap even when the normal cadence far exceeds the hold.
+    assert!(!hold.withdraw_if_expired(1_000 + 299_999));
     assert_eq!(
-        discovery_stale_deadline_ms(Some(1_000), 30_000),
-        Some(31_000)
+        hold.delay(Duration::from_secs(300), 1_000 + 200_000, 30_000),
+        Duration::from_secs(300)
     );
-    assert_eq!(
-        discovery_stale_deadline_ms(Some(u64::MAX - 1), 30_000),
-        Some(u64::MAX)
-    );
-    let deadline = discovery_stale_deadline_ms(Some(1_000), 30_000);
-    assert_eq!(stale_hold_remaining_ms(deadline, 11_000), Some(20_000));
-    assert_eq!(stale_hold_remaining_ms(deadline, 36_000), Some(0));
-    assert!(!discovery_hold_expired(deadline, 1_000 + 29_999));
-    assert!(discovery_hold_expired(deadline, 1_000 + 30_000));
-    assert!(discovery_hold_expired(deadline, u64::MAX));
-    // Zero hold arms at the valid instant itself.
-    let zero_deadline = discovery_stale_deadline_ms(Some(1_000), 0);
-    assert_eq!(zero_deadline, Some(1_000));
-    assert!(discovery_hold_expired(zero_deadline, 1_000));
-    assert!(!discovery_hold_expired(deadline, 1_000));
+    // A failure long after the last valid answer finds the freshly armed
+    // deadline (1_000 + 30_000) already past, so it withdraws immediately.
+    assert!(hold.on_failure(1_000 + 300_000, 30_000));
+    assert!(hold.is_withdrawn());
 }
 
 #[test]
-fn discovery_refresh_delay_caps_sleep_only_while_armed() {
+fn discovery_failure_arms_deadline_and_withdraws_at_it_then_recovers() {
     let normal = Duration::from_secs(300);
-    // Unarmed deadline never caps the sleep, even when the normal cadence is
-    // far longer than the hold: a healthy cadence never triggers withdrawal.
+    let mut hold = DiscoveryStaleHold::new();
+    hold.on_valid(0);
+    // First failure arms the deadline from the last valid answer.
+    assert!(!hold.on_failure(20_000, 30_000));
+    assert!(!hold.is_withdrawn());
+    assert_eq!(hold.deadline_ms(), Some(30_000));
+    assert_eq!(hold.remaining_ms(20_000), Some(10_000));
+    // Re-arming from the unchanged last valid answer is idempotent.
+    assert!(!hold.on_failure(20_000, 30_000));
+    assert_eq!(hold.deadline_ms(), Some(30_000));
+    // Before the deadline: no withdrawal, sleep capped at the remainder.
+    assert!(!hold.withdraw_if_expired(29_999));
+    assert_eq!(hold.delay(normal, 20_000, 30_000), Duration::from_secs(10));
     assert_eq!(
-        discovery_refresh_delay(normal, None, 10_000, 30_000, false),
-        normal
-    );
-    assert_eq!(
-        discovery_refresh_delay(normal, None, 300_000, 30_000, false),
-        normal
-    );
-    // Armed deadline caps the sleep at the remaining hold.
-    let deadline = discovery_stale_deadline_ms(Some(0), 30_000);
-    assert_eq!(
-        discovery_refresh_delay(normal, deadline, 10_000, 30_000, false),
-        Duration::from_secs(20)
-    );
-    // Already expired positive hold: wake immediately so withdrawal is not
-    // delayed by a full refresh interval.
-    assert_eq!(
-        discovery_refresh_delay(normal, deadline, 35_000, 30_000, false),
-        Duration::ZERO
-    );
-    assert_eq!(
-        discovery_refresh_delay(normal, Some(31_000), 11_000, 30_000, false),
-        Duration::from_secs(20),
-        "explicit armed deadline caps like a derived one"
-    );
-    assert_eq!(
-        discovery_refresh_delay(normal, None, 10_000, 30_000, true),
-        normal,
-        "withdrawn clusters keep the normal cadence"
-    );
-    assert_eq!(
-        discovery_refresh_delay(normal, deadline, 35_000, 30_000, true),
-        normal,
-        "withdrawn clusters keep the normal cadence even past expiry"
-    );
-    assert_eq!(
-        discovery_refresh_delay(normal, Some(0), 0, 0, false),
-        normal,
-        "zero hold right after a valid answer keeps the normal cadence"
-    );
-    assert_eq!(
-        discovery_refresh_delay(Duration::from_secs(5), deadline, 10_000, 30_000, false),
+        hold.delay(Duration::from_secs(5), 20_000, 30_000),
         Duration::from_secs(5),
         "a normal cadence shorter than the remaining hold is kept"
     );
+    // An expired-but-not-yet-withdrawn positive hold wakes immediately so
+    // withdrawal is not delayed by a full refresh interval.
+    assert_eq!(hold.delay(normal, 35_000, 30_000), Duration::ZERO);
+    // At the deadline the loop-top wake check withdraws.
+    assert!(hold.withdraw_if_expired(30_000));
+    assert!(hold.is_withdrawn());
+    assert_eq!(hold.deadline_ms(), None);
+    assert_eq!(hold.delay(normal, 30_000, 30_000), normal);
+    // Further failures while withdrawn change nothing and never re-withdraw.
+    assert!(!hold.on_failure(31_000, 30_000));
+    assert!(hold.is_withdrawn());
+    assert_eq!(hold.deadline_ms(), None);
+    // A fresh valid answer clears the withdrawn state and the deadline.
+    hold.on_valid(40_000);
+    assert!(!hold.is_withdrawn());
+    assert_eq!(hold.deadline_ms(), None);
+    assert_eq!(hold.last_valid_ms(), Some(40_000));
+    assert!(!hold.withdraw_if_expired(40_000 + 10_000_000));
+    assert_eq!(hold.delay(normal, 40_000 + 10_000_000, 30_000), normal);
+    // Deadline arithmetic saturates instead of wrapping.
+    let mut saturating = DiscoveryStaleHold::new();
+    saturating.on_valid(u64::MAX - 1);
+    assert!(!saturating.on_failure(u64::MAX - 1, 30_000));
+    assert_eq!(saturating.deadline_ms(), Some(u64::MAX));
+    assert_eq!(saturating.remaining_ms(u64::MAX - 1), Some(1));
+    assert!(saturating.withdraw_if_expired(u64::MAX));
+}
+
+#[test]
+fn discovery_zero_hold_withdraws_on_failure_but_never_caps_unarmed() {
+    let normal = Duration::from_secs(300);
+    // Zero hold arms at the valid instant itself, so any later failure has an
+    // already-expired deadline and withdraws immediately.
+    let mut hold = DiscoveryStaleHold::new();
+    hold.on_valid(5_000);
+    assert_eq!(hold.deadline_ms(), None);
+    assert!(hold.on_failure(6_000, 0));
+    assert!(hold.is_withdrawn());
+    assert_eq!(hold.delay(normal, 6_000, 0), normal);
+    // A fresh valid answer with zero hold never caps the sleep before a
+    // failure arms the deadline.
+    let mut fresh = DiscoveryStaleHold::new();
+    fresh.on_valid(5_000);
+    assert_eq!(fresh.delay(normal, 999_000, 0), normal);
+}
+
+#[test]
+fn discovery_before_first_valid_failure_retains_seeds() {
+    let normal = Duration::from_secs(300);
+    // No valid answer yet: failures arm nothing, never withdraw, never cap.
+    let mut hold = DiscoveryStaleHold::new();
+    assert!(!hold.on_failure(1_000_000, 30_000));
+    assert!(!hold.is_withdrawn());
+    assert_eq!(hold.deadline_ms(), None);
+    assert_eq!(hold.remaining_ms(1_000_000), None);
+    assert!(!hold.withdraw_if_expired(1_000_000));
+    assert_eq!(hold.delay(normal, 1_000_000, 30_000), normal);
 }

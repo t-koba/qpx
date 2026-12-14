@@ -542,33 +542,29 @@ impl UpstreamProxyCluster {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut delay = Duration::ZERO;
-            let mut last_valid_ms: Option<u64> = None;
-            let mut stale_deadline_ms: Option<u64> = None;
-            let mut stale_withdrawn = false;
+            let mut hold = DiscoveryStaleHold::new();
             loop {
                 tokio::time::sleep(delay).await;
                 let Some(cluster) = weak.upgrade() else {
                     break;
                 };
-                if !stale_withdrawn && discovery_hold_expired(stale_deadline_ms, monotonic_now_ms())
-                {
+                if hold.withdraw_if_expired(monotonic_now_ms()) {
                     cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                    stale_withdrawn = true;
-                    stale_deadline_ms = None;
                 }
                 let mut refresh = Box::pin(refresh_dynamic_endpoints(&discovery));
                 let outcome = loop {
-                    if !stale_withdrawn && stale_deadline_ms.is_some() {
-                        if let Some(remaining) =
-                            stale_hold_remaining_ms(stale_deadline_ms, monotonic_now_ms())
-                        {
+                    if !hold.is_withdrawn() {
+                        if let Some(remaining) = hold.remaining_ms(monotonic_now_ms()) {
                             tokio::select! {
                                 biased;
                                 _ = tokio::time::sleep(Duration::from_millis(remaining)) => {
-                                    cluster
-                                        .withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                                    stale_withdrawn = true;
-                                    stale_deadline_ms = None;
+                                    let now_ms = monotonic_now_ms();
+                                    if hold.withdraw_if_expired(now_ms) {
+                                        cluster
+                                            .withdraw_dynamic_endpoints(
+                                                discovery.config.stale_hold_ms,
+                                            );
+                                    }
                                     continue;
                                 }
                                 result = refresh.as_mut() => break result,
@@ -587,39 +583,16 @@ impl UpstreamProxyCluster {
                             // delay computation, so a deschedule between them
                             // cannot silently expire a positive hold.
                             let now_ms = monotonic_now_ms();
-                            last_valid_ms = Some(now_ms);
-                            stale_deadline_ms = None;
-                            stale_withdrawn = false;
+                            hold.on_valid(now_ms);
                             let combined = cluster.reconcile_dynamic_endpoints(resolved);
                             cluster.endpoints.store(Arc::new(combined));
-                            delay = discovery_refresh_delay(
-                                next_delay,
-                                stale_deadline_ms,
-                                now_ms,
-                                discovery.config.stale_hold_ms,
-                                stale_withdrawn,
-                            );
+                            delay = hold.delay(next_delay, now_ms, discovery.config.stale_hold_ms);
                         } else {
                             let now_ms = monotonic_now_ms();
-                            if !stale_withdrawn {
-                                stale_deadline_ms = discovery_stale_deadline_ms(
-                                    last_valid_ms,
-                                    discovery.config.stale_hold_ms,
-                                );
-                            }
-                            if !stale_withdrawn && discovery_hold_expired(stale_deadline_ms, now_ms)
-                            {
+                            if hold.on_failure(now_ms, discovery.config.stale_hold_ms) {
                                 cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                                stale_withdrawn = true;
-                                stale_deadline_ms = None;
                             }
-                            delay = discovery_refresh_delay(
-                                next_delay,
-                                stale_deadline_ms,
-                                now_ms,
-                                discovery.config.stale_hold_ms,
-                                stale_withdrawn,
-                            );
+                            delay = hold.delay(next_delay, now_ms, discovery.config.stale_hold_ms);
                         }
                     }
                     Err(err) => {
@@ -629,23 +602,13 @@ impl UpstreamProxyCluster {
                             "forward dynamic upstream proxy discovery failed"
                         );
                         let now_ms = monotonic_now_ms();
-                        if !stale_withdrawn {
-                            stale_deadline_ms = discovery_stale_deadline_ms(
-                                last_valid_ms,
-                                discovery.config.stale_hold_ms,
-                            );
-                        }
-                        if !stale_withdrawn && discovery_hold_expired(stale_deadline_ms, now_ms) {
+                        if hold.on_failure(now_ms, discovery.config.stale_hold_ms) {
                             cluster.withdraw_dynamic_endpoints(discovery.config.stale_hold_ms);
-                            stale_withdrawn = true;
-                            stale_deadline_ms = None;
                         }
-                        delay = discovery_refresh_delay(
+                        delay = hold.delay(
                             Duration::from_millis(discovery.config.interval_ms.max(1)),
-                            stale_deadline_ms,
                             now_ms,
                             discovery.config.stale_hold_ms,
-                            stale_withdrawn,
                         );
                     }
                 }
@@ -708,49 +671,99 @@ impl ConnectionPool<ResolvedUpstreamProxy> for Arc<UpstreamProxyCluster> {
     }
 }
 
-/// Absolute stale-hold deadline derived from the last valid answer: the hold
-/// arms only after a failed or empty refresh, so `None` before the first valid
-/// answer (seed endpoints are then retained indefinitely).
-pub(super) fn discovery_stale_deadline_ms(
+/// Forward discovery stale-hold state: the hold arms only after a failed or
+/// empty refresh, so `None` before the first valid answer (seed endpoints are
+/// then retained indefinitely). Only an armed deadline (`Some`) can expire; an
+/// unarmed (`None`) deadline never expires, so waiting for the next scheduled
+/// refresh or a refresh still in flight does not by itself withdraw endpoints.
+pub(super) struct DiscoveryStaleHold {
     last_valid_ms: Option<u64>,
-    stale_hold_ms: u64,
-) -> Option<u64> {
-    last_valid_ms.map(|last| last.saturating_add(stale_hold_ms))
-}
-
-/// Whether the armed stale-hold deadline has expired: only an armed deadline
-/// (`Some`) can expire; an unarmed (`None`) deadline never expires, so waiting
-/// for the next scheduled refresh or a refresh still in flight does not by
-/// itself withdraw endpoints.
-pub(super) fn discovery_hold_expired(stale_deadline_ms: Option<u64>, now_ms: u64) -> bool {
-    stale_deadline_ms
-        .map(|deadline| now_ms >= deadline)
-        .unwrap_or(false)
-}
-
-pub(super) fn stale_hold_remaining_ms(stale_deadline_ms: Option<u64>, now_ms: u64) -> Option<u64> {
-    stale_deadline_ms.map(|deadline| deadline.saturating_sub(now_ms))
-}
-
-pub(super) fn discovery_refresh_delay(
-    normal: Duration,
     stale_deadline_ms: Option<u64>,
-    now_ms: u64,
-    stale_hold_ms: u64,
-    stale_withdrawn: bool,
-) -> Duration {
-    if stale_withdrawn {
-        return normal;
+    withdrawn: bool,
+}
+
+impl DiscoveryStaleHold {
+    pub(super) fn new() -> Self {
+        Self {
+            last_valid_ms: None,
+            stale_deadline_ms: None,
+            withdrawn: false,
+        }
     }
-    match stale_hold_remaining_ms(stale_deadline_ms, now_ms) {
-        // Expired positive hold: wake immediately so the loop-top check
-        // withdraws now instead of sleeping a full refresh interval.
-        Some(0) if stale_hold_ms > 0 => Duration::ZERO,
-        // Zero hold: keep the normal cadence (withdrawal is handled by the
-        // outcome checks, wake-time check, and in-flight race) rather than
-        // hot-looping refreshes.
-        Some(0) | None => normal,
-        Some(remaining) => normal.min(Duration::from_millis(remaining)),
+
+    pub(super) fn on_valid(&mut self, now_ms: u64) {
+        self.last_valid_ms = Some(now_ms);
+        self.stale_deadline_ms = None;
+        self.withdrawn = false;
+    }
+
+    pub(super) fn on_failure(&mut self, now_ms: u64, stale_hold_ms: u64) -> bool {
+        if self.withdrawn {
+            return false;
+        }
+        self.stale_deadline_ms = self
+            .last_valid_ms
+            .map(|last| last.saturating_add(stale_hold_ms));
+        if self
+            .stale_deadline_ms
+            .map(|deadline| now_ms >= deadline)
+            .unwrap_or(false)
+        {
+            self.withdrawn = true;
+            self.stale_deadline_ms = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn withdraw_if_expired(&mut self, now_ms: u64) -> bool {
+        if !self.withdrawn
+            && self.stale_deadline_ms.is_some()
+            && self
+                .stale_deadline_ms
+                .map(|deadline| now_ms >= deadline)
+                .unwrap_or(false)
+        {
+            self.withdrawn = true;
+            self.stale_deadline_ms = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        self.stale_deadline_ms
+            .map(|deadline| deadline.saturating_sub(now_ms))
+    }
+
+    pub(super) fn is_withdrawn(&self) -> bool {
+        self.withdrawn
+    }
+
+    #[cfg(test)]
+    pub(super) fn deadline_ms(&self) -> Option<u64> {
+        self.stale_deadline_ms
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_valid_ms(&self) -> Option<u64> {
+        self.last_valid_ms
+    }
+
+    pub(super) fn delay(&self, normal: Duration, now_ms: u64, stale_hold_ms: u64) -> Duration {
+        if self.withdrawn {
+            return normal;
+        }
+        match self.remaining_ms(now_ms) {
+            // Expired positive hold: wake immediately so the loop-top check
+            // withdraws now instead of sleeping a full refresh interval.
+            Some(0) if stale_hold_ms > 0 => Duration::ZERO,
+            // Zero hold: keep the normal cadence (withdrawal is handled by the
+            // outcome checks, wake-time check, and in-flight race) rather than
+            // hot-looping refreshes.
+            Some(0) | None => normal,
+            Some(remaining) => normal.min(Duration::from_millis(remaining)),
+        }
     }
 }
 
