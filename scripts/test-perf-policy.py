@@ -574,6 +574,103 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((data["final_status"], data["confirmation_status"]), ("PASSED", "PASSED"))
         self.assertEqual(data["confirmation"]["ratios"], confirmation["ratios"])
 
+    def test_confirm_paired_lane_requires_second_session_reproduction(self):
+        lane = self.pair_lanes[0]
+
+        def sequence_measure(payloads):
+            calls = []
+
+            def measure(_lane, _paired, directory):
+                calls.append(directory)
+                return payloads[len(calls) - 1]
+
+            return measure, calls
+
+        # A pervasive first-session regression that a fresh second session
+        # does not reproduce clears; first-session misses stay visible.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-clear-first")
+        measure, calls = sequence_measure([pair(lane, p99=1.3), pair(lane)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-clear")
+        self.assertEqual(final["status"], "PASSED")
+        self.assertEqual(final["misses"], [])
+        self.assertEqual(final["unconfirmed_misses"], ["p99_latency_ratio 1.250000 > 1.100000"])
+        self.assertEqual(final["confirmation"]["confirmed_metrics"], [])
+        self.assertEqual(final["confirmation"]["second_session"]["status"], "PASSED")
+        self.assertEqual(len(calls), 2)
+        data = json.loads((self.directory / "confirm-session-clear" / "paired-confirmation" / "confirmation.json").read_text())
+        self.assertEqual(data["second_session_status"], "PASSED")
+
+        # A regression reproduced in the second session stays REGRESSED.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-stay-first")
+        measure, calls = sequence_measure([pair(lane, p99=1.3), pair(lane, p99=1.2), pair(lane, p99=1.25)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-stay")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["confirmed_metrics"], ["p99_latency_ratio"])
+        self.assertEqual(len(calls), 3)
+
+        # An inconclusive second session never clears a first-session regression.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-inconclusive-first")
+        invalid_candidate = pair(lane, throughput=.5, spread=2000, invalid_role="current")
+        measure, calls = sequence_measure([pair(lane, p99=1.3), invalid_candidate])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-inconclusive")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["status"], "INCONCLUSIVE")
+        self.assertEqual(len(calls), 2)
+
+        # A different metric regressing in the second session does not
+        # reproduce the first session's miss.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-disjoint-first")
+        measure, calls = sequence_measure(
+            [pair(lane, p99=1.3), pair(lane, throughput=0.5), pair(lane, throughput=0.5)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-disjoint")
+        self.assertEqual(final["status"], "PASSED")
+        self.assertEqual(final["confirmation"]["confirmed_metrics"], [])
+        self.assertEqual(final["confirmation"]["second_session"]["confirmed_metrics"], ["throughput_ratio"])
+        self.assertEqual(final["confirmation"]["second_session_only_metrics"], ["throughput_ratio"])
+        self.assertEqual(len(calls), 3)
+
+        # Partial overlap keeps only the reproduced metric as a miss.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2, throughput=0.5)], "confirm-session-partial-first")
+        measure, calls = sequence_measure(
+            [pair(lane, p99=1.3, throughput=0.5), pair(lane, p99=1.2), pair(lane, p99=1.25)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-partial")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertTrue(all(m.split()[0] == "p99_latency_ratio" for m in final["misses"]))
+        self.assertTrue(any(m.split()[0] == "throughput_ratio" for m in final["unconfirmed_misses"]))
+        self.assertEqual(final["confirmation"]["confirmed_metrics"], ["p99_latency_ratio"])
+
+        # A failed second in-session confirmation is absence of
+        # evidence, not a measured disjoint regression: it never clears.
+        def error_records():
+            records = pair(lane)
+            records[0]["non_2xx_responses"] = 1
+            return records
+
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-confirmerror-first")
+        measure, calls = sequence_measure([pair(lane, p99=1.3), pair(lane, p99=1.2), error_records()])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-confirmerror")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["confirmed_metrics"], [])
+        self.assertEqual(len(calls), 3)
+
+        # The same ambiguity on the first session: its confirmation
+        # errored, so there are no first-session confirmed metrics to
+        # compare; a regressed second session never clears it.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-firsterror-first")
+        measure, calls = sequence_measure([error_records(), pair(lane, p99=1.2), pair(lane, p99=1.25)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-firsterror")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(len(calls), 3)
+
     def test_paired_confirmation_never_runs_for_passed_or_competitive(self):
         lane = self.pair_lanes[0]
         passed, _ = self.measure(lane, [pair(lane)], "confirm-passed-first")

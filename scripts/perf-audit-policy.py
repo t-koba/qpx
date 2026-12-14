@@ -252,13 +252,98 @@ def resolve_paired_confirmation(first, confirmation, limits=None):
     return {**first, "status": "REGRESSED", "confirmation": confirmation_obj}
 
 
+def _second_session_evidence(candidate, resolved):
+    """Evidence object for the cross-session confirmation, or None parts."""
+    confirmation = resolved.get("confirmation") if isinstance(resolved, dict) else None
+    return {
+        "status": resolved.get("status"),
+        "candidate_status": candidate.get("status"),
+        "candidate_attempt": candidate.get("attempt"),
+        "candidate_ratios": candidate.get("ratios"),
+        "candidate_per_round_ratios": candidate.get("per_round_ratios"),
+        "misses": resolved.get("misses", []),
+        "confirmed_metrics": (confirmation or {}).get("confirmed_metrics", []),
+        "ratios": resolved.get("ratios"),
+        "per_round_ratios": resolved.get("per_round_ratios"),
+        "confirmation": confirmation,
+    }
+
+
+def _measure_second_session(lane, sampler, mode, directory, limits):
+    """Measure a fresh candidate session and confirm it in-session if needed.
+
+    Returns (resolved, evidence). The resolved verdict is the second
+    session's own pooled verdict when its candidate regresses, PASSED
+    when its candidate passes, and the candidate itself otherwise
+    (INCONCLUSIVE/ERROR never clears a first-session regression).
+    """
+    candidate = bounded_measure(lane, True, sampler, directory / "second-session", mode, None)
+    if needs_confirmation(candidate, False):
+        confirmation = bounded_measure(
+            lane, True, sampler, directory / "second-session-confirmation", mode, None)
+        resolved = resolve_paired_confirmation(candidate, confirmation, limits)
+    else:
+        resolved = candidate
+    return resolved, _second_session_evidence(candidate, resolved)
+
+
 def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
-    """Take the single confirmation sample for a regressed lane, if needed."""
+    """Confirm a regressed lane in-session, then across a second session.
+
+    The in-session confirmation (one pooled verdict over candidate +
+    confirmation rounds) cannot decorrelate session-level bias: both
+    samples share the runner's current load, and this lane family has
+    measured pervasive pooled regressions on an unchanged revision in
+    one session while passing in others. A pooled REGRESSED therefore
+    needs a second fresh measurement session to reproduce it per
+    metric: only metrics whose pooled miss appears in both sessions
+    stay confirmed, so a different metric regressing in the second
+    session does not reproduce the first session's miss
+    (second-session-only misses stay recorded in the evidence). A
+    second session with no confirmed overlap clears the lane
+    (first-session misses stay visible as unconfirmed), and an
+    inconclusive or error second session never clears it. Sessions
+    run sequentially on the same runner, so this decorrelates
+    temporal load rather than machine identity.
+    """
     if not needs_confirmation(first, False):
         return first, None
     directory = Path(lane_dir) / CONFIRMATION_DIR_NAME
+    limits = lane["policy"]["paired_regression"]
     confirmation = bounded_measure(lane, True, sampler, directory, mode, None)
-    final = resolve_paired_confirmation(first, confirmation, lane["policy"]["paired_regression"])
+    final = resolve_paired_confirmation(first, confirmation, limits)
+    second_session = None
+    if final.get("status") == "REGRESSED":
+        resolved, second_session = _measure_second_session(lane, sampler, mode, directory, limits)
+        final = dict(final)
+        confirmation_obj = dict(final.get("confirmation") or {})
+        confirmation_obj["second_session"] = second_session
+        first_confirmed = list(confirmation_obj.get("confirmed_metrics", []))
+        second_confirmed = list(second_session.get("confirmed_metrics", []))
+        reproduced = [metric for metric in first_confirmed if metric in second_confirmed]
+        confirmation_obj["second_session_only_metrics"] = [
+            metric for metric in second_confirmed if metric not in first_confirmed]
+        # A measured disjoint regression (both sessions confirmed
+        # non-empty, disjoint metrics) clears like a passing second
+        # session. An empty confirmed list on either side means that
+        # session's in-session confirmation was unavailable, which is
+        # absence of evidence and never clears.
+        measured_disjoint = (
+            resolved.get("status") == "REGRESSED"
+            and bool(first_confirmed) and bool(second_confirmed) and not reproduced)
+        if resolved.get("status") == "PASSED" or measured_disjoint:
+            final["status"] = "PASSED"
+            final["unconfirmed_misses"] = list(final.get("misses", []))
+            final["misses"] = []
+            confirmation_obj["confirmed_metrics"] = []
+        elif resolved.get("status") == "REGRESSED" and reproduced:
+            reproduced_set = set(reproduced)
+            kept = [m for m in final.get("misses", []) if m.split()[0] in reproduced_set]
+            dropped = [m for m in final.get("misses", []) if m.split()[0] not in reproduced_set]
+            final["misses"] = kept
+            final["unconfirmed_misses"] = dropped + list(final.get("unconfirmed_misses", []))
+            confirmation_obj["confirmed_metrics"] = reproduced
+        final["confirmation"] = confirmation_obj
     write_json(directory / "confirmation.json", {
         "lane": lane["name"],
         "first_attempt": first.get("attempt"),
@@ -267,6 +352,7 @@ def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
         "final_status": final.get("status"),
         "confirmed_metrics": final.get("confirmation", {}).get("confirmed_metrics", []),
         "confirmation": final.get("confirmation"),
+        "second_session_status": (second_session or {}).get("status"),
         "unconfirmed_misses": final.get("unconfirmed_misses", []),
     })
     return final, confirmation
