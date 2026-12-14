@@ -253,17 +253,26 @@ impl SuccessRateWindow {
         }
     }
 
-    fn rotate_if_needed(bucket: &mut SuccessRateBucket, now_ms: u64, interval_ms: u64) {
+    fn rotate_if_needed(bucket: &mut SuccessRateBucket, now_ms: u64, interval_ms: u64) -> bool {
         let interval_ms = interval_ms.max(1);
         // Use a shared epoch-aligned interval boundary, rather than starting
         // each host's window at its first request. This keeps peer rates on
         // the same sample even when their traffic arrives at different times.
         let start_ms = now_ms - now_ms % interval_ms;
-        if bucket.start_ms != Some(start_ms) {
-            bucket.start_ms = Some(start_ms);
-            bucket.successes = 0;
-            bucket.http_failures = 0;
-            bucket.local_failures = 0;
+        match bucket.start_ms {
+            // Callers capture timestamps before taking this mutex, so an older
+            // request may arrive after a newer interval has already been
+            // recorded. Ignore that stale outcome rather than rotating back
+            // and destroying the newer interval's observations.
+            Some(current) if start_ms < current => false,
+            Some(current) if start_ms == current => true,
+            _ => {
+                bucket.start_ms = Some(start_ms);
+                bucket.successes = 0;
+                bucket.http_failures = 0;
+                bucket.local_failures = 0;
+                true
+            }
         }
     }
 
@@ -273,8 +282,9 @@ impl SuccessRateWindow {
             .bucket
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Self::rotate_if_needed(&mut bucket, now_ms, interval_ms);
-        bucket.successes = bucket.successes.saturating_add(1);
+        if Self::rotate_if_needed(&mut bucket, now_ms, interval_ms) {
+            bucket.successes = bucket.successes.saturating_add(1);
+        }
     }
 
     /// Records one data-plane failure, split into upstream vs local origin.
@@ -283,11 +293,12 @@ impl SuccessRateWindow {
             .bucket
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Self::rotate_if_needed(&mut bucket, now_ms, interval_ms);
-        if kind.is_local_origin() {
-            bucket.local_failures = bucket.local_failures.saturating_add(1);
-        } else {
-            bucket.http_failures = bucket.http_failures.saturating_add(1);
+        if Self::rotate_if_needed(&mut bucket, now_ms, interval_ms) {
+            if kind.is_local_origin() {
+                bucket.local_failures = bucket.local_failures.saturating_add(1);
+            } else {
+                bucket.http_failures = bucket.http_failures.saturating_add(1);
+            }
         }
     }
 
@@ -845,6 +856,22 @@ mod tests {
         // last request arrived in the preceding bucket.
         assert_eq!(first.snapshot(2_000, 1_000, true), (0, 0));
         assert_eq!(second.snapshot(2_000, 1_000, true), (0, 0));
+    }
+
+    #[test]
+    fn delayed_previous_interval_outcomes_do_not_rotate_bucket_backwards() {
+        let window = SuccessRateWindow::new();
+        for _ in 0..8 {
+            window.record_success(10_000, 10_000);
+        }
+        // A request that captured a prior-interval timestamp before acquiring
+        // the mutex must not replace the current bucket or become current data.
+        window.record_failure(PassiveFailureKind::Http5xx, 9_999, 10_000);
+        assert_eq!(window.snapshot(10_001, 10_000, true), (8, 0));
+
+        window.record_failure(PassiveFailureKind::Http5xx, 10_000, 10_000);
+        window.record_success(9_999, 10_000);
+        assert_eq!(window.snapshot(10_001, 10_000, true), (8, 1));
     }
 
     #[test]
