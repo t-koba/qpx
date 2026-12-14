@@ -140,11 +140,12 @@ impl H3OriginPool {
             .max_inflight_streams_per_connection
             .load(Ordering::Relaxed)
             .max(1);
-        // The waits above consumed part of the checkout budget; dial with
-        // what remains so the whole acquire stays within the deadline.
-        let dial_budget = overall_deadline.saturating_duration_since(Instant::now());
+        // Pass the absolute checkout deadline itself, not a fresh duration:
+        // every dial phase (DNS, QUIC handshake, H3 setup) derives what
+        // remains from it, so time spent waiting or in earlier phases is
+        // never re-granted to later phases.
         let connection =
-            match connect_h3_origin(&key, trust, dial_budget, open_queue_capacity).await {
+            match connect_h3_origin(&key, trust, overall_deadline, open_queue_capacity).await {
                 Ok(connection) => Arc::new(connection),
                 Err(err) => {
                     connecting_guard.finish().await;
