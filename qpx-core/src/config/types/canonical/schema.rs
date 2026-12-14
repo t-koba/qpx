@@ -823,7 +823,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         // not apply then. The capture bound stays at exporter
                         // level because a $ref'd subschema cannot see its
                         // siblings: the `then` fragment for `capture` is
-                        // evaluated alongside (ANDed with) the $ref target,
+                        // evaluated alongside the $ref target,
                         // so both must accept the value.
                         "if": {
                             "type": "object",
