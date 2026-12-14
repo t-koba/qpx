@@ -366,41 +366,56 @@ fn h3_dial_phase_remaining(deadline: Instant, timeout_message: &'static str) -> 
     Ok(remaining)
 }
 
+/// Runs one dial phase bounded by what remains of the shared checkout
+/// deadline. Every phase of `connect_h3_origin` goes through here, so time
+/// consumed by earlier phases (or by pool waits before dialing) reduces the
+/// budget of later ones instead of restarting it.
+async fn h3_dial_phase<T, E>(
+    deadline: Instant,
+    timeout_message: &'static str,
+    future: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let remaining = h3_dial_phase_remaining(deadline, timeout_message)?;
+    timeout(remaining, future)
+        .await
+        .map_err(|_| anyhow!(timeout_message))?
+        .map_err(anyhow::Error::from)
+}
+
 async fn connect_h3_origin(
     key: &OriginKey,
     trust: Option<&CompiledUpstreamTlsTrust>,
     deadline: Instant,
     open_queue_capacity: usize,
 ) -> Result<H3PooledConnection> {
-    let upstream_addr = timeout(
-        h3_dial_phase_remaining(deadline, "HTTP/3 upstream DNS resolution timed out")?,
+    let upstream_addr = h3_dial_phase(
+        deadline,
+        "HTTP/3 upstream DNS resolution timed out",
         lookup_host(key.connect_authority.as_str()),
     )
-    .await
-    .map_err(|_| anyhow!("HTTP/3 upstream DNS resolution timed out"))??
+    .await?
     .next()
     .ok_or_else(|| anyhow!("HTTP/3 upstream resolved no addresses"))?;
     let bind_addr = crate::http3::quic::upstream_client_bind_addr(upstream_addr);
     let mut endpoint = quinn::Endpoint::client(bind_addr)?;
     endpoint.set_default_client_config(build_h3_client_config(true, trust)?);
-    let connection = timeout(
-        h3_dial_phase_remaining(deadline, "HTTP/3 upstream connect timed out")?,
+    let connection = h3_dial_phase(
+        deadline,
+        "HTTP/3 upstream connect timed out",
         endpoint.connect(upstream_addr, key.server_name.as_str())?,
     )
-    .await
-    .map_err(|_| anyhow!("HTTP/3 upstream connect timed out"))??;
+    .await?;
     let upstream_cert = extract_h3_connection_certificate_info(&connection);
     enforce_h3_connection_trust(&connection, key.server_name.as_str(), trust)?;
     let quic_conn = crate::http3::quinn_adapter::Connection::new(connection);
     let mut builder = ::h3::client::builder();
     builder.max_field_section_size(H3_MAX_FIELD_SECTION_SIZE);
     let h3_build = builder.build::<_, _, Bytes>(quic_conn);
-    let (mut h3_conn, sender) = timeout(
-        h3_dial_phase_remaining(deadline, "HTTP/3 upstream setup timed out")?,
-        h3_build,
-    )
-    .await
-    .map_err(|_| anyhow!("HTTP/3 upstream setup timed out"))??;
+    let (mut h3_conn, sender) =
+        h3_dial_phase(deadline, "HTTP/3 upstream setup timed out", h3_build).await?;
     let open_queue_depth = Arc::new(AtomicUsize::new(0));
     let (request_open_tx, open_driver) = spawn_h3_request_open_actor(
         sender,
@@ -580,26 +595,38 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
     use tokio::time::Duration;
 
-    #[test]
-    fn h3_dial_phases_share_one_absolute_deadline() {
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(100);
-        // No time consumed yet: the first phase gets the full budget.
-        assert_eq!(
-            h3_dial_remaining(deadline, start),
-            Duration::from_millis(100)
-        );
-        // DNS consumed 70ms of the same deadline: the handshake phase gets
-        // only what remains, never a fresh 100ms.
-        assert_eq!(
-            h3_dial_remaining(deadline, start + Duration::from_millis(70)),
-            Duration::from_millis(30)
-        );
-        // The handshake consumed the rest: setup gets zero, which the phase
-        // guard reports as a timeout instead of dialing past the deadline.
-        let exhausted_at = start + Duration::from_millis(100);
-        assert!(h3_dial_remaining(deadline, exhausted_at).is_zero());
-        assert!(h3_dial_phase_remaining(start, "timed out").is_err());
+    #[tokio::test(start_paused = true)]
+    async fn h3_dial_phases_share_one_absolute_deadline() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(100);
+        // The DNS phase consumes 70ms of the shared deadline through the
+        // same helper the real dial uses.
+        h3_dial_phase(deadline, "dns timed out", async {
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .expect("dns phase within deadline");
+        assert_eq!(started.elapsed(), Duration::from_millis(70));
+        // The handshake phase needs 50ms but only the remaining 30ms is
+        // available: it must time out at the shared deadline, not run to
+        // 120ms on a fresh budget.
+        let err = h3_dial_phase(deadline, "connect timed out", async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .expect_err("handshake phase must share the remaining budget");
+        assert_eq!(err.to_string(), "connect timed out");
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+        // With the deadline spent, the setup phase fails immediately
+        // without running its future.
+        let err = h3_dial_phase(deadline, "setup timed out", async {
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .expect_err("setup phase must not start past the shared deadline");
+        assert_eq!(err.to_string(), "setup timed out");
     }
 
     #[test]
