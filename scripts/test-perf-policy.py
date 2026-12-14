@@ -671,6 +671,16 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(final["status"], "REGRESSED")
         self.assertEqual(len(calls), 3)
 
+        # A passing second sample does not clear a first session whose
+        # own confirmation errored: that session was never resolved.
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-session-firsterror-pass-first")
+        measure, calls = sequence_measure([error_records(), pair(lane)])
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-session-firsterror-pass")
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(final["confirmation"]["second_session"]["status"], "PASSED")
+        self.assertEqual(len(calls), 2)
+
     def test_paired_confirmation_never_runs_for_passed_or_competitive(self):
         lane = self.pair_lanes[0]
         passed, _ = self.measure(lane, [pair(lane)], "confirm-passed-first")

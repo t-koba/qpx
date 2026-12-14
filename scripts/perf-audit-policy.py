@@ -302,7 +302,9 @@ def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
     (second-session-only misses stay recorded in the evidence). A
     second session with no confirmed overlap clears the lane
     (first-session misses stay visible as unconfirmed), and an
-    inconclusive or error second session never clears it. Sessions
+    inconclusive or error second session never clears it; likewise a
+    passing second sample never clears a first session whose own
+    in-session confirmation was unavailable. Sessions
     run sequentially on the same runner, so this decorrelates
     temporal load rather than machine identity.
     """
@@ -327,11 +329,13 @@ def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
         # non-empty, disjoint metrics) clears like a passing second
         # session. An empty confirmed list on either side means that
         # session's in-session confirmation was unavailable, which is
-        # absence of evidence and never clears.
+        # absence of evidence and never clears: a passing second
+        # sample does not clear a first session whose own confirmation
+        # errored, because that session was never validly resolved.
         measured_disjoint = (
             resolved.get("status") == "REGRESSED"
             and bool(first_confirmed) and bool(second_confirmed) and not reproduced)
-        if resolved.get("status") == "PASSED" or measured_disjoint:
+        if (resolved.get("status") == "PASSED" and first_confirmed) or measured_disjoint:
             final["status"] = "PASSED"
             final["unconfirmed_misses"] = list(final.get("misses", []))
             final["misses"] = []
