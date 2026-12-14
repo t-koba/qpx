@@ -32,6 +32,10 @@ from perf_policy import (
 from perf_records import collect_ratios, fail, number
 
 ORDER = [["current", "previous"], ["previous", "current"], ["current", "previous"]]
+# Counterbalanced schedule for the second confirmation session: starting
+# with the previous binary decorrelates a benchmark-position (slot)
+# effect from a binary effect across sessions. Limits are unchanged.
+MIRRORED_ORDER = [["previous", "current"], ["current", "previous"], ["previous", "current"]]
 # Match the accepted 1 MiB/m=1 client topology; keep the m=100 lane's
 # accepted one-connection/one-thread multiplexed setup unchanged.
 HTTP2_DIAGNOSTIC_ENV = {
@@ -277,14 +281,19 @@ def _measure_second_session(lane, sampler, mode, directory, limits):
     when its candidate passes, and the candidate itself otherwise
     (INCONCLUSIVE/ERROR never clears a first-session regression).
     """
-    candidate = bounded_measure(lane, True, sampler, directory / "second-session", mode, None)
-    if needs_confirmation(candidate, False):
-        confirmation = bounded_measure(
-            lane, True, sampler, directory / "second-session-confirmation", mode, None)
-        resolved = resolve_paired_confirmation(candidate, confirmation, limits)
-    else:
-        resolved = candidate
-    return resolved, _second_session_evidence(candidate, resolved)
+    previous_order = getattr(sampler, "pair_order", ORDER)
+    sampler.pair_order = MIRRORED_ORDER
+    try:
+        candidate = bounded_measure(lane, True, sampler, directory / "second-session", mode, None)
+        if needs_confirmation(candidate, False):
+            confirmation = bounded_measure(
+                lane, True, sampler, directory / "second-session-confirmation", mode, None)
+            resolved = resolve_paired_confirmation(candidate, confirmation, limits)
+        else:
+            resolved = candidate
+        return resolved, _second_session_evidence(candidate, resolved)
+    finally:
+        sampler.pair_order = previous_order
 
 
 def confirm_paired_lane(lane, first, sampler, mode, lane_dir):
@@ -439,6 +448,7 @@ class Sampler:
                          "previous": Path(previous_bin).resolve()}
         self.identities = {}
         self.sample_env = {}
+        self.pair_order = ORDER
         toolchain = subprocess.check_output(["rustc", "-Vv"], text=True).strip()
         runner = os.environ.get("GITHUB_RUN_ID", "local") + ":" + os.environ.get("GITHUB_JOB", "local") + ":" + os.environ.get("RUNNER_NAME", "local")
         for role, path in self.binaries.items():
@@ -607,7 +617,7 @@ class Sampler:
         if not paired:
             return self.sample(lane, "current", False, directory / "competitive")
         samples = {role: [] for role in self.binaries}
-        for index, roles in enumerate(ORDER, 1):
+        for index, roles in enumerate(self.pair_order, 1):
             for role in roles:
                 records = self.sample(lane, role, True, directory / f"round-{index}-{role}")
                 if len(records) != 1 or records[0]["proxy"] != lane["qpx"]:
@@ -626,7 +636,7 @@ class Sampler:
                    "cpu_efficiency_ratio": number(c, cpu) / number(p, cpu),
                    "p99_latency_ratio": number(c, "latency_p99_ms") / number(p, "latency_p99_ms")}
                   for c, p in zip(samples["current"], samples["previous"])]
-        return [{**aggregated[role], **self.identities[role], "pair_role": role, "pair_order": ORDER, "sample_spread_basis": "full_range", "paired_metric_ratios": deltas} for role in ("current", "previous")]
+        return [{**aggregated[role], **self.identities[role], "pair_role": role, "pair_order": self.pair_order, "sample_spread_basis": "full_range", "paired_metric_ratios": deltas} for role in ("current", "previous")]
 
 
 def run(args, diagnostic=False):

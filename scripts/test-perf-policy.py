@@ -38,6 +38,7 @@ def fixture_sampler(lane):
     sampler = object.__new__(DRIVER.Sampler)
     sampler.binaries = {"current": ROOT / "target/fixture-current", "previous": ROOT / "target/fixture-previous"}
     sampler.sample_env = {}
+    sampler.pair_order = ORDER
     sampler.identities = {r: {"source_sha": "a" * 40 if r == "current" else lane["policy"]["previous_release"]["sha"],
                                "binary_sha256": str(i + 1) * 64, "toolchain": "fixture", "runner": "fixture"}
                           for i, r in enumerate(sampler.binaries)}
@@ -680,6 +681,36 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(final["status"], "REGRESSED")
         self.assertEqual(final["confirmation"]["second_session"]["status"], "PASSED")
         self.assertEqual(len(calls), 2)
+
+    def test_second_session_uses_counterbalanced_order_and_restores(self):
+        lane = self.pair_lanes[0]
+        first, _ = self.measure(lane, [pair(lane, p99=1.2)], "confirm-order-first")
+        seen = []
+        payloads = [pair(lane, p99=1.3), pair(lane, p99=1.2), pair(lane, p99=1.25)]
+
+        def measure(_lane, _paired, _directory):
+            seen.append(getattr(measure, "pair_order", None))
+            return payloads[len(seen) - 1]
+
+        final, _ = DRIVER.confirm_paired_lane(
+            lane, first, measure, "shared", self.directory / "confirm-order-lane")
+        # A sustained miss still fails under the counterbalanced schedule.
+        self.assertEqual(final["status"], "REGRESSED")
+        self.assertEqual(seen, [None, DRIVER.MIRRORED_ORDER, DRIVER.MIRRORED_ORDER])
+        self.assertEqual(measure.pair_order, DRIVER.ORDER)
+
+    def test_pair_validation_accepts_mirrored_order(self):
+        lane = self.pair_lanes[0]
+        mirrored = [["previous", "current"], ["current", "previous"], ["previous", "current"]]
+        records = pair(lane)
+        for record in records:
+            record["pair_order"] = mirrored
+        self.assertEqual(evaluate(records, lane, True)["status"], "PASSED")
+        bogus = pair(lane)
+        for record in bogus:
+            record["pair_order"] = [["current", "previous"]] * 3
+        with self.assertRaisesRegex(ValueError, "alternating order"):
+            evaluate(bogus, lane, True)
 
     def test_paired_confirmation_never_runs_for_passed_or_competitive(self):
         lane = self.pair_lanes[0]

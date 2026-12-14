@@ -315,8 +315,11 @@ def validate_pair_record(record, lane):
     for field in ("toolchain", "runner"):
         if not isinstance(record.get(field), str) or not record[field]:
             fail(f"pair is missing {field}")
-    if record.get("pair_order") != [["current", "previous"], ["previous", "current"], ["current", "previous"]]:
-        fail("pair was not measured in the required alternating order")
+    if record.get("pair_order") not in (
+        [["current", "previous"], ["previous", "current"], ["current", "previous"]],
+        [["previous", "current"], ["current", "previous"], ["previous", "current"]],
+    ):
+        fail("pair was not measured in a required alternating order")
     if record.get("sample_attempts") != lane["policy"]["pair_samples"]:
         fail("pair is missing its required samples")
 
