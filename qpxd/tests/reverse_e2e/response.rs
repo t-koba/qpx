@@ -394,9 +394,10 @@ async fn expect_connection_closed(stream: &mut TcpStream) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reverse_max_connection_duration_closes_keep_alive_after_expiry() -> Result<()> {
-    // Slow origin: the first response is still in flight when the 100 ms cap
+    // Slow origin: the first response is still in flight when the 200 ms cap
     // passes, so it must complete normally; later requests must not reuse the
-    // expired connection.
+    // expired connection. The cap stays well above a loaded runner's first
+    // round trip so the fast phase below cannot race it.
     let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
     origin_listener.set_nonblocking(true)?;
     let origin_addr = origin_listener.local_addr()?;
@@ -416,7 +417,7 @@ async fn reverse_max_connection_duration_closes_keep_alive_after_expiry() -> Res
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 100
+  max_connection_duration_ms: 200
 edges:
 - kind: reverse
   name: reverse
@@ -625,8 +626,11 @@ edges:
 async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_request() -> Result<()>
 {
     // Idle expiry: after one fast response, send nothing more. The server
-    // must close at the 100 ms cap on its own, well before any header
+    // must close at the 1000 ms cap on its own, well before the 10 s header
     // timeout, so the client observes EOF without sending a second request.
+    // A 100 ms cap raced the first round trip on loaded runners: when it
+    // fired before the response head was written, the response arrived
+    // close-delimited without content-length.
     let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
     origin_listener.set_nonblocking(true)?;
     let origin_addr = origin_listener.local_addr()?;
@@ -646,7 +650,7 @@ async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_requ
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 100
+  max_connection_duration_ms: 1000
 edges:
 - kind: reverse
   name: reverse
