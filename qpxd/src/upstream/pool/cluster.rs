@@ -517,11 +517,10 @@ impl UpstreamProxyCluster {
             + 'static,
         N: Fn() -> u64 + Send + Sync + 'static,
     {
-        let budget_ms = if config.stale_hold_ms > 0 {
-            config.stale_hold_ms
-        } else {
-            config.interval_ms.max(1)
-        };
+        // Overall per-attempt budget for one refresh (all lookups): expiry
+        // counts as a failed refresh. Independent of stale_hold_ms (retention
+        // after failures) and interval_ms (refresh cadence).
+        let budget_ms = config.refresh_timeout_ms.max(1);
         let mut delay = Duration::ZERO;
         let mut hold = DiscoveryStaleHold::new();
         loop {

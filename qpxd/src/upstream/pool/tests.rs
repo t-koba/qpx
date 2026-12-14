@@ -1013,12 +1013,14 @@ type SchedOutcome = anyhow::Result<(Vec<crate::upstream::http1::UpstreamProxyEnd
 
 enum SchedStub {
     Ready(SchedOutcome),
+    Delayed(u64, SchedOutcome),
     Hang,
 }
 
 fn discovery_sched_cluster(
     interval_ms: u64,
     stale_hold_ms: u64,
+    refresh_timeout_ms: u64,
 ) -> (
     Arc<UpstreamProxyCluster>,
     qpx_core::config::UpstreamDiscoveryConfig,
@@ -1036,6 +1038,7 @@ fn discovery_sched_cluster(
             min_ttl_ms: 1_000,
             max_ttl_ms: 300_000,
             stale_hold_ms,
+            refresh_timeout_ms,
         }),
         resilience: None,
     };
@@ -1084,6 +1087,11 @@ fn sched_refresh(
         match next {
             SchedStub::Ready(outcome) => Box::pin(async move { outcome })
                 as Pin<Box<dyn Future<Output = SchedOutcome> + Send>>,
+            SchedStub::Delayed(ms, outcome) => Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                outcome
+            })
+                as Pin<Box<dyn Future<Output = SchedOutcome> + Send>>,
             SchedStub::Hang => {
                 Box::pin(async move { std::future::pending::<SchedOutcome>().await })
                     as Pin<Box<dyn Future<Output = SchedOutcome> + Send>>
@@ -1098,7 +1106,7 @@ fn sched_now(clock_ms: Arc<AtomicU64>) -> impl Fn() -> u64 + Send + Sync + 'stat
 
 #[tokio::test(start_paused = true)]
 async fn discovery_sched_healthy_wait_never_withdraws() {
-    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000, 30_000);
     let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
     let authority_a = endpoint_a.authority.clone();
     let script = sched_script(vec![
@@ -1141,7 +1149,7 @@ async fn discovery_sched_healthy_wait_never_withdraws() {
 
 #[tokio::test(start_paused = true)]
 async fn discovery_sched_expiry_while_retry_pending_then_recovers() {
-    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000, 30_000);
     let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
     let endpoint_b = sched_endpoint("http://127.0.0.11:3128");
     let authority_a = endpoint_a.authority.clone();
@@ -1216,7 +1224,7 @@ async fn discovery_sched_expiry_while_retry_pending_then_recovers() {
 
 #[tokio::test(start_paused = true)]
 async fn discovery_sched_stalled_first_refresh_bounded_then_recovers() {
-    let (cluster, config) = discovery_sched_cluster(10_000, 30_000);
+    let (cluster, config) = discovery_sched_cluster(10_000, 30_000, 30_000);
     let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
     let endpoint_b = sched_endpoint("http://127.0.0.11:3128");
     let authority_a = endpoint_a.authority.clone();
@@ -1261,6 +1269,89 @@ async fn discovery_sched_stalled_first_refresh_bounded_then_recovers() {
         "attempt-budget expiry withdraws the stalled set"
     );
 
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_b.clone()],
+        "refresh after the timed-out attempt recovers"
+    );
+
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_sched_slow_valid_answer_within_refresh_timeout_survives_small_hold() {
+    // Hold (25ms) is far smaller than a valid answer taking 50ms of fake time;
+    // the dedicated refresh budget (1000ms) must accept it. A later stalled
+    // attempt still expires at refresh_timeout_ms and counts as failure.
+    let (cluster, config) = discovery_sched_cluster(10_000, 25, 1_000);
+    let endpoint_a = sched_endpoint("http://127.0.0.10:3128");
+    let endpoint_b = sched_endpoint("http://127.0.0.11:3128");
+    let authority_a = endpoint_a.authority.clone();
+    let authority_b = endpoint_b.authority.clone();
+    let seed_authority = sched_authorities(&cluster);
+    assert_eq!(seed_authority.len(), 1);
+    let script = sched_script(vec![
+        SchedStub::Delayed(
+            50,
+            Ok((vec![endpoint_a.clone()], Duration::from_millis(10_000))),
+        ),
+        SchedStub::Hang,
+        SchedStub::Ready(Ok((
+            vec![endpoint_b.clone()],
+            Duration::from_millis(10_000),
+        ))),
+    ]);
+    let clock_ms = Arc::new(AtomicU64::new(0));
+    let task = tokio::spawn(UpstreamProxyCluster::run_discovery_loop(
+        Arc::downgrade(&cluster),
+        config,
+        sched_refresh(script),
+        sched_now(clock_ms.clone()),
+    ));
+    // Slow first refresh still in flight: seed retained before the first valid
+    // answer, with no armed hold to withdraw.
+    sched_pump().await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        seed_authority,
+        "seed retained while the first slow refresh is in flight"
+    );
+
+    // t=50ms: slow refresh completes. 50ms exceeds stale_hold_ms (25ms) but is
+    // within refresh_timeout_ms (1000ms), so the answer must be accepted.
+    sched_advance(&clock_ms, 50).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "valid answer slower than the hold but within the refresh budget is accepted"
+    );
+
+    // Next refresh at t=10_050ms hangs; the unarmed hold withdraws nothing.
+    sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "hanging retry retains endpoints until the refresh budget expires"
+    );
+
+    // t=11_049ms: still within the 1000ms refresh budget.
+    sched_advance(&clock_ms, 999).await;
+    assert_eq!(
+        sched_authorities(&cluster),
+        vec![authority_a.clone()],
+        "stalled refresh within budget retains endpoints"
+    );
+
+    // t=11_050ms: refresh budget expires into a synthetic failure; the hold
+    // (armed from the last valid answer, long past) withdraws immediately.
+    sched_advance(&clock_ms, 1).await;
+    assert!(
+        sched_authorities(&cluster).is_empty(),
+        "refresh-timeout expiry counts as a failed refresh and withdraws"
+    );
+
+    // Next scheduled refresh recovers.
     sched_advance(&clock_ms, 10_000).await;
     assert_eq!(
         sched_authorities(&cluster),

@@ -33,6 +33,8 @@ pub struct UpstreamDiscoveryConfig {
     pub max_ttl_ms: u64,
     #[serde(default = "default_upstream_discovery_stale_hold_ms")]
     pub stale_hold_ms: u64,
+    #[serde(default = "default_upstream_discovery_refresh_timeout_ms")]
+    pub refresh_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

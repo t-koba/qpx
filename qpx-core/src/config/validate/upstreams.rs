@@ -192,6 +192,12 @@ pub(super) fn validate_upstream_configs(
                     upstream.name
                 ));
             }
+            if discovery.refresh_timeout_ms == 0 {
+                return Err(anyhow!(
+                    "upstream {} discovery.refresh_timeout_ms must be >= 1",
+                    upstream.name
+                ));
+            }
             if discovery.min_ttl_ms > discovery.max_ttl_ms {
                 return Err(anyhow!(
                     "upstream {} discovery.min_ttl_ms must be <= discovery.max_ttl_ms",

@@ -548,6 +548,14 @@ pub(super) fn default_upstream_discovery_stale_hold_ms() -> u64 {
     30_000
 }
 
+/// Default per-attempt budget for one forward-DNS discovery refresh, covering
+/// all lookups in the attempt. Sized to cover a multi-lookup refresh at the
+/// resolver's 2s per-query timeout (`DNS_QUERY_TIMEOUT` in
+/// `qpxd/src/upstream/origin/dns.rs`): up to five sequential 2s queries.
+pub(super) fn default_upstream_discovery_refresh_timeout_ms() -> u64 {
+    10_000
+}
+
 pub(super) fn default_rate_limit_key() -> String {
     "src_ip".to_string()
 }
