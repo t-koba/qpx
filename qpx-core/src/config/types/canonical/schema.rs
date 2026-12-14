@@ -223,12 +223,12 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     {
                         "if": {"required": ["type"], "properties": {"type": {"const": "response_compression"}}},
                         "then": {"properties": {"settings": {"properties": {
-                            "min_body_bytes": {"minimum": 1},
-                            "max_body_bytes": {"minimum": 1},
-                            "gzip_level": {"maximum": 9},
-                            "brotli_level": {"maximum": 11},
-                            "zstd_level": {"minimum": 0, "maximum": 22},
-                            "worker_count": {"minimum": 1, "maximum": 256},
+                            "min_body_bytes": {"type": "integer", "minimum": 1},
+                            "max_body_bytes": {"type": "integer", "minimum": 1},
+                            "gzip_level": {"type": "integer", "maximum": 9},
+                            "brotli_level": {"type": "integer", "maximum": 11},
+                            "zstd_level": {"type": "integer", "minimum": 0, "maximum": 22},
+                            "worker_count": {"type": "integer", "minimum": 1, "maximum": 256},
                             "dictionary": {"properties": {"id": {"maxLength": 1024}}}
                         }}}}
                     },
@@ -245,7 +245,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     {
                         "if": {"required": ["type"], "properties": {"type": {"const": "cache_purge"}}},
                         "then": {"properties": {"settings": {"properties": {
-                            "response_status": {"minimum": 200, "maximum": 599}
+                            "response_status": {"type": "integer", "minimum": 200, "maximum": 599}
                         }}}}
                     }
                 ]

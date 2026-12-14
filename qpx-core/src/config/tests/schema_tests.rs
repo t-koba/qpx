@@ -2544,6 +2544,38 @@ fn canonical_schema_http_module_settings_match_loader() {
             "{label} loader agreement: {loaded:?}"
         );
     }
+    // Integer type agreement: explicit null and fractional values cannot
+    // deserialize as the loader's integer settings (usize/u32/i32) and must
+    // fail the schema too; omitted fields take loader defaults and stay valid.
+    for field in [
+        "min_body_bytes",
+        "max_body_bytes",
+        "gzip_level",
+        "brotli_level",
+        "zstd_level",
+        "worker_count",
+    ] {
+        for (value, label) in [
+            (serde_json::Value::Null, format!("{field}=null")),
+            (serde_json::json!(1.5), format!("{field}=1.5")),
+        ] {
+            let mut settings = serde_json::Map::new();
+            settings.insert(field.to_string(), value);
+            let config = config_with("response_compression", serde_json::Value::Object(settings));
+            assert!(!validator.is_valid(&config), "{label} in {config}");
+            let loaded = load_via_loader(&config);
+            assert!(loaded.is_err(), "{label} loader agreement: {loaded:?}");
+        }
+    }
+    // Omitted compression fields take defaults in both.
+    for settings in [
+        serde_json::json!({}),
+        serde_json::json!({"min_body_bytes": 1, "worker_count": 1}),
+    ] {
+        let config = config_with("response_compression", settings.clone());
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
+    }
     let subrequest_base = serde_json::json!({
         "name": "auth",
         "phase": "request_headers",
@@ -2621,6 +2653,23 @@ fn canonical_schema_http_module_settings_match_loader() {
             valid,
             "response_status={status} loader agreement: {loaded:?}"
         );
+    }
+    // cache_purge response_status is a non-optional u16: null and fractions
+    // fail loader deserialization and must fail the schema too; omitted
+    // takes the 204 default and stays valid.
+    for value in [serde_json::Value::Null, serde_json::json!(200.5)] {
+        let config = config_with("cache_purge", serde_json::json!({"response_status": value}));
+        assert!(!validator.is_valid(&config), "schema accepted {config}");
+        let loaded = load_via_loader(&config);
+        assert!(loaded.is_err(), "loader accepted {config}: {loaded:?}");
+    }
+    for settings in [
+        serde_json::json!({}),
+        serde_json::json!({"response_status": 204}),
+    ] {
+        let config = config_with("cache_purge", settings.clone());
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
     }
     // Unrelated module types ignore these settings bounds on both sides.
     let config = config_with("other_module", serde_json::json!({"gzip_level": 99}));
