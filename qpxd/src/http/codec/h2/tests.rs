@@ -278,8 +278,7 @@ async fn send_h2_response_waits_for_peer_flow_control_capacity() {
 async fn send_h2_response_sends_large_body_against_small_window_peer() {
     // Regression for the tiny-slice park loop: a 1 MiB single-stream response
     // must arrive intact against a 1 KiB window peer. Slices are window-backed
-    // (up to the 400 KiB send buffer), so the sender parks only for real
-    // window and progresses as the peer consumes.
+    // so the sender progresses as the peer releases capacity.
     let body_len = 1024 * 1024;
     let expected = Bytes::from(vec![b'y'; body_len]);
     let expected_clone = expected.clone();

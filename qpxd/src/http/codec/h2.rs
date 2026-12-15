@@ -29,10 +29,9 @@ const H2_ABANDONED_REQUEST_DRAIN_LIMIT: usize = 1024 * 1024;
 const H2_INITIAL_STREAM_WINDOW_SIZE: u32 = 1024 * 1024;
 const H2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
-// Restores the h2 crate default bound (v0.4.2 effective value); `send_h2_data`
-// only hands off window-backed bytes, so this caps per-stream slice size
-// (fewer park/send cycles for single-stream bodies) without queueing ahead.
-const H2_MAX_SEND_BUFFER_SIZE: usize = 400 * 1024;
+// Budget 128 KiB of pending send data per live stream (12.5 MiB at 100
+// streams). `send_h2_data` only hands off window-backed slices.
+const H2_MAX_SEND_BUFFER_SIZE: usize = 128 * 1024;
 const H2_UPSTREAM_RESPONSE_FRAME_SIZE: usize = H2_MAX_FRAME_SIZE as usize;
 // Fixed upstream client header-list cap; downstream server policy is independent.
 pub(crate) const H2_MAX_HEADER_LIST_SIZE: u32 = 128 * 1024;
@@ -562,7 +561,7 @@ async fn send_h2_data(
     // (`streams/stream.rs`) and `poll_capacity` only resolves with nonzero
     // assigned window (`streams/send.rs`). Reserving up to the fair-share
     // slice cap keeps single-stream bodies in few park/send cycles (up to the
-    // 400 KiB `max_send_buffer_size`) while concurrent streams each wait for
+    // `H2_MAX_SEND_BUFFER_SIZE`) while concurrent streams each wait for
     // their own window share and progress at WINDOW_UPDATE rate.
     let mut first_slice = true;
     while !data.is_empty() {
