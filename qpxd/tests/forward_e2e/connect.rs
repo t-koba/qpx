@@ -1599,8 +1599,11 @@ async fn forward_connect_mitm_inner_chain_expires_at_outer_cap() -> Result<()> {
     let state_dir = dir.join("state");
     fs::create_dir_all(&state_dir)?;
 
-    // Keep-alive TLS origin: /slow responds after 600 ms so it is in flight
-    // when the 300 ms outer cap passes; other paths respond immediately.
+    // Keep-alive TLS origin: /slow responds after 3000 ms so it is in flight
+    // when the 2000 ms outer cap passes; other paths respond immediately.
+    // The cap is deliberately generous: the CONNECT+MITM handshake on a
+    // loaded runner must comfortably finish before the cap, so /slow is
+    // always dispatched (in flight) before expiry.
     let certified = generate_simple_self_signed(vec![MITM_SERVER_NAME.to_string()])?;
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certified.signing_key.serialize_der(),
@@ -1611,12 +1614,16 @@ async fn forward_connect_mitm_inner_chain_expires_at_outer_cap() -> Result<()> {
     let acceptor = TlsAcceptor::from(Arc::new(server_tls));
     let origin_listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin_addr = origin_listener.local_addr()?;
+    // Fires when the origin receives the /slow head: proof the inner
+    // request was dispatched before the outer cap passed.
+    let (slow_received_tx, mut slow_received_rx) = tokio::sync::mpsc::channel::<()>(1);
     let origin_task = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = origin_listener.accept().await else {
                 break;
             };
             let acceptor = acceptor.clone();
+            let slow_received_tx = slow_received_tx.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(stream).await else {
                     return;
@@ -1642,7 +1649,8 @@ async fn forward_connect_mitm_inner_chain_expires_at_outer_cap() -> Result<()> {
                     }
                     let slow = head.starts_with(b"GET /slow");
                     if slow {
-                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        let _ = slow_received_tx.try_send(());
+                        tokio::time::sleep(Duration::from_millis(3000)).await;
                     }
                     if tls
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nMITM")
@@ -1666,7 +1674,7 @@ async fn forward_connect_mitm_inner_chain_expires_at_outer_cap() -> Result<()> {
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 300
+  max_connection_duration_ms: 2000
 edges:
 - kind: forward
   name: forward-mitm
@@ -1751,6 +1759,13 @@ edges:
     )
     .await?;
     tls.flush().await?;
+    // Prove /slow reached the origin (dispatched before the cap) before
+    // asserting it completes across the cap: on a loaded runner a slow
+    // handshake must still dispatch in time, and this wait fails loudly
+    // instead of surfacing as a truncated inner response below.
+    timeout(Duration::from_secs(10), slow_received_rx.recv())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("origin never received /slow head"))?;
     let (status, body) = read_inner_response(&mut tls).await?;
     assert_eq!(status, 200, "slow inner MITM request was interrupted");
     assert_eq!(body, b"MITM");
