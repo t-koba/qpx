@@ -152,16 +152,6 @@ pub fn init(
 pub fn tls_alpn01_cert(sni: &str) -> Option<Arc<rustls::sign::CertifiedKey>> {
     STATE.get().and_then(|s| s.tls_alpn01.get(sni))
 }
-/// Runs the HTTP-01 challenge server using the configured listener address.
-pub async fn run_http01_server(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
-    let addr = state
-        .http01_listen
-        .ok_or_else(|| anyhow!("acme.http01_listen missing"))?;
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("failed to bind acme.http01_listen={addr}"))?;
-    run_http01_server_with_listener(listener, state).await
-}
 
 /// Runs the HTTP-01 challenge server using an inherited standard listener.
 pub async fn run_http01_server_with_std_listener(

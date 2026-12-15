@@ -11,9 +11,6 @@ use percent_encoding::percent_decode_str;
 use qpx_core::http_message::Headers;
 use qpx_core::uri_template::UriTemplate;
 
-/// Draft version this implementation tracks. No claim of RFC/final-standard status.
-#[allow(dead_code)]
-pub(crate) const CONNECT_TCP_DRAFT: &str = "draft-ietf-httpbis-connect-tcp-18";
 /// `:protocol` token for TCP proxying.
 pub(crate) const CONNECT_TCP_PROTOCOL_TOKEN: &str = "connect-tcp";
 /// DATA capsule type (draft-18 section 4).
