@@ -29,7 +29,9 @@ const H2_ABANDONED_REQUEST_DRAIN_LIMIT: usize = 1024 * 1024;
 const H2_INITIAL_STREAM_WINDOW_SIZE: u32 = 1024 * 1024;
 const H2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
-const H2_MAX_SEND_BUFFER_SIZE: usize = 16 * 1024;
+// Restores the h2 crate default bound (v0.4.2 effective value); caller-side
+// pipeline pacing in `send_h2_data` now bounds queued-ahead memory.
+const H2_MAX_SEND_BUFFER_SIZE: usize = 400 * 1024;
 const H2_UPSTREAM_RESPONSE_FRAME_SIZE: usize = H2_MAX_FRAME_SIZE as usize;
 // Fixed upstream client header-list cap; downstream server policy is independent.
 pub(crate) const H2_MAX_HEADER_LIST_SIZE: u32 = 128 * 1024;
@@ -50,8 +52,9 @@ pub(crate) const H2_MAX_PENDING_ACCEPT_RESET_STREAMS: usize = 20;
 pub(crate) const H2_MAX_LOCAL_ERROR_RESET_STREAMS: usize = 1024;
 pub(crate) const H2_MAX_CONCURRENT_RESET_STREAMS: usize = 50;
 const H2_DIRECT_SEND_BODY_MAX_BYTES: u64 = 16 * 1024;
-const H2_INITIAL_SCHEDULER_BUFFER_BYTES: usize = H2_MAX_FRAME_SIZE as usize;
-const H2_MIN_SCHEDULER_BUFFER_BYTES: usize = H2_MAX_SEND_BUFFER_SIZE;
+const H2_SEND_PIPELINE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const H2_SEND_PIPELINE_MIN_BYTES: usize = 64 * 1024;
+const H2_SEND_PIPELINE_MAX_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn h2_upstream_response_frame_size() -> usize {
     H2_UPSTREAM_RESPONSE_FRAME_SIZE
@@ -238,8 +241,8 @@ pub(crate) async fn send_h2_response_with_interim(
     let headers = head.into_http_for_codec()?.into_parts().0.headers;
     let flow_control_body =
         declared_length.is_none_or(|length| length > H2_DIRECT_SEND_BODY_MAX_BYTES);
-    let mut scheduler_buffer_budget = if flow_control_body {
-        h2_scheduler_buffer_budget(active_streams)
+    let mut send_pipeline_budget = if flow_control_body {
+        h2_send_pipeline_budget(active_streams)
     } else {
         0
     };
@@ -295,7 +298,7 @@ pub(crate) async fn send_h2_response_with_interim(
             chunk,
             true,
             flow_control_body,
-            &mut scheduler_buffer_budget,
+            &mut send_pipeline_budget,
             yield_after_initial,
         )
         .await?
@@ -355,7 +358,7 @@ pub(crate) async fn send_h2_response_with_interim(
                 chunk,
                 false,
                 flow_control_body,
-                &mut scheduler_buffer_budget,
+                &mut send_pipeline_budget,
                 yield_after_initial,
             )
             .await?
@@ -438,7 +441,7 @@ pub(crate) async fn send_h2_response_with_interim(
                 final_chunk.unwrap_or_default(),
                 true,
                 flow_control_body,
-                &mut scheduler_buffer_budget,
+                &mut send_pipeline_budget,
                 yield_after_initial,
             )
             .await?
@@ -452,7 +455,7 @@ pub(crate) async fn send_h2_response_with_interim(
                     chunk,
                     false,
                     flow_control_body,
-                    &mut scheduler_buffer_budget,
+                    &mut send_pipeline_budget,
                     yield_after_initial,
                 )
                 .await?
@@ -470,7 +473,7 @@ pub(crate) async fn send_h2_response_with_interim(
             final_chunk.unwrap_or_default(),
             true,
             flow_control_body,
-            &mut scheduler_buffer_budget,
+            &mut send_pipeline_budget,
             yield_after_initial,
         )
         .await?
@@ -525,8 +528,9 @@ fn prepare_h2_response_content_length(
     Ok(declared_length)
 }
 
-fn h2_scheduler_buffer_budget(active_streams: usize) -> usize {
-    (H2_INITIAL_SCHEDULER_BUFFER_BYTES / active_streams.max(1)).max(H2_MIN_SCHEDULER_BUFFER_BYTES)
+fn h2_send_pipeline_budget(active_streams: usize) -> usize {
+    (H2_SEND_PIPELINE_TOTAL_BYTES / active_streams.max(1))
+        .clamp(H2_SEND_PIPELINE_MIN_BYTES, H2_SEND_PIPELINE_MAX_BYTES)
 }
 
 async fn send_h2_data(
@@ -534,7 +538,7 @@ async fn send_h2_data(
     mut data: Bytes,
     end_stream: bool,
     flow_control: bool,
-    scheduler_buffer_budget: &mut usize,
+    send_pipeline_budget: &mut usize,
     yield_after_initial: bool,
 ) -> Result<bool> {
     if data.is_empty() || !flow_control {
@@ -544,36 +548,41 @@ async fn send_h2_data(
         }
         return Ok(true);
     }
-    if *scheduler_buffer_budget > 0 {
-        let buffered = data.split_to(data.len().min(*scheduler_buffer_budget));
-        *scheduler_buffer_budget -= buffered.len();
-        let final_chunk = end_stream && data.is_empty();
-        let result = send_stream.send_data(buffered, final_chunk);
-        if !handle_h2_send_result(send_stream, result).await? {
-            return Ok(false);
-        }
-        if !final_chunk && yield_after_initial {
-            tokio::task::yield_now().await;
-        }
-    }
+    let mut avail = send_stream.capacity();
+    let mut first_slice = true;
     while !data.is_empty() {
-        send_stream.reserve_capacity(data.len());
-        let capacity = if send_stream.capacity() > 0 {
-            send_stream.capacity()
-        } else {
-            poll_fn(|cx| send_stream.poll_capacity(cx))
+        if avail == 0 && *send_pipeline_budget == 0 {
+            send_stream.reserve_capacity(1);
+            let opened = poll_fn(|cx| send_stream.poll_capacity(cx))
                 .await
-                .ok_or_else(|| anyhow!("HTTP/2 response stream closed while awaiting capacity"))??
-        };
-        if capacity == 0 {
+                .ok_or_else(|| {
+                    anyhow!("HTTP/2 response stream closed while awaiting capacity")
+                })??;
+            if opened == 0 {
+                continue;
+            }
+            *send_pipeline_budget =
+                (*send_pipeline_budget + opened).min(H2_SEND_PIPELINE_MAX_BYTES);
+            avail = send_stream.capacity();
             continue;
         }
-        let chunk = data.split_to(capacity.min(data.len()));
+        let slice_len = data.len().min(avail.max(*send_pipeline_budget));
+        if slice_len == 0 {
+            continue;
+        }
+        let chunk = data.split_to(slice_len);
+        let from_avail = slice_len.min(avail);
+        avail -= from_avail;
+        *send_pipeline_budget -= slice_len - from_avail;
         let final_chunk = end_stream && data.is_empty();
         let result = send_stream.send_data(chunk, final_chunk);
         if !handle_h2_send_result(send_stream, result).await? {
             return Ok(false);
         }
+        if first_slice && yield_after_initial && !final_chunk {
+            tokio::task::yield_now().await;
+        }
+        first_slice = false;
     }
     Ok(true)
 }

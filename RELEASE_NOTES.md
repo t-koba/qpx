@@ -13,7 +13,8 @@
   strict response priority via `http3.response_priority_enabled` (higher urgency can starve lower
   levels); `PRIORITY_UPDATE` is observed but does not reschedule requests. Rust literals for affected
   H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
-  CONNECT EOF and malformed HTTP/1 framing now follow protocol rules.
+  CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
+  pipeline their flow-controlled sends, improving tail latency for single-stream transfers.
 - Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
   optional peer-relative success-rate ejection. Named DNS upstreams, forward and reverse, can bound stale-answer
   retention and refresh attempts. Optional `runtime.max_connection_duration_ms` and

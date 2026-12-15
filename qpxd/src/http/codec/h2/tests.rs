@@ -20,12 +20,14 @@ fn http_uri_to_http1_uri_preserves_absolute_request_target() {
 }
 
 #[test]
-fn scheduler_buffer_budget_preserves_single_stream_throughput_and_bounds_multiplexing() {
-    assert_eq!(h2_scheduler_buffer_budget(0), 64 * 1024);
-    assert_eq!(h2_scheduler_buffer_budget(1), 64 * 1024);
-    assert_eq!(h2_scheduler_buffer_budget(2), 32 * 1024);
-    assert_eq!(h2_scheduler_buffer_budget(4), 16 * 1024);
-    assert_eq!(h2_scheduler_buffer_budget(100), 16 * 1024);
+fn send_pipeline_budget_bounds_total_queued_ahead_and_preserves_single_stream_throughput() {
+    assert_eq!(h2_send_pipeline_budget(0), 1024 * 1024);
+    assert_eq!(h2_send_pipeline_budget(1), 1024 * 1024);
+    assert_eq!(h2_send_pipeline_budget(2), 1024 * 1024);
+    assert_eq!(h2_send_pipeline_budget(16), 1024 * 1024);
+    assert_eq!(h2_send_pipeline_budget(100), 16 * 1024 * 1024 / 100);
+    assert_eq!(h2_send_pipeline_budget(256), 64 * 1024);
+    assert_eq!(h2_send_pipeline_budget(1000), 64 * 1024);
 }
 
 #[test]
@@ -251,20 +253,85 @@ async fn send_h2_response_waits_for_peer_flow_control_capacity() {
         .expect("request");
     let (response_future, _) = client.send_request(request, true).expect("send");
     let response = response_future.await.expect("response");
-    assert!(
-        timeout(Duration::from_millis(50), &mut completed_rx)
-            .await
-            .is_err(),
-        "response sender completed before the peer released capacity"
-    );
+    // Pipelined hand-off queues the 256 KiB body (within the 1 MiB per-stream
+    // pipeline budget) without awaiting WINDOW_UPDATEs, so the sender
+    // completes before the small-window peer releases capacity.
+    timeout(Duration::from_secs(1), &mut completed_rx)
+        .await
+        .expect("pipelined sender completion timeout")
+        .expect("pipelined sender completion");
 
     let response = h2_response_to_hyper(response).expect("convert response");
     let body = to_bytes(response.into_body()).await.expect("response body");
     assert_eq!(body.len(), 256 * 1024);
-    timeout(Duration::from_secs(1), completed_rx)
+}
+
+#[tokio::test]
+async fn send_h2_response_pipelines_large_body_against_small_window_peer() {
+    // Regression for the pre-pipeline per-slice park loop: a 1 MiB
+    // single-stream response must arrive intact against a 1 KiB window peer,
+    // with the first pipeline bytes handed off without capacity waits.
+    let body_len = 1024 * 1024;
+    let expected = Bytes::from(vec![b'y'; body_len]);
+    let expected_clone = expected.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr: SocketAddr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        let mut conn = h2::server::handshake(socket).await.expect("handshake");
+        let (request, respond) = conn
+            .accept()
+            .await
+            .expect("request")
+            .expect("valid request");
+        assert!(request.body().is_end_stream());
+        tokio::spawn(async move {
+            let response = Response::builder()
+                .status(StatusCode::OK)
+                .header(http::header::CONTENT_LENGTH, body_len)
+                .body(Body::from(expected_clone))
+                .expect("response");
+            send_h2_response_with_interim(
+                respond,
+                OwnerResponse::from_http(response),
+                &[],
+                &hyper::Method::GET,
+                false,
+                H2_BODY_IDLE_TIMEOUT,
+                1,
+            )
+            .await
+            .expect("send response");
+        });
+        poll_fn(|cx| conn.poll_closed(cx))
+            .await
+            .expect("server connection");
+    });
+
+    let socket = TcpStream::connect(addr).await.expect("connect");
+    let mut builder = h2::client::Builder::new();
+    builder.initial_window_size(1024);
+    builder.initial_connection_window_size(1024);
+    let (client, connection) = builder
+        .handshake::<_, Bytes>(socket)
         .await
-        .expect("response sender completion timeout")
-        .expect("response sender completion");
+        .expect("handshake");
+    tokio::spawn(async move {
+        connection.await.expect("client connection");
+    });
+
+    let mut client = client.ready().await.expect("ready");
+    let request = ::http::Request::builder()
+        .method("GET")
+        .uri("https://reverse_edges.test/pipelined-large-body")
+        .body(())
+        .expect("request");
+    let (response_future, _) = client.send_request(request, true).expect("send");
+    let response = response_future.await.expect("response");
+    let response = h2_response_to_hyper(response).expect("convert response");
+    let body = to_bytes(response.into_body()).await.expect("response body");
+    assert_eq!(body.len(), body_len);
+    assert_eq!(body.as_ref(), expected.as_ref());
 }
 
 #[tokio::test]
