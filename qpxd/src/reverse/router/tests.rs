@@ -1,6 +1,7 @@
 use super::compile::{
     ReverseDiscoveryEntry, bounded_refresh, discovery_origins, select_weighted_backend_idx,
 };
+use super::impls::run_reverse_discovery_loop;
 use super::selection::{
     EndpointLifecycleState, count_candidates, endpoint_lifecycle_state, nth_candidate, scope_len,
     select_upstream_inner, select_upstream_inner_at, selection_scope,
@@ -13,6 +14,8 @@ use qpx_core::config::{
     EdgeConfig, HealthCheckConfig, MatchConfig, ResilienceConfig, ResilienceRetryConfig,
     RetryBudgetConfig, ReverseRouteConfig,
 };
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn empty_pool() -> Arc<UpstreamEndpointSet> {
@@ -1566,4 +1569,198 @@ fn reverse_discovery_entry_expiry_keeps_static_and_healthy_entries() {
             assert_eq!(reverse_targets(&pool), expected);
         }
     }
+}
+
+// ---- Reverse discovery scheduler (through run_reverse_discovery_loop) ----
+
+type ReverseSchedOutcome = anyhow::Result<(Vec<OriginEndpoint>, Duration)>;
+
+enum ReverseSchedStub {
+    Ready(ReverseSchedOutcome),
+    Hang,
+}
+
+fn reverse_sched_config(
+    interval_ms: u64,
+    stale_hold_ms: u64,
+    refresh_timeout_ms: u64,
+) -> qpx_core::config::UpstreamDiscoveryConfig {
+    qpx_core::config::UpstreamDiscoveryConfig {
+        kind: Default::default(),
+        name: None,
+        port: None,
+        interval_ms,
+        min_ttl_ms: 1_000,
+        max_ttl_ms: 30_000,
+        stale_hold_ms,
+        refresh_timeout_ms,
+    }
+}
+
+async fn reverse_sched_pump() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn reverse_sched_advance(clock_ms: &Arc<AtomicU64>, ms: u64) {
+    clock_ms.fetch_add(ms, Ordering::Relaxed);
+    tokio::time::advance(Duration::from_millis(ms)).await;
+    reverse_sched_pump().await;
+}
+
+fn reverse_sched_refresh(
+    scripts: Vec<Arc<Mutex<VecDeque<ReverseSchedStub>>>>,
+) -> impl FnMut(
+    usize,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReverseSchedOutcome> + Send>>
++ Send
++ 'static {
+    move |index| {
+        let script = scripts[index].clone();
+        Box::pin(async move {
+            // Pop on first poll, not on schedule: an attempt bounded to zero
+            // by an already-due hold never polls, so it consumes no script.
+            let next = script.lock().expect("script lock").pop_front().expect(
+                "scripted refresh exhausted: advance/pump drove more attempts than stubbed",
+            );
+            match next {
+                ReverseSchedStub::Ready(outcome) => outcome,
+                ReverseSchedStub::Hang => std::future::pending().await,
+            }
+        })
+            as std::pin::Pin<Box<dyn std::future::Future<Output = ReverseSchedOutcome> + Send>>
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverse_discovery_scheduler_withdraws_at_monotonic_deadline() {
+    // Three entries share one pool and one published endpoint set: A fails
+    // into a 30s hold, B hangs a refresh with a long attempt budget, C has a
+    // zero hold. The manual clock is the loop's whole scheduling time base
+    // (as monotonic_now_ms is in production); virtual time only fires the
+    // Tokio sleeps. A wall clock would not move under paused time, so this
+    // test pins the monotonic base: deadlines must expire on schedule.
+    let t0 = 1_000_000u64;
+    let clock_ms = Arc::new(AtomicU64::new(t0));
+    let sched_now = {
+        let clock_ms = clock_ms.clone();
+        move || clock_ms.load(Ordering::Relaxed)
+    };
+
+    let endpoint_a = OriginEndpoint::direct("http://10.0.0.1:8081");
+    let endpoint_c = OriginEndpoint::direct("http://10.0.0.3:8083");
+    let label_a = endpoint_a.label().to_string();
+    let label_c = endpoint_c.label().to_string();
+    let ttl = Duration::from_secs(10);
+
+    let scripts = vec![
+        Arc::new(Mutex::new(VecDeque::from(vec![
+            ReverseSchedStub::Ready(Ok((vec![endpoint_a.clone()], ttl))),
+            ReverseSchedStub::Ready(Err(anyhow::anyhow!("a boom"))),
+            ReverseSchedStub::Ready(Err(anyhow::anyhow!("a boom"))),
+        ]))),
+        Arc::new(Mutex::new(VecDeque::from(vec![ReverseSchedStub::Hang]))),
+        Arc::new(Mutex::new(VecDeque::from(vec![
+            ReverseSchedStub::Ready(Ok((vec![endpoint_c.clone()], ttl))),
+            ReverseSchedStub::Ready(Err(anyhow::anyhow!("c boom"))),
+            ReverseSchedStub::Ready(Err(anyhow::anyhow!("c boom"))),
+            ReverseSchedStub::Ready(Err(anyhow::anyhow!("c boom"))),
+        ]))),
+    ];
+
+    let pool = UpstreamEndpointSet::new(
+        vec![Arc::new(UpstreamEndpoint::new(
+            "http://static:8080".to_string(),
+        ))],
+        vec![
+            Arc::new(UpstreamEndpoint::new("upstream-a".to_string())),
+            Arc::new(UpstreamEndpoint::new("upstream-b".to_string())),
+            Arc::new(UpstreamEndpoint::new("upstream-c".to_string())),
+        ],
+        vec![
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-a"),
+                config: reverse_sched_config(10_000, 30_000, 5_000),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-b"),
+                config: reverse_sched_config(10_000, 30_000, 3_600_000),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-c"),
+                config: reverse_sched_config(10_000, 0, 5_000),
+            },
+        ],
+        EndpointLifecycleRuntime::default(),
+    );
+
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    let task = tokio::spawn(run_reverse_discovery_loop(
+        pool.clone(),
+        shutdown_rx,
+        sched_now,
+        reverse_sched_refresh(scripts.clone()),
+    ));
+    reverse_sched_pump().await;
+
+    // t0: both valid entries publish; B never saw a valid answer, so its
+    // seed is retained while its first refresh hangs.
+    assert_eq!(
+        reverse_targets(&pool),
+        vec![
+            "http://static:8080".to_string(),
+            label_a.clone(),
+            "upstream-b".to_string(),
+            label_c.clone(),
+        ]
+    );
+
+    // t0+10s: A fails once (armed to t0+30s, retained); C fails once and its
+    // zero hold withdraws on that first failure.
+    reverse_sched_advance(&clock_ms, 10_000).await;
+    assert_eq!(
+        reverse_targets(&pool),
+        vec![
+            "http://static:8080".to_string(),
+            label_a.clone(),
+            "upstream-b".to_string(),
+        ],
+        "zero stale hold withdraws on the first failed refresh while the armed hold retains"
+    );
+
+    // t0+20s: A fails again, still retained before the deadline.
+    reverse_sched_advance(&clock_ms, 10_000).await;
+    assert!(
+        reverse_targets(&pool).contains(&label_a),
+        "armed hold retains endpoints before the deadline"
+    );
+
+    // Just before the deadline A is still retained ...
+    reverse_sched_advance(&clock_ms, 9_999).await;
+    assert!(
+        reverse_targets(&pool).contains(&label_a),
+        "armed hold retains endpoints just before the deadline"
+    );
+
+    // ... and at the deadline A is withdrawn even though B's refresh is
+    // still pending; the static endpoint and B's seed survive.
+    reverse_sched_advance(&clock_ms, 1).await;
+    assert_eq!(
+        reverse_targets(&pool),
+        vec!["http://static:8080".to_string(), "upstream-b".to_string(),],
+        "armed deadline withdraws the entry while another entry's refresh is still pending"
+    );
+
+    // Every scripted attempt ran exactly once: A and C attempts at
+    // t0/t0+10s/t0+20s (A's due-hold attempt at t0+30s never polls), C again
+    // at t0+30s, and B's single hanging attempt never finished.
+    for (index, script) in scripts.iter().enumerate() {
+        assert!(
+            script.lock().expect("script lock").is_empty(),
+            "entry {index} ran exactly its scripted attempts"
+        );
+    }
+
+    task.abort();
 }

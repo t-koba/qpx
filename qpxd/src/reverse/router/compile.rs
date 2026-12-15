@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicUsize;
 use tokio::time::Duration;
 
 use crate::reverse::health::{EndpointLifecycleRuntime, UpstreamEndpoint};
-use crate::upstream::origin::{OriginEndpoint, discover_origin_endpoints};
+use crate::upstream::origin::OriginEndpoint;
 use crate::upstream::pool::DiscoveryStaleHold;
 use tracing::warn;
 
@@ -142,7 +142,7 @@ fn resolve_route_upstream(
     })
 }
 
-type DiscoveryOutcome = Result<(Vec<OriginEndpoint>, Duration)>;
+pub(super) type DiscoveryOutcome = Result<(Vec<OriginEndpoint>, Duration)>;
 
 pub(super) async fn bounded_refresh(
     refresh: impl Future<Output = DiscoveryOutcome>,
@@ -186,27 +186,37 @@ impl ReverseDiscoveryEntry {
         }
     }
 
-    pub(super) fn schedule<'a>(
+    /// Schedules one attempt for entry `index`: sleep the hold-capped delay,
+    /// then bound the refresh by `min(refresh_timeout_ms, remaining hold)`.
+    ///
+    /// All hold/deadline math runs on the caller's monotonic `clock` (the same
+    /// base forward discovery uses): the deadline is captured from `now_ms`
+    /// and re-measured with `clock()` after the wake, so a wall-clock step
+    /// can neither stretch the hold past its deadline nor arm it in the
+    /// future. Lifecycle timestamps applied at reconcile keep their own
+    /// (wall) clock; only this scheduling math is monotonic.
+    pub(super) fn schedule<'a, N, R>(
         &self,
         index: usize,
         discovery: &'a DynamicDiscovery,
+        refresh: R,
         now_ms: u64,
-    ) -> impl Future<Output = (usize, DiscoveryOutcome)> + use<'a> {
+        clock: Arc<N>,
+    ) -> impl Future<Output = (usize, DiscoveryOutcome)> + Send + use<'a, N, R>
+    where
+        N: Fn() -> u64 + Send + Sync + 'static,
+        R: Future<Output = DiscoveryOutcome> + Send + 'a,
+    {
         let deadline = self
             .hold
             .remaining_ms(now_ms)
             .map(|ms| now_ms.saturating_add(ms));
         let wake = tokio::time::sleep(self.delay(now_ms));
+        let budget = Duration::from_millis(discovery.config.refresh_timeout_ms.max(1));
         async move {
             wake.await;
-            let remaining = deadline
-                .map(|ms| Duration::from_millis(ms.saturating_sub(crate::runtime::now_millis())));
-            let outcome = bounded_refresh(
-                discover_origin_endpoints(&discovery.base_upstream, &discovery.config),
-                Duration::from_millis(discovery.config.refresh_timeout_ms.max(1)),
-                remaining,
-            )
-            .await;
+            let remaining = deadline.map(|ms| Duration::from_millis(ms.saturating_sub(clock())));
+            let outcome = bounded_refresh(refresh, budget, remaining).await;
             (index, outcome)
         }
     }

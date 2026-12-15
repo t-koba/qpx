@@ -2,7 +2,7 @@
 use super::TlsPassthroughRoute;
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::compile::compile_upstream_pool;
-use super::compile::{ReverseDiscoveryEntry, discovery_origins};
+use super::compile::{DiscoveryOutcome, ReverseDiscoveryEntry, discovery_origins};
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::selection::select_upstream_inner;
 use super::selection::{
@@ -17,8 +17,8 @@ use crate::reverse::health::{
     EndpointLifecycleRuntime, HealthCheckRuntime, PassiveHealthRuntime, UpstreamEndpoint,
     now_millis,
 };
-use crate::upstream::health::{SuccessRateCohort, SuccessRatePolicy};
-use crate::upstream::origin::OriginEndpoint;
+use crate::upstream::health::{SuccessRateCohort, SuccessRatePolicy, monotonic_now_ms};
+use crate::upstream::origin::{OriginEndpoint, discover_origin_endpoints};
 use anyhow::Result;
 use arc_swap::ArcSwap;
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
@@ -255,42 +255,26 @@ impl UpstreamEndpointSet {
         Some(endpoint)
     }
 
-    pub(in crate::reverse) fn spawn_discovery(self: &Arc<Self>, mut shutdown: watch::Receiver<()>) {
+    pub(in crate::reverse) fn spawn_discovery(self: &Arc<Self>, shutdown: watch::Receiver<()>) {
         if self.discovery.is_empty() || self.discovery_started.swap(true, Ordering::Relaxed) {
             return;
         }
         let pool = self.clone();
         tokio::spawn(async move {
-            // Per-entry stale-hold state plus last-good endpoints: one entry's
-            // failure or expiry never clears another entry's endpoints.
-            let mut entries: Vec<ReverseDiscoveryEntry> = pool
-                .discovery
-                .iter()
-                .map(|entry| ReverseDiscoveryEntry::new(entry.base_upstream.clone(), &entry.config))
-                .collect();
-            // One timer/attempt per entry, one writer for the combined pool. A
-            // slow lookup cannot block another entry's withdrawal or retry.
-            use futures_util::{StreamExt, stream::FuturesUnordered};
-            let mut pending = FuturesUnordered::new();
-            for (i, entry) in entries.iter().enumerate() {
-                pending.push(entry.schedule(i, &pool.discovery[i], now_millis()));
-            }
-            loop {
-                tokio::select! {
-                    Some((i, outcome)) = pending.next() => {
-                        let now_ms = now_millis();
-                        entries[i].apply(&outcome, now_ms);
-                        pending.push(entries[i].schedule(i, &pool.discovery[i], now_ms));
-                        let combined = pool.reconcile_dynamic_endpoints(discovery_origins(&entries));
-                        pool.endpoints.store(Arc::new(combined));
-                    }
-                    res = shutdown.changed() => {
-                        if res.is_err() {
-                            break;
-                        }
+            // Production time base: the monotonic clock forward discovery
+            // uses, so wall-clock steps cannot stretch or re-arm holds. Only
+            // hold/deadline scheduling reads this clock; endpoint lifecycle
+            // timestamps at reconcile keep their existing (wall) clock.
+            let refresher = {
+                let pool = pool.clone();
+                move |index: usize| {
+                    let discovery = pool.discovery[index].clone();
+                    async move {
+                        discover_origin_endpoints(&discovery.base_upstream, &discovery.config).await
                     }
                 }
-            }
+            };
+            run_reverse_discovery_loop(pool, shutdown, monotonic_now_ms, refresher).await;
         });
     }
 
@@ -344,6 +328,67 @@ impl UpstreamEndpointSet {
             }
         }
         combined
+    }
+}
+
+/// Reverse discovery scheduler: one timer/attempt per entry, one writer for
+/// the combined pool. A slow lookup cannot block another entry's withdrawal
+/// or retry, and one entry's expiry clears only its own last-good set.
+///
+/// `now` is the monotonic clock for all hold/deadline math (timestamps passed
+/// to `apply`, `remaining_ms` captures, sleep durations and expiry checks),
+/// mirroring forward `run_discovery_loop`. `refresh_for` builds one attempt's
+/// lookup future; attempt bounding (`min(refresh_timeout_ms, remaining hold)`)
+/// is unchanged. `shutdown` stops the loop; never-valid entries keep their
+/// seed endpoints and static endpoints are always preserved by reconcile.
+pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
+    pool: Arc<UpstreamEndpointSet>,
+    mut shutdown: watch::Receiver<()>,
+    now: N,
+    mut refresh_for: F,
+) where
+    F: FnMut(usize) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = DiscoveryOutcome> + Send,
+    N: Fn() -> u64 + Send + Sync + 'static,
+{
+    // Per-entry stale-hold state plus last-good endpoints: one entry's
+    // failure or expiry never clears another entry's endpoints.
+    let mut entries: Vec<ReverseDiscoveryEntry> = pool
+        .discovery
+        .iter()
+        .map(|entry| ReverseDiscoveryEntry::new(entry.base_upstream.clone(), &entry.config))
+        .collect();
+    let clock = Arc::new(now);
+    // One timer/attempt per entry, one writer for the combined pool. A
+    // slow lookup cannot block another entry's withdrawal or retry.
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut pending = FuturesUnordered::new();
+    for (i, entry) in entries.iter().enumerate() {
+        pending.push(entry.schedule(
+            i,
+            &pool.discovery[i],
+            refresh_for(i),
+            clock(),
+            clock.clone(),
+        ));
+    }
+    loop {
+        tokio::select! {
+            Some((i, outcome)) = pending.next() => {
+                let now_ms = clock();
+                entries[i].apply(&outcome, now_ms);
+                pending.push(
+                    entries[i].schedule(i, &pool.discovery[i], refresh_for(i), now_ms, clock.clone()),
+                );
+                let combined = pool.reconcile_dynamic_endpoints(discovery_origins(&entries));
+                pool.endpoints.store(Arc::new(combined));
+            }
+            res = shutdown.changed() => {
+                if res.is_err() {
+                    break;
+                }
+            }
+        }
     }
 }
 
