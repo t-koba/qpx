@@ -105,6 +105,91 @@ runtime:
     }).await?
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_connect_uses_configured_handshake_timeout() -> Result<()> {
+    // Entry point: forward HTTP/1.1 CONNECT through the compiled forward
+    // plan/server path (handle_connect -> connect_tunnel_target ->
+    // connect_via_upstream with TimeoutLimits::connect_handshake_timeout()).
+    // The stalling loopback peer accepts the upstream CONNECT and never
+    // responds, so `runtime.connect_handshake_timeout_ms` decides the client
+    // outcome.
+    async fn stalled_forward_connect_status(
+        handshake_ms: u64,
+        client_bound: Duration,
+    ) -> Result<(Option<u16>, Duration)> {
+        let stall = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let stall_addr = stall.local_addr()?;
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = stall.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let byte = match tokio::io::AsyncReadExt::read_u8(&mut socket).await {
+                    Ok(byte) => byte,
+                    Err(_) => return,
+                };
+                head.push(byte);
+                if head.len() > 64 * 1024 {
+                    return;
+                }
+            }
+            // Stall: hold the upstream leg open without responding so only the
+            // configured handshake timer can complete the CONNECT.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let dir = temp_dir("qpxd-forward-connect-handshake-timeout")?;
+        let (port, _qpxd) =
+            spawn_qpxd_on_random_port(&dir.join("proxy.yaml"), dir.join("proxy.log"), |port| {
+                format!(
+                    r#"upstreams:
+- name: egress
+  url: http://{stall_addr}
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:{port}
+  default_action:
+    type: proxy
+    upstream: egress
+  rules: []
+runtime:
+  connect_handshake_timeout_ms: {handshake_ms}
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#
+                )
+            })?;
+        let mut client = timeout(
+            Duration::from_secs(3),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await??;
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await?;
+        let started = std::time::Instant::now();
+        match timeout(client_bound, read_http1_head(&mut client)).await {
+            Ok(Ok((status, _, _))) => Ok((Some(status), started.elapsed())),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Ok((None, started.elapsed())),
+        }
+    }
+
+    // Small configured timeout fails the stalled CONNECT fast (502 < 2s).
+    let (status, elapsed) = stalled_forward_connect_status(125, Duration::from_secs(2)).await?;
+    assert_eq!(status, Some(502), "stalled CONNECT must fail via 502");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "configured 125ms handshake timeout took {elapsed:?}"
+    );
+
+    // Large configured timeout stays pending at 300ms (no early failure).
+    let (status, _) = stalled_forward_connect_status(10_000, Duration::from_millis(300)).await?;
+    assert_eq!(status, None, "10s handshake timeout fired early at 300ms");
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum H2ExtendedConnectTestMode {
     Payload,

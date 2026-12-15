@@ -253,13 +253,12 @@ mod tests {
             let err = result?.err().expect("stalled CONNECT must fail");
             assert_eq!(err.to_string(), "upstream CONNECT response timed out");
             assert!(start.elapsed() < bound);
-
-            let (peer, result) = tokio::join!(
-                stall(),
-                timeout(Duration::from_millis(300), connect(Duration::from_secs(10)))
-            );
-            peer?;
-            assert!(result.is_err(), "long CONNECT timeout fired early");
+            // The still-pending contrast for a large timeout now lives in the
+            // configured forward e2e
+            // (`forward_connect_uses_configured_handshake_timeout`), which proves
+            // config -> plan -> forward CONNECT uses the configured value; the
+            // helper keeps only the exact `connect_via_upstream` error contract
+            // the e2e 502 cannot see.
             Ok(())
         })
         .await?
