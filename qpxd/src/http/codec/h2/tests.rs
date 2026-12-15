@@ -1947,7 +1947,7 @@ async fn send_h2_responses_stay_window_backed_across_concurrent_streams() {
     // bodies and a constrained peer, `send_data` must never be handed bytes
     // beyond the peer window. Pre-fix each stream queued up to its
     // fair-share allowance (plus a stale capacity snapshot) into h2
-    // `pending_send` without awaiting WINDOW_UPDATEs, so all senders
+    // `pending_send` without awaiting window updates, so all senders
     // completed before the peer consumed anything and total queued-ahead
     // memory grew with stream count. Window-backed sends stay parked until
     // the peer consumes and then progress at window-release rate.
