@@ -8,7 +8,6 @@ mod http_backend;
 mod ipc_backend;
 mod ws_backend;
 
-pub(crate) use dns::discover_origin_endpoints;
 #[cfg(all(
     feature = "http3",
     any(
@@ -17,6 +16,7 @@ pub(crate) use dns::discover_origin_endpoints;
     )
 ))]
 pub(crate) use dns::resolve_upstream_socket_addr;
+pub(crate) use dns::{discover_origin_endpoints, nameserver_cache_ttl};
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 pub(crate) use http_backend::H3OriginPool;
 #[cfg(all(test, feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]

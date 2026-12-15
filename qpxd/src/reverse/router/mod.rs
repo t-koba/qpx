@@ -389,8 +389,9 @@ impl ReverseRouter {
         self: &Arc<Self>,
         reverse_name: Arc<str>,
         unhealthy_metric: Arc<str>,
+        nameserver_ttl: Duration,
     ) {
-        self.spawn_discovery_tasks();
+        self.spawn_discovery_tasks(nameserver_ttl);
         let spawn_one = |route_kind: &'static str,
                          route_idx: usize,
                          pools: Vec<Arc<UpstreamEndpointSet>>,
@@ -501,14 +502,14 @@ impl ReverseRouter {
         }
     }
 
-    fn spawn_discovery_tasks(self: &Arc<Self>) {
+    fn spawn_discovery_tasks(self: &Arc<Self>, nameserver_ttl: Duration) {
         let pools = self
             .all_upstream_pools()
             .into_iter()
             .filter(|pool| !pool.discovery.is_empty())
             .collect::<Vec<_>>();
         for pool in pools {
-            pool.spawn_discovery(self.health_shutdown.subscribe());
+            pool.spawn_discovery(self.health_shutdown.subscribe(), nameserver_ttl);
         }
     }
 

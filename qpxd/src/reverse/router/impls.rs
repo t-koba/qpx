@@ -258,7 +258,11 @@ impl UpstreamEndpointSet {
         Some(endpoint)
     }
 
-    pub(in crate::reverse) fn spawn_discovery(self: &Arc<Self>, shutdown: watch::Receiver<()>) {
+    pub(in crate::reverse) fn spawn_discovery(
+        self: &Arc<Self>,
+        shutdown: watch::Receiver<()>,
+        nameserver_ttl: Duration,
+    ) {
         if self.discovery.is_empty() || self.discovery_started.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -273,7 +277,12 @@ impl UpstreamEndpointSet {
                 move |index: usize| {
                     let discovery = pool.discovery[index].clone();
                     async move {
-                        discover_origin_endpoints(&discovery.base_upstream, &discovery.config).await
+                        discover_origin_endpoints(
+                            &discovery.base_upstream,
+                            &discovery.config,
+                            nameserver_ttl,
+                        )
+                        .await
                     }
                 }
             };

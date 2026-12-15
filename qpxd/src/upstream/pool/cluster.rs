@@ -92,6 +92,7 @@ impl PassiveHealthPolicy {
 
 #[derive(Debug, Clone)]
 pub(super) struct DynamicDiscovery {
+    nameserver_ttl: Duration,
     base_upstream: Arc<str>,
     config: qpx_core::config::UpstreamDiscoveryConfig,
 }
@@ -429,7 +430,7 @@ pub(crate) struct UpstreamProxyCluster {
 }
 
 impl UpstreamProxyCluster {
-    pub(super) fn from_config(cfg: &UpstreamConfig) -> Result<Arc<Self>> {
+    pub(super) fn from_config(cfg: &UpstreamConfig, nameserver_ttl: Duration) -> Result<Arc<Self>> {
         let seed_endpoint = Arc::new(ManagedUpstreamEndpoint::new(parse_upstream_proxy_endpoint(
             cfg.url.as_str(),
         )?));
@@ -444,6 +445,7 @@ impl UpstreamProxyCluster {
             static_endpoints: Arc::new(static_endpoints),
             endpoints: ArcSwap::from_pointee(seed_endpoints),
             discovery: cfg.discovery.as_ref().map(|config| DynamicDiscovery {
+                nameserver_ttl,
                 base_upstream: Arc::<str>::from(cfg.url.as_str()),
                 config: config.clone(),
             }),
@@ -785,8 +787,12 @@ impl DiscoveryStaleHold {
 async fn refresh_dynamic_endpoints(
     discovery: &DynamicDiscovery,
 ) -> Result<(Vec<UpstreamProxyEndpoint>, Duration)> {
-    let (origins, delay) =
-        discover_origin_endpoints(discovery.base_upstream.as_ref(), &discovery.config).await?;
+    let (origins, delay) = discover_origin_endpoints(
+        discovery.base_upstream.as_ref(),
+        &discovery.config,
+        discovery.nameserver_ttl,
+    )
+    .await?;
     let endpoints = origins
         .iter()
         .map(UpstreamProxyEndpoint::from_origin)

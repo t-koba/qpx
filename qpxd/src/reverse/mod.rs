@@ -117,9 +117,11 @@ impl ReloadableReverse {
                 .reverse_edge(reverse.name.as_str())
                 .ok_or_else(|| anyhow!("compiled reverse edge missing for {}", reverse.name))?,
         )?;
-        compiled
-            .router
-            .spawn_health_tasks(name.clone(), unhealthy_metric.clone());
+        compiled.router.spawn_health_tasks(
+            name.clone(),
+            unhealthy_metric.clone(),
+            crate::upstream::origin::nameserver_cache_ttl(&current_operational.runtime),
+        );
         Ok(Self {
             name,
             runtime,
@@ -190,8 +192,13 @@ impl ReloadableReverse {
                     });
                 match next {
                     Ok(next) => {
-                        next.router
-                            .spawn_health_tasks(self.name.clone(), self.unhealthy_metric.clone());
+                        next.router.spawn_health_tasks(
+                            self.name.clone(),
+                            self.unhealthy_metric.clone(),
+                            crate::upstream::origin::nameserver_cache_ttl(
+                                &current_operational.runtime,
+                            ),
+                        );
                         self.compiled.store(Arc::new(next));
                     }
                     Err(err) => {

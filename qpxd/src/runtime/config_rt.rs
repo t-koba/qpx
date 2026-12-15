@@ -51,7 +51,10 @@ impl RuntimeResources {
             .iter()
             .map(|u| (u.name.clone(), u.url.clone()))
             .collect();
-        let upstream_proxies = build_named_upstream_proxies(operational.upstreams.as_slice())?;
+        let upstream_proxies = build_named_upstream_proxies(
+            operational.upstreams.as_slice(),
+            crate::upstream::origin::nameserver_cache_ttl(&operational.runtime),
+        )?;
         let access_log = access_log_with_observability_redaction(operational.as_ref());
         Ok(Self {
             operational: operational.clone(),

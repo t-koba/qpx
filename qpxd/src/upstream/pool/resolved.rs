@@ -210,6 +210,7 @@ impl ResolvedUpstreamProxy {
 
 pub(crate) fn build_named_upstream_proxies(
     upstreams: &[UpstreamConfig],
+    nameserver_ttl: Duration,
 ) -> Result<HashMap<String, Arc<UpstreamProxyCluster>>> {
     let mut clusters = HashMap::new();
     for cfg in upstreams {
@@ -220,7 +221,10 @@ pub(crate) fn build_named_upstream_proxies(
         if scheme != "http" && scheme != "https" {
             continue;
         }
-        clusters.insert(cfg.name.clone(), UpstreamProxyCluster::from_config(cfg)?);
+        clusters.insert(
+            cfg.name.clone(),
+            UpstreamProxyCluster::from_config(cfg, nameserver_ttl)?,
+        );
     }
     Ok(clusters)
 }

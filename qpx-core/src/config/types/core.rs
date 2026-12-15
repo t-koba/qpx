@@ -263,6 +263,8 @@ pub struct RuntimeConfig {
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
     pub tunnel_idle_timeout_ms: u64,
     #[serde(default)]
+    pub nameserver_cache_ttl_secs: Option<u64>,
+    #[serde(default)]
     pub connect_handshake_timeout_ms: Option<u64>,
     #[serde(default)]
     pub rate_limit_entry_ttl_secs: Option<u64>,
@@ -340,6 +342,7 @@ impl Default for RuntimeConfig {
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
             upgrade_drain_deadline_secs: None,
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
+            nameserver_cache_ttl_secs: None,
             connect_handshake_timeout_ms: None,
             rate_limit_entry_ttl_secs: None,
             max_connection_duration_ms: None,

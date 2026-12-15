@@ -267,6 +267,8 @@ cargo build -p qpxd -p qpxf
   how long idle request and byte rate-limit buckets are retained before they
   become eligible for pruning when new keys arrive. Capacity pressure can
   evict buckets earlier. Quotas and concurrency limits are unaffected.
+- `runtime.nameserver_cache_ttl_secs` (minimum `1`, default `60` seconds) controls how long
+  forward and reverse DNS discovery reuse the system nameserver list, not DNS answers.
 - `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
   separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
   request write and each response header read. The overall tunnel setup timeout

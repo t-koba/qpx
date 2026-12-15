@@ -23,6 +23,13 @@ const DNS_CLASS_IN: u16 = 1;
 const DNS_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const SYSTEM_NAMESERVER_CACHE_TTL: Duration = Duration::from_secs(60);
 
+pub(crate) fn nameserver_cache_ttl(runtime: &qpx_core::config::RuntimeConfig) -> Duration {
+    runtime
+        .nameserver_cache_ttl_secs
+        .map(Duration::from_secs)
+        .unwrap_or(SYSTEM_NAMESERVER_CACHE_TTL)
+}
+
 #[derive(Clone)]
 struct CachedSystemNameservers {
     loaded_at: Instant,
@@ -61,8 +68,9 @@ fn system_nameserver_state() -> &'static Mutex<SystemNameserverState> {
 pub(crate) async fn discover_origin_endpoints(
     base_upstream: &str,
     config: &UpstreamDiscoveryConfig,
+    nameserver_ttl: Duration,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
-    let nameservers = system_nameservers().await?;
+    let nameservers = system_nameservers(nameserver_ttl).await?;
     discover_origin_endpoints_with_nameservers(base_upstream, config, nameservers.as_slice()).await
 }
 
@@ -615,7 +623,7 @@ use self::parser::{
 #[cfg(test)]
 pub(super) use self::parser::{dns_response_matches_query, encode_dns_name, parse_dns_name};
 
-async fn system_nameservers() -> Result<Vec<SocketAddr>> {
+async fn system_nameservers(ttl: Duration) -> Result<Vec<SocketAddr>> {
     let state = system_nameserver_state();
     let (load_id, receiver) = {
         let mut guard = state
@@ -625,7 +633,7 @@ async fn system_nameservers() -> Result<Vec<SocketAddr>> {
         if let Some(cached) = guard
             .cache
             .as_ref()
-            .filter(|cached| now.duration_since(cached.loaded_at) < SYSTEM_NAMESERVER_CACHE_TTL)
+            .filter(|cached| now.duration_since(cached.loaded_at) < ttl)
             .cloned()
         {
             return Ok(cached.nameservers);
@@ -825,7 +833,8 @@ mod system_nameserver_tests {
     }
 
     #[tokio::test]
-    async fn system_nameserver_load_is_single_flight_under_caller_timeout() -> Result<()> {
+    async fn system_nameserver_load_survives_caller_timeout_and_expires_at_configured_ttl()
+    -> Result<()> {
         reset_system_nameserver_state_for_tests();
         let expected: Vec<SocketAddr> = vec!["127.0.0.1:53".parse()?];
         let held = Arc::new(HeldSystemNameserverLoader {
@@ -843,8 +852,12 @@ mod system_nameserver_tests {
                 .expect("test loader lock") = Some(loader);
         }
 
+        let ttl = nameserver_cache_ttl(&qpx_core::config::RuntimeConfig {
+            nameserver_cache_ttl_secs: Some(1),
+            ..Default::default()
+        });
         // Caller A starts the load and stays held inside the blocking read.
-        let initiator = tokio::spawn(system_nameservers());
+        let initiator = tokio::spawn(system_nameservers(ttl));
         timeout(Duration::from_secs(5), async {
             while held.entries() == 0 {
                 tokio::task::yield_now().await;
@@ -860,8 +873,8 @@ mod system_nameserver_tests {
 
         // Callers B and C arrive while the load is held and must join it
         // instead of starting additional blocking loads.
-        let joiner_b = tokio::spawn(system_nameservers());
-        let joiner_c = tokio::spawn(system_nameservers());
+        let joiner_b = tokio::spawn(system_nameservers(ttl));
+        let joiner_c = tokio::spawn(system_nameservers(ttl));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             held.entries(),
@@ -878,14 +891,26 @@ mod system_nameserver_tests {
             "the held load must have run exactly once"
         );
 
-        // A later caller observes the published cache without a second load.
-        assert_eq!(system_nameservers().await?, expected);
+        // Anchor the published entry to the paused clock after the blocking load.
+        tokio::time::pause();
+        system_nameserver_state()
+            .lock()
+            .unwrap()
+            .cache
+            .as_mut()
+            .unwrap()
+            .loaded_at = Instant::now();
+        tokio::time::advance(Duration::from_millis(999)).await;
+        assert_eq!(system_nameservers(ttl).await?, expected);
         assert_eq!(
             held.entries(),
             1,
             "the cached value must be served without reloading"
         );
 
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(system_nameservers(ttl).await?, expected);
+        assert_eq!(held.entries(), 2, "expired list must be reloaded");
         reset_system_nameserver_state_for_tests();
         Ok(())
     }

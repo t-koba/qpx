@@ -1052,7 +1052,11 @@ fn discovery_sched_cluster(
         resilience: None,
     };
     let config = cfg.discovery.clone().expect("discovery config");
-    let cluster = UpstreamProxyCluster::from_config(&cfg).expect("cluster");
+    let cluster = UpstreamProxyCluster::from_config(
+        &cfg,
+        crate::upstream::origin::nameserver_cache_ttl(&Default::default()),
+    )
+    .expect("cluster");
     (cluster, config)
 }
 
