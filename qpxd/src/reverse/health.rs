@@ -272,6 +272,7 @@ impl UpstreamEndpoint {
     pub(super) fn mark_response_success(&self, lifecycle: &EndpointLifecycleRuntime) {
         if self.failures.load(Ordering::Relaxed) == 0
             && self.probe_successes.load(Ordering::Relaxed) == 0
+            && self.unhealthy_until_ms.load(Ordering::Acquire) == 0
         {
             return;
         }
@@ -1334,8 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn response_success_resets_failures_without_ending_cooldown() {
-        let endpoint = UpstreamEndpoint::new("http://example".to_string());
+    fn response_success_resets_failures_and_closes_half_open_only_after_cooldown() {
         let policy = HealthCheckRuntime {
             interval: Duration::from_secs(1),
             timeout: Duration::from_secs(1),
@@ -1343,13 +1343,27 @@ mod tests {
             cooldown: Duration::from_secs(30),
             http: None,
         };
-        endpoint.mark_failure(&policy);
-        assert!(!endpoint.is_healthy(now_millis()));
+        for required in [1, 2] {
+            let endpoint = UpstreamEndpoint::new("http://example".to_string());
+            let mut lifecycle = EndpointLifecycleRuntime::default();
+            lifecycle.half_open.successes_to_close = required;
+            endpoint.mark_failure(&policy);
+            assert!(!endpoint.is_healthy(now_millis()));
 
-        endpoint.mark_response_success(&EndpointLifecycleRuntime::default());
+            endpoint.mark_response_success(&lifecycle);
+            assert!(!endpoint.is_healthy(now_millis()));
+            assert_eq!(endpoint.failures.load(Ordering::Relaxed), 0);
 
-        assert!(!endpoint.is_healthy(now_millis()));
-        assert_eq!(endpoint.failures.load(Ordering::Relaxed), 0);
+            // Expire the cooldown without sleeping or clearing the half-open state.
+            endpoint.unhealthy_until_ms.store(1, Ordering::Release);
+            for _ in 1..required {
+                endpoint.mark_response_success(&lifecycle);
+                assert_eq!(endpoint.unhealthy_until_ms.load(Ordering::Acquire), 1);
+            }
+            endpoint.mark_response_success(&lifecycle);
+            assert_eq!(endpoint.unhealthy_until_ms.load(Ordering::Acquire), 0);
+            assert!(endpoint.is_healthy(now_millis()));
+        }
     }
 
     #[test]
