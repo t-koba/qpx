@@ -473,6 +473,16 @@ impl RateLimiter {
             .duration_since(self.epoch)
             .as_nanos()
             .min(u64::MAX as u128) as u64;
+        self.try_acquire_at(ctx, cost, now, now_nanos)
+    }
+
+    fn try_acquire_at(
+        &self,
+        ctx: &RateLimitContext,
+        cost: u64,
+        now: Instant,
+        now_nanos: u64,
+    ) -> Option<Duration> {
         let key = make_limiter_key(self.key_kind, ctx);
         match self.with_bucket(key, now, now_nanos, |bucket| {
             bucket.try_take(now, now_nanos, cost)
@@ -499,16 +509,7 @@ impl RateLimiter {
         now: Instant,
         now_nanos: u64,
     ) -> Duration {
-        self.reserve_bytes_at(&make_limiter_key(self.key_kind, ctx), cost, now, now_nanos)
-    }
-
-    fn reserve_bytes_at(
-        &self,
-        key: &LimiterKey,
-        cost: u64,
-        now: Instant,
-        now_nanos: u64,
-    ) -> Duration {
+        let key = make_limiter_key(self.key_kind, ctx);
         match self.with_bucket(key.clone(), now, now_nanos, |bucket| {
             bucket.reserve_delay(now, now_nanos, cost)
         }) {
@@ -518,7 +519,7 @@ impl RateLimiter {
             // No `put` runs at capacity and no indebted state is evicted.
             // The request path (`try_acquire`) never reaches here.
             Err(_) => {
-                let shard = qpx_http::sharding::masked(key, self.shard_mask);
+                let shard = qpx_http::sharding::masked(&key, self.shard_mask);
                 self.shards[shard].lock().overflow_delay(
                     now,
                     now_nanos,
@@ -804,104 +805,74 @@ mod atomic_tests {
     }
 
     #[test]
-    fn saturated_byte_charges_accumulate_on_shared_overflow() {
-        // Saturated shard: per-key insertion is denied, but byte pacing is
-        // preserved on one shared overflow bucket outside the LRU cap.
-        let start = Instant::now();
-        let mut shard = LimiterInner::new(1, Duration::from_secs(10));
-        shard
-            .entry(LimiterKey::Text("a".into()), start, 0, 1.0, 1.0)
-            .bucket
-            .reserve_delay(start, 0, 100);
-        let now = start + Duration::from_nanos(500_000_000);
-        // Unseen keys are denied at saturation without per-key state.
-        for key in [LimiterKey::Global, LimiterKey::Text("b".into())] {
-            let denied = shard.try_insert(
-                key,
-                now,
-                500_000_000,
-                BucketState::new(1.0, 1.0, now),
-                |bucket| bucket.reserve_delay(now, 500_000_000, 1),
-            );
-            assert!(denied.is_err(), "indebted shard must deny unseen keys");
+    fn saturated_shard_denies_requests_paces_bytes_and_recovers() {
+        // Single externally-observable saturation contract: deny with a hint,
+        // shared byte pacing without per-key state, debt survival, and refill
+        // recovery. Default Atomic representation only: Locked-vs-Atomic
+        // selection is internal to `BucketState::new` (quota numbers), public
+        // outcome does not differ; the locked fallback stays covered by
+        // `gcra_uses_locked_fallback_when_nanoseconds_cannot_represent_rate_exactly`
+        // and the dual-representation `idle_pruning_preserves_spent_quota_and_byte_debt_until_full`.
+        let limiter = RateLimiter::new(KeyKind::User, 1.0, 1.0, Duration::from_secs(10));
+        let ctx_for = |user: &str| RateLimitContext {
+            user: Some(user.to_owned()),
+            ..RateLimitContext::default()
+        };
+        let shard_of = |user: &str| {
+            qpx_http::sharding::masked(
+                &make_limiter_key(KeyKind::User, &ctx_for(user)),
+                limiter.shard_mask,
+            )
+        };
+        let target = shard_of("saturation-target");
+        let mut users = Vec::new();
+        for i in 0.. {
+            let user = format!("saturation-fill-{i}");
+            if shard_of(&user) == target {
+                users.push(user);
+                if users.len() == 1028 {
+                    break;
+                }
+            }
         }
-        // Every uninsertable byte operation charges the same overflow bucket,
-        // so pacing accumulates instead of granting a full burst each time.
-        let first = shard.overflow_delay(now, 500_000_000, 1, 1.0, 1.0);
-        let second = shard.overflow_delay(now, 500_000_000, 1, 1.0, 1.0);
-        assert_eq!(first, Duration::ZERO, "fresh overflow keeps its burst");
-        assert_eq!(second, Duration::from_secs(1));
-        assert!(shard.overflow.is_some());
-        // Overflow sits outside the LRU cap: no `put`, no eviction.
-        assert!(shard.buckets.contains(&LimiterKey::Text("a".into())));
-        assert!(!shard.buckets.contains(&LimiterKey::Global));
-        assert_eq!(shard.buckets.len(), 1);
+        let start = Instant::now();
+        for user in users.iter().take(1024) {
+            assert!(
+                !limiter
+                    .reserve_delay_at(&ctx_for(user), 3, start, 0)
+                    .is_zero(),
+                "filling charge must take on debt",
+            );
+        }
+        let now = start + Duration::from_millis(500);
+        // (a) Unseen request is denied with a retry hint.
+        let hint = limiter
+            .try_acquire_at(&ctx_for(&users[1024]), 1, now, 500_000_000)
+            .expect("saturated shard must deny unseen keys");
+        assert!(!hint.is_zero());
+        // (b) Unseen byte charges share one pacing budget: the first keeps the
+        // burst, the next accumulates instead of resetting.
+        assert_eq!(
+            limiter.reserve_delay_at(&ctx_for(&users[1025]), 1, now, 500_000_000),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            limiter.reserve_delay_at(&ctx_for(&users[1026]), 1, now, 500_000_000),
+            Duration::from_secs(1),
+        );
+        // (c) Oldest debt still denies after the churn above.
         assert!(
-            shard
-                .buckets
-                .peek(&LimiterKey::Text("a".into()))
-                .unwrap()
-                .bucket
-                .try_take(now, 500_000_000, 1)
+            limiter
+                .try_acquire_at(&ctx_for(&users[0]), 1, now, 500_000_000)
                 .is_some(),
-            "original debt must survive the overflow charge"
+            "original debt must survive saturation churn",
         );
-    }
-
-    #[test]
-    fn saturated_byte_overflow_covers_locked_fallback_representation() {
-        // Same accumulation for rates GCRA cannot represent exactly.
-        let start = Instant::now();
-        let mut shard = LimiterInner::new(1, Duration::from_secs(10));
-        assert!(matches!(
-            BucketState::new(10.0, 7.0, start),
-            BucketState::Locked(_)
-        ));
-        let first = shard.overflow_delay(start, 0, 7, 10.0, 7.0);
-        let second = shard.overflow_delay(start, 0, 7, 10.0, 7.0);
-        assert_eq!(first, Duration::ZERO);
-        assert!(!second.is_zero(), "locked overflow must accumulate debt");
-        assert_eq!(shard.buckets.len(), 0);
-    }
-
-    #[test]
-    fn byte_reserve_at_saturation_charges_shared_overflow_without_per_key_state() {
-        // End-to-end byte path with injected time: unseen keys deny on
-        // `try_insert` but pace on the shared overflow bucket.
-        let limiter = RateLimiter::new(KeyKind::Global, 1.0, 1.0, Duration::from_secs(10));
-        let start = Instant::now();
-        let first_key = LimiterKey::Text("a".into());
-        assert!(
-            !limiter
-                .reserve_bytes_at(&first_key, 100, start, 0)
-                .is_zero(),
-            "filling charge takes on debt"
+        // (d) After the debt refills, an unseen key is admitted.
+        let full = start + Duration::from_secs(3);
+        assert_eq!(
+            limiter.try_acquire_at(&ctx_for(&users[1027]), 1, full, 3_000_000_000),
+            None,
         );
-        assert_eq!(limiter.shards[0].lock().buckets.len(), 1);
-        let now = start + Duration::from_nanos(500_000_000);
-        // Request path keeps deny semantics and never touches overflow.
-        let denied = limiter.shards[0].lock().try_insert(
-            LimiterKey::Text("unseen-req".into()),
-            now,
-            500_000_000,
-            BucketState::new(1.0, 1.0, now),
-            |bucket| bucket.try_take(now, 500_000_000, 1),
-        );
-        assert!(denied.is_err());
-        assert!(
-            limiter.shards[0].lock().overflow.is_none(),
-            "request deny must not create overflow"
-        );
-        // Repeated unseen-key byte charges accumulate on one shared bucket.
-        let d1 = limiter.reserve_bytes_at(&LimiterKey::Text("b".into()), 1, now, 500_000_000);
-        let d2 = limiter.reserve_bytes_at(&LimiterKey::Text("c".into()), 1, now, 500_000_000);
-        assert_eq!(d1, Duration::ZERO);
-        assert_eq!(d2, Duration::from_secs(1));
-        let inner = limiter.shards[0].lock();
-        assert_eq!(inner.buckets.len(), 1);
-        assert!(inner.overflow.is_some());
-        assert!(!inner.buckets.contains(&LimiterKey::Text("b".into())));
-        assert!(!inner.buckets.contains(&LimiterKey::Text("c".into())));
     }
 
     #[test]
