@@ -426,8 +426,14 @@ jobs:
                   export QPX_HTTP2_COMPARE_LOG_DIR="$PWD/target/perf/http2-client-$mode/http2-compare-logs"
                 fi
                 option=--drain
-                if [ "$mode" = fixed_count ]; then option=--pinned-count; fi
-                python3 scripts/perf-evaluate.py "HTTP/2 isolated pinned client $mode matrix" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-audit-http2-isolated.sh "$option" "$output" || failed=1
+                deadline=20m
+                if [ "$mode" = fixed_count ]; then
+                  option=--pinned-count
+                  # Include stabilization and exact-count calibration for all 36 windows.
+                  # Per-window duration and quality limits remain enforced by the harness.
+                  deadline=30m
+                fi
+                python3 scripts/perf-evaluate.py "HTTP/2 isolated pinned client $mode matrix" -- timeout --signal=TERM --kill-after=40s "$deadline" bash scripts/perf-audit-http2-isolated.sh "$option" "$output" || failed=1
                 python3 scripts/perf-evaluate.py "HTTP/2 pinned client $mode strict quality" -- bash scripts/check-http2-performance.sh "$output" perf/http2-performance-objectives.json diagnostic-quality "$output.environment.json" || failed=1
               done
               exit "$failed"
