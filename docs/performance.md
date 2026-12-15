@@ -3998,3 +3998,27 @@ Test UTC filename formatting on all platforms, real capture rotation on Unix,
 and actual secure-creation rejection on non-Unix. The shared filename helper
 normalizes its timestamp to UTC; the portable test crosses a UTC date boundary.
 No production file permission check or supported feature is removed.
+
+### Matched HTTP/2 client controls
+
+Controls [49581422263](https://github.com/t-koba/qpx/actions/runs/49581422263)
+and [49589620030](https://github.com/t-koba/qpx/actions/runs/49589620030)
+use the same pinned nghttp2 1.71 executable, with `-N 2` in every warmup,
+calibration, and measurement. Their v2 manifests exclude earlier controls
+whose duration-only inactivity watchdog differed. Both orders passed strict
+quality checks: 144 complete windows and 53,502,171 clean requests, with raw
+latency quantiles, payload bytes, calibration counts, process ownership, and
+scheduler deltas independently replayed. These are diagnostic controls, not
+normal performance-goal passes or source-change adoption evidence.
+
+The methods still produce different load shapes. Reconstructing estimated
+in-flight requests from all six NGINX 1 MiB, 64-client, single-stream latency
+files per control gives final-decile means of 19.73–41.09 for fixed counts,
+versus 62.19–63.10 for duration/drain. Earlier deciles generally approach 64.
+This reconstruction pairs wall-clock request starts with steady-clock elapsed
+times; it does not identify individual connections. No acceptance samples are
+trimmed. The duration/fixed median p99 ratios are 1.15455 and 1.11276 for this
+lane, and differences also occur before ramp-down. Thus matching watchdogs
+does not establish workload equivalence or explain every latency difference.
+Keep method adoption pending the third independent control and preserve all
+normal performance objectives.
