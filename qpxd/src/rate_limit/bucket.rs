@@ -240,8 +240,7 @@ impl LimiterInner {
         let mut next_victim = u64::MAX;
         // Neither hot-cache activity nor outstanding debt follows shard LRU order.
         for (key, entry) in self.buckets.iter_mut().rev() {
-            // Check uniqueness before reading state for removal. Shared entries
-            // can be released immediately after this scan, so still count both gates.
+            // Check uniqueness before reading state for removal.
             let removable = Arc::get_mut(entry).is_some();
             let full_at = entry.bucket.full_at(now, now_nanos);
             let seen = entry.last_seen_nanos.load(Ordering::Relaxed);
@@ -260,8 +259,16 @@ impl LimiterInner {
                     continue;
                 }
             }
-            next_scan = next_scan.min(idle_at.max(full_at));
-            next_victim = next_victim.min(full_at);
+            // Release has no notification. Retry a shared full bucket on the
+            // hot-cache refresh cadence, not every miss. Fold the retry into
+            // both gates so neither has to wait for unrelated debt to clear.
+            let eligible_at = if !removable && full_at <= now_nanos {
+                now_nanos.saturating_add(HOT_BUCKET_LAST_SEEN_REFRESH_NANOS)
+            } else {
+                full_at
+            };
+            next_scan = next_scan.min(idle_at.max(eligible_at));
+            next_victim = next_victim.min(eligible_at);
         }
         self.next_scan_at_nanos = next_scan;
         self.next_victim_at_nanos = next_victim;
@@ -566,6 +573,38 @@ mod atomic_tests {
                 assert_eq!(fresh.bucket.try_take(full, nanos, 1), None);
             }
         }
+    }
+
+    #[test]
+    fn shared_full_bucket_retries_once_per_refresh_during_churn() {
+        let start = Instant::now();
+        let mut shard = LimiterInner::new(32, Duration::from_secs(1));
+        let insert_debt = |shard: &mut LimiterInner, i: u64, nanos: u64| {
+            let now = start + Duration::from_nanos(nanos);
+            shard.insert(
+                LimiterKey::Text(i.to_string().into()),
+                now,
+                nanos,
+                BucketState::new(1.0, 1.0, now),
+                |bucket| bucket.reserve_delay(now, nanos, 100),
+            );
+        };
+        for i in 0..31 {
+            insert_debt(&mut shard, i, 0);
+        }
+        let held = shard.entry(LimiterKey::Global, start, 0, 1.0, 1.0);
+        for i in 0..20 {
+            let nanos = 1_000_000_000 + i * 100_000_000;
+            insert_debt(&mut shard, 31 + i, nanos);
+            // A rescan between retries would move these deadlines forward.
+            let retry = if i < 10 { 2_000_000_000 } else { 3_000_000_000 };
+            assert_eq!(shard.next_victim_at_nanos, retry);
+            assert_eq!(shard.next_scan_at_nanos, retry);
+        }
+        assert!(Arc::ptr_eq(
+            shard.buckets.peek(&LimiterKey::Global).unwrap(),
+            &held
+        ));
     }
 
     #[test]
