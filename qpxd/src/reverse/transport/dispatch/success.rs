@@ -498,9 +498,13 @@ edges:
                         );
                     }
                 }
+                // "http" pre-ejects the endpoint (fail_threshold 1, 60s cooldown):
+                // a passive success during cooldown must not bypass half-open
+                // recovery (reviewer seq822), so it stays unhealthy until a
+                // post-cooldown probe succeeds.
                 assert_eq!(
                     selected.is_healthy(crate::runtime::now_millis()),
-                    matches!(case, "http" | "local" | "cache" | "continue"),
+                    matches!(case, "local" | "cache" | "continue"),
                     "{case}"
                 );
                 // FIFO sentinel makes absence/uniqueness assertions deterministic:
