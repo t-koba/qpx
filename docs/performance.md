@@ -3961,13 +3961,16 @@ wall intervals do not prove holder CPU cost or justify another mutex swap.
 A real-filesystem regression test holding the bookkeeping guard reproduces
 an absent object's 100 ms lookup timeout before the proposed change.
 
-Trial an uncontended-only LRU probe: when its existing Tokio mutex cannot
-be acquired immediately, continue through the normal secure disk read.
-The LRU is an advisory memory tier; a busy LRU does not mean the object is
-absent from disk, and disk errors still propagate. Recent memory hits,
-disk indexing, expiration, capacity/eviction, publication, invalidation and
-all write-side locking remain. The LRU helper becomes synchronous because
-it no longer suspends. Extra disk reads on contended memory hits can cost
-CPU or I/O; this is a measured-root hypothesis, not an adopted improvement.
-Compare all 68 cache windows against `4b17ec3`, including hot/rich lanes,
-miss CPU/throughput/queue, p99 and RSS, before retaining the trial.
+Reject nonblocking advisory LRU trial `87837e6`. Same-runner comparison
+`42624008199` retains all 68 complete owned windows, exact scheduler deltas,
+zero fatal errors and passing quality checks for both revisions. Cache-miss
+throughput declines 3.23% and CPU efficiency declines 11.47%; scheduler queue
+delay rises 43.15% and RSS rises 15.43%, despite p99 improving 40.56%.
+The reference measurements are retained in the raw comparison. Strong miss
+CPU and queue objectives still fail. The 1 MiB hot-hit queue also rises 6.80%.
+The extra disk-read route does not meet adoption criteria; restore the prior
+asynchronous LRU lookup and remove the two trial-specific contention tests.
+Existing real filesystem, secure-path, Vary, cancellation, capacity and
+error-propagation tests remain. A blocked-lookup reproduction proves a local
+wait, not that bypassing the memory tier improves complete workloads. Do not
+repeat this trial, a mutex-type switch or state splitting from the same data.
