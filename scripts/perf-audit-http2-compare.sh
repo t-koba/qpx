@@ -16,6 +16,11 @@ case "${QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS:-0}:$QPX_HTTP2_COMPARE_NATIVE_D
   1:1) ;;
   *) echo "HTTP/2 connection capture requires native diagnostics" >&2; exit 2 ;;
 esac
+case "${QPX_HTTP2_COMPARE_REFERENCE_REUSEPORT:-0}:${QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS:-0}" in
+  0:*) REFERENCE_REUSEPORT="" ;;
+  1:1) REFERENCE_REUSEPORT="reuseport" ;;
+  *) echo "HTTP/2 reference reuseport requires connection diagnostics" >&2; exit 2 ;;
+esac
 case "${QPX_PERF_NATIVE_FD_TARGETS:-0}:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
   0:*) ;;
   1:1) ;;
@@ -276,7 +281,7 @@ http {
   keepalive_requests 10000000;
   keepalive_timeout 65;
   server {
-    listen 127.0.0.1:${BACKEND_H2_PORT} ssl http2;
+    listen 127.0.0.1:${BACKEND_H2_PORT} ssl http2 ${REFERENCE_REUSEPORT};
     ssl_certificate $TMP_DIR/server.crt;
     ssl_certificate_key $TMP_DIR/server.key;
     location / {
@@ -363,7 +368,7 @@ http {
     keepalive 1024;
   }
   server {
-    listen 127.0.0.1:${NGINX_PORT} ssl http2;
+    listen 127.0.0.1:${NGINX_PORT} ssl http2 ${REFERENCE_REUSEPORT};
     ssl_certificate $TMP_DIR/server.crt;
     ssl_certificate_key $TMP_DIR/server.key;
     location / {

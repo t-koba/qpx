@@ -398,9 +398,17 @@ jobs:
               python3 scripts/perf-evaluate.py "HTTP/2 syscall wait diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-socket-io.sh
               ;;
             http2-connections)
-              python3 scripts/perf-evaluate.py "HTTP/2 reference connection ownership" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-audit-http2-isolated.sh --connections target/perf/perf-audit-http2-compare.jsonl
-              test -s target/perf/http2-compare-logs/direct-backend.connections.jsonl
-              test -s target/perf/http2-compare-logs/nginx-h2.connections.jsonl
+              failed=0
+              for mode in connections connections-reuseport; do
+                output="target/perf/http2-$mode"
+                if ! QPX_HTTP2_COMPARE_LOG_DIR="$GITHUB_WORKSPACE/$output/logs" \
+                  python3 scripts/perf-evaluate.py "HTTP/2 reference $mode ownership" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-audit-http2-isolated.sh "--$mode" "$output/measurements.jsonl"; then
+                  failed=1
+                fi
+                test -s "$output/logs/direct-backend.connections.jsonl"
+                test -s "$output/logs/nginx-h2.connections.jsonl"
+              done
+              exit "$failed"
               ;;
             http2-windows)
               python3 scripts/perf-evaluate.py "HTTP/2 client window diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-window.sh
