@@ -192,7 +192,7 @@ runtime:
     )
     .await
     .context("connect to the forward HTTP/3 listener")??;
-    // h3 0.0.8's client adds :scheme and :path even for authority-only CONNECT,
+    // The upstream h3 client adds :scheme and :path even for authority-only CONNECT,
     // which the standard listener correctly rejects. Use the qpx-h3 client for
     // both listener builds so both exercise classic CONNECT, not another handler.
     let session = timeout(
