@@ -261,7 +261,7 @@ impl UpstreamEndpoint {
         }
         let recovered = lifecycle
             .half_open
-            .recover(&self.unhealthy_until_ms, &self.probe_successes);
+            .recover_active(&self.unhealthy_until_ms, &self.probe_successes);
         self.passive.reset_all();
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -1334,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn response_success_recovers_a_failed_endpoint() {
+    fn response_success_resets_failures_without_ending_cooldown() {
         let endpoint = UpstreamEndpoint::new("http://example".to_string());
         let policy = HealthCheckRuntime {
             interval: Duration::from_secs(1),
@@ -1348,7 +1348,7 @@ mod tests {
 
         endpoint.mark_response_success(&EndpointLifecycleRuntime::default());
 
-        assert!(endpoint.is_healthy(now_millis()));
+        assert!(!endpoint.is_healthy(now_millis()));
         assert_eq!(endpoint.failures.load(Ordering::Relaxed), 0);
     }
 

@@ -38,12 +38,24 @@ impl HalfOpenPolicy {
     /// Ejection uses wall time, not the monotonic success-rate bucket clock.
     /// Timeout limits admission only: an admitted probe may finish later.
     pub(crate) fn recover(self, deadline: &AtomicU64, streak: &AtomicU32) -> bool {
+        self.recover_success(deadline, streak, false)
+    }
+
+    /// Only active probes gated by `allow_probe_uneject` may end cooldown early.
+    pub(crate) fn recover_active(self, deadline: &AtomicU64, streak: &AtomicU32) -> bool {
+        self.recover_success(deadline, streak, true)
+    }
+
+    fn recover_success(self, deadline: &AtomicU64, streak: &AtomicU32, active: bool) -> bool {
         let until = deadline.load(Ordering::Acquire);
         if until == 0 {
             return false;
         }
-        if self.successes_to_close > 1
-            && until <= crate::runtime::now_millis()
+        if until > crate::runtime::now_millis() {
+            if !active {
+                return false;
+            }
+        } else if self.successes_to_close > 1
             && streak.fetch_add(1, Ordering::Relaxed) < self.successes_to_close - 1
         {
             return false;
@@ -907,6 +919,29 @@ impl LatencyWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_open_passive_success_waits_for_cooldown() {
+        let policy = HalfOpenPolicy {
+            successes_to_close: 3,
+            ..Default::default()
+        };
+        let deadline = AtomicU64::new(u64::MAX);
+        let streak = AtomicU32::new(0);
+        assert!(!policy.recover(&deadline, &streak));
+        assert_eq!(deadline.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(streak.load(Ordering::Relaxed), 0);
+
+        deadline.store(1, Ordering::Relaxed);
+        assert!(!policy.recover(&deadline, &streak));
+        assert!(!policy.recover(&deadline, &streak));
+        assert!(policy.recover(&deadline, &streak));
+        assert_eq!(deadline.load(Ordering::Relaxed), 0);
+
+        deadline.store(u64::MAX, Ordering::Relaxed);
+        assert!(policy.recover_active(&deadline, &streak));
+        assert_eq!(deadline.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn adaptive_window_is_unchanged_at_or_below_bound() {
