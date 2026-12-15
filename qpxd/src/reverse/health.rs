@@ -657,6 +657,10 @@ impl UpstreamEndpoint {
         self.drain_deadline_ms.load(Ordering::Relaxed) != 0
     }
 
+    pub(super) fn drain_deadline(&self) -> u64 {
+        self.drain_deadline_ms.load(Ordering::Relaxed)
+    }
+
     pub(super) fn should_retain_draining(&self, now_ms: u64) -> bool {
         let drain_deadline = self.drain_deadline_ms.load(Ordering::Relaxed);
         drain_deadline != 0

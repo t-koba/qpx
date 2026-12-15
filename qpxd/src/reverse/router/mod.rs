@@ -115,6 +115,11 @@ struct UpstreamEndpointSet {
     fixed: bool,
     lifecycle: EndpointLifecycleRuntime,
     discovery_started: AtomicBool,
+    /// Published draining endpoints plus their earliest deadline. Refreshed
+    /// only when the pool publishes, so the unchanged-outcome drain check is
+    /// O(1)/O(draining) and never scans the full pool.
+    draining: ArcSwap<Vec<Arc<UpstreamEndpoint>>>,
+    drain_deadline_min_ms: AtomicU64,
 }
 
 #[derive(Debug, Clone)]

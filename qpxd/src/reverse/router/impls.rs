@@ -222,6 +222,7 @@ impl UpstreamEndpointSet {
             && static_endpoints.iter().zip(seed_endpoints.iter()).all(
                 |(static_endpoint, seed_endpoint)| Arc::ptr_eq(static_endpoint, seed_endpoint),
             );
+        let (draining, drain_deadline_min_ms) = Self::drain_tracking(&seed_endpoints);
         Arc::new(Self {
             static_endpoints: Arc::new(static_endpoints),
             endpoints: ArcSwap::from_pointee(seed_endpoints),
@@ -230,6 +231,8 @@ impl UpstreamEndpointSet {
             fixed,
             lifecycle,
             discovery_started: AtomicBool::new(false),
+            draining: ArcSwap::from_pointee(draining),
+            drain_deadline_min_ms: AtomicU64::new(drain_deadline_min_ms),
         })
     }
 
@@ -334,17 +337,59 @@ impl UpstreamEndpointSet {
     /// its drain deadline at `now_ms`. Unchanged discovery outcomes still
     /// need a rebuild when this is true, otherwise skipping the rebuild
     /// would keep expired draining endpoints visible past their deadline.
-    /// Cheap liveness check (atomic loads only): no flatten, reuse map, or
-    /// allocation. Returns false immediately when no drain timeout is
-    /// configured, in which case removed endpoints are never retained.
+    /// O(1) on the unchanged path: reads only the cached earliest drain
+    /// deadline plus the small draining snapshot refreshed at publish time,
+    /// never the full published pool. Returns false immediately when no
+    /// drain timeout is configured or no draining endpoint is published, in
+    /// which case removed endpoints are never retained.
     pub(super) fn has_expired_draining_at(&self, now_ms: u64) -> bool {
         if self.lifecycle.drain_timeout.is_none() {
             return false;
         }
-        self.endpoints
+        let earliest = self.drain_deadline_min_ms.load(Ordering::Relaxed);
+        if earliest == 0 || now_ms < earliest {
+            return false;
+        }
+        self.draining
             .load()
             .iter()
-            .any(|endpoint| endpoint.is_draining() && !endpoint.should_retain_draining(now_ms))
+            .any(|endpoint| !endpoint.should_retain_draining(now_ms))
+    }
+
+    fn drain_tracking(published: &[Arc<UpstreamEndpoint>]) -> (Vec<Arc<UpstreamEndpoint>>, u64) {
+        let mut draining = Vec::new();
+        let mut earliest = 0u64;
+        for endpoint in published {
+            let deadline = endpoint.drain_deadline();
+            if deadline != 0 {
+                if earliest == 0 || deadline < earliest {
+                    earliest = deadline;
+                }
+                draining.push(endpoint.clone());
+            }
+        }
+        (draining, earliest)
+    }
+
+    fn refresh_drain_tracking(&self, published: &[Arc<UpstreamEndpoint>]) {
+        if self.lifecycle.drain_timeout.is_none() {
+            self.draining.store(Arc::new(Vec::new()));
+            self.drain_deadline_min_ms.store(0, Ordering::Relaxed);
+            return;
+        }
+        let (draining, earliest) = Self::drain_tracking(published);
+        self.draining.store(Arc::new(draining));
+        self.drain_deadline_min_ms
+            .store(earliest, Ordering::Relaxed);
+    }
+
+    /// Publishes a reconciled pool snapshot and refreshes the cached drain
+    /// deadline/snapshot from the same `combined` vector. All pool writers
+    /// must go through here so the unchanged-outcome check observes the
+    /// published draining set without scanning the pool.
+    pub(super) fn publish_endpoints(&self, combined: Vec<Arc<UpstreamEndpoint>>) {
+        self.refresh_drain_tracking(&combined);
+        self.endpoints.store(Arc::new(combined));
     }
 }
 
@@ -414,7 +459,7 @@ pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
                     continue;
                 }
                 let combined = pool.reconcile_dynamic_endpoints(discovery_origins(&entries));
-                pool.endpoints.store(Arc::new(combined));
+                pool.publish_endpoints(combined);
             }
             res = shutdown.changed() => {
                 if res.is_err() {

@@ -417,7 +417,7 @@ fn dynamic_discovery_churn_reuses_draining_endpoint_when_target_returns() {
     assert!(drained_first.is_draining());
     assert!(replacement.warmup_until_ms() > 0);
 
-    pool.endpoints.store(Arc::new(combined));
+    pool.publish_endpoints(combined);
 
     let combined =
         pool.reconcile_dynamic_endpoints(vec![OriginEndpoint::direct("http://a".to_string())]);
@@ -1143,7 +1143,7 @@ fn removed_dynamic_endpoint_retires_after_drain_timeout() {
             .iter()
             .any(|endpoint| endpoint.target == "http://a")
     );
-    pool.endpoints.store(Arc::new(combined));
+    pool.publish_endpoints(combined);
 
     let combined = pool.reconcile_dynamic_endpoints_at(
         vec![OriginEndpoint::direct("http://b".to_string())],
@@ -1185,7 +1185,7 @@ fn removed_dynamic_endpoint_retires_after_repeated_refreshes() {
         .clone();
     assert!(draining.is_draining());
     assert_eq!(draining.inflight.load(Ordering::Relaxed), 0);
-    pool.endpoints.store(Arc::new(combined));
+    pool.publish_endpoints(combined);
 
     for step in 1..=3u64 {
         let now_ms = removed_at.saturating_add(step.saturating_mul(300));
@@ -1198,7 +1198,7 @@ fn removed_dynamic_endpoint_retires_after_repeated_refreshes() {
             .find(|endpoint| endpoint.target == "http://a")
             .expect("removed endpoint stays while its drain timeout holds");
         assert_eq!(draining.inflight.load(Ordering::Relaxed), 0);
-        pool.endpoints.store(Arc::new(combined));
+        pool.publish_endpoints(combined);
     }
 
     let combined = pool.reconcile_dynamic_endpoints_at(
@@ -1399,7 +1399,7 @@ fn reverse_reconcile_and_store(
     now_ms: u64,
 ) {
     let combined = pool.reconcile_dynamic_endpoints_at(flattened, now_ms);
-    pool.endpoints.store(Arc::new(combined));
+    pool.publish_endpoints(combined);
 }
 
 #[test]
@@ -1788,7 +1788,7 @@ fn reverse_discovery_unchanged_outcomes_skip_pool_rebuild() {
         }
         let flattened = discovery_origins(entries);
         let combined = pool.reconcile_dynamic_endpoints_at(flattened, now_ms);
-        pool.endpoints.store(Arc::new(combined));
+        pool.publish_endpoints(combined);
         true
     }
 
@@ -2014,4 +2014,163 @@ fn reverse_discovery_unchanged_outcomes_skip_pool_rebuild() {
             .iter()
             .any(|e| e.target == fixed.target)
     );
+}
+
+/// Drain-aware unchanged path stays O(1): with a drain timeout configured and
+/// a draining endpoint published, many unchanged outcomes skip the rebuild
+/// without scanning the full pool, and the same unchanged outcome still
+/// publishes once the cached drain deadline passes. The cached deadline plus
+/// the small draining snapshot (refreshed only at publish) are the whole
+/// time base for the unchanged-path check.
+#[test]
+fn reverse_discovery_unchanged_outcomes_skip_scan_with_draining_endpoints() {
+    fn apply_and_maybe_publish(
+        pool: &Arc<UpstreamEndpointSet>,
+        entries: &mut [ReverseDiscoveryEntry],
+        outcomes: Vec<anyhow::Result<(Vec<OriginEndpoint>, Duration)>>,
+        now_ms: u64,
+    ) -> bool {
+        assert_eq!(entries.len(), outcomes.len());
+        let mut membership_changed = false;
+        for (entry, outcome) in entries.iter_mut().zip(&outcomes) {
+            membership_changed |= entry.apply(outcome, now_ms);
+        }
+        if !membership_changed && !pool.has_expired_draining_at(now_ms) {
+            return false;
+        }
+        let flattened = discovery_origins(entries);
+        let combined = pool.reconcile_dynamic_endpoints_at(flattened, now_ms);
+        pool.publish_endpoints(combined);
+        true
+    }
+
+    let fixed = Arc::new(UpstreamEndpoint::new("http://static:8080".to_string()));
+    let config = reverse_discovery_config(10_000, 30_000);
+    let lifecycle = EndpointLifecycleRuntime {
+        drain_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    };
+    let pool = UpstreamEndpointSet::new(
+        vec![fixed.clone()],
+        Vec::new(),
+        vec![
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-a"),
+                config: config.clone(),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-b"),
+                config: config.clone(),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-c"),
+                config: config.clone(),
+            },
+        ],
+        lifecycle,
+    );
+    let mut entries = vec![
+        reverse_entry("upstream-a", &config),
+        reverse_entry("upstream-b", &config),
+        reverse_entry("upstream-c", &config),
+    ];
+    let ttl = Duration::from_secs(300);
+    let endpoint_a = OriginEndpoint::direct("http://10.0.0.1:8081");
+    let endpoint_a2 = OriginEndpoint::direct("http://10.0.0.9:8089");
+    let endpoint_b = OriginEndpoint::direct("http://10.0.0.2:8082");
+    let endpoint_c = OriginEndpoint::direct("http://10.0.0.3:8083");
+    let label_a = endpoint_a.label().to_string();
+    let label_a2 = endpoint_a2.label().to_string();
+    let label_b = endpoint_b.label().to_string();
+    let label_c = endpoint_c.label().to_string();
+
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a.clone()], ttl)),
+            Ok((vec![endpoint_b.clone()], ttl)),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        0,
+    ));
+
+    // Swap entry A: the predecessor drains but stays published until its
+    // deadline (removed at 1s, 10s timeout => deadline at 11s wall clock).
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a2.clone()], ttl)),
+            Ok((vec![endpoint_b.clone()], ttl)),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        1_000,
+    ));
+    assert!(pool.endpoints().iter().any(|e| e.target == label_a));
+    assert_eq!(pool.draining.load().len(), 1);
+    assert_eq!(pool.drain_deadline_min_ms.load(Ordering::Relaxed), 11_000);
+
+    // Many unchanged rounds before the deadline skip the publish entirely:
+    // the cached deadline short-circuits without touching the full pool, so
+    // per-round cost stays O(1) rather than O(pool) per entry. The published
+    // pool and the draining snapshot both keep their Arc identity.
+    let published = pool.endpoints();
+    let draining = pool.draining.load_full();
+    assert!(!pool.has_expired_draining_at(5_000));
+    for now in [
+        2_000, 3_000, 4_000, 5_000, 6_000, 7_000, 8_000, 9_000, 10_999,
+    ] {
+        assert!(
+            !apply_and_maybe_publish(
+                &pool,
+                &mut entries,
+                vec![
+                    Ok((vec![endpoint_a2.clone()], ttl)),
+                    Ok((vec![endpoint_b.clone()], ttl)),
+                    Ok((vec![endpoint_c.clone()], ttl)),
+                ],
+                now,
+            ),
+            "unchanged outcome at {now} must skip publish while drains hold"
+        );
+        assert!(
+            Arc::ptr_eq(&published, &pool.endpoints()),
+            "pool snapshot must stay identical across unchanged rounds"
+        );
+        assert!(
+            Arc::ptr_eq(&draining, &pool.draining.load_full()),
+            "draining snapshot must stay identical while no publish happens"
+        );
+        assert_eq!(
+            reverse_targets(&pool),
+            vec![
+                fixed.target.clone(),
+                label_a2.clone(),
+                label_b.clone(),
+                label_c.clone(),
+                label_a.clone(),
+            ]
+        );
+    }
+
+    // At the cached deadline the same unchanged outcome expires the drain
+    // and publishes its removal promptly.
+    assert!(pool.has_expired_draining_at(11_000));
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a2.clone()], ttl)),
+            Ok((vec![endpoint_b.clone()], ttl)),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        11_000,
+    ));
+    assert!(!Arc::ptr_eq(&published, &pool.endpoints()));
+    assert!(!pool.endpoints().iter().any(|e| e.target == label_a));
+    assert!(pool.endpoints().iter().any(|e| e.target == label_a2));
+    assert_eq!(pool.draining.load().len(), 0);
+    assert_eq!(pool.drain_deadline_min_ms.load(Ordering::Relaxed), 0);
+    assert!(!pool.has_expired_draining_at(11_000));
 }
