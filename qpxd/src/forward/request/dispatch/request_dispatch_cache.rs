@@ -143,15 +143,11 @@ fn maybe_spawn_forward_background_revalidation(
             .flatten();
         let bg_req = bg_req.map_body(|()| Body::empty());
         let cache_started = tokio::time::Instant::now();
-        let Some(edge) = runtime_state.plan.forward_edge(&listener_name) else {
-            return;
-        };
         let Ok(resp) = proxy_http1_request(
             bg_req,
             upstream.as_ref(),
             http_authority.as_str(),
             upstream_timeout,
-            edge.default_plan.header_bytes(),
             &runtime_state.pools.upstream_proxy,
         )
         .await

@@ -55,10 +55,6 @@ pub(crate) fn compile_http_guard_profile(
 }
 
 impl CompiledHttpGuardProfile {
-    pub(crate) fn header_bytes(&self) -> Option<usize> {
-        self.profile.limits.header_bytes
-    }
-
     pub(crate) fn may_require_request_body_buffering(&self) -> bool {
         self.profile.json.max_depth.is_some()
             || self.profile.json.max_fields.is_some()

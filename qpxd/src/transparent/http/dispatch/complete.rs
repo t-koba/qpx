@@ -275,7 +275,6 @@ pub(super) async fn complete_transparent_request(
     if websocket {
         return proxy_transparent_websocket(TransparentWebsocketInput {
             req,
-            header_bytes: selected_plan.header_bytes(),
             upstream: upstream.as_ref(),
             authority: authority.as_str(),
             upstream_timeout,

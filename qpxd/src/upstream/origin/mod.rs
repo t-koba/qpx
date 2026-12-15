@@ -29,7 +29,7 @@ pub(crate) use http_backend::{
     proxy_http_with_receipt, proxy_prepared_plain_http1_head_raw_response_with_interim,
     shared_reverse_https_request_with_trust,
 };
-pub(crate) use ws_backend::{OriginWebsocketOptions, proxy_websocket};
+pub(crate) use ws_backend::proxy_websocket;
 
 #[cfg(test)]
 use dns::{

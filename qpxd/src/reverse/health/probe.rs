@@ -76,7 +76,6 @@ async fn probe_http_plain(
     let mut sender = crate::upstream::http1::open_http1_sender(
         connect_authority.as_str(),
         None,
-        None,
         "reverse health check conn",
     )
     .await?;
