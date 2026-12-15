@@ -307,6 +307,134 @@ pub(crate) fn parse_version(version: Option<u8>, missing_message: &'static str) 
     }
 }
 
+/// Shared synthetic chunked-stream fixture for `>1GiB` streaming tests.
+///
+/// Generates chunked-encoding bytes on `poll_read` without materializing the
+/// body: each chunk is a hex size line, `chunk_size` fill bytes and CRLF,
+/// terminated by `0\r\n\r\n`. Both HTTP/1 paths under test (inbound request
+/// bodies and raw upstream responses) already share this module's framing
+/// helpers, so the generator lives here; its only state is a few cursors.
+#[cfg(test)]
+pub(crate) mod large_chunked_fixture {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::ReadBuf;
+
+    pub(crate) const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
+    pub(crate) const DEFAULT_CHUNK_COUNT: usize = 1025;
+    const FILL: [u8; 8192] = [b'x'; 8192];
+    const FINAL: &[u8] = b"0\r\n\r\n";
+
+    pub(crate) struct LargeChunkedFixture {
+        chunks_left: usize,
+        chunk_size: usize,
+        header: Vec<u8>,
+        header_pos: usize,
+        payload_remaining: usize,
+        crlf_pos: usize,
+        final_pos: usize,
+    }
+
+    impl LargeChunkedFixture {
+        pub(crate) fn new() -> Self {
+            Self::with_chunks(DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE)
+        }
+
+        pub(crate) fn with_chunks(chunk_count: usize, chunk_size: usize) -> Self {
+            assert!(
+                chunk_size > 0,
+                "chunked fixture needs a positive chunk size"
+            );
+            Self {
+                chunks_left: chunk_count,
+                chunk_size,
+                header: format!("{chunk_size:X}\r\n").into_bytes(),
+                header_pos: 0,
+                payload_remaining: chunk_size,
+                crlf_pos: 0,
+                final_pos: 0,
+            }
+        }
+
+        pub(crate) fn is_complete(&self) -> bool {
+            self.chunks_left == 0 && self.final_pos == FINAL.len()
+        }
+
+        fn poll_fill(&mut self, buf: &mut ReadBuf<'_>) {
+            while buf.remaining() > 0 {
+                if self.chunks_left > 0 {
+                    if self.header_pos < self.header.len() {
+                        let n = buf.remaining().min(self.header.len() - self.header_pos);
+                        buf.put_slice(&self.header[self.header_pos..self.header_pos + n]);
+                        self.header_pos += n;
+                        continue;
+                    }
+                    if self.payload_remaining > 0 {
+                        let n = buf.remaining().min(self.payload_remaining).min(FILL.len());
+                        buf.put_slice(&FILL[..n]);
+                        self.payload_remaining -= n;
+                        continue;
+                    }
+                    if self.crlf_pos < 2 {
+                        let tail = b"\r\n";
+                        let n = buf.remaining().min(2 - self.crlf_pos);
+                        buf.put_slice(&tail[self.crlf_pos..self.crlf_pos + n]);
+                        self.crlf_pos += n;
+                        continue;
+                    }
+                    self.chunks_left -= 1;
+                    self.header_pos = 0;
+                    self.payload_remaining = self.chunk_size;
+                    self.crlf_pos = 0;
+                    continue;
+                }
+                if self.final_pos < FINAL.len() {
+                    let n = buf.remaining().min(FINAL.len() - self.final_pos);
+                    buf.put_slice(&FINAL[self.final_pos..self.final_pos + n]);
+                    self.final_pos += n;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+
+    impl tokio::io::AsyncRead for LargeChunkedFixture {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            self.get_mut().poll_fill(buf);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for LargeChunkedFixture {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<Result<usize, std::io::Error>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), std::io::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), std::io::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

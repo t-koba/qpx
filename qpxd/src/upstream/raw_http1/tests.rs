@@ -9,6 +9,9 @@ use super::{
     RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, RawHttp1ResponseHead, UpstreamConnectionClosed,
     parse_declared_content_length, send_http1_request_with_interim,
 };
+use crate::http::codec::h1_common::large_chunked_fixture::{
+    DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE, LargeChunkedFixture,
+};
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
 use hyper::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
@@ -962,121 +965,14 @@ async fn pull_content_length_response_does_not_recycle_with_leftover_bytes() {
     assert_eq!(recycled.load(Ordering::SeqCst), 0);
 }
 
-const LARGE_CHUNK_SIZE: usize = 1024 * 1024;
-const LARGE_CHUNK_COUNT: usize = 1025;
-const LARGE_CHUNK_HEADER: &[u8] = b"100000\r\n";
-const LARGE_CHUNK_FINAL: &[u8] = b"0\r\n\r\n";
-const LARGE_FILL: [u8; 8192] = [b'x'; 8192];
-
-struct LargeChunkedStream {
-    chunks_left: usize,
-    header_pos: usize,
-    payload_remaining: usize,
-    crlf_pos: usize,
-    final_pos: usize,
-}
-
-impl LargeChunkedStream {
-    fn new() -> Self {
-        Self {
-            chunks_left: LARGE_CHUNK_COUNT,
-            header_pos: 0,
-            payload_remaining: LARGE_CHUNK_SIZE,
-            crlf_pos: 0,
-            final_pos: 0,
-        }
-    }
-
-    fn is_complete(&self) -> bool {
-        self.chunks_left == 0 && self.final_pos == LARGE_CHUNK_FINAL.len()
-    }
-
-    fn poll_fill(&mut self, buf: &mut ReadBuf<'_>) {
-        while buf.remaining() > 0 {
-            if self.chunks_left > 0 {
-                if self.header_pos < LARGE_CHUNK_HEADER.len() {
-                    let n = buf
-                        .remaining()
-                        .min(LARGE_CHUNK_HEADER.len() - self.header_pos);
-                    buf.put_slice(&LARGE_CHUNK_HEADER[self.header_pos..self.header_pos + n]);
-                    self.header_pos += n;
-                    continue;
-                }
-                if self.payload_remaining > 0 {
-                    let n = buf
-                        .remaining()
-                        .min(self.payload_remaining)
-                        .min(LARGE_FILL.len());
-                    buf.put_slice(&LARGE_FILL[..n]);
-                    self.payload_remaining -= n;
-                    continue;
-                }
-                if self.crlf_pos < 2 {
-                    let tail = b"\r\n";
-                    let n = buf.remaining().min(2 - self.crlf_pos);
-                    buf.put_slice(&tail[self.crlf_pos..self.crlf_pos + n]);
-                    self.crlf_pos += n;
-                    continue;
-                }
-                self.chunks_left -= 1;
-                self.header_pos = 0;
-                self.payload_remaining = LARGE_CHUNK_SIZE;
-                self.crlf_pos = 0;
-                continue;
-            }
-            if self.final_pos < LARGE_CHUNK_FINAL.len() {
-                let n = buf
-                    .remaining()
-                    .min(LARGE_CHUNK_FINAL.len() - self.final_pos);
-                buf.put_slice(&LARGE_CHUNK_FINAL[self.final_pos..self.final_pos + n]);
-                self.final_pos += n;
-                continue;
-            }
-            break;
-        }
-    }
-}
-
-impl AsyncRead for LargeChunkedStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        self.poll_fill(buf);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for LargeChunkedStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<Result<usize, std::io::Error>> {
-        Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-    ) -> Poll<Result<(), std::io::Error>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
 #[tokio::test]
 async fn chunked_response_body_streams_past_previous_1gib_cap_with_bounded_memory() {
-    let expected = LARGE_CHUNK_SIZE as u64 * LARGE_CHUNK_COUNT as u64;
+    let expected = DEFAULT_CHUNK_SIZE as u64 * DEFAULT_CHUNK_COUNT as u64;
     assert!(
         expected > 1024 * 1024 * 1024,
         "streaming test must exceed previous 1GiB framing cap"
     );
-    let stream = LargeChunkedStream::new();
+    let stream = LargeChunkedFixture::new();
     let (mut sender, mut body) = Body::channel_with_capacity(16);
     let drain = tokio::spawn(async move {
         let mut total = 0u64;

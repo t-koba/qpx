@@ -436,6 +436,9 @@ fn parse_chunk_size(line: &[u8]) -> Result<usize, BodyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::codec::h1_common::large_chunked_fixture::{
+        DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE, LargeChunkedFixture,
+    };
     use http_body::Body as _;
     use http_body_util::BodyExt as _;
     use std::future::poll_fn;
@@ -581,121 +584,15 @@ mod tests {
         .await;
     }
 
-    const LARGE_CHUNK_SIZE: usize = 1024 * 1024;
-    const LARGE_CHUNK_COUNT: usize = 1025;
-    const LARGE_CHUNK_HEADER: &[u8] = b"100000\r\n";
-    const LARGE_CHUNK_FINAL: &[u8] = b"0\r\n\r\n";
-    const LARGE_FILL: [u8; 8192] = [b'x'; 8192];
-
-    struct LargeChunkedUpstream {
-        chunks_left: usize,
-        header_pos: usize,
-        payload_remaining: usize,
-        crlf_pos: usize,
-        final_pos: usize,
-    }
-
-    impl LargeChunkedUpstream {
-        fn new() -> Self {
-            Self {
-                chunks_left: LARGE_CHUNK_COUNT,
-                header_pos: 0,
-                payload_remaining: LARGE_CHUNK_SIZE,
-                crlf_pos: 0,
-                final_pos: 0,
-            }
-        }
-
-        fn poll_fill(&mut self, buf: &mut tokio::io::ReadBuf<'_>) {
-            while buf.remaining() > 0 {
-                if self.chunks_left > 0 {
-                    if self.header_pos < LARGE_CHUNK_HEADER.len() {
-                        let n = buf
-                            .remaining()
-                            .min(LARGE_CHUNK_HEADER.len() - self.header_pos);
-                        buf.put_slice(&LARGE_CHUNK_HEADER[self.header_pos..self.header_pos + n]);
-                        self.header_pos += n;
-                        continue;
-                    }
-                    if self.payload_remaining > 0 {
-                        let n = buf
-                            .remaining()
-                            .min(self.payload_remaining)
-                            .min(LARGE_FILL.len());
-                        buf.put_slice(&LARGE_FILL[..n]);
-                        self.payload_remaining -= n;
-                        continue;
-                    }
-                    if self.crlf_pos < 2 {
-                        let tail = b"\r\n";
-                        let n = buf.remaining().min(2 - self.crlf_pos);
-                        buf.put_slice(&tail[self.crlf_pos..self.crlf_pos + n]);
-                        self.crlf_pos += n;
-                        continue;
-                    }
-                    self.chunks_left -= 1;
-                    self.header_pos = 0;
-                    self.payload_remaining = LARGE_CHUNK_SIZE;
-                    self.crlf_pos = 0;
-                    continue;
-                }
-                if self.final_pos < LARGE_CHUNK_FINAL.len() {
-                    let n = buf
-                        .remaining()
-                        .min(LARGE_CHUNK_FINAL.len() - self.final_pos);
-                    buf.put_slice(&LARGE_CHUNK_FINAL[self.final_pos..self.final_pos + n]);
-                    self.final_pos += n;
-                    continue;
-                }
-                break;
-            }
-        }
-    }
-
-    impl tokio::io::AsyncRead for LargeChunkedUpstream {
-        fn poll_read(
-            mut self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-            buf: &mut tokio::io::ReadBuf<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            self.poll_fill(buf);
-            std::task::Poll::Ready(Ok(()))
-        }
-    }
-
-    impl tokio::io::AsyncWrite for LargeChunkedUpstream {
-        fn poll_write(
-            self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-            buf: &[u8],
-        ) -> std::task::Poll<Result<usize, std::io::Error>> {
-            std::task::Poll::Ready(Ok(buf.len()))
-        }
-
-        fn poll_flush(
-            self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), std::io::Error>> {
-            std::task::Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(
-            self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), std::io::Error>> {
-            std::task::Poll::Ready(Ok(()))
-        }
-    }
-
     #[tokio::test]
     async fn chunked_body_streams_past_previous_1gib_cap_with_bounded_memory() {
-        let expected = LARGE_CHUNK_SIZE as u64 * LARGE_CHUNK_COUNT as u64;
+        let expected = DEFAULT_CHUNK_SIZE as u64 * DEFAULT_CHUNK_COUNT as u64;
         assert!(
             expected > 1024 * 1024 * 1024,
             "streaming test must exceed previous 1GiB framing cap"
         );
         let mut body = Http1ResponseBody::new(
-            LargeChunkedUpstream::new(),
+            LargeChunkedFixture::new(),
             BytesMut::new(),
             ResponseBodyKind::Chunked,
             BytesMut::new(),
