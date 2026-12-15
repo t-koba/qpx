@@ -1,43 +1,49 @@
 ## HTTP and proxying
 
-- The feature overview now identifies RFC 9484 CONNECT-IP, its qpx HTTP/3 backend requirement, and the source-build path.
-- Fixed reverse round-robin slow start so repeated requests for the same key reach recovering upstreams gradually instead of jumping to a full share.
-- Reverse routes can set `target.lb: power_of_two` to choose the less busy of two randomly sampled upstreams, spreading ties across the pool.
-- Added opt-in CONNECT-TCP over HTTP/2 extended CONNECT and, with `http3-backend-qpx`, HTTP/3; relays draft-18 `DATA` and `FINAL_DATA` capsules and preserves TCP half-closes. Built-in local authentication uses `Authorization` with `401` and `WWW-Authenticate`. The single root `connect_tcp` setting holds the shared policy; the optional `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport (automatic by default, `false` disables only HTTP/3 CONNECT-TCP, `true` explicitly requests it on the qpx backend).
-- The default `h3` backend now relays WebSocket extended CONNECT (`:protocol=websocket`, RFC 9220) end to end, in addition to the `http3-backend-qpx` build; unrecognized `:protocol` tokens are still rejected.
-- Added opt-in proxy-side QUIC qlog capture to the H3 suite matrix; rows list only run-local traces with event records, and the qpx-only CI artifact retains the raw qlog files.
-- Failed H3 interop suites now leave a current partial result matrix with completed/failing suite status and run-local qlog attribution while preserving fail-fast exit behavior.
-- Fixed HTTP/3 request-priority observers losing updates on active streams during heavy stream churn; inactive history is trimmed when streams finish.
-- qpx-H3 uses initial RFC 9218 Priority urgency for bounded request admission, with bounded bypass. `RUST_LOG=warn,qpx_h3::server=trace` reports urgency and occupied handler slots on admission enqueue. QUIC bidirectional stream credit includes the bounded pending-request budget, so requests and legacy WebTransport associated streams can reach admission or classification while handler slots are busy. PRIORITY_UPDATE remains observable but does not affect scheduling.
-- Forward and terminating reverse edges built with `http3-backend-qpx` can enable `http3.response_priority_enabled` for strict initial urgency on ordinary responses. New connections take priority and streaming limits from the same configuration snapshot. Rust struct literals for `Http3IngressEdgeConfig`, `ReverseHttp3Config` and `qpx_h3::Settings` now need `response_priority_enabled: false` to retain equal service; sustained higher urgency can starve lower levels in strict mode.
-- Fixed response-side EOF propagation for HTTP/2 extended CONNECT and hardened HTTP/1 framing against malformed heads and repeated chunked transfer coding.
-- Added resolved-destination CIDR restrictions for HTTP/3 CONNECT-UDP, configurable downstream HTTP/2 and HTTP/3 limits, and QUIC migration controls.
-- Added opt-in `runtime.max_connection_duration_ms` to bound total downstream connection lifetime: a connection older than the cap finishes its in-flight request, then closes instead of serving another one (graceful GOAWAY drain for HTTP/2), and applies to downstream HTTP/3 sessions and decrypted MITM inner connections. Downstream connections stay unlimited unless the cap is set.
-- Added opt-in `runtime.max_upstream_connection_duration_ms` to rotate pooled upstream origin connections (plain/TLS HTTP/1, shared HTTP/2/HTTP/3): a connection older than the cap is replaced at checkout while its in-flight streams finish. Set it independently of the downstream cap, e.g. to refresh origins after DNS changes without redistributing clients; pooled connections are reused indefinitely unless set.
-- Added opt-in peer-relative success-rate ejection via `resilience.outlier_detection.success_rate` (forward clusters and reverse routes): each host counts only data-plane outcomes in the current epoch-aligned `interval_ms` window (default 10000, Envoy-consistent). The first data-plane outcome after an interval closes compares the completed peer cohort once, so an outlier does not need another failure; eligible outliers eject through the existing backoff path when their interval rate falls below the mean minus `stdev_factor_milli / 1000` (default 1900, i.e. 1.9 sigma) standard deviations over hosts with at least `min_requests` (default 8) interval requests each. The check is skipped unless at least `min_hosts` (default 5, minimum 2) hosts qualify. Idle windows expire and stop qualifying, and upstream 5xx vs local transport failures are tracked separately via `include_local_failures` (default true) for the peer comparison; the existing consecutive and fixed 50%-over-8-requests rules still count local failures. Active probe successes never feed the interval and, by default (`allow_probe_uneject: false`), do not uneject; set `allow_probe_uneject: true` to let probes recover.
-- Named upstream `discovery` now bounds stale DNS retention with `stale_hold_ms` (default 30000): the hold arms only after a failed or empty refresh, measured from the last valid answer; waiting for the next scheduled refresh or a refresh still in flight does not by itself withdraw endpoints. Set `0` to withdraw them on the first failed or empty refresh after a valid answer. A single refresh attempt is bounded by its own `refresh_timeout_ms` setting (default 10000), not derived from the hold; a timed-out attempt counts as a failed refresh, while waiting for a scheduled refresh is unaffected.
+- The default HTTP/3 backend relays WebSocket extended CONNECT (RFC 9220) and still rejects unknown
+  `:protocol` tokens. CONNECT-UDP works with either backend; RFC 9484 CONNECT-IP and opt-in
+  CONNECT-TCP require `http3-backend-qpx`. Packaged `x86_64-unknown-linux-gnu` binaries use qpx-h3;
+  other targets can select it in source builds. CONNECT-TCP uses the shared root `connect_tcp`
+  policy and local Authorization authentication (`401` challenge); `http3.connect_tcp_enabled`
+  selects only its HTTP/3 transport (automatic by default).
+- Forward edges can restrict direct CONNECT-UDP destinations with
+  `http3.connect_udp.allowed_destination_cidrs`; HTTP/2 and HTTP/3 resource limits and QUIC
+  migration are configurable. qpx-H3 adds bounded admission by initial RFC 9218 urgency and opt-in
+  strict response priority via `http3.response_priority_enabled` (higher urgency can starve lower
+  levels); `PRIORITY_UPDATE` is observed but does not reschedule requests. Rust literals for affected
+  H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
+  CONNECT EOF and malformed HTTP/1 framing now follow protocol rules.
+- Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
+  optional peer-relative success-rate ejection. Named DNS upstreams can bound stale-answer retention
+  and refresh attempts. Optional `runtime.max_connection_duration_ms` and
+  `runtime.max_upstream_connection_duration_ms` independently limit downstream session age and
+  pooled origin lifetime; active requests and streams finish before closure or rotation.
 
-## Caching, TLS, and execution
+## Caching, TLS, and integrations
 
-- Forward, transparent and reverse TCP listeners now use one file descriptor per listening socket during normal operation, including with `reuse_port`.
-- TCP TLS configuration now selects the installed rustls provider explicitly, falling back to AWS-LC and retaining safe protocol defaults. QUIC uses AWS-LC explicitly with TLS 1.3.
-- Release builds now combine Rust’s minimum-size optimization (`opt-level = "z"`) with whole-program link-time optimization. This can increase build time and memory use during linking.
-- Native `x86_64-unknown-linux-gnu` release builds of `qpxd` target the build machine’s glibc and pack relative relocations by default on glibc 2.36 or newer. For older deployments, set `QPXD_NO_RELR=1` at build time and use a compatible glibc. Linux musl release archives are unaffected.
-- Production `x86_64-unknown-linux-gnu` release builds of `qpxd` now use `scripts/build-qpxd-layout.sh`, placing startup code together to reduce resident executable pages after startup through the first HTTP/1 response. Other targets keep the plain release build.
-- Unix binary upgrades now pass only the readiness pipe’s write end to the replacement process. Unrelated programs no longer inherit the pipe and delay detection of an early child exit.
-- `qpxd` loads configuration once at startup and skips environment expansion for files without `${`. For consistent directory swaps, use one root with relative includes; separate `--config` paths can span generations.
-- Reload watches preserve spaces in filenames and follow file and directory symlink replacements for configs, includes and file-backed named sets. Reloads recheck new paths after installing watches, even when successive reads reveal more includes. Repairing a failed target or restoring a missing parent can retry a reload without touching the link. An unwatched intermediate link produces a warning.
-- Linux coalesces queued edits without a dedicated watcher thread. Windows and non-Linux Unix systems reuse unchanged directory watches. On macOS, a missing directory no longer discards other successful watches.
-- Linux perf CI now estimates qpxd startup code footprint through the first HTTP/1 response, separately from warmed profiles and RSS, and exports `qpxd-startup.order` for LLD relinking. An optional local comparison captures native memory residency with and without that order.
-- The opt-in Linux warmed streaming diagnostic now breaks down qpxd executable RSS by permission, counts open descriptors by kind and reports non-stdio pipes matching the observer by descriptor number and pipe identity.
-- Added exact partial-response caching, origin-declared `No-Vary-Search` matching, opt-in RFC 9875 Cache Groups, and configurable cache writeback concurrency; improved cache revalidation and range metadata handling.
-- Configuration loading now accepts integral decimal values (such as `200.0`) for `cache_purge` `response_status` and `response_compression` `worker_count`; fractional, negative, or out-of-range values are still rejected.
-- Added configurable reverse-proxy retry budgets, Brotli TLS certificate compression, and nonpersistent FastCGI mode in `qpxf`. ACME DNS challenge hooks now have bounded execution and output.
-- The default rustls/AWS-LC TLS 1.3 client offers hybrid X25519+ML-KEM-768 and its preferred classical key share, avoiding an extra HelloRetryRequest round trip with P-384-preferring peers; servers accept a valid second ClientHello after HelloRetryRequest that omits the pre-shared-key extension. Certificate authentication remains as configured.
-- `start_metrics` now reports listener setup failures immediately. You can retry after a port conflict without restarting the process.
-- Seamless binary upgrades wait for in-flight and held connections to finish before the old process exits. Set `runtime.upgrade_drain_deadline_secs` (1 or more) to bound that wait: when the deadline passes after handoff, the old process exits and drops still-held connections. Unset (the default) keeps the unbounded wait.
-- On Linux, the stock `qpxd run` closes inherited file descriptors above 2 at startup (best effort, when `/proc/self/fd` is available), except the seamless-upgrade handoff channels, so descriptors leaked by a launcher no longer accumulate in the daemon. Non-Linux builds keep inherited descriptors, and `check`, `explain` and `match` keep caller descriptors on every platform, such as a configuration passed as `/proc/self/fd/N`.
+- Cache supports exact partial-response reuse, origin-declared `No-Vary-Search`, opt-in RFC 9875
+  Cache Groups, configurable writeback concurrency, and improved revalidation and range metadata.
+- Default rustls/AWS-LC TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside
+  classical compatibility. TLS certificate compression supports Brotli, ACME DNS hooks have bounded
+  time and output, and `qpxf` supports nonpersistent FastCGI.
+- Selected integer settings accept integral decimal forms such as `200.0`; fractional and
+  out-of-range values remain invalid.
 
-## Security maintenance
+## Configuration and operations
+
+- Configuration reload now follows file and directory symlink replacement and repair, preserves
+  spaces in paths, and recovers after missing directories return. For consistent directory swaps,
+  use one root config with relative includes; separate `--config` paths may span generations.
+- Binary upgrades drain active and held connections; `runtime.upgrade_drain_deadline_secs` can bound
+  the wait. `start_metrics` reports listener setup errors immediately. Linux `qpxd run` closes
+  inherited descriptors above stderr except upgrade channels; `check`, `explain`, and `match`
+  preserve caller descriptors.
+- Release builds use size optimization and LTO, increasing link time and memory. The
+  `x86_64-unknown-linux-gnu` qpxd binary uses a startup-oriented layout to reduce early resident
+  code pages; other targets use the standard layout. Native Linux builds use build-host glibc and
+  RELR on glibc 2.36 or newer; for older deployment loaders, build with `QPXD_NO_RELR=1` and a
+  compatible glibc.
+
+## Security
 
 - Updated Wasmtime and `serde_json` to patched releases.
