@@ -106,6 +106,9 @@ pub(super) fn validate_metrics_config(metrics: &MetricsConfig) -> Result<()> {
     if metrics.max_concurrent_connections == 0 {
         return Err(anyhow!("metrics.max_concurrent_connections must be >= 1"));
     }
+    if metrics.io_timeout_ms.is_some_and(|ms| ms == 0) {
+        return Err(anyhow!("metrics.io_timeout_ms must be >= 1"));
+    }
     if metrics.allow.is_empty() {
         if !listen.ip().is_loopback() {
             return Err(anyhow!(

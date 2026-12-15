@@ -12,9 +12,18 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::{Duration, Instant, timeout};
 
 const MAX_METRICS_REQUEST_BYTES: usize = 16 * 1024;
-const METRICS_READ_TIMEOUT: Duration = Duration::from_secs(5);
-const METRICS_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_METRICS_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const METRICS_RENDER_CACHE_TTL: Duration = Duration::from_millis(250);
+
+/// Effective I/O timeout for metrics endpoint reads and writes.
+///
+/// `None` preserves the historical 5s behaviour for both paths.
+fn resolve_metrics_io_timeout(config: &MetricsConfig) -> Duration {
+    config
+        .io_timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_METRICS_IO_TIMEOUT)
+}
 
 pub(crate) fn grpc_stream_duration_seconds(
     listener: &str,
@@ -98,6 +107,7 @@ fn start_metrics_inner(
     let allow = std::sync::Arc::new(allow);
     let max_concurrent = config.max_concurrent_connections.max(1);
     let semaphore = std::sync::Arc::new(Semaphore::new(max_concurrent));
+    let io_timeout = resolve_metrics_io_timeout(config);
 
     let runtime = tokio::runtime::Handle::try_current()
         .context("metrics endpoint requires running Tokio runtime")?;
@@ -136,6 +146,7 @@ fn start_metrics_inner(
                     let _ = write_http_response_with_timeout(
                         &mut stream,
                         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy",
+                        io_timeout,
                     )
                     .await;
                     continue;
@@ -159,19 +170,21 @@ fn start_metrics_inner(
                     let _ = write_http_response_with_timeout(
                         &mut stream,
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden",
+                        io_timeout,
                     )
                         .await;
                     return;
                 }
 
                 let request_path =
-                    match timeout(METRICS_READ_TIMEOUT, read_http_request_path(&mut stream)).await {
+                    match timeout(io_timeout, read_http_request_path(&mut stream)).await {
                         Ok(Ok(Some(path))) => path,
                         Ok(Ok(None)) => return,
                         Ok(Err(_)) | Err(_) => {
                             let _ = write_http_response_with_timeout(
                                 &mut stream,
                                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad request",
+                                io_timeout,
                             )
                                 .await;
                             return;
@@ -210,6 +223,7 @@ fn start_metrics_inner(
                         status,
                         content_type,
                         body.as_str(),
+                        io_timeout,
                     )
                         .await;
             });
@@ -239,23 +253,25 @@ async fn write_http_response_parts_with_timeout(
     status: &str,
     content_type: &str,
     body: &str,
+    io_timeout: Duration,
 ) -> Result<()> {
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    timeout(METRICS_WRITE_TIMEOUT, stream.write_all(header.as_bytes())).await??;
-    timeout(METRICS_WRITE_TIMEOUT, stream.write_all(body.as_bytes())).await??;
-    timeout(METRICS_WRITE_TIMEOUT, stream.shutdown()).await??;
+    timeout(io_timeout, stream.write_all(header.as_bytes())).await??;
+    timeout(io_timeout, stream.write_all(body.as_bytes())).await??;
+    timeout(io_timeout, stream.shutdown()).await??;
     Ok(())
 }
 
 async fn write_http_response_with_timeout(
     stream: &mut tokio::net::TcpStream,
     response: &[u8],
+    io_timeout: Duration,
 ) -> Result<()> {
-    timeout(METRICS_WRITE_TIMEOUT, stream.write_all(response)).await??;
-    timeout(METRICS_WRITE_TIMEOUT, stream.shutdown()).await??;
+    timeout(io_timeout, stream.write_all(response)).await??;
+    timeout(io_timeout, stream.shutdown()).await??;
     Ok(())
 }
 
@@ -305,6 +321,40 @@ fn parse_request_path(raw_headers: &[u8]) -> Result<Option<String>> {
         return Err(anyhow::anyhow!("malformed request line"));
     }
     Ok(Some(path.to_string()))
+}
+
+#[cfg(test)]
+mod io_timeout_tests {
+    use super::{DEFAULT_METRICS_IO_TIMEOUT, resolve_metrics_io_timeout};
+    use qpx_core::config::MetricsConfig;
+    use std::time::Duration;
+
+    fn config_with(io_timeout_ms: Option<u64>) -> MetricsConfig {
+        MetricsConfig {
+            listen: "127.0.0.1:0".to_string(),
+            path: "/metrics".to_string(),
+            allow: Vec::new(),
+            max_concurrent_connections: 1,
+            io_timeout_ms,
+        }
+    }
+
+    #[test]
+    fn unset_io_timeout_preserves_default() {
+        assert_eq!(
+            resolve_metrics_io_timeout(&config_with(None)),
+            DEFAULT_METRICS_IO_TIMEOUT
+        );
+        assert_eq!(DEFAULT_METRICS_IO_TIMEOUT, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn set_io_timeout_applies_to_both_paths() {
+        assert_eq!(
+            resolve_metrics_io_timeout(&config_with(Some(100))),
+            Duration::from_millis(100)
+        );
+    }
 }
 
 #[cfg(test)]

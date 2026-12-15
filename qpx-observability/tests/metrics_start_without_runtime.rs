@@ -12,6 +12,7 @@ fn failed_starts_leave_metrics_retryable() {
         path: "/metrics".into(),
         allow: Vec::new(),
         max_concurrent_connections: 1,
+        io_timeout_ms: None,
     };
     start_metrics(&config, Some(listener.try_clone().unwrap())).expect_err("no runtime");
     assert!(!metrics_enabled());

@@ -259,6 +259,35 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
     }
 }
 
+#[test]
+fn canonical_schema_metrics_io_timeout_matches_loader() {
+    // The schema must reject 0 exactly like the loader (>= 1 when set);
+    // otherwise schema consumers accept a timeout the daemon refuses.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for metrics in [
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": null}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 1}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 5000}),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(serde_json::from_value::<crate::config::Config>(config.clone()).is_ok());
+        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
+    }
+    for metrics in [
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 0}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": -1}),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
+        assert!(!validator.is_valid(&config), "schema accepted {config}");
+        assert!(
+            load_via_loader(&config).is_err(),
+            "loader accepted {config}"
+        );
+    }
+}
+
 fn load_via_loader(
     config: &serde_json::Value,
 ) -> Result<crate::config::Config, crate::config::ConfigLoadError> {

@@ -93,6 +93,8 @@ pub struct MetricsConfig {
     pub allow: Vec<String>,
     #[serde(default = "default_metrics_max_concurrent_connections")]
     pub max_concurrent_connections: usize,
+    #[serde(default)]
+    pub io_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

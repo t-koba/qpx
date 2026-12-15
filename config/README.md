@@ -71,6 +71,7 @@ apply to new connections.
 - Transparent-mode samples also default to `default_action: block` and require explicit allow rules (typically `src_ip` allowlists) because a transparent listener can be abused as a generic proxy if exposed.
 - When changing a sample from loopback-only (`127.0.0.1`) to `0.0.0.0`, review the allow rules first and add an explicit client allowlist or authentication.
 - Metrics endpoint defaults to loopback-only; to bind `metrics.listen` to non-loopback, configure `metrics.allow` (CIDR allowlist).
+- `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - `forward-local-dev-direct.yaml` and `forward-http3-connect-udp-local-dev-direct.yaml` are exceptions: they intentionally use `default_action: direct` for local development and are bound to loopback.
 - `99-test-fixtures/` samples are for automated tests only and may use `default_action: direct` on loopback listeners.
 

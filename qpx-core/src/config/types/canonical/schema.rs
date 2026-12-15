@@ -809,7 +809,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "listen": {"type": "string"},
                             "path": {"type": "string"},
                             "allow": {"type": "array", "items": {"type": "string"}},
-                            "max_concurrent_connections": {"type": "integer", "minimum": 1}
+                            "max_concurrent_connections": {"type": "integer", "minimum": 1},
+                            "io_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX}
                         }
                     },
                     "otel": {

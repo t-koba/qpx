@@ -27,6 +27,66 @@ identity:
 }
 
 #[test]
+fn load_config_rejects_zero_metrics_io_timeout() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("zero-metrics-io-timeout.yaml");
+    write_config(
+        &cfg,
+        r#"edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct
+telemetry:
+  metrics:
+    listen: 127.0.0.1:19090
+    io_timeout_ms: 0"#,
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("must reject zero timeout");
+    fs::remove_dir_all(&dir).ok();
+    assert!(
+        err.to_string()
+            .contains("metrics.io_timeout_ms must be >= 1"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn load_config_accepts_valid_metrics_io_timeout() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("valid-metrics-io-timeout.yaml");
+    write_config(
+        &cfg,
+        r#"edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct
+telemetry:
+  metrics:
+    listen: 127.0.0.1:19090
+    io_timeout_ms: 100"#,
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    fs::remove_dir_all(&dir).ok();
+    assert_eq!(
+        loaded
+            .telemetry
+            .metrics
+            .as_ref()
+            .expect("metrics")
+            .io_timeout_ms,
+        Some(100)
+    );
+}
+
+#[test]
 fn load_config_rejects_empty_message() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");
