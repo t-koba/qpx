@@ -78,7 +78,7 @@ impl Authenticator {
                 })?;
                 Some((
                     LdapAuthenticator::new(cfg.clone(), bind_password),
-                    LdapCache::new(Duration::from_secs(60)),
+                    LdapCache::new(Duration::from_secs(cfg.cache_ttl_secs.unwrap_or(60))),
                 ))
             }
             None => None,
@@ -111,7 +111,9 @@ impl Authenticator {
             #[cfg(feature = "ldap-auth")]
             ldap,
             #[cfg(feature = "digest-auth")]
-            nonces: NonceStore::new(Duration::from_secs(300)),
+            nonces: NonceStore::new(Duration::from_secs(
+                config.digest_nonce_ttl_secs.unwrap_or(300),
+            )),
         })
     }
 

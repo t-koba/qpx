@@ -28,10 +28,7 @@ fn base_config() -> Config {
             exporter: None,
         },
         security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig {
-                users: Vec::new(),
-                ldap: None,
-            },
+            auth: AuthConfig::default(),
             identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),

@@ -541,6 +541,8 @@ pub struct AuthConfig {
     pub users: Vec<LocalUser>,
     #[serde(default)]
     pub ldap: Option<LdapConfig>,
+    #[serde(default)]
+    pub digest_nonce_ttl_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -557,6 +559,8 @@ pub struct LdapConfig {
     pub bind_password_env: String,
     pub user_base_dn: String,
     pub group_base_dn: String,
+    #[serde(default)]
+    pub cache_ttl_secs: Option<u64>,
     #[serde(default = "default_ldap_timeout_ms")]
     pub timeout_ms: u64,
     #[serde(default = "default_ldap_require_starttls")]

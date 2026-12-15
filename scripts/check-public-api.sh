@@ -85,7 +85,7 @@ check_crate() {
 # recovery controls.
 # UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
-check_crate qpx-core 4b722bcb129ecba143f1f9973dbb206a683a37e35bfec74ca49582b5850e2f60
+check_crate qpx-core 63d8c7b758e6d4e15b225d2237781f73a74549be760892f7e9ad2cb2b906238b
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

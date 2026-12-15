@@ -103,7 +103,8 @@ async fn configured_ldap_uses_the_default_cache_for_basic_auth() {
     use qpx_core::config::LdapConfig;
     use qpx_core::http_message::{Headers, OrdinaryHeaderName};
 
-    let config = AuthConfig {
+    let mut config = AuthConfig {
+        digest_nonce_ttl_secs: None,
         users: Vec::new(),
         ldap: Some(LdapConfig {
             url: "ldap://127.0.0.1:389".to_string(),
@@ -112,6 +113,7 @@ async fn configured_ldap_uses_the_default_cache_for_basic_auth() {
             bind_password_env: "PATH".to_string(),
             user_base_dn: "ou=users,dc=example,dc=test".to_string(),
             group_base_dn: "ou=groups,dc=example,dc=test".to_string(),
+            cache_ttl_secs: None,
             timeout_ms: 25,
             require_starttls: true,
             user_filter: "(uid={username})".to_string(),
@@ -125,6 +127,9 @@ async fn configured_ldap_uses_the_default_cache_for_basic_auth() {
         .as_ref()
         .expect("configured LDAP runtime and cache");
     assert_eq!(cache.limits(), (Duration::from_secs(60), 16_384));
+    config.ldap.as_mut().unwrap().cache_ttl_secs = Some(17);
+    let custom = Authenticator::new(&config, "qpx").expect("custom cache");
+    assert_eq!(custom.ldap.unwrap().1.limits().0, Duration::from_secs(17));
     assert!(cache.get("alice", "test-password").is_none());
     cache.put("alice", "test-password", vec!["ops".to_string()]);
     assert!(cache.get("alice", "different-password").is_none());

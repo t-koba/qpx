@@ -1208,7 +1208,13 @@ pub(super) fn validate_auth_config(auth: &AuthConfig) -> Result<()> {
         }
     }
 
+    if auth.digest_nonce_ttl_secs == Some(0) {
+        return Err(anyhow!("auth.digest_nonce_ttl_secs must be >= 1"));
+    }
     if let Some(ldap) = auth.ldap.as_ref() {
+        if ldap.cache_ttl_secs == Some(0) {
+            return Err(anyhow!("auth.ldap.cache_ttl_secs must be >= 1"));
+        }
         if ldap.url.starts_with("ldap://") && !ldap.require_starttls {
             return Err(anyhow!(
                 "auth.ldap.require_starttls must be true when auth.ldap.url uses ldap://"

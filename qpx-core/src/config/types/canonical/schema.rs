@@ -855,15 +855,14 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    // Loader (validate/security.rs) rejects
-                    // auth.ldap.timeout_ms == 0; ldap itself is optional so
-                    // the bound only applies when present.
                     "auth": {
                         "type": "object",
                         "properties": {
+                            "digest_nonce_ttl_secs": {"type": ["integer", "null"], "minimum": 1},
                             "ldap": {
                                 "type": ["object", "null"],
                                 "properties": {
+                                    "cache_ttl_secs": {"type": ["integer", "null"], "minimum": 1},
                                     "timeout_ms": {"type": "integer", "minimum": 1}
                                 }
                             }

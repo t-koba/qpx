@@ -30,7 +30,7 @@ async fn groups_mismatch_continues_to_next_rule() {
                     password: Some("pass".to_string()),
                     ha1: None,
                 }],
-                ldap: None,
+                ..AuthConfig::default()
             },
             identity_sources: Vec::new(),
             decisions: DecisionConfig::default(),

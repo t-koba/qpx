@@ -1497,41 +1497,31 @@ fn canonical_schema_decision_service_bounds_match_loader() {
 }
 
 #[test]
-fn canonical_schema_auth_ldap_timeout_matches_loader() {
-    // Loader (validate/security.rs validate_auth_config) rejects
-    // auth.ldap.timeout_ms == 0; ldap itself is optional.
+fn canonical_schema_auth_lifetimes_match_loader() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let ldap_with = |timeout: Option<serde_json::Value>| {
-        let mut ldap = serde_json::json!({
-            "url": "ldaps://ldap.example.test",
-            "bind_dn": "cn=qpx,dc=example,dc=test",
-            "bind_password_env": "QPX_LDAP_PASSWORD",
-            "user_base_dn": "ou=users,dc=example,dc=test",
-            "group_base_dn": "ou=groups,dc=example,dc=test",
-        });
-        if let Some(timeout) = timeout {
-            ldap["timeout_ms"] = timeout;
-        }
-        serde_json::json!({"edges": [], "security": {"auth": {"ldap": ldap}}})
-    };
-    for (timeout, valid) in [
-        (Some(serde_json::json!(0)), false),
-        (Some(serde_json::json!(1)), true),
-        (None, true),
+    let ldap = serde_json::json!({
+        "url": "ldaps://ldap.example.test",
+        "bind_dn": "cn=qpx,dc=example,dc=test",
+        "bind_password_env": "QPX_LDAP_PASSWORD",
+        "user_base_dn": "ou=users,dc=example,dc=test",
+        "group_base_dn": "ou=groups,dc=example,dc=test",
+    });
+    let base = serde_json::json!({"edges": [], "security": {"auth": {"ldap": ldap}}});
+    for (parent, field) in [
+        ("/security/auth/ldap", "timeout_ms"),
+        ("/security/auth/ldap", "cache_ttl_secs"),
+        ("/security/auth", "digest_nonce_ttl_secs"),
     ] {
-        let config = ldap_with(timeout.clone());
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "ldap.timeout_ms={timeout:?} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "ldap.timeout_ms={timeout:?} loader agreement: {loaded:?}"
-        );
+        for (value, valid) in [(Some(0), false), (Some(1), true), (None, true)] {
+            let mut config = base.clone();
+            if let Some(value) = value {
+                config.pointer_mut(parent).expect("auth section")[field] = serde_json::json!(value);
+            }
+            assert_eq!(validator.is_valid(&config), valid, "{config}");
+            let loaded = load_via_loader(&config);
+            assert_eq!(loaded.is_ok(), valid, "{config}: {loaded:?}");
+        }
     }
 }
 

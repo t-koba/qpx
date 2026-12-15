@@ -30,7 +30,7 @@ fn local_config() -> AuthConfig {
             password: Some("wonderland".to_string()),
             ha1: None,
         }],
-        ldap: None,
+        ..AuthConfig::default()
     }
 }
 
@@ -215,6 +215,7 @@ fn parse_digest_fields(input: &str) -> std::collections::HashMap<String, String>
 #[test]
 fn ldap_config_builds_without_network_io() {
     let config = AuthConfig {
+        digest_nonce_ttl_secs: None,
         users: Vec::new(),
         ldap: Some(qpx_core::config::LdapConfig {
             url: "ldap://127.0.0.1:389".to_string(),
@@ -222,6 +223,7 @@ fn ldap_config_builds_without_network_io() {
             bind_password_env: "PATH".to_string(),
             user_base_dn: "ou=users,dc=example,dc=test".to_string(),
             group_base_dn: "ou=groups,dc=example,dc=test".to_string(),
+            cache_ttl_secs: None,
             timeout_ms: 25,
             require_starttls: true,
             user_filter: "(&(objectClass=person)(uid={username}))".to_string(),

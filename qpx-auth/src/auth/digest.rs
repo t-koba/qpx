@@ -443,6 +443,19 @@ pub(super) fn constant_time_eq_hex_lower(expected_lower: &str, actual: &str) -> 
 mod tests {
     use super::{parse_nc, parse_sha256_ha1};
 
+    #[cfg(feature = "digest-auth")]
+    #[test]
+    fn authenticator_applies_nonce_lifetime() {
+        for (digest_nonce_ttl_secs, expected) in [(None, 300), (Some(19), 19)] {
+            let config = qpx_core::config::AuthConfig {
+                digest_nonce_ttl_secs,
+                ..Default::default()
+            };
+            let auth = super::super::Authenticator::new(&config, "qpx").expect("authenticator");
+            assert_eq!(auth.nonces.ttl, std::time::Duration::from_secs(expected));
+        }
+    }
+
     #[test]
     fn nonce_count_rejects_leading_plus() {
         assert_eq!(parse_nc("+0000001"), None);
