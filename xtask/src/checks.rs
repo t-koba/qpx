@@ -3538,20 +3538,16 @@ fn ci_gate_results_branch_in_order(gate: &str) -> bool {
         return false;
     }
     let positions = [
-        step.find("RESULTS: ${{ join(needs.*.result, ' ') }}"),
-        step.find("for result in $RESULTS; do"),
-        step.find("if [ \"$result\" != \"success\" ]; then"),
-        step.find("exit 1"),
-        step.find("done"),
+        step.find("NEEDS_CONTEXT: ${{ toJSON(needs) }}"),
+        step.find("for name, value in needs.items()"),
+        step.find("value.get(\"result\") != \"success\""),
+        step.find("HTTP RFC prerequisite {name}: {result}"),
+        step.find("sys.exit(1 if failed else 0)"),
     ];
     match positions {
-        [
-            Some(results),
-            Some(iter),
-            Some(check),
-            Some(exit),
-            Some(done),
-        ] => results < iter && iter < check && check < exit && exit < done,
+        [Some(env), Some(iter), Some(check), Some(report), Some(exit)] => {
+            env < iter && iter < check && check < report && report < exit
+        }
         _ => false,
     }
 }
@@ -7123,13 +7119,20 @@ mod tests {
                 steps:
                   - name: require every HTTP RFC gate
                     env:
-                      RESULTS: ${{ join(needs.*.result, ' ') }}
+                      NEEDS_CONTEXT: ${{ toJSON(needs) }}
                     run: |
-                      for result in $RESULTS; do
-                        if [ "$result" != "success" ]; then
-                          exit 1
-                        fi
-                      done
+                      python3 - <<'PYEOF'
+                      import json, os, sys
+                      needs = json.loads(os.environ["NEEDS_CONTEXT"])
+                      failed = [
+                          (name, value.get("result", "missing"))
+                          for name, value in needs.items()
+                          if value.get("result") != "success"
+                      ]
+                      for name, result in failed:
+                          print(f"HTTP RFC prerequisite {name}: {result}", file=sys.stderr)
+                      sys.exit(1 if failed else 0)
+                      PYEOF
             dtolnay/rust-toolchain@1.97
             cargo fmt --all -- --check
             cargo check --workspace --locked
@@ -7704,8 +7707,8 @@ mod tests {
         );
 
         let missing_failure_exit = ci.replace(
-            "              echo \"HTTP RFC dependency failed or was skipped: $RESULTS\" >&2\n              exit 1\n",
-            "              echo \"HTTP RFC dependency failed or was skipped: $RESULTS\" >&2\n              echo \"ignored\"\n",
+            "          sys.exit(1 if failed else 0)\n",
+            "          sys.exit(0)\n",
         );
         assert!(
             ci_preflight_dispatch_violations(&missing_failure_exit)
