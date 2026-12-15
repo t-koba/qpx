@@ -1,14 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Arguments are command names, optionally followed by :package.
+# Install missing Ubuntu CI tools through the Ubuntu archive only, so
+# third-party runner feeds (e.g. the Microsoft feed behind exit-100 403s)
+# can never fail an unrelated lane.
+#
+# Arguments are either command probes or explicit package names:
+#   cmd[:package]  historical mode: `command -v cmd` decides; `package`
+#                  (defaulting to `cmd`) is installed when absent. Existing
+#                  callers (`nc:netcat-openbsd`, `lsof`, `curl`, ...) keep
+#                  this behavior unchanged.
+#   <pkg>          package mode: `dpkg-query -W -f='${Status}' <pkg>`
+#                  decides; the named package is installed unless its status
+#                  is `install ok installed`. This covers packages with no
+#                  same-named command (`iproute2`, `libev-dev`,
+#                  `nghttp2-client`, `netcat-openbsd`, `apache2-utils`, ...).
+#   python3-venv   historical special case: the venv/ensurepip import decides.
+#
+# When nothing is missing the script exits before touching apt, so warm
+# runners run zero package operations. Otherwise both update and install are
+# restricted to a temporary sourcelist pinned to the release's Ubuntu
+# archive/security pockets (third-party .list files stay disabled via
+# sourceparts=-), and only the missing packages are installed.
+#
+# Install flags are unchanged (`--no-install-recommends`): apt still resolves
+# every Depends, which is all the lanes need. The perf/proxy lanes generate
+# their own nginx/lighttpd/squid/apache configs in-code with no distro
+# `include` of companion files (apache modules resolve via the apache2-bin
+# Depends chain; nginx/lighttpd/squid need only their core binaries and
+# single-binary tools need nothing else), matching the flags the
+# command-probe lanes already ran with.
 missing=()
 for tool in "$@"; do
   if [[ $tool == python3-venv ]]; then
     # Ubuntu splits ensurepip out of python3; importing venv alone isn't enough.
     python3 -c 'import venv, ensurepip' 2>/dev/null || missing+=(python3-venv)
-  elif ! command -v "${tool%%:*}" >/dev/null; then
-    missing+=("${tool#*:}")
+  elif [[ $tool == *:* ]]; then
+    command -v "${tool%%:*}" >/dev/null || missing+=("${tool#*:}")
+  elif ! dpkg-query -W -f='${Status}' "$tool" 2>/dev/null | grep -q 'install ok installed'; then
+    missing+=("$tool")
   fi
 done
 ((${#missing[@]})) || exit 0

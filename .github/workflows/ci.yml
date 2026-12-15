@@ -208,9 +208,7 @@ jobs:
         with:
           shared-key: provider-neutral-matrix
       - name: install dependencies
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y curl jq netcat-openbsd python3
+        run: bash ./scripts/ci-ubuntu-tools.sh curl jq netcat-openbsd python3
       - name: build the single qpxd binary used by every provider
         env:
           RUSTFLAGS: "-D warnings"
@@ -301,9 +299,7 @@ jobs:
         with:
           shared-key: external-h3-${{ matrix.backend }}-${{ matrix.client }}
       - name: install common dependencies
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
+        run: bash ./scripts/ci-ubuntu-tools.sh autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
       - name: build qpxd backend
         env:
           RUSTFLAGS: "-D warnings"
@@ -399,9 +395,7 @@ jobs:
           mkdir -p target/perf
           scripts/check-perf-runner.sh
       - name: install qpx-only perf packages
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y valgrind jq nginx nghttp2-client openssl
+        run: bash ./scripts/ci-ubuntu-tools.sh valgrind jq nginx nghttp2-client openssl
       - name: verify startup layout fixture
         run: python3 scripts/test-startup-layout.py
       - name: verify layout build script fixtures
@@ -549,9 +543,7 @@ jobs:
           mkdir -p target/perf
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+        run: bash ./scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
       - name: check streaming performance and confirmation fixtures
@@ -682,9 +674,7 @@ jobs:
           mkdir -p target/perf
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+        run: bash ./scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
       - name: checkout pinned previous release
