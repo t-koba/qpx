@@ -87,26 +87,14 @@ impl CommitLocks {
                 std::thread::sleep(retry_delay);
                 continue;
             } else {
-                // A complete record is either the current fixed-width hex format or
-                // the original canonical decimal. Never rewrite an established pin.
-                let parse = |bytes: &[u8], radix| -> Result<usize> {
-                    let text = std::str::from_utf8(bytes)?;
-                    usize::from_str_radix(text, radix)
-                        .map_err(|_| anyhow!("disk commit_lock_stripes record is unreadable"))
-                };
-                let complete = if stored.len() == 17
-                    && stored[..16].iter().all(u8::is_ascii_hexdigit)
-                    && stored[16] == b'\n'
-                {
-                    Some(parse(&stored[..16], 16)?)
-                } else if stored[0] != b'0' && stored.iter().all(u8::is_ascii_digit) {
-                    Some(parse(&stored, 10)?)
-                } else {
-                    None
-                };
-                let count = complete.ok_or_else(|| {
-                anyhow!("disk commit_lock_stripes record is unreadable; restore it or use a fresh cache root")
-            })?;
+                let count = stored
+                    .strip_suffix(b"\n")
+                    .filter(|digits| digits.len() == 16 && digits.iter().all(u8::is_ascii_hexdigit))
+                    .and_then(|digits| std::str::from_utf8(digits).ok())
+                    .and_then(|text| usize::from_str_radix(text, 16).ok())
+                    .ok_or_else(|| anyhow!(
+                        "disk commit_lock_stripes record is unreadable or unsupported (including legacy decimal pins); use a fresh cache root"
+                    ))?;
                 if count != stripes {
                     return Err(anyhow!(
                         "disk commit_lock_stripes mismatch: stored {count}, expected {stripes}; restore commit_lock_stripes to {count} or use a fresh cache root"
@@ -339,21 +327,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_established_pin_fails_closed_without_disturbing_an_older_writer() {
+    async fn empty_and_legacy_pins_fail_closed_without_disturbing_an_older_writer() {
         let root = crate::tests::canonical_temp_dir()
             .join(format!("qpx-empty-pin-{}", uuid::Uuid::new_v4()));
         let first = DiskCacheBackend::new(config(&root)).unwrap();
         let held = first.lock_commit("ns", "primary").await.unwrap();
         let path = root.join(".qpx-commit-locks/stripes");
-        fs::write(&path, b"").unwrap();
-
-        let error = CommitLocks::new(&root, 1, Duration::from_millis(100))
-            .err()
-            .unwrap();
-        let message = error.to_string();
-        assert!(message.contains("commit_lock_stripes"), "{message}");
-        assert!(message.contains("empty"), "{message}");
-        assert!(fs::read(&path).unwrap().is_empty());
+        for (pin, reason) in [("", "empty"), ("1", "unsupported")] {
+            fs::write(&path, pin).unwrap();
+            let error = DiskCacheBackend::new(config(&root)).err().unwrap();
+            let message = error.to_string();
+            assert!(message.contains("commit_lock_stripes"), "{message}");
+            assert!(message.contains(reason), "{message}");
+            assert!(message.contains("fresh cache root"), "{message}");
+            assert_eq!(fs::read(&path).unwrap(), pin.as_bytes());
+        }
 
         let stripe = OpenOptions::new()
             .read(true)
@@ -422,59 +410,6 @@ mod tests {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         drop(second);
         drop(creator);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn legacy_decimal_layout_is_preserved_when_the_count_matches() {
-        let root = crate::tests::canonical_temp_dir()
-            .join(format!("qpx-legacy-layout-{}", uuid::Uuid::new_v4()));
-        CommitLocks::new(&root, 8, Duration::from_millis(100)).unwrap();
-        let path = root.join(".qpx-commit-locks/stripes");
-
-        fs::write(&path, b"16").unwrap();
-        let error = CommitLocks::new(&root, 8, Duration::from_millis(100))
-            .err()
-            .unwrap();
-        let message = error.to_string();
-        assert!(message.contains("commit_lock_stripes"), "{message}");
-        assert!(message.contains("16") && message.contains("8"), "{message}");
-        assert!(message.contains("fresh cache root"), "{message}");
-        assert_eq!(fs::read(&path).unwrap(), b"16");
-
-        // A zero-padded prefix is a torn new-format write, not a legacy record.
-        fs::write(&path, b"0000000000000").unwrap();
-        assert!(CommitLocks::new(&root, 8, Duration::from_millis(100)).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"0000000000000");
-
-        fs::write(&path, b"8").unwrap();
-        CommitLocks::new(&root, 8, Duration::from_millis(100)).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"8");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn matching_pin_is_not_rewritten_while_an_older_writer_is_active() {
-        let root = crate::tests::canonical_temp_dir()
-            .join(format!("qpx-active-writer-layout-{}", uuid::Uuid::new_v4()));
-        let first = DiskCacheBackend::new(config(&root)).unwrap();
-        let held = first.lock_commit("ns", "primary").await.unwrap();
-        let path = root.join(".qpx-commit-locks/stripes");
-        // An older writer may still be using a legacy representation of the
-        // same count; a later startup must accept it without truncation.
-        fs::write(&path, b"1").unwrap();
-
-        let second = CommitLocks::new(&root, 1, Duration::from_millis(100)).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"1");
-
-        let stripe = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(root.join(".qpx-commit-locks/0.lock"))
-            .unwrap();
-        assert!(stripe.try_lock().is_err());
-        drop(held);
-        drop((first, second));
         fs::remove_dir_all(root).unwrap();
     }
 

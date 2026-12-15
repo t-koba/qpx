@@ -24,6 +24,8 @@
 
 ## Caching, TLS, and integrations
 
+- Shared disk caches reject legacy decimal stripe pins. Stop all writers and restart with a
+  fresh cache root; entries rebuild on demand.
 - Cache supports exact partial-response reuse, origin-declared `No-Vary-Search`, opt-in RFC 9875
   Cache Groups, configurable writeback concurrency, and improved revalidation and range metadata.
   Older cache entry formats are no longer read; existing entries are rebuilt on demand.
