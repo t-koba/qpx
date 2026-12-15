@@ -7,8 +7,8 @@ if [ "$(uname -s)" != Linux ]; then
   exit 1
 fi
 if [ "${1:-}" != --inside ]; then
-  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ] && [ "$1" != --connections-reuseport ]; }; }; then
-    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections|--connections-reuseport] <comparison-jsonl>" >&2
+  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ]; }; }; then
+    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections] <comparison-jsonl>" >&2
     exit 2
   fi
   # The unprivileged measurement must own a newly created output directory.
@@ -27,7 +27,6 @@ case "${1:-}" in
   --phases) native=1; phases=1; shift ;;
   --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values=100; shift ;;
   --connections) native=1; body_sizes=1048576; stream_values=1; export QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS=1; shift ;;
-  --connections-reuseport) native=1; body_sizes=1048576; stream_values=1; export QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS=1 QPX_HTTP2_COMPARE_REFERENCE_REUSEPORT=1; shift ;;
 esac
 if [ "$phases" = 1 ]; then
   export RUST_LOG=warn,qpx_perf_phase=debug
