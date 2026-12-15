@@ -778,12 +778,6 @@ pub(super) fn validate_decision_service_configs(
                 cfg.name
             ));
         }
-        if !cfg.schema_resolution.trusted_registries.is_empty() {
-            return Err(anyhow!(
-                "decision_service {} schema_resolution.trusted_registries is not supported in v1",
-                cfg.name
-            ));
-        }
         if cfg.schema_resolution.local_bundle.is_none()
             && (cfg.contract.schemas.remote.decision_request.is_some()
                 || cfg.contract.schemas.remote.decision_response.is_some()
@@ -832,16 +826,6 @@ pub(super) fn validate_decision_service_configs(
             &format!("decision_service {} qpx.audit_event", cfg.name),
         )?;
         validate_decision_service_capability_names(cfg)?;
-        if cfg
-            .policy_composition
-            .external_allow_can_override_local_deny
-            || !cfg.policy_composition.external_deny_can_stop_local_allow
-        {
-            return Err(anyhow!(
-                "decision_service {} policy_composition overrides are not supported in v1",
-                cfg.name
-            ));
-        }
         validate_mapping_rules(
             &cfg.request_mapping,
             &format!("decision_service {} request_mapping", cfg.name),

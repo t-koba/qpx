@@ -60,7 +60,6 @@ fn test_decision_service_config(name: &str, endpoint: String) -> DecisionService
             effects: vec!["allow".to_string(), "rate_limit_profile".to_string()],
             ..Default::default()
         },
-        policy_composition: Default::default(),
         auth: Default::default(),
         cache: Default::default(),
         signal_extensions: serde_json::Value::Object(Default::default()),

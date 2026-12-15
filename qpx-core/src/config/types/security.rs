@@ -294,8 +294,6 @@ pub struct DecisionServiceConfig {
     #[serde(default)]
     pub capability: DecisionServiceCapabilityConfig,
     #[serde(default)]
-    pub policy_composition: DecisionServicePolicyCompositionConfig,
-    #[serde(default)]
     pub auth: DecisionServiceAuthConfig,
     #[serde(default)]
     pub cache: DecisionServiceCacheConfig,
@@ -369,8 +367,6 @@ pub struct DecisionServiceSchemaRefConfig {
 pub struct DecisionServiceSchemaResolutionConfig {
     #[serde(default)]
     pub local_bundle: Option<String>,
-    #[serde(default)]
-    pub trusted_registries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -455,24 +451,6 @@ pub struct DecisionServiceConstraintsConfig {
     pub override_upstreams: Vec<String>,
     #[serde(default)]
     pub max_timeout_override_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DecisionServicePolicyCompositionConfig {
-    #[serde(default)]
-    pub external_allow_can_override_local_deny: bool,
-    #[serde(default = "default_true")]
-    pub external_deny_can_stop_local_allow: bool,
-}
-
-impl Default for DecisionServicePolicyCompositionConfig {
-    fn default() -> Self {
-        Self {
-            external_allow_can_override_local_deny: false,
-            external_deny_can_stop_local_allow: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

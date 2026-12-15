@@ -66,11 +66,11 @@ pub use self::policy::{
 };
 pub use self::reverse::{
     AdaptiveThresholdConfig, ConsecutiveFailuresConfig, EjectionConfig, EndpointLifecycleConfig,
-    HalfOpenConfig, HealthCheckConfig, HttpHealthCheckConfig, IpcBodyLimitConfig, IpcMode,
-    IpcUpstreamConfig, LatencyThresholdConfig, OutlierDetectionConfig, PathRewriteConfig,
-    RegexPathRewriteConfig, ResilienceConfig, ResilienceRetryConfig, RetryBudgetConfig,
-    ReverseAffinityConfig, ReverseEdgeConfig, ReverseHttp3Config, ReverseRouteBackendConfig,
-    ReverseRouteConfig, ReverseRouteMirrorConfig, ReverseRouteTargetConfig, ReverseTlsConfig,
+    HealthCheckConfig, HttpHealthCheckConfig, IpcBodyLimitConfig, IpcMode, IpcUpstreamConfig,
+    LatencyThresholdConfig, OutlierDetectionConfig, PathRewriteConfig, RegexPathRewriteConfig,
+    ResilienceConfig, ResilienceRetryConfig, RetryBudgetConfig, ReverseAffinityConfig,
+    ReverseEdgeConfig, ReverseHttp3Config, ReverseRouteBackendConfig, ReverseRouteConfig,
+    ReverseRouteMirrorConfig, ReverseRouteTargetConfig, ReverseTlsConfig,
     ReverseTlsPassthroughRouteConfig, TlsCertConfig, TlsPassthroughMatchConfig,
 };
 pub use self::rules::{
@@ -86,14 +86,14 @@ pub use self::security::{
     DecisionServiceContractConfig, DecisionServiceDriver,
     DecisionServiceHttpMessageSignaturesConfig, DecisionServiceMappingRuleConfig,
     DecisionServiceMappingTargetDocument, DecisionServiceMtlsConfig,
-    DecisionServicePepSignalConfig, DecisionServicePolicyCompositionConfig,
-    DecisionServiceQpxSchemasConfig, DecisionServiceRemoteSchemasConfig,
-    DecisionServiceSchemaRefConfig, DecisionServiceSchemaResolutionConfig,
-    DecisionServiceSchemasConfig, DecisionServiceSignatureAlgorithm, DpopConfig,
-    IdentitySourceConfig, IdentitySourceFromConfig, IdentitySourceHeadersConfig,
-    IdentitySourceKind, LdapConfig, LocalUser, MtlsIdentityMapConfig, NamedSetConfig, NamedSetKind,
-    OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig, PolicyContextConfig,
-    SignedAssertionConfig, UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
+    DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
+    DecisionServiceRemoteSchemasConfig, DecisionServiceSchemaRefConfig,
+    DecisionServiceSchemaResolutionConfig, DecisionServiceSchemasConfig,
+    DecisionServiceSignatureAlgorithm, DpopConfig, IdentitySourceConfig, IdentitySourceFromConfig,
+    IdentitySourceHeadersConfig, IdentitySourceKind, LdapConfig, LocalUser, MtlsIdentityMapConfig,
+    NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig,
+    PolicyContextConfig, SignedAssertionConfig, UpstreamTlsTrustConfig,
+    UpstreamTlsTrustProfileConfig,
 };
 pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
 

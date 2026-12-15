@@ -300,8 +300,6 @@ pub struct ResilienceConfig {
     #[serde(default)]
     pub max_upstream_concurrency: Option<usize>,
     #[serde(default)]
-    pub half_open: Option<HalfOpenConfig>,
-    #[serde(default)]
     pub ejection: Option<EjectionConfig>,
 }
 
@@ -444,17 +442,6 @@ pub struct ResilienceRetryConfig {
 pub struct RetryBudgetConfig {
     pub retry_percent: u32,
     pub burst_tokens: u32,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
-#[serde(deny_unknown_fields)]
-pub struct HalfOpenConfig {
-    #[serde(default)]
-    pub max_probes: Option<usize>,
-    #[serde(default)]
-    pub successes_to_close: Option<u32>,
-    #[serde(default)]
-    pub probe_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]

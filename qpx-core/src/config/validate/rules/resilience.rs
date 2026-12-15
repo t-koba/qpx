@@ -219,11 +219,6 @@ fn validate_resilience_fields(resilience: &ResilienceConfig, context: &str) -> R
             }
         }
     }
-    if resilience.half_open.is_some() {
-        return Err(anyhow!(
-            "{context} resilience.half_open is not supported: probing uses fixed single-success close"
-        ));
-    }
     if let Some(ejection) = resilience.ejection.as_ref() {
         if matches!(ejection.base_ms, Some(0)) {
             return Err(anyhow!(
@@ -527,8 +522,8 @@ mod retry_budget_validation_tests {
 mod unsupported_knob_tests {
     use super::*;
     use crate::config::{
-        AdaptiveThresholdConfig, EjectionConfig, HalfOpenConfig, LatencyThresholdConfig,
-        OutlierDetectionConfig, ResilienceConfig, ResilienceRetryConfig,
+        AdaptiveThresholdConfig, EjectionConfig, LatencyThresholdConfig, OutlierDetectionConfig,
+        ResilienceConfig, ResilienceRetryConfig,
     };
 
     #[test]
@@ -619,7 +614,7 @@ mod unsupported_knob_tests {
     }
 
     #[test]
-    fn discarded_resilience_knobs_are_rejected() {
+    fn zero_latency_min_requests_is_rejected() {
         let latency_floor = ResilienceConfig {
             outlier_detection: Some(OutlierDetectionConfig {
                 latency: Some(LatencyThresholdConfig {
@@ -632,17 +627,6 @@ mod unsupported_knob_tests {
         };
         let err = validate_resilience_fields(&latency_floor, "test").expect_err("min_requests");
         assert!(err.to_string().contains("must be >= 1"), "{err}");
-
-        let half_open = ResilienceConfig {
-            half_open: Some(HalfOpenConfig {
-                max_probes: Some(2),
-                successes_to_close: Some(2),
-                probe_timeout_ms: Some(500),
-            }),
-            ..Default::default()
-        };
-        let err = validate_resilience_fields(&half_open, "test").expect_err("half_open");
-        assert!(err.to_string().contains("not supported"), "{err}");
     }
 
     #[test]
