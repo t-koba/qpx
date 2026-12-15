@@ -9,6 +9,11 @@ const MAX_CACHE_WRITEBACK_CONCURRENCY: usize = usize::MAX >> 3;
 #[cfg(feature = "ipc-support")]
 const _: () = assert!(MAX_CACHE_WRITEBACK_CONCURRENCY == tokio::sync::Semaphore::MAX_PERMITS);
 
+pub use defaults::{
+    DEFAULT_HEALTH_CHECK_COOLDOWN_MS, DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD,
+    DEFAULT_HEALTH_CHECK_INTERVAL_MS, DEFAULT_HEALTH_CHECK_TIMEOUT_MS,
+};
+
 pub use load::{
     ConfigLoadError, load_config, load_config_value, load_config_with_sources, load_configs,
     load_configs_tracking_sources, load_configs_with_sources,

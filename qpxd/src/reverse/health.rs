@@ -3,7 +3,11 @@ use crate::upstream::health::{
     PassiveFailureCounters, PassiveFailureKind, Probe, SuccessRateCohort, SuccessRatePolicy,
     SuccessRateWindow, monotonic_now_ms,
 };
-use qpx_core::config::{EndpointLifecycleConfig, HealthCheckConfig, HttpHealthCheckConfig};
+use qpx_core::config::{
+    DEFAULT_HEALTH_CHECK_COOLDOWN_MS, DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD,
+    DEFAULT_HEALTH_CHECK_INTERVAL_MS, DEFAULT_HEALTH_CHECK_TIMEOUT_MS, EndpointLifecycleConfig,
+    HealthCheckConfig, HttpHealthCheckConfig,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use tokio::time::Duration;
@@ -67,10 +71,10 @@ impl HealthCheckRuntime {
             };
         }
         Self {
-            interval: Duration::from_secs(5),
-            timeout: Duration::from_secs(1),
-            fail_threshold: 3,
-            cooldown: Duration::from_secs(30),
+            interval: Duration::from_millis(DEFAULT_HEALTH_CHECK_INTERVAL_MS),
+            timeout: Duration::from_millis(DEFAULT_HEALTH_CHECK_TIMEOUT_MS),
+            fail_threshold: DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD,
+            cooldown: Duration::from_millis(DEFAULT_HEALTH_CHECK_COOLDOWN_MS),
             http: None,
         }
     }

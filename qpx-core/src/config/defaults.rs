@@ -90,20 +90,32 @@ pub(super) fn default_retry_body_threshold_bytes() -> usize {
     64 * 1024
 }
 
+/// Default interval between active health-check probes, in milliseconds.
+pub const DEFAULT_HEALTH_CHECK_INTERVAL_MS: u64 = 5_000;
+
+/// Default timeout for a single active health-check probe, in milliseconds.
+pub const DEFAULT_HEALTH_CHECK_TIMEOUT_MS: u64 = 1_000;
+
+/// Default number of consecutive probe failures before an endpoint is ejected.
+pub const DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD: u32 = 3;
+
+/// Default cooldown before an ejected endpoint is probed again, in milliseconds.
+pub const DEFAULT_HEALTH_CHECK_COOLDOWN_MS: u64 = 30_000;
+
 pub(super) fn default_health_check_interval_ms() -> u64 {
-    5000
+    DEFAULT_HEALTH_CHECK_INTERVAL_MS
 }
 
 pub(super) fn default_health_check_timeout_ms() -> u64 {
-    1000
+    DEFAULT_HEALTH_CHECK_TIMEOUT_MS
 }
 
 pub(super) fn default_health_check_fail_threshold() -> u32 {
-    3
+    DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD
 }
 
 pub(super) fn default_health_check_cooldown_ms() -> u64 {
-    30000
+    DEFAULT_HEALTH_CHECK_COOLDOWN_MS
 }
 
 /// RFC 9298 section 3.1 recommends at least two minutes before closing
