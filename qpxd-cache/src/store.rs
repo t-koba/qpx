@@ -8,8 +8,8 @@ use super::no_vary_search::{self, PendingMember, Update as SearchUpdate};
 use super::types::{
     BodyStreamWriteOptions, CACHE_HEADER, CacheBackend, CacheRequestKey, CacheWritebackAdmission,
     CacheWritebackPermit, CachedBody, CachedHeaders, CachedResponseEnvelope, INDEX_TTL_SECS,
-    RequestCollapseGuard, ResponseDirectives, RevalidationState, VariantIndex, VarySpec,
-    cache_body_storage_key, cache_status_header, encode_cached_response_metadata,
+    RequestCollapseGuard, ResponseDirectives, RevalidationState, VarySpec, cache_body_storage_key,
+    cache_status_header, encode_cached_response_metadata,
 };
 use super::util::{cache_namespace, load_variant_index, now_millis, upsert_variant_with_cap};
 use super::vary::{
@@ -507,7 +507,6 @@ impl CacheWriteback {
                         member.as_ref(),
                     )
                     .await?;
-                    let legacy_key = variant_storage_key(&self.storage_primary, &[]);
                     let superseded = if cache_groups_enabled {
                         index
                             .variants
@@ -522,12 +521,7 @@ impl CacheWriteback {
                     } else {
                         Vec::new()
                     };
-                    let obsolete = upsert_variant_with_cap(&mut index, &self.variant_key)
-                        .into_iter()
-                        // Retirement must preserve a historical body's active readers
-                        // even when that canonical key was listed in an old index.
-                        .filter(|key| key != &legacy_key)
-                        .collect::<Vec<_>>();
+                    let obsolete = upsert_variant_with_cap(&mut index, &self.variant_key);
                     let old_group_memberships = if cache_groups_enabled {
                         let mut cleanup_keys = superseded;
                         cleanup_keys.extend(obsolete.iter().cloned());
@@ -554,11 +548,6 @@ impl CacheWriteback {
                     } else {
                         Vec::new()
                     };
-                    if legacy_key != self.variant_key {
-                        self.backend
-                            .retire_fenced(&self.namespace, &legacy_key, token, fence_key)
-                            .await?;
-                    }
                     track_index_publication(
                         &mut publication,
                         self.backend
@@ -691,7 +680,6 @@ pub async fn revalidate_not_modified<B>(
     not_modified: Response<Body>,
     state: RevalidationState,
     response_delay_secs: u64,
-    body_read_timeout: Duration,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
     revalidate_not_modified_at(
@@ -702,7 +690,6 @@ pub async fn revalidate_not_modified<B>(
         CacheRevalidationTiming {
             response_time_ms: now_millis(),
             response_delay_secs,
-            body_read_timeout,
         },
         backends,
     )
@@ -713,7 +700,6 @@ pub async fn revalidate_not_modified<B>(
 pub struct CacheRevalidationTiming {
     pub response_time_ms: u64,
     pub response_delay_secs: u64,
-    pub body_read_timeout: Duration,
 }
 
 /// Refresh using the recorded upstream head receipt, not the writeback clock.
@@ -741,7 +727,6 @@ pub async fn revalidate_not_modified_at<B>(
     let CacheRevalidationTiming {
         response_time_ms,
         response_delay_secs,
-        body_read_timeout,
     } = timing;
     let (merged_headers, mut date_is_origin) = state.envelope.headers.merge_after_304(
         not_modified.headers_mut(),
@@ -883,17 +868,6 @@ pub async fn revalidate_not_modified_at<B>(
     } else {
         merged_headers
     };
-    let legacy = primary_from_variant_key(&state.variant_key)
-        .filter(|primary| variant_storage_key(primary, &[]) == state.variant_key)
-        .map(|_| -> Result<_> {
-            Ok(LegacyRefresh {
-                original: encode_cached_response_metadata(&state.envelope)?,
-                body_len: state.envelope.body_len,
-                max_body_bytes: policy.max_object_bytes,
-                body_read_timeout,
-            })
-        })
-        .transpose()?;
     let updated = CachedResponseEnvelope {
         status: state.envelope.status,
         headers: sanitized,
@@ -940,7 +914,6 @@ pub async fn revalidate_not_modified_at<B>(
         Some(Refresh {
             payload: encode_cached_response_metadata(&updated)?,
             ttl,
-            legacy,
             group_refresh,
             search,
         })
@@ -1067,13 +1040,6 @@ pub async fn revalidate_not_modified_at<B>(
     Ok(response)
 }
 
-struct LegacyRefresh {
-    original: Vec<u8>,
-    body_len: u64,
-    max_body_bytes: usize,
-    body_read_timeout: Duration,
-}
-
 #[derive(Clone)]
 struct CacheGroupRefresh {
     scheme: Arc<str>,
@@ -1085,7 +1051,6 @@ struct CacheGroupRefresh {
 struct Refresh {
     payload: Vec<u8>,
     ttl: u64,
-    legacy: Option<LegacyRefresh>,
     group_refresh: Option<CacheGroupRefresh>,
     search: Option<SearchRefresh>,
 }
@@ -1105,7 +1070,6 @@ async fn update_revalidated_metadata(
     let Refresh {
         payload,
         ttl,
-        legacy,
         group_refresh,
         search,
     } = refresh;
@@ -1137,27 +1101,6 @@ async fn update_revalidated_metadata(
     } else {
         None
     };
-
-    if let Some(legacy) = legacy {
-        let group_registration = group_locks.as_ref().map(|locks| GroupRegistration {
-            locks,
-            labels: &new_labels,
-        });
-        if let Err(err) = migrate_revalidated_legacy(
-            backend,
-            namespace,
-            variant_key,
-            &payload,
-            ttl,
-            legacy,
-            (group_registration, search),
-        )
-        .await
-        {
-            warn!(error = ?err, "legacy cache revalidation migration failed");
-        }
-        return;
-    }
 
     // Only the current generation may change path policy. Group locks (when
     // present) precede the primary lock, and the path lock is always last.
@@ -1311,208 +1254,6 @@ async fn update_revalidated_metadata(
             warn!(error = ?err, "cache commit release failed after revalidation");
         }
     }
-}
-
-struct GroupRegistration<'a> {
-    locks: &'a super::groups::GroupLocks,
-    labels: &'a HashSet<String>,
-}
-
-/// A bare canonical fallback is mutable and must never be refreshed in place:
-/// a delayed finalizer could undo retirement after the replacement index is
-/// evicted. Copy into an immutable generation, then recheck and publish under
-/// the same per-primary coordination used by ordinary response writebacks.
-async fn migrate_revalidated_legacy(
-    backend: &dyn CacheBackend,
-    namespace: &str,
-    variant_key: &str,
-    payload: &[u8],
-    ttl: u64,
-    legacy: LegacyRefresh,
-    (group_registration, search): (Option<GroupRegistration<'_>>, Option<SearchRefresh>),
-) -> Result<()> {
-    let Some(primary) = primary_from_variant_key(variant_key) else {
-        return Ok(());
-    };
-    // A cheap early check also avoids opening a retired body's producer.
-    if legacy_refresh_index(backend, namespace, variant_key, primary, &legacy.original)
-        .await?
-        .is_none()
-    {
-        return Ok(());
-    }
-    let stream = backend
-        .get_object_stream(
-            namespace,
-            &cache_body_storage_key(variant_key),
-            legacy.body_len,
-            None,
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing legacy cache body"))?;
-    // Bound both the spool and the producer handoff by the configured
-    // body-read timeout so a stalled backend stream cannot retain a
-    // task/permit indefinitely. The commit lock is only taken after staging,
-    // so a timeout here never holds publication coordination.
-    let spool_timeout = legacy.body_read_timeout;
-    let body = CachedBody::from_body_limited(
-        validate_body_length(stream.body, Some(legacy.body_len)),
-        legacy.max_body_bytes,
-        spool_timeout,
-    )
-    .await;
-    // Even an unsuccessful spool must release the source producer's permit
-    // before any backend operation (including cleanup or publication).
-    // Dropping the spooled body wakes backpressured producers; stalled
-    // upstream reads are bounded by the backend's own operation timeout, and
-    // this handoff timeout keeps a never-signalling producer from hanging the
-    // migration task.
-    tokio::time::timeout(spool_timeout, stream.producer_done)
-        .await
-        .map_err(|_| anyhow::anyhow!("legacy body producer timed out"))?
-        .map_err(|_| anyhow::anyhow!("legacy body producer failed"))?;
-    let body = body?;
-    let generation = super::vary::representation_storage_key(variant_key);
-    let payload = payload.to_vec();
-    let staged = backend
-        .put_response(
-            namespace,
-            &generation,
-            body.to_body(),
-            BodyStreamWriteOptions {
-                max_body_bytes: legacy.max_body_bytes,
-                body_read_timeout: legacy.body_read_timeout,
-                ttl_secs: ttl,
-            },
-            Box::new(move |_| Ok(payload)),
-        )
-        .await;
-    let mut publication = IndexPublication::Unpublished;
-    let committed = async {
-        staged?;
-        if let Some(registration) = group_registration {
-            registration
-                .locks
-                .add_member(
-                    backend,
-                    namespace,
-                    registration.labels,
-                    &generation,
-                    ttl,
-                    now_millis(),
-                )
-                .await?;
-        }
-        let committed_pair: (bool, Vec<String>) = {
-            let commit = commit::lock(backend, namespace, primary).await?;
-            commit.validate().await?;
-            let (token, fence_key) = commit.fence();
-            let result = async {
-                if let Some(mut index) =
-                    legacy_refresh_index(backend, namespace, variant_key, primary, &legacy.original)
-                        .await?
-                {
-                    let member = search.and_then(|search| {
-                        search.member.map(|mut member| {
-                            member.set_variant(&generation);
-                            index.search_path = Some(search.key);
-                            member
-                        })
-                    });
-                    let update = SearchUpdate::begin(
-                        backend,
-                        namespace,
-                        &commit,
-                        index.search_path.as_deref(),
-                        member.as_ref(),
-                    )
-                    .await?;
-                    backend
-                        .retire_fenced(namespace, variant_key, token, fence_key)
-                        .await?;
-                    // No newer generation can appear between this check and
-                    // publication: invalidation holds the same per-primary lock.
-                    let obsolete = upsert_variant_with_cap(&mut index, &generation);
-                    track_index_publication(
-                        &mut publication,
-                        backend
-                            .put_fenced(
-                                namespace,
-                                &index_storage_key(primary),
-                                &serde_json::to_vec(&index)?,
-                                ttl.max(INDEX_TTL_SECS),
-                                token,
-                                fence_key,
-                            )
-                            .await,
-                    )?;
-                    if let Some(update) = update
-                        && let Err(error) =
-                            update.finish(primary, &index.variants, None, member).await
-                    {
-                        warn!(
-                            ?error,
-                            "No-Vary-Search legacy migration index publication failed"
-                        );
-                    }
-                    Ok::<_, anyhow::Error>((true, obsolete))
-                } else {
-                    Ok((false, Vec::new()))
-                }
-            }
-            .await;
-            commit.validate().await?;
-            commit.release().await?;
-            result?
-        };
-        let (published, evicted) = committed_pair;
-        if !published {
-            return Ok(false);
-        }
-        // Delete I/O must not hold the primary commit lock. The index already
-        // excludes these variants; invalidation coordinated through the same
-        // lock before publication.
-        for key in evicted {
-            // The historical body may still have readers. Its metadata was
-            // retired above; leave the body to its original retention lifetime.
-            if key != variant_key {
-                invalidate_revalidated(backend, namespace, &key).await;
-            }
-        }
-        Ok::<_, anyhow::Error>(true)
-    }
-    .await;
-    if !matches!(committed, Ok(true)) && publication.may_delete_staged() {
-        // A losing or definitely unpublished staged generation is never left
-        // until TTL. A published or uncertain one stays: deleting its objects
-        // would break the index that may already reference it.
-        invalidate_revalidated(backend, namespace, &generation).await;
-    }
-    committed.map(|_| ())
-}
-
-async fn legacy_refresh_index(
-    backend: &dyn CacheBackend,
-    namespace: &str,
-    variant_key: &str,
-    primary: &str,
-    original: &[u8],
-) -> Result<Option<VariantIndex>> {
-    let values = backend
-        .get_decoded_response_metadata_many(namespace, &[variant_key.to_owned()])
-        .await?;
-    let Some(current) = values.into_iter().next().flatten() else {
-        return Ok(None);
-    };
-    if encode_cached_response_metadata(&current)? != original {
-        return Ok(None);
-    }
-    let index = load_variant_index(backend, namespace, primary).await?;
-    Ok(index
-        .variants
-        .iter()
-        .all(|key| key == variant_key)
-        .then_some(index))
 }
 
 async fn invalidate_refresh(

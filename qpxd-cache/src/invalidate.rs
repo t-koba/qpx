@@ -4,7 +4,6 @@ use super::no_vary_search::Update as SearchUpdate;
 use super::types::{CacheBackend, CacheRequestKey, INDEX_TTL_SECS, cache_body_storage_key};
 use super::util::{cache_namespace, load_variant_index};
 use super::vary::index_storage_key;
-use super::vary::variant_storage_key;
 use anyhow::Result;
 use http::header::{CONTENT_LOCATION, LOCATION};
 use hyper::{Method, StatusCode};
@@ -291,7 +290,6 @@ pub async fn invalidate_primary(
     primary: &str,
     cache_groups_enabled: bool,
 ) -> Result<()> {
-    let default_variant = variant_storage_key(primary, &[]);
     let mut locked_labels = HashSet::new();
     loop {
         // Stores and revalidation acquire all relevant group locks before the
@@ -315,23 +313,20 @@ pub async fn invalidate_primary(
         commit.validate().await?;
         let index = load_variant_index(backend, namespace, primary).await?;
         let variants = index.variants;
-        let mut metadata_keys = variants.clone();
-        metadata_keys.push(default_variant.clone());
-        metadata_keys.sort_unstable();
-        metadata_keys.dedup();
         let memberships = if cache_groups_enabled {
             let metadata = backend
-                .get_decoded_response_metadata_many(namespace, &metadata_keys)
+                .get_decoded_response_metadata_many(namespace, &variants)
                 .await?;
-            if metadata.len() != metadata_keys.len() {
+            if metadata.len() != variants.len() {
                 return Err(anyhow::anyhow!(
                     "cache backend returned {} response metadata values for {} keys",
                     metadata.len(),
-                    metadata_keys.len()
+                    variants.len()
                 ));
             }
-            let memberships: Vec<_> = metadata_keys
-                .into_iter()
+            let memberships: Vec<_> = variants
+                .iter()
+                .cloned()
                 .zip(metadata)
                 .filter_map(|(variant_key, envelope)| {
                     let labels = envelope?.headers.cache_groups().unwrap_or_default();
@@ -362,11 +357,6 @@ pub async fn invalidate_primary(
         )
         .await?;
         let (token, fence_key) = commit.fence();
-        // Do not claim invalidation if the canonical fallback could not be
-        // retired; an in-flight 304 must not race a falsely successful purge.
-        backend
-            .retire_fenced(namespace, default_variant.as_str(), token, fence_key)
-            .await?;
         let deleted = backend
             .delete_fenced(
                 namespace,
@@ -398,21 +388,13 @@ pub async fn invalidate_primary(
         commit.release().await?;
         drop(group_locks);
         // Retire bytes after the primary index and group indexes no longer
-        // reference the exact generations; the canonical fallback is handled
-        // separately because it is not necessarily part of the variant index.
+        // reference the exact generations.
         for variant in &variants {
             let _ = backend.delete(namespace, variant.as_str()).await;
             let _ = backend
                 .delete(namespace, cache_body_storage_key(variant.as_str()).as_str())
                 .await;
         }
-        let _ = backend.delete(namespace, default_variant.as_str()).await;
-        let _ = backend
-            .delete(
-                namespace,
-                cache_body_storage_key(default_variant.as_str()).as_str(),
-            )
-            .await;
         break;
     }
     Ok(())

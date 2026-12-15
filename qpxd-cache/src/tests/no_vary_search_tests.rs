@@ -443,17 +443,9 @@ async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
     response
         .headers_mut()
         .insert(ord(NAME), r#"except=("ref")"#.parse().unwrap());
-    let ignored = revalidate_not_modified(
-        &alternate,
-        &policy,
-        response,
-        state,
-        0,
-        Duration::from_secs(1),
-        &backends,
-    )
-    .await
-    .unwrap();
+    let ignored = revalidate_not_modified(&alternate, &policy, response, state, 0, &backends)
+        .await
+        .unwrap();
     assert_eq!(ignored.status(), StatusCode::NOT_MODIFIED);
 
     // The alternate URI's 304 cannot change the original candidate's policy.
@@ -546,17 +538,9 @@ async fn exact_uri_304_can_disable_no_vary_search_equivalence() {
     response
         .headers_mut()
         .insert(ord(NAME), r#"params=()"#.parse().unwrap());
-    revalidate_not_modified(
-        &refresh,
-        &policy,
-        response,
-        state,
-        0,
-        Duration::from_secs(1),
-        &backends,
-    )
-    .await
-    .unwrap();
+    revalidate_not_modified(&refresh, &policy, response, state, 0, &backends)
+        .await
+        .unwrap();
     let alternate_after = find(&alternate, &policy, &backends).await;
     assert!(
         matches!(alternate_after, LookupOutcome::Miss),

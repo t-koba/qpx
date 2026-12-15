@@ -694,7 +694,6 @@ async fn partial_304_excluding_content_range_serves_once_then_evicts() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await
@@ -758,7 +757,6 @@ async fn partial_304_preserves_selectors() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await

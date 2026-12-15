@@ -91,6 +91,9 @@ pub fn matches_vary(
 pub(crate) fn representation_storage_key(variant_key: &str) -> String {
     format!("{variant_key}:generation:{}", uuid::Uuid::new_v4().simple())
 }
+pub(crate) fn is_generation(key: &str) -> bool {
+    key.contains(":generation:")
+}
 
 pub(crate) fn variant_identity(key: &str) -> &str {
     key.split_once(":generation:")

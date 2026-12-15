@@ -158,7 +158,10 @@ impl CacheBackend for StreamingBackend {
 }
 
 async fn state(backend: &Arc<StreamingBackend>, index: usize) -> (RevalidationState, Vec<u8>) {
-    let variant_key = variant_storage_key(&format!("delivery{index}"), &[]);
+    let variant_key = crate::vary::representation_storage_key(&variant_storage_key(
+        &format!("delivery{index}"),
+        &[],
+    ));
     let envelope = CachedResponseEnvelope {
         status: 200,
         headers: crate::types::CachedHeaders::from_pairs(vec![
@@ -221,19 +224,7 @@ async fn wait_for_mutations(
             originals.iter().all(|(key, original)| {
                 let metadata = map.get(&MockBackend::key("ns", key));
                 if refresh {
-                    let primary = crate::entry::primary_from_variant_key(key).unwrap();
-                    let index = map
-                        .get(&MockBackend::key("ns", &index_storage_key(primary)))
-                        .and_then(|bytes| serde_json::from_slice::<VariantIndex>(bytes).ok());
-                    metadata.is_none()
-                        && index.is_some_and(|index| {
-                            index.variants.iter().any(|generation| {
-                                generation != key
-                                    && map
-                                        .get(&MockBackend::key("ns", generation))
-                                        .is_some_and(|value| value != original)
-                            })
-                        })
+                    metadata.is_some_and(|value| value != original)
                 } else {
                     metadata.is_none()
                         && !map.contains_key(&MockBackend::key("ns", &cache_body_storage_key(key)))
@@ -289,7 +280,6 @@ async fn foreground_304_returns_backpressured_bodies_before_cache_mutations() {
                             ),
                             state,
                             0,
-                            Duration::from_secs(1),
                             &backends,
                         )
                         .await
@@ -386,7 +376,6 @@ async fn foreground_304_cancellation_and_invalid_streams_do_not_refresh() {
                     ),
                     state,
                     0,
-                    Duration::from_secs(1),
                     &backends,
                 )
                 .await;

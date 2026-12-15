@@ -229,21 +229,17 @@ struct CachedResponseMetadata {
     body_len: u64,
     stored_at_ms: u64,
     initial_age_secs: u64,
-    #[serde(default)]
     response_delay_secs: u64,
     freshness_lifetime_secs: u64,
     vary_headers: Vec<String>,
     vary_values: Vec<(String, VarySelector)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     date_is_origin: bool,
-    // Older metadata always targeted CDN-Cache-Control. Its freshness cannot
-    // be reused by a generic cache, so absence denotes the old target list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ignore_cdn_cache_control: bool,
 }
 
-const CACHE_METADATA_MAGIC_V1: &[u8] = b"QPX-CACHE-META\0\x01";
-const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x02";
+pub(crate) const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x02";
 
 pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Result<Vec<u8>> {
     let metadata = CachedResponseMetadata {
@@ -269,15 +265,10 @@ pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Res
 }
 
 pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvelope> {
-    let bytes = raw.as_ref();
-    let offset = if bytes.starts_with(CACHE_METADATA_MAGIC) {
-        CACHE_METADATA_MAGIC.len()
-    } else if bytes.starts_with(CACHE_METADATA_MAGIC_V1) {
-        CACHE_METADATA_MAGIC_V1.len()
-    } else {
-        return Err(anyhow!("invalid cache metadata format"));
-    };
-    let metadata: CachedResponseMetadata = serde_json::from_slice(&bytes[offset..])?;
+    let payload = raw
+        .strip_prefix(CACHE_METADATA_MAGIC)
+        .ok_or_else(|| anyhow!("invalid cache metadata format"))?;
+    let metadata: CachedResponseMetadata = serde_json::from_slice(payload)?;
     qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(metadata.status)
             .map_err(|err| anyhow!("invalid cached response status: {err}"))?,

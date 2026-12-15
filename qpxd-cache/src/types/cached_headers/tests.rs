@@ -5,19 +5,19 @@ use crate::entry::{
 };
 use http::header::{CACHE_CONTROL, ETAG};
 
-// Historical field order, spelling, duplicates and malformed stored fields are
+// Stored field order, spelling, duplicates and malformed stored fields are
 // all wire data, not a serialization of the hydrated HeaderMap.
-const OLD_JSON: &str = r#"{"status":200,"headers":[["X-Repeat","first"],["Content-Length","00042, 42"],["x-repeat","second"],["ETag","\"v1\""],["Cache-Control","public, max-age=60"],["bad name","ignored"],["x-invalid","line\nbreak"],["content-range","bytes 1-2/99"]],"body_len":9,"stored_at_ms":1000,"initial_age_secs":2,"response_delay_secs":1,"freshness_lifetime_secs":60,"vary_headers":[],"vary_values":[]}"#;
+const METADATA_JSON: &str = r#"{"status":200,"headers":[["X-Repeat","first"],["Content-Length","00042, 42"],["x-repeat","second"],["ETag","\"v1\""],["Cache-Control","public, max-age=60"],["bad name","ignored"],["x-invalid","line\nbreak"],["content-range","bytes 1-2/99"]],"body_len":9,"stored_at_ms":1000,"initial_age_secs":2,"response_delay_secs":1,"freshness_lifetime_secs":60,"vary_headers":[],"vary_values":[]}"#;
 
-fn old_envelope() -> CachedResponseEnvelope {
-    let mut raw = CACHE_METADATA_MAGIC_V1.to_vec();
-    raw.extend_from_slice(OLD_JSON.as_bytes());
-    decode_cached_response_metadata(Bytes::from(raw)).expect("historical metadata")
+fn test_envelope() -> CachedResponseEnvelope {
+    let mut raw = CACHE_METADATA_MAGIC.to_vec();
+    raw.extend_from_slice(METADATA_JSON.as_bytes());
+    decode_cached_response_metadata(Bytes::from(raw)).expect("stored metadata")
 }
 
 #[test]
-fn historical_metadata_migrates_without_changing_stored_fields() {
-    let envelope = old_envelope();
+fn metadata_round_trips_without_changing_stored_fields() {
+    let envelope = test_envelope();
     assert_eq!(envelope.headers.declared_content_length(), Some(42));
     assert_eq!(envelope.etag(), Some("\"v1\""));
     assert!(envelope.headers.targets_cdn_cache_control());
@@ -31,28 +31,29 @@ fn historical_metadata_migrates_without_changing_stored_fields() {
     assert_eq!(format!("{:?}", envelope.headers), "CachedHeaders { .. }");
     let encoded = encode_cached_response_metadata(&envelope).expect("encode");
     assert_eq!(&encoded[..CACHE_METADATA_MAGIC.len()], CACHE_METADATA_MAGIC);
-    assert_eq!(&encoded[CACHE_METADATA_MAGIC.len()..], OLD_JSON.as_bytes());
+    assert_eq!(
+        &encoded[CACHE_METADATA_MAGIC.len()..],
+        METADATA_JSON.as_bytes()
+    );
     assert_eq!(envelope.body_len, 9);
     assert_eq!(envelope.response_delay_secs, 1);
 }
 
 #[test]
-fn origin_date_provenance_round_trips_and_defaults_false_in_legacy_metadata() {
+fn origin_date_provenance_round_trips_and_defaults_false_when_omitted() {
     const DATE: &str = "Tue, 02 Jan 2024 00:00:01 GMT";
-    let json = OLD_JSON.replace("[[\"X-Repeat", &format!(r#"[["Date","{DATE}"],["X-Repeat"#));
-    for magic in [CACHE_METADATA_MAGIC_V1, CACHE_METADATA_MAGIC] {
-        let raw = [magic, json.as_bytes()].concat();
-        let mut envelope = decode_cached_response_metadata(Bytes::from(raw)).expect("old metadata");
-        assert_eq!(envelope.date(), Some(DATE));
-        assert!(!envelope.date_is_origin);
+    let json = METADATA_JSON.replace("[[\"X-Repeat", &format!(r#"[["Date","{DATE}"],["X-Repeat"#));
+    let raw = [CACHE_METADATA_MAGIC, json.as_bytes()].concat();
+    let mut envelope = decode_cached_response_metadata(Bytes::from(raw)).expect("metadata");
+    assert_eq!(envelope.date(), Some(DATE));
+    assert!(!envelope.date_is_origin);
 
-        envelope.date_is_origin = true;
-        let encoded = encode_cached_response_metadata(&envelope).expect("encode provenance");
-        let restored =
-            decode_cached_response_metadata(Bytes::from(encoded)).expect("decode provenance");
-        assert_eq!(restored.date(), Some(DATE));
-        assert!(restored.date_is_origin);
-    }
+    envelope.date_is_origin = true;
+    let encoded = encode_cached_response_metadata(&envelope).expect("encode provenance");
+    let restored =
+        decode_cached_response_metadata(Bytes::from(encoded)).expect("decode provenance");
+    assert_eq!(restored.date(), Some(DATE));
+    assert!(restored.date_is_origin);
 }
 
 #[test]
@@ -62,7 +63,7 @@ fn opaque_304_date_cannot_preserve_origin_provenance() {
         ord("date"),
         http::HeaderValue::from_bytes(b"\xff").expect("opaque Date"),
     );
-    let (merged, date_is_origin) = old_envelope()
+    let (merged, date_is_origin) = test_envelope()
         .headers
         .merge_after_304(&mut headers, 9, 2000)
         .unwrap();
@@ -75,7 +76,7 @@ fn opaque_304_date_cannot_preserve_origin_provenance() {
 
 #[test]
 fn opaque_no_vary_search_bytes_round_trip_under_the_new_metadata_version() {
-    let mut envelope = old_envelope();
+    let mut envelope = test_envelope();
     let mut headers = qpx_core::http_message::Headers::new();
     let opaque = http::HeaderValue::from_bytes(b"\xff").unwrap();
     headers.insert(ord("no-vary-search"), opaque.clone());
@@ -92,19 +93,9 @@ fn opaque_no_vary_search_bytes_round_trip_under_the_new_metadata_version() {
     );
 }
 
-#[test]
-fn older_metadata_without_response_delay_keeps_its_default() {
-    let json = OLD_JSON.replace("\"response_delay_secs\":1,", "");
-    let mut raw = CACHE_METADATA_MAGIC_V1.to_vec();
-    raw.extend_from_slice(json.as_bytes());
-    let envelope = decode_cached_response_metadata(Bytes::from(raw)).expect("older metadata");
-    assert_eq!(envelope.response_delay_secs, 0);
-    assert_eq!(envelope.headers.declared_content_length(), Some(42));
-}
-
 #[tokio::test]
 async fn replay_preserves_duplicates_and_uses_typed_head_body_and_range_lengths() {
-    let mut envelope = old_envelope();
+    let mut envelope = test_envelope();
     envelope.body = CachedBody::from_bytes(Bytes::from_static(b"123456789"));
     let req = RequestDirectives::default();
     let get = response_from_envelope_for_request(&Method::GET, &req, &envelope, 2000, "HIT")
@@ -236,7 +227,7 @@ async fn replay_preserves_duplicates_and_uses_typed_head_body_and_range_lengths(
 fn decoded_304_uses_representation_length_when_body_is_absent() {
     // Metadata decoded from a backend carries body_len but no inline body.
     // A 304 must describe the selected representation, not the empty decode.
-    let envelope = old_envelope();
+    let envelope = test_envelope();
     assert_eq!(envelope.body.len(), 0);
     assert_eq!(envelope.body_len, 9);
 
@@ -255,7 +246,7 @@ fn bodyless_cache_responses_only_replay_content_digest_for_empty_content() {
     const HELLO_DIGEST: &str = "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:";
     const EMPTY_DIGEST: &str = "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:";
 
-    let mut envelope = old_envelope();
+    let mut envelope = test_envelope();
     envelope.body_len = 5;
     envelope.headers = CachedHeaders::from_pairs(vec![
         ("content-digest".into(), HELLO_DIGEST.into()),
@@ -382,7 +373,7 @@ fn head_falls_back_to_stored_body_length_for_absent_invalid_or_conflicting_decla
         vec![""],
         vec!["18446744073709551616"],
     ] {
-        let mut envelope = old_envelope();
+        let mut envelope = test_envelope();
         envelope.headers = CachedHeaders::from_pairs(
             values
                 .into_iter()
@@ -406,7 +397,7 @@ fn head_falls_back_to_stored_body_length_for_absent_invalid_or_conflicting_decla
 
 #[test]
 fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
-    let mut envelope = old_envelope();
+    let mut envelope = test_envelope();
     let mut pairs = envelope.headers.pairs_for_test();
     pairs.extend([
         ("content-encoding".into(), "gzip".into()),
@@ -560,7 +551,7 @@ mod closed_persistence_tests {
                 no_cache_fields: vec!["x-no-cache".into()],
                 ..Default::default()
             };
-            let mut envelope = old_envelope();
+            let mut envelope = test_envelope();
             envelope.headers = CachedHeaders::from_live(owned.headers(), &directives, true);
             assert_eq!(envelope.headers.pairs_for_test(), expected);
             let expected_json = format!(

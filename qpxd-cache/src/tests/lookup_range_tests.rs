@@ -628,7 +628,6 @@ async fn if_range_date_provenance_survives_304_revalidation() {
             CacheRevalidationTiming {
                 response_time_ms,
                 response_delay_secs: 0,
-                body_read_timeout: Duration::from_secs(1),
             },
             &backends,
         )

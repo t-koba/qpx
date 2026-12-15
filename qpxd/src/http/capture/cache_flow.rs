@@ -263,7 +263,6 @@ pub(crate) async fn process_upstream_response_for_cache(
             cache::CacheRevalidationTiming {
                 response_time_ms: receipt.response_time_ms,
                 response_delay_secs: receipt.response_delay_secs,
-                body_read_timeout,
             },
             backends,
         )

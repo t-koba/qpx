@@ -562,7 +562,6 @@ async fn vary_revalidation_uses_newest_matching_date_in_both_publication_orders(
                 qpx_core::http_message::Response::from_http(not_modified),
                 state,
                 0,
-                Duration::from_secs(1),
                 backends,
             )
             .await?;
@@ -799,7 +798,6 @@ async fn foreground_304_replays_persisted_body() -> Result<()> {
                 qpx_core::http_message::Response::from_http(not_modified),
                 state,
                 0,
-                Duration::from_secs(1),
                 &case.backends,
             )
             .await?;
@@ -895,7 +893,6 @@ async fn foreground_304_vary_changes_evict_incoherent_selectors() -> Result<()> 
                 qpx_core::http_message::Response::from_http(not_modified),
                 state,
                 0,
-                Duration::from_secs(1),
                 &case.backends,
             )
             .await?;
@@ -1019,7 +1016,6 @@ async fn foreground_304_rejects_missing_or_invalid_body() -> Result<()> {
                 qpx_core::http_message::Response::from_http(not_modified),
                 state,
                 0,
-                Duration::from_secs(1),
                 &backends,
             )
             .await

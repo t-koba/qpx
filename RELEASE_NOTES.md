@@ -25,6 +25,7 @@
 
 - Cache supports exact partial-response reuse, origin-declared `No-Vary-Search`, opt-in RFC 9875
   Cache Groups, configurable writeback concurrency, and improved revalidation and range metadata.
+  Older cache entry formats are no longer read; existing entries are rebuilt on demand.
 - Default rustls/AWS-LC TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside
   classical compatibility. TLS certificate compression supports Brotli, ACME DNS hooks have bounded
   time and output, and `qpxf` supports nonpersistent FastCGI.

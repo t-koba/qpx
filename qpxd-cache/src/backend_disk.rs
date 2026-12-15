@@ -1300,10 +1300,10 @@ impl CacheBackend for DiskCacheBackend {
         for key in keys {
             let raw = self.read_response_metadata(namespace, key).await?;
             let decoded = match raw {
-                Some(raw) => {
+                Some(raw) if raw.starts_with(super::types::CACHE_METADATA_MAGIC) => {
                     Some(self.decode_response_metadata(namespace, key, raw, source_generation)?)
                 }
-                None => None,
+                _ => None,
             };
             out.push(decoded);
         }
@@ -1314,7 +1314,6 @@ impl CacheBackend for DiskCacheBackend {
         &self,
         namespace: &str,
         index_key: &str,
-        _default_variant_key: &str,
         now: u64,
     ) -> Result<Option<CachedResponseCandidate>> {
         if self.shared {
@@ -1346,9 +1345,6 @@ impl CacheBackend for DiskCacheBackend {
         }
 
         let recent = self.hot_recent.load();
-        // New responses always publish a generation through the index. If it
-        // is cold or not a single variant, use full lookup/negotiation instead
-        // of probing an older canonical object that replacement left behind.
         let Some(index_entry) = recent_hot_entry(&recent, namespace, index_key, now) else {
             return Ok(None);
         };
@@ -1366,6 +1362,13 @@ impl CacheBackend for DiskCacheBackend {
         else {
             return Ok(None);
         };
+        if !super::vary::is_generation(variant_key)
+            || !metadata_entry
+                .value
+                .starts_with(super::types::CACHE_METADATA_MAGIC)
+        {
+            return Ok(None);
+        }
         let envelope = self.decode_response_metadata(
             namespace,
             variant_key.as_str(),
@@ -2466,7 +2469,7 @@ mod tests {
     async fn metadata_retirement_preserves_body_and_framing_across_restart() {
         let dir = temp_dir("retired-metadata");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).unwrap();
-        let key = "obj:primary:default";
+        let key = "obj:primary:default:generation:1";
         let envelope = CachedResponseEnvelope {
             status: 200,
             headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
@@ -2510,7 +2513,7 @@ mod tests {
             .await
             .unwrap();
         let held = backend
-            .get_response_candidate("ns", "index", key, now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .unwrap()
             .expect("hot candidate");
         let path = backend.path_for("ns", &cache_body_storage_key(key));
@@ -2525,7 +2528,7 @@ mod tests {
         assert!(after[payload_offset..].iter().all(|byte| *byte == 0));
         assert!(
             backend
-                .get_response_candidate("ns", "index", key, now_ms())
+                .get_response_candidate("ns", "index", now_ms())
                 .unwrap()
                 .is_none()
         );
@@ -3315,7 +3318,7 @@ mod tests {
     async fn disk_backend_hot_response_candidate_is_coherent_across_replacement_and_delete() {
         let dir = temp_dir("hot-response-candidate");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let variant_key = "obj:primary:variant";
+        let variant_key = "obj:primary:variant:generation:1";
         let body_key = cache_body_storage_key(variant_key);
         let mut envelope = CachedResponseEnvelope {
             status: 200,
@@ -3369,7 +3372,7 @@ mod tests {
             .expect("put index");
 
         let mut first = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get candidate")
             .expect("candidate");
         assert_eq!(first.envelope.status, 200);
@@ -3403,13 +3406,13 @@ mod tests {
                 .store(std::sync::Arc::new(updated_recent));
             assert!(
                 backend
-                    .get_response_candidate("ns", "index", "obj:default", now_ms())
+                    .get_response_candidate("ns", "index", now_ms())
                     .expect("get candidate during replacement")
                     .is_none()
             );
         }
         let raced_replacement = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get concurrently replaced candidate")
             .expect("concurrently replaced candidate");
         assert_eq!(raced_replacement.envelope.status, 201);
@@ -3426,7 +3429,7 @@ mod tests {
             .await
             .expect("replace metadata");
         let replaced = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get replaced candidate")
             .expect("replaced candidate");
         assert_eq!(replaced.envelope.status, 202);
@@ -3437,7 +3440,7 @@ mod tests {
             .expect("delete body");
         assert!(
             backend
-                .get_response_candidate("ns", "index", "obj:default", now_ms())
+                .get_response_candidate("ns", "index", now_ms())
                 .expect("get deleted candidate")
                 .is_none()
         );
@@ -3449,7 +3452,7 @@ mod tests {
         let dir = temp_dir("hot-response-slot-collision");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
         let index_key = "index";
-        let variant_key = "obj:primary:cf";
+        let variant_key = "obj:primary:cf:generation:129";
         let body_key = cache_body_storage_key(variant_key);
         assert_eq!(hot_slot("ns", index_key), hot_slot("ns", variant_key));
         assert_ne!(hot_slot("ns", index_key), hot_slot("ns", body_key.as_str()));
@@ -3502,7 +3505,7 @@ mod tests {
             .expect("put index");
 
         let mut candidate = backend
-            .get_response_candidate("ns", index_key, "obj:default", now_ms())
+            .get_response_candidate("ns", index_key, now_ms())
             .expect("get candidate")
             .expect("candidate must survive colliding index and metadata keys");
         assert_eq!(

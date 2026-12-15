@@ -19,8 +19,6 @@ async fn delayed_cache() -> (Arc<MockBackend>, HashMap<String, Arc<dyn CacheBack
     let key = CacheRequestKey::for_lookup(&request, "http")
         .unwrap()
         .unwrap();
-    // Seed a current-generation object, not a legacy entry whose replay also
-    // migrates its stored body. Fixture writes happen before the clock starts.
     let primary = key.primary_hash();
     let variant = crate::vary::representation_storage_key(&variant_storage_key(&primary, &[]));
     let envelope = CachedResponseEnvelope {
@@ -139,7 +137,6 @@ async fn revalidated_replay_age_includes_open_or_refresh_wait() {
                     CacheRevalidationTiming {
                         response_time_ms: RECEIPT_MS,
                         response_delay_secs: 2,
-                        body_read_timeout: Duration::from_secs(1),
                     },
                     &backends,
                 )

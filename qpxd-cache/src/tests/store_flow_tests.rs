@@ -803,7 +803,6 @@ async fn revalidate_not_modified_merges_policy_headers_not_framing() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await
@@ -1005,7 +1004,6 @@ async fn purged_generation_cannot_be_revalidated_back_into_group_indexes() {
         ),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await
@@ -1543,7 +1541,6 @@ async fn not_modified_refresh_moves_group_membership_with_cached_metadata() {
         ),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await

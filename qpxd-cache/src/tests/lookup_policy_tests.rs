@@ -141,7 +141,6 @@ async fn cdn_cache_control_targeting_is_retained_during_304_revalidation() {
             qpx_core::http_message::Response::from_http(not_modified),
             state,
             0,
-            Duration::from_secs(1),
             &backends,
         )
         .await
@@ -233,7 +232,6 @@ async fn opaque_qpx_cache_control_on_304_cannot_refresh_a_stored_entry() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await
@@ -667,7 +665,6 @@ async fn cache_control_obs_text_survives_storage_and_304_revalidation() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await
@@ -748,7 +745,6 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
         qpx_core::http_message::Response::from_http(not_modified),
         state,
         0,
-        Duration::from_secs(1),
         &backends,
     )
     .await

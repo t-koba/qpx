@@ -247,10 +247,6 @@ impl PendingMember {
     fn expires_at(&self, now: u64) -> u64 {
         now.saturating_add(self.ttl.saturating_mul(1000))
     }
-
-    pub(crate) fn set_variant(&mut self, variant: &str) {
-        self.member.variant = variant.to_owned();
-    }
 }
 
 #[derive(Default, Serialize, Deserialize)]

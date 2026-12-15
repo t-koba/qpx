@@ -31,14 +31,14 @@ async fn lookup_fetches_body_only_for_matching_vary_variant() {
     let primary = key.primary_hash();
     // Vary selector values use the byte-faithful encoding from vary.rs
     // (absence `\x00` vs present `\x01` + joined values).
-    let en_variant = variant_storage_key(
+    let en_variant = crate::vary::representation_storage_key(&variant_storage_key(
         primary.as_str(),
         &[("accept-language".to_string(), "\u{1}en".to_string().into())],
-    );
-    let ja_variant = variant_storage_key(
+    ));
+    let ja_variant = crate::vary::representation_storage_key(&variant_storage_key(
         primary.as_str(),
         &[("accept-language".to_string(), "\u{1}ja".to_string().into())],
-    );
+    ));
     let backend = Arc::new(MockBackend::new());
     let index = VariantIndex {
         search_path: None,
