@@ -158,11 +158,11 @@ impl BucketState {
         )
     }
 
-    fn full_at(&mut self, now: Instant, now_nanos: u64) -> u64 {
+    fn full_at(&self, now: Instant, now_nanos: u64) -> u64 {
         match self {
-            Self::Atomic(bucket) => *bucket.theoretical_arrival_nanos.get_mut(),
+            Self::Atomic(bucket) => bucket.theoretical_arrival_nanos.load(Ordering::Acquire),
             Self::Locked(bucket) => {
-                let mut projected = bucket.get_mut().clone();
+                let mut projected = bucket.lock().clone();
                 projected.refill(now);
                 if projected.tokens >= projected.capacity {
                     return now_nanos;
@@ -240,14 +240,13 @@ impl LimiterInner {
         let mut next_victim = u64::MAX;
         // Neither hot-cache activity nor outstanding debt follows shard LRU order.
         for (key, entry) in self.buckets.iter_mut().rev() {
-            // Shared buckets have no known release time and cannot be removed.
-            let Some(entry) = Arc::get_mut(entry) else {
-                continue;
-            };
+            // Check uniqueness before reading state for removal. Shared entries
+            // can be released immediately after this scan, so still count both gates.
+            let removable = Arc::get_mut(entry).is_some();
             let full_at = entry.bucket.full_at(now, now_nanos);
-            let seen = *entry.last_seen_nanos.get_mut();
+            let seen = entry.last_seen_nanos.load(Ordering::Relaxed);
             let idle_at = seen.saturating_add(self.ttl_nanos);
-            if full_at <= now_nanos {
+            if removable && full_at <= now_nanos {
                 if idle_at <= now_nanos {
                     expired.push(key.clone());
                     continue;
@@ -263,11 +262,6 @@ impl LimiterInner {
             }
             next_scan = next_scan.min(idle_at.max(full_at));
             next_victim = next_victim.min(full_at);
-        }
-        // Bound the retry when only shared entries remain.
-        if next_victim == u64::MAX {
-            next_victim = now_nanos.saturating_add(self.ttl_nanos);
-            next_scan = next_victim;
         }
         self.next_scan_at_nanos = next_scan;
         self.next_victim_at_nanos = next_victim;
@@ -288,7 +282,7 @@ impl LimiterInner {
         key: LimiterKey,
         now: Instant,
         now_nanos: u64,
-        mut bucket: BucketState,
+        bucket: BucketState,
         operation: impl FnOnce(&BucketState) -> R,
     ) -> (Arc<BucketEntry>, R) {
         // Leave put's LRU eviction as a last resort when no unshared bucket is full.
@@ -577,30 +571,26 @@ mod atomic_tests {
     #[test]
     fn insertion_preserves_oldest_debt_over_newer_full_bucket() {
         let start = Instant::now();
-        let now = start + Duration::from_secs(1);
-        let nanos = 1_000_000_000;
+        let first = start + Duration::from_secs(1);
+        let now = start + Duration::from_secs(2);
+        let nanos = 2_000_000_000;
         let a = LimiterKey::Text("a".into());
         let b = LimiterKey::Text("b".into());
-        let c = LimiterKey::Text("c".into());
-        // Exercise both idle pruning and capacity replacement before TTL.
-        for ttl in [1, 2] {
-            let mut shard = LimiterInner::new(2, Duration::from_secs(ttl));
+        // Force capacity replacement before TTL, or idle pruning below capacity.
+        for (limit, ttl, rate) in [(2, 10, 1.0), (3, 1, 0.5)] {
+            let mut shard = LimiterInner::new(limit, Duration::from_secs(ttl));
             shard
-                .entry(a.clone(), start, 0, 1.0, 1.0)
+                .entry(a.clone(), start, 0, 1.0, rate)
                 .bucket
-                .reserve_delay(start, 0, 3);
-            shard.entry(b.clone(), start, 0, 1.0, 1.0);
-            if ttl == 1 {
-                shard.prune(now, nanos);
-                assert!(!shard.buckets.contains(&b));
-            }
-            shard.entry(c.clone(), now, nanos, 1.0, 1.0);
+                .reserve_delay(start, 0, 100);
+            let held = shard.entry(b.clone(), start, 0, 1.0, rate);
+            assert_eq!(shard.prune(first, 1_000_000_000), None);
+            assert!(shard.buckets.contains(&b));
+            drop(held);
+            shard.entry(LimiterKey::Global, now, nanos, 1.0, rate);
             assert!(!shard.buckets.contains(&b));
-            let retained = shard.entry(a.clone(), now, nanos, 1.0, 1.0);
-            assert_eq!(
-                retained.bucket.try_take(now, nanos, 1),
-                Some(Duration::from_secs(2))
-            );
+            let retained = shard.buckets.peek(&a).unwrap();
+            assert!(retained.bucket.try_take(now, nanos, 1).is_some());
         }
     }
 
