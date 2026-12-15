@@ -400,35 +400,44 @@ impl UpstreamEndpoint {
             &self.success_window,
             now_ms,
             success_rate.interval_ms,
-            Some(|completed_start: u64, cursor: u64| {
-                let mut scan_start = completed_start;
-                let mut best: Option<u64> = None;
-                for peer in peers.iter() {
-                    if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
-                        best = Some(best.map_or(sampled, |current| current.max(sampled)));
-                    }
-                }
-                if let Some(candidate) = best {
-                    scan_start = candidate;
-                }
-                let counters: Vec<(u32, u32)> = peers
-                    .iter()
-                    .map(|peer| peer.completed_success_snapshot(passive, scan_start))
-                    .collect();
-                for index in success_rate.outliers(&counters) {
-                    let endpoint = &peers[index];
-                    if endpoint.is_healthy(now_ms) {
-                        endpoint.eject_at(
-                            passive.ejection_base,
-                            Some(passive.ejection_max),
-                            EjectionReason::SuccessRate,
-                            now_ms,
-                        );
-                    }
-                }
-                Some((scan_start, ()))
+            Some(|completed_start, cursor| {
+                let start =
+                    Self::scan_outliers(peers, passive, success_rate, completed_start, cursor);
+                Some((start, ()))
             }),
         );
+    }
+
+    fn scan_outliers(
+        peers: &[Arc<Self>],
+        policy: &PassiveHealthRuntime,
+        success_rate: SuccessRatePolicy,
+        completed_start: u64,
+        cursor: u64,
+    ) -> u64 {
+        let scan_start = peers
+            .iter()
+            .filter_map(|peer| peer.latest_sampled_start(cursor, completed_start))
+            .max()
+            .unwrap_or(completed_start);
+        let counters: Vec<_> = peers
+            .iter()
+            .map(|peer| peer.completed_success_snapshot(policy, scan_start))
+            .collect();
+        // Bucket starts are monotonic; cooldowns use the admission wall clock.
+        for index in success_rate.outliers(&counters) {
+            let endpoint = &peers[index];
+            let now = now_millis();
+            if endpoint.is_healthy(now) {
+                endpoint.eject_at(
+                    policy.ejection_base,
+                    Some(policy.ejection_max),
+                    EjectionReason::SuccessRate,
+                    now,
+                );
+            }
+        }
+        scan_start
     }
 
     /// Current interval `(successes, failures)` for diagnostics and tests.
@@ -576,33 +585,10 @@ impl UpstreamEndpoint {
             kind,
             now_ms,
             success_rate.interval_ms,
-            Some(|completed_start: u64, cursor: u64| {
-                let mut scan_start = completed_start;
-                let mut best: Option<u64> = None;
-                for peer in peers.iter() {
-                    if let Some(sampled) = peer.latest_sampled_start(cursor, completed_start) {
-                        best = Some(best.map_or(sampled, |current| current.max(sampled)));
-                    }
-                }
-                if let Some(candidate) = best {
-                    scan_start = candidate;
-                }
-                let counters: Vec<(u32, u32)> = peers
-                    .iter()
-                    .map(|peer| peer.completed_success_snapshot(policy, scan_start))
-                    .collect();
-                for index in success_rate.outliers(&counters) {
-                    let endpoint = &peers[index];
-                    if endpoint.is_healthy(now_ms) {
-                        endpoint.eject_at(
-                            policy.ejection_base,
-                            Some(policy.ejection_max),
-                            EjectionReason::SuccessRate,
-                            now_ms,
-                        );
-                    }
-                }
-                Some((scan_start, ()))
+            Some(|completed_start, cursor| {
+                let start =
+                    Self::scan_outliers(peers, policy, success_rate, completed_start, cursor);
+                Some((start, ()))
             }),
         );
     }
@@ -880,10 +866,9 @@ mod tests {
                     );
                 }
             }
-            healthy[0].mark_passive_success_at_with_cohort(
-                None,
-                &lifecycle,
+            healthy[0].mark_passive_failure_at_with_cohort(
                 Some(&policy),
+                PassiveFailureKind::Http5xx,
                 Some(peers.as_slice()),
                 Some(&cohort),
                 start + 1_000,
@@ -991,7 +976,7 @@ mod tests {
             now + 1_000,
         );
         assert!(
-            !failing.is_healthy(now + 1_000),
+            !failing.is_healthy(now_millis()),
             "setup must eject the outlier before probing"
         );
         let before = failing.success_snapshot(&policy, now);
@@ -1003,7 +988,7 @@ mod tests {
             Some(&policy),
         );
         assert!(
-            !failing.is_healthy(now + 1_000),
+            !failing.is_healthy(now_millis()),
             "probe success must not uneject a success-rate ejection by default"
         );
         assert_eq!(
@@ -1011,19 +996,23 @@ mod tests {
             before,
             "probe success must not feed interval counters"
         );
-        // Data-plane recovery still unejects through the normal path.
-        let guard = failing.try_hold_inflight(lifecycle.half_open).unwrap();
-        failing.mark_passive_success_at_with_cohort(
-            guard.release(),
-            &lifecycle,
-            Some(&policy),
-            None,
-            None,
-            now + 1_001,
-        );
+        // Advance admission and recovery to the cooldown boundary without sleeping.
+        let until = failing.recovery.until();
+        let half_open = lifecycle.half_open;
+        assert!(failing.try_hold_inflight(half_open).is_none());
+        assert!(!failing.admits_probe(half_open, until - 1));
+        assert!(failing.admits_probe(half_open, until));
+        let guard = InflightAttemptGuard {
+            endpoint: failing.clone(),
+            probe: failing
+                .recovery
+                .reserve(half_open, until, &failing.inflight, None)
+                .unwrap(),
+        };
         assert!(
-            failing.is_healthy(now + 1_001),
-            "data-plane success must still recover the host"
+            failing
+                .recovery
+                .recover(half_open, guard.release(), false, until)
         );
     }
 
@@ -1143,23 +1132,22 @@ mod tests {
                     now + 1,
                 );
             }
-            assert!(failing.is_healthy(now + 1), "the cohort is still open");
-            healthy[0].mark_passive_success_at_with_cohort(
-                None,
-                &lifecycle,
+            assert!(failing.is_healthy(now_millis()), "the cohort is still open");
+            healthy[0].mark_passive_failure_at_with_cohort(
                 Some(&policy),
+                PassiveFailureKind::Http5xx,
                 Some(peers.as_slice()),
                 Some(&cohort),
                 now + policy.success_rate.expect("success policy").interval_ms,
             );
             if include_local {
                 assert!(
-                    !failing.is_healthy(now + 10_000),
+                    !failing.is_healthy(now_millis()),
                     "local failures must eject when included"
                 );
             } else {
                 assert!(
-                    failing.is_healthy(now + 10_000),
+                    failing.is_healthy(now_millis()),
                     "local failures must not eject when excluded"
                 );
                 assert_eq!(
