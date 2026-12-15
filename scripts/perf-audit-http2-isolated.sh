@@ -89,9 +89,10 @@ manifest = {
     "replaces_required_gate": False,
 }
 if pinned:
-    manifest.update(measurement=("http2_isolated_duration_drain_v1" if drain
-                                 else "http2_isolated_fixed_count_control_v1"),
+    manifest.update(measurement=("http2_isolated_duration_drain_v2" if drain
+                                 else "http2_isolated_fixed_count_control_v2"),
                     request_mode="duration_drain" if drain else "fixed_count",
+                    client_inactivity_timeout_seconds=2,
                     required_body_bytes=[1024, 1048576],
                     required_max_concurrent_streams=[1, 100], required_samples_per_role=3,
                     strict_default_spread_limits=True, tcp_sampling=False)

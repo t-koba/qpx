@@ -141,9 +141,9 @@ FIXED_CONTROL = False
 if DIAGNOSTIC:
     with open(sys.argv[4], encoding="utf-8") as handle:
         manifest = json.load(handle)
-    DRAIN = manifest.get("measurement") == "http2_isolated_duration_drain_v1"
-    FIXED_CONTROL = manifest.get("measurement") == "http2_isolated_fixed_count_control_v1"
-    if (manifest.get("measurement") not in ("http2_isolated_fixed_count_control_v1", "http2_isolated_duration_drain_v1", "http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
+    DRAIN = manifest.get("measurement") == "http2_isolated_duration_drain_v2"
+    FIXED_CONTROL = manifest.get("measurement") == "http2_isolated_fixed_count_control_v2"
+    if (manifest.get("measurement") not in ("http2_isolated_fixed_count_control_v2", "http2_isolated_duration_drain_v2", "http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
                                                 "http2_isolated_full_affinity_quality_v1",
                                                 "http2_isolated_balanced_affinity_quality_v1",
                                                 "http2_client_cpu_profile_v1")
@@ -156,14 +156,14 @@ if DIAGNOSTIC:
     diagnostic_full_matrix = manifest["measurement"] in (
         "http2_isolated_full_quality_v1", "http2_isolated_full_affinity_quality_v1",
         "http2_isolated_balanced_affinity_quality_v1",
-        "http2_client_cpu_profile_v1", "http2_isolated_duration_drain_v1", "http2_isolated_fixed_count_control_v1")
+        "http2_client_cpu_profile_v1", "http2_isolated_duration_drain_v2", "http2_isolated_fixed_count_control_v2")
     if manifest["measurement"] == "http2_client_cpu_profile_v1":
         if (manifest.get("client_usage_includes_profiler") is not True
                 or manifest.get("client_cpu_profiler") != "perf cpu-clock at 199 Hz without call graphs"):
             fail("HTTP/2 client CPU diagnostic lacks profiler provenance")
     if manifest["measurement"] in ("http2_isolated_full_affinity_quality_v1",
-                                   "http2_isolated_balanced_affinity_quality_v1", "http2_isolated_duration_drain_v1",
-                                   "http2_isolated_fixed_count_control_v1"):
+                                   "http2_isolated_balanced_affinity_quality_v1", "http2_isolated_duration_drain_v2",
+                                   "http2_isolated_fixed_count_control_v2"):
         cpu_sets = []
         for field in ("available_cpus", "client_cpus", "server_cpus"):
             values = manifest.get(field)
@@ -316,7 +316,9 @@ with open(JSONL_PATH, "r", encoding="utf-8") as handle:
                     or any(field in record for field in ("calibration_requests", "calibration_duration_ms", "benchmark_request_count"))):
                 fail(f"{owner} lacks complete duration drain accounting")
         if DRAIN or FIXED_CONTROL:
-            if (target_duration != 10 or manifest.get("loopback_mtu") != 1500
+            if (record.get("client_inactivity_timeout_seconds") != 2
+                    or manifest.get("client_inactivity_timeout_seconds") != 2
+                    or target_duration != 10 or manifest.get("loopback_mtu") != 1500
                     or record.get("measurement_environment") != manifest
                     or (DRAIN and (record.get("configured_clients") != concurrency
                                    or record.get("active_clients") != concurrency))

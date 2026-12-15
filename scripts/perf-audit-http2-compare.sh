@@ -101,6 +101,7 @@ collect_artifacts() {
   find "$TMP_DIR" -name '*.h2load' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.latency.tsv' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.client-usage.txt' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
+  find "$TMP_DIR" -name '*.command.txt' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
   find "$TMP_DIR" -name '*.sample.txt' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.valid-samples.jsonl' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.invalid-samples.jsonl' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
@@ -605,6 +606,11 @@ PY
 run_h2load_with_client_usage() {
   local output="$1"
   shift
+  if [ "$QPX_HTTP2_COMPARE_PINNED_CLIENT" = 1 ]; then
+    set -- -N 2 "$@"
+    printf '%q ' h2load "$@" >"${output}.command.txt"
+    printf '\n' >>"${output}.command.txt"
+  fi
   if [ "$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" = 1 ] && [ -d /proc ]; then
     if [ ! -x /usr/bin/time ]; then
       echo "HTTP/2 client diagnostics require GNU time" >&2
@@ -694,16 +700,16 @@ run_one() {
   : >"$samples_file"
   warmup_clients=$((load_client_threads * 2))
   warmup_requests=$((warmup_clients * 4))
-  h2load -n "$warmup_requests" -c "$warmup_clients" -t "$load_client_threads" -m "$MAX_CONCURRENT_STREAMS" --connect-to "127.0.0.1:${port}" "https://${TLS_HOST}:${port}/bench-${body_bytes}" >"$warmup_out" 2>&1 || {
+  run_h2load_with_client_usage "$warmup_out" -n "$warmup_requests" -c "$warmup_clients" -t "$load_client_threads" -m "$MAX_CONCURRENT_STREAMS" --connect-to "127.0.0.1:${port}" "https://${TLS_HOST}:${port}/bench-${body_bytes}" || {
     echo "h2load warmup failed for ${proxy}" >&2
     cat "$warmup_out" >&2 || true
     exit 1
   }
+  parse_h2load_calibration "$warmup_out" >/dev/null
   local request_arguments=()
   calibration_requests=0 calibration_duration_us=0 benchmark_requests=0
   if [ "$QPX_HTTP2_COMPARE_REQUEST_MODE" = duration_drain ]; then
-    parse_h2load_calibration "$warmup_out" >/dev/null
-    request_arguments=(-D "$TARGET_DURATION_SECONDS" -T 2 -N 2)
+    request_arguments=(-D "$TARGET_DURATION_SECONDS" -T 2)
   else
   minimum_requests=$((load_concurrency * MAX_CONCURRENT_STREAMS))
   calibration_request_count=$(((CALIBRATION_BYTES + body_bytes - 1) / body_bytes))
@@ -1101,6 +1107,7 @@ else:
     record["benchmark_request_count"] = int(benchmark_requests)
 if os.environ["QPX_HTTP2_COMPARE_PINNED_CLIENT"] == "1":
     record["request_mode"] = os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"]
+    record["client_inactivity_timeout_seconds"] = 2
     with open(os.environ["QPX_HTTP2_COMPARE_DRAIN_DIRECTORY"] + "/provenance.json") as handle:
         record["load_generator"] = json.load(handle)
 with open(path, "a", encoding="utf-8") as handle:
