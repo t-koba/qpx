@@ -170,15 +170,6 @@ impl RuleEngine {
         out
     }
 
-    pub fn candidate_requires_request_size(&self, ctx: MatchPrefilterContext<'_>) -> bool {
-        self.candidate_rule_indices(ctx).into_iter().any(|idx| {
-            self.rules
-                .get(idx)
-                .map(Rule::requires_request_size)
-                .unwrap_or(false)
-        })
-    }
-
     pub fn candidate_request_observation_requirements(
         &self,
         ctx: MatchPrefilterContext<'_>,
@@ -195,36 +186,6 @@ impl RuleEngine {
         out
     }
 
-    pub fn candidate_requires_request_body_observation(
-        &self,
-        ctx: MatchPrefilterContext<'_>,
-    ) -> bool {
-        self.candidate_rule_indices(ctx).into_iter().any(|idx| {
-            self.rules
-                .get(idx)
-                .map(Rule::requires_request_body_observation)
-                .unwrap_or(false)
-        })
-    }
-
-    pub fn candidate_requires_request_rpc_context(&self, ctx: MatchPrefilterContext<'_>) -> bool {
-        self.candidate_rule_indices(ctx).into_iter().any(|idx| {
-            self.rules
-                .get(idx)
-                .map(Rule::requires_request_rpc_context)
-                .unwrap_or(false)
-        })
-    }
-
-    pub fn candidate_requires_response_size(&self, ctx: MatchPrefilterContext<'_>) -> bool {
-        self.candidate_rule_indices(ctx).into_iter().any(|idx| {
-            self.rules
-                .get(idx)
-                .map(Rule::requires_response_size)
-                .unwrap_or(false)
-        })
-    }
-
     pub fn any_rule_requires_tls_fingerprint(&self) -> bool {
         self.rules.iter().any(Rule::requires_tls_fingerprint)
     }
@@ -239,17 +200,6 @@ impl RuleEngine {
 }
 
 impl Rule {
-    pub fn matcher_matches(&self, ctx: &RuleMatchContext<'_>) -> bool {
-        self.matcher.matches(ctx)
-    }
-
-    pub fn matcher_matches_without_request_body_observation(
-        &self,
-        ctx: &RuleMatchContext<'_>,
-    ) -> bool {
-        self.matcher.matches_without_request_body_observation(ctx)
-    }
-
     pub fn matches_without_request_body_observation(&self, ctx: &RuleMatchContext<'_>) -> bool {
         if !self.matcher.matches_without_request_body_observation(ctx) {
             return false;

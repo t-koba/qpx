@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-pub const EVENT_PREFACE_LINE: &str = "QPX-EVENT/1";
 pub const STREAM_PREFACE_LINE: &str = "QPX-STREAM/1";
 
 const CAPTURE_WIRE_MAGIC: [u8; 4] = *b"QPXE";
