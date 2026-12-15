@@ -159,7 +159,7 @@ fn if_match_succeeds(req: &RequestDirectives, envelope: &CachedResponseEnvelope)
         .any(|candidate| strong_etag_eq(candidate, etag))
 }
 
-fn weak_etag_eq(lhs: &str, rhs: &str) -> bool {
+pub(crate) fn weak_etag_eq(lhs: &str, rhs: &str) -> bool {
     fn normalize(tag: &str) -> &str {
         let tag = tag.trim();
         tag.strip_prefix("W/").unwrap_or(tag)
@@ -167,7 +167,7 @@ fn weak_etag_eq(lhs: &str, rhs: &str) -> bool {
     normalize(lhs) == normalize(rhs)
 }
 
-fn strong_etag_eq(lhs: &str, rhs: &str) -> bool {
+pub(crate) fn strong_etag_eq(lhs: &str, rhs: &str) -> bool {
     let lhs = lhs.trim();
     let rhs = rhs.trim();
     !lhs.starts_with("W/") && !rhs.starts_with("W/") && lhs == rhs

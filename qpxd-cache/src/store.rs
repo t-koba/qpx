@@ -1,6 +1,6 @@
 use super::directives::{parse_request_directives, parse_response_directives};
 use super::entry::{header_map_from_vec, merge_headers_after_304, primary_from_variant_key};
-use super::freshness::{freshness_lifetime_secs, initial_age_secs};
+use super::freshness::{freshness_lifetime_secs, initial_age_secs, strong_etag_eq, weak_etag_eq};
 use super::invalidate::invalidate_primary;
 use super::types::{
     BodyStreamWriteOptions, CACHE_HEADER, CacheBackend, CacheRequestKey, CacheWritebackAdmission,
@@ -16,7 +16,10 @@ use super::vary::{
     index_storage_key, parse_vary, variant_storage_key, vary_values_from_request_headers,
 };
 use anyhow::{Context, Result};
-use http::header::{AUTHORIZATION, CONTENT_LOCATION, EXPIRES, SET_COOKIE};
+use http::header::{
+    AUTHORIZATION, CONTENT_LOCATION, ETAG, EXPIRES, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    LAST_MODIFIED, SET_COOKIE,
+};
 use hyper::{Method, Response, StatusCode};
 use qpx_core::config::CachePolicyConfig;
 use qpx_http::body::Body;
@@ -320,7 +323,7 @@ pub async fn revalidate_not_modified(
     request_method: &Method,
     request_headers: &http::HeaderMap,
     policy: &CachePolicyConfig,
-    not_modified: Response<Body>,
+    mut not_modified: Response<Body>,
     state: RevalidationState,
     timing: CacheStoreTiming,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
@@ -331,6 +334,19 @@ pub async fn revalidate_not_modified(
     let Some(backend) = backends.get(policy.backend.as_str()) else {
         return Ok(not_modified);
     };
+
+    let client_conditional = request_headers.contains_key(IF_NONE_MATCH)
+        || request_headers.contains_key(IF_MODIFIED_SINCE);
+    // A client's validator can select a representation absent from this cache.
+    // Never attach that representation's 304 metadata to another stored body.
+    if !revalidation_identifies_stored_response(not_modified.headers(), &state.envelope) {
+        if client_conditional {
+            return Ok(not_modified);
+        }
+        return Err(anyhow::anyhow!(
+            "origin 304 validators do not identify the cached response"
+        ));
+    }
 
     let now = now_millis();
     let merged_headers = merge_headers_after_304(&state.envelope.headers, not_modified.headers());
@@ -444,6 +460,13 @@ pub async fn revalidate_not_modified(
             .await?;
     }
 
+    if client_conditional {
+        not_modified
+            .headers_mut()
+            .insert(CACHE_HEADER, cache_status_header("REVALIDATED", None)?);
+        return Ok(not_modified);
+    }
+
     super::entry::response_from_envelope_for_request(
         request_method,
         &parse_request_directives(request_headers),
@@ -451,6 +474,25 @@ pub async fn revalidate_not_modified(
         now,
         "REVALIDATED",
     )
+}
+
+fn revalidation_identifies_stored_response(
+    headers: &http::HeaderMap,
+    envelope: &CachedResponseEnvelope,
+) -> bool {
+    if let Some(received) = headers.get(ETAG).and_then(|value| value.to_str().ok()) {
+        return envelope.header_str(&ETAG).is_some_and(|stored| {
+            if received.trim().starts_with("W/") {
+                weak_etag_eq(received, stored)
+            } else {
+                strong_etag_eq(received, stored)
+            }
+        });
+    }
+    if let Some(received) = headers.get(LAST_MODIFIED) {
+        return envelope.header_map().get(LAST_MODIFIED) == Some(received);
+    }
+    envelope.header_str(&ETAG).is_none() && envelope.header_str(&LAST_MODIFIED).is_none()
 }
 
 fn object_retention_ttl_secs(freshness_lifetime_secs: u64, directives: &ResponseDirectives) -> u64 {

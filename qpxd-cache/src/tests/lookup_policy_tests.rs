@@ -283,6 +283,7 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
     let not_modified = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
         .header(DATE, "Tue, 02 Jan 2024 00:00:00 GMT")
+        .header(ETAG, "\"v1\"")
         .body(Body::empty())
         .expect("304");
     let refreshed = revalidate_not_modified(
