@@ -25,7 +25,7 @@ pub(crate) fn is_connect_tcp_protocol_token(value: &str) -> bool {
 /// Parse a CONNECT-TCP target from the request URI.
 ///
 /// Without a `uri_template`, accept the draft default path template and qpx's
-/// existing `target_host`/`target_port` or `h`/`p` query form. Custom targets
+/// existing `target_host`/`target_port` query form. Custom targets
 /// use the configured RFC 6570 `uri_template` (`target_host`+`target_port`).
 pub fn parse_connect_tcp_target(
     uri: &::http::Uri,
@@ -66,9 +66,9 @@ pub fn parse_connect_tcp_target(
         return Ok((host, port));
     }
     if let Some(query) = path_and_query.query() {
-        let host = select_connect_tcp_query_alias(query, "target_host", "h")?
+        let host = connect_tcp_query_value(query, "target_host")?
             .ok_or_else(|| anyhow!("CONNECT-TCP requires target_host"))?;
-        let port = select_connect_tcp_query_alias(query, "target_port", "p")?
+        let port = connect_tcp_query_value(query, "target_port")?
             .ok_or_else(|| anyhow!("CONNECT-TCP requires target_port"))?;
         return Ok((
             validate_connect_tcp_host(&host)?,
@@ -76,16 +76,6 @@ pub fn parse_connect_tcp_target(
         ));
     }
     Err(anyhow!("unsupported CONNECT-TCP request target"))
-}
-
-fn select_connect_tcp_query_alias(query: &str, long: &str, short: &str) -> Result<Option<String>> {
-    let long_value = connect_tcp_query_value(query, long)?;
-    let short_value = connect_tcp_query_value(query, short)?;
-    match (long_value, short_value) {
-        (Some(_), Some(_)) => Err(anyhow!("ambiguous CONNECT-TCP query target")),
-        (Some(value), None) | (None, Some(value)) => Ok(Some(value)),
-        (None, None) => Ok(None),
-    }
 }
 
 fn connect_tcp_query_value(query: &str, key: &str) -> Result<Option<String>> {
@@ -608,31 +598,33 @@ mod tests {
     }
 
     #[test]
-    fn query_target_aliases_remain_supported_without_a_template() {
-        for uri in [
-            "https://proxy.example/tcp?target_host=192.0.2.1&target_port=80",
-            "https://proxy.example/tcp?h=192.0.2.1&p=80",
+    fn query_target_long_form_supported_without_a_template() {
+        for (uri, expected) in [
+            (
+                "https://proxy.example/tcp?target_host=192.0.2.1&target_port=80",
+                ("192.0.2.1".to_string(), 80),
+            ),
+            (
+                "https://proxy.example/tcp?target_host=example.com&target_port=8443",
+                ("example.com".to_string(), 8443),
+            ),
         ] {
             let uri: ::http::Uri = uri.parse().unwrap();
-            assert_eq!(
-                parse_connect_tcp_target(&uri, None).unwrap(),
-                ("192.0.2.1".to_string(), 80)
-            );
+            assert_eq!(parse_connect_tcp_target(&uri, None).unwrap(), expected);
         }
-        let uri: ::http::Uri = "https://proxy.example/tcp?target_host=example.com&target_port=8443"
+        // Short `h`/`p` aliases are not accepted: an `h`/`p`-only query is
+        // rejected as missing `target_host`.
+        let uri: ::http::Uri = "https://proxy.example/tcp?h=192.0.2.1&p=80"
             .parse()
             .unwrap();
-        assert_eq!(
-            parse_connect_tcp_target(&uri, None).unwrap(),
-            ("example.com".to_string(), 8443)
-        );
+        assert!(parse_connect_tcp_target(&uri, None).is_err());
     }
 
     #[test]
-    fn query_target_aliases_reject_ambiguity_and_duplicates() {
+    fn query_target_rejects_duplicates() {
         for uri in [
-            "https://proxy.example/tcp?h=one.example&target_host=two.example&p=80&target_port=80",
-            "https://proxy.example/tcp?h=one.example&h=two.example&p=80",
+            "https://proxy.example/tcp?target_host=one.example&target_host=two.example&target_port=80",
+            "https://proxy.example/tcp?target_host=one.example&target_port=80&target_port=81",
         ] {
             let uri: ::http::Uri = uri.parse().unwrap();
             assert!(parse_connect_tcp_target(&uri, None).is_err());

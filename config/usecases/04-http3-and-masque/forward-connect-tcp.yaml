@@ -15,7 +15,7 @@
 # For CONNECT-TCP, `:authority` names this proxy; the destination comes from
 # the URI-template path and `:scheme` (default template
 # `/.well-known/masque/tcp/{target_host}/{target_port}/`, plus the
-# `target_host`/`target_port` and `h`/`p` query forms without a custom
+# `target_host`/`target_port` query form without a custom
 # template). Built-in local authentication uses `Authorization` with `401`
 # and `WWW-Authenticate`, never `Proxy-Authorization`/`407`.
 state_dir: "${QPX_STATE_DIR:-~/.local/share/qpx}"
