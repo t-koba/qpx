@@ -7,8 +7,8 @@ if [ "$(uname -s)" != Linux ]; then
   exit 1
 fi
 if [ "${1:-}" != --inside ]; then
-  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ] && [ "$1" != --drain ]; }; }; then
-    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections|--drain] <comparison-jsonl>" >&2
+  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ] && [ "$1" != --drain ] && [ "$1" != --pinned-count ]; }; }; then
+    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections|--drain|--pinned-count] <comparison-jsonl>" >&2
     exit 2
   fi
   # The unprivileged measurement must own a newly created output directory.
@@ -23,7 +23,8 @@ events=0
 body_sizes="1024 1048576"
 stream_values="1 100"
 case "${1:-}" in
-  --drain) native=1; export QPX_HTTP2_COMPARE_REQUEST_MODE=duration_drain; shift ;;
+  --drain) native=1; export QPX_HTTP2_COMPARE_REQUEST_MODE=duration_drain QPX_HTTP2_COMPARE_PINNED_CLIENT=1; shift ;;
+  --pinned-count) native=1; export QPX_HTTP2_COMPARE_REQUEST_MODE=fixed_count QPX_HTTP2_COMPARE_PINNED_CLIENT=1; shift ;;
   --native) native=1; shift ;;
   --phases) native=1; phases=1; shift ;;
   --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values=100; shift ;;
@@ -56,7 +57,7 @@ trap 'rm -rf "$work_dir"' EXIT
 ip link set dev lo mtu 1500 up
 ip -json link show dev lo > "$work_dir/interfaces.json"
 h2load_binary="$(command -v h2load)"
-if [ "${QPX_HTTP2_COMPARE_REQUEST_MODE:-fixed_count}" = duration_drain ]; then
+if [ "${QPX_HTTP2_COMPARE_PINNED_CLIENT:-0}" = 1 ]; then
   h2load_binary="${QPX_HTTP2_COMPARE_DRAIN_DIRECTORY:?duration drain directory is required}/h2load"
 fi
 read -r client_cpus server_cpus < <(python3 - "$work_dir" "$output.environment.json" "$namespace" "$host_namespace" "$h2load_binary" "$native" <<'PY'
@@ -75,6 +76,7 @@ if len(interfaces) != 1 or interfaces[0]["ifname"] != "lo" or interfaces[0]["mtu
     raise SystemExit("HTTP/2 isolated loopback MTU was not applied")
 client, server = available[:2], available[2:]
 drain = os.environ.get("QPX_HTTP2_COMPARE_REQUEST_MODE") == "duration_drain"
+pinned = os.environ.get("QPX_HTTP2_COMPARE_PINNED_CLIENT") == "1"
 manifest = {
     "measurement": "http2_isolated_balanced_v1",
     "network_namespace": sys.argv[3], "host_network_namespace": sys.argv[4],
@@ -86,11 +88,15 @@ manifest = {
     "configuration_diagnostic": False,
     "replaces_required_gate": False,
 }
-if drain:
-    manifest.update(measurement="http2_isolated_duration_drain_v1", request_mode="duration_drain",
-                    drain_timeout_seconds=2, required_body_bytes=[1024, 1048576],
+if pinned:
+    manifest.update(measurement=("http2_isolated_duration_drain_v1" if drain
+                                 else "http2_isolated_fixed_count_control_v1"),
+                    request_mode="duration_drain" if drain else "fixed_count",
+                    required_body_bytes=[1024, 1048576],
                     required_max_concurrent_streams=[1, 100], required_samples_per_role=3,
                     strict_default_spread_limits=True, tcp_sampling=False)
+if drain:
+    manifest["drain_timeout_seconds"] = 2
     del manifest["calibration_min_duration_ms"]
 Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2) + "\n")
 client_arg = ",".join(map(str, client))

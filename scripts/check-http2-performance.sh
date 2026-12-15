@@ -137,11 +137,13 @@ required_lanes = {
 diagnostic_samples = None
 diagnostic_full_matrix = False
 DRAIN = False
+FIXED_CONTROL = False
 if DIAGNOSTIC:
     with open(sys.argv[4], encoding="utf-8") as handle:
         manifest = json.load(handle)
     DRAIN = manifest.get("measurement") == "http2_isolated_duration_drain_v1"
-    if (manifest.get("measurement") not in ("http2_isolated_duration_drain_v1", "http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
+    FIXED_CONTROL = manifest.get("measurement") == "http2_isolated_fixed_count_control_v1"
+    if (manifest.get("measurement") not in ("http2_isolated_fixed_count_control_v1", "http2_isolated_duration_drain_v1", "http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
                                                 "http2_isolated_full_affinity_quality_v1",
                                                 "http2_isolated_balanced_affinity_quality_v1",
                                                 "http2_client_cpu_profile_v1")
@@ -154,13 +156,14 @@ if DIAGNOSTIC:
     diagnostic_full_matrix = manifest["measurement"] in (
         "http2_isolated_full_quality_v1", "http2_isolated_full_affinity_quality_v1",
         "http2_isolated_balanced_affinity_quality_v1",
-        "http2_client_cpu_profile_v1", "http2_isolated_duration_drain_v1")
+        "http2_client_cpu_profile_v1", "http2_isolated_duration_drain_v1", "http2_isolated_fixed_count_control_v1")
     if manifest["measurement"] == "http2_client_cpu_profile_v1":
         if (manifest.get("client_usage_includes_profiler") is not True
                 or manifest.get("client_cpu_profiler") != "perf cpu-clock at 199 Hz without call graphs"):
             fail("HTTP/2 client CPU diagnostic lacks profiler provenance")
     if manifest["measurement"] in ("http2_isolated_full_affinity_quality_v1",
-                                   "http2_isolated_balanced_affinity_quality_v1", "http2_isolated_duration_drain_v1"):
+                                   "http2_isolated_balanced_affinity_quality_v1", "http2_isolated_duration_drain_v1",
+                                   "http2_isolated_fixed_count_control_v1"):
         cpu_sets = []
         for field in ("available_cpus", "client_cpus", "server_cpus"):
             values = manifest.get(field)
@@ -170,7 +173,7 @@ if DIAGNOSTIC:
                 fail(f"invalid HTTP/2 diagnostic CPU set: {field}")
             cpu_sets.append(set(values))
         available, client, server = cpu_sets
-        balanced = DRAIN or manifest["measurement"] == "http2_isolated_balanced_affinity_quality_v1"
+        balanced = DRAIN or FIXED_CONTROL or manifest["measurement"] == "http2_isolated_balanced_affinity_quality_v1"
         if (len(client) != (2 if balanced else 1) or len(server) < (2 if balanced else 1)
                 or client & server or client | server != available):
             fail("HTTP/2 diagnostic CPU sets must form a disjoint available-CPU partition")
@@ -308,20 +311,27 @@ with open(JSONL_PATH, "r", encoding="utf-8") as handle:
         if nonnegative_int(record, "non_2xx_responses", owner) != 0:
             fail(f"{owner} contains non-2xx responses")
         if DRAIN:
-            if (record.get("request_mode") != "duration_drain" or record.get("drain_timeout_seconds") != 2
-                    or target_duration != 10 or manifest.get("loopback_mtu") != 1500
+            if (record.get("drain_timeout_seconds") != 2
                     or manifest.get("request_mode") != "duration_drain" or manifest.get("drain_timeout_seconds") != 2
-                    or record.get("measurement_environment") != manifest
-                    or record.get("configured_clients") != record.get("concurrency")
-                    or record.get("active_clients") != record.get("concurrency")
                     or any(field in record for field in ("calibration_requests", "calibration_duration_ms", "benchmark_request_count"))):
                 fail(f"{owner} lacks complete duration drain accounting")
+        if DRAIN or FIXED_CONTROL:
+            if (target_duration != 10 or manifest.get("loopback_mtu") != 1500
+                    or record.get("measurement_environment") != manifest
+                    or (DRAIN and (record.get("configured_clients") != concurrency
+                                   or record.get("active_clients") != concurrency))
+                    or manifest.get("request_mode") != record.get("request_mode")
+                    or record.get("request_mode") != ("duration_drain" if DRAIN else "fixed_count")):
+                fail(f"{owner} lacks pinned client control provenance")
             client = record.get("load_generator", {})
             if (client.get("version") != "h2load nghttp2/1.71.0" or client.get("build_type") != "Release"
                     or client.get("source_sha256") != "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc"
                     or client.get("replaces_required_gate") is not False):
                 fail(f"{owner} lacks the pinned diagnostic client")
-        else:
+        if not DRAIN:
+            if FIXED_CONTROL and (attempts != 3 or manifest.get("calibration_min_duration_ms") != 8000
+                                  or positive_number(record, "calibration_duration_ms", owner) < 8000):
+                fail(f"{owner} lacks the full fixed-count control calibration")
             if record.get("request_mode", "fixed_count") != "fixed_count":
                 fail(f"{owner} uses an unadopted request mode")
             if nonnegative_int(record, "calibration_requests", owner) == 0:

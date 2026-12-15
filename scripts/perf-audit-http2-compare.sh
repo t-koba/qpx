@@ -28,7 +28,17 @@ case "$QPX_HTTP2_COMPARE_REQUEST_MODE:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
   *) echo "Duration drain requires explicit diagnostic instrumentation" >&2; exit 2 ;;
 esac
 TARGET_DURATION_SECONDS="${QPX_HTTP2_COMPARE_TARGET_DURATION_SECONDS:-10}"
+export QPX_HTTP2_COMPARE_PINNED_CLIENT="${QPX_HTTP2_COMPARE_PINNED_CLIENT:-0}"
+case "$QPX_HTTP2_COMPARE_PINNED_CLIENT:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
+  0:*) ;;
+  1:1) ;;
+  *) echo "Pinned client requires diagnostic instrumentation" >&2; exit 2 ;;
+esac
 CALIBRATION_BYTES="${QPX_HTTP2_COMPARE_CALIBRATION_BYTES:-16777216}"
+if [ "$QPX_HTTP2_COMPARE_REQUEST_MODE" = duration_drain ] && [ "$QPX_HTTP2_COMPARE_PINNED_CLIENT" != 1 ]; then
+  echo "Duration drain requires the verified pinned client" >&2
+  exit 2
+fi
 CALIBRATION_MIN_DURATION_MS="${QPX_HTTP2_COMPARE_CALIBRATION_MIN_DURATION_MS:-2000}"
 CONCURRENCY="${QPX_HTTP2_COMPARE_CONCURRENCY:-64}"
 MULTIPLEX_CONCURRENCY="${QPX_HTTP2_COMPARE_MULTIPLEX_CONCURRENCY:-1}"
@@ -135,7 +145,7 @@ body_profile() {
   fi
 }
 
-if [ "$QPX_HTTP2_COMPARE_REQUEST_MODE" = duration_drain ]; then
+if [ "$QPX_HTTP2_COMPARE_PINNED_CLIENT" = 1 ]; then
   if [ "$TARGET_DURATION_SECONDS" != 10 ]; then
     echo "Duration drain diagnostic requires a ten-second target" >&2
     exit 2
@@ -1084,12 +1094,15 @@ record["kernel_resource_metrics"] = kernel_resource_metrics == "true"
 record["requests_per_cpu_second"] = None if rpcpu == "null" else float(rpcpu)
 record["requests_per_total_cpu_second"] = None if total_rpcpu == "null" else float(total_rpcpu)
 if os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"] == "duration_drain":
-    record.update(request_mode="duration_drain", drain_timeout_seconds=2,
-                  load_generator=json.load(open(os.environ["QPX_HTTP2_COMPARE_DRAIN_DIRECTORY"] + "/provenance.json")))
+    record.update(request_mode="duration_drain", drain_timeout_seconds=2)
 else:
     record["calibration_requests"] = int(calibration_requests)
     record["calibration_duration_ms"] = int(calibration_duration_us) / 1000.0
     record["benchmark_request_count"] = int(benchmark_requests)
+if os.environ["QPX_HTTP2_COMPARE_PINNED_CLIENT"] == "1":
+    record["request_mode"] = os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"]
+    with open(os.environ["QPX_HTTP2_COMPARE_DRAIN_DIRECTORY"] + "/provenance.json") as handle:
+        record["load_generator"] = json.load(handle)
 with open(path, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
 PY
