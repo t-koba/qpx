@@ -29,7 +29,6 @@ pub struct BodyStreamWriteOptions {
 /// envelope in one object.
 pub type MetadataEncoder = Box<dyn FnOnce(u64) -> Result<Vec<u8>> + Send>;
 pub const INDEX_TTL_SECS: u64 = 24 * 60 * 60;
-pub const MAX_CACHE_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_VARIANTS_PER_PRIMARY: usize = 256;
 const BACKGROUND_REVALIDATIONS_SHARDS: usize = 64;
 const REQUEST_COLLAPSE_SHARDS: usize = 64;

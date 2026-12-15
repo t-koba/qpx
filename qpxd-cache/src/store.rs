@@ -8,9 +8,8 @@ use super::no_vary_search::{self, PendingMember, Update as SearchUpdate};
 use super::types::{
     BodyStreamWriteOptions, CACHE_HEADER, CacheBackend, CacheRequestKey, CacheWritebackAdmission,
     CacheWritebackPermit, CachedBody, CachedHeaders, CachedResponseEnvelope, INDEX_TTL_SECS,
-    MAX_CACHE_OBJECT_BYTES, RequestCollapseGuard, ResponseDirectives, RevalidationState,
-    VariantIndex, VarySpec, cache_body_storage_key, cache_status_header,
-    encode_cached_response_metadata,
+    RequestCollapseGuard, ResponseDirectives, RevalidationState, VariantIndex, VarySpec,
+    cache_body_storage_key, cache_status_header, encode_cached_response_metadata,
 };
 use super::util::{cache_namespace, load_variant_index, now_millis, upsert_variant_with_cap};
 use super::vary::{
@@ -170,7 +169,7 @@ pub async fn maybe_store_at(
         &resp_directives,
     );
 
-    let max_cacheable_body_bytes = policy.max_object_bytes.min(MAX_CACHE_OBJECT_BYTES);
+    let max_cacheable_body_bytes = policy.max_object_bytes;
     if !is_storable {
         response
             .headers_mut()
@@ -890,7 +889,7 @@ pub async fn revalidate_not_modified_at<B>(
             Ok(LegacyRefresh {
                 original: encode_cached_response_metadata(&state.envelope)?,
                 body_len: state.envelope.body_len,
-                max_body_bytes: policy.max_object_bytes.min(MAX_CACHE_OBJECT_BYTES),
+                max_body_bytes: policy.max_object_bytes,
                 body_read_timeout,
             })
         })
