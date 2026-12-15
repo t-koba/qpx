@@ -46,6 +46,9 @@
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.
+- ACME failure backoff is configurable via `acme.failure_backoff_initial_secs`
+  (default `3600`) and `acme.failure_backoff_max_secs` (default `86400`); both
+  must be at least `1` and the effective max must be at least the effective initial.
 
 - Configuration reload now follows file and directory symlink replacement and repair, preserves
   spaces in paths, and recovers after missing directories return. For consistent directory swaps,

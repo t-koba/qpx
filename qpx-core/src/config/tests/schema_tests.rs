@@ -758,6 +758,42 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
             .and_then(serde_json::Value::as_u64),
         Some(60)
     );
+    // Configurable ACME failure backoff bounds reject 0 like the loader.
+    for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
+        assert_eq!(
+            schema
+                .pointer(&format!("/$defs/acmeConfig/properties/{field}/minimum"))
+                .and_then(serde_json::Value::as_u64),
+            Some(1),
+            "schema minimum for {field}",
+        );
+    }
+    assert_eq!(
+        schema
+            .pointer("/$defs/acmeConfig/properties/failure_backoff_initial_secs/default")
+            .and_then(serde_json::Value::as_u64),
+        Some(3600)
+    );
+    assert_eq!(
+        schema
+            .pointer("/$defs/acmeConfig/properties/failure_backoff_max_secs/default")
+            .and_then(serde_json::Value::as_u64),
+        Some(86400)
+    );
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for value in [serde_json::json!(0), serde_json::json!(-1)] {
+        for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
+            let config = serde_json::json!({"edges": [], "acme": {(field): value}});
+            assert!(!validator.is_valid(&config), "schema accepted {config}");
+        }
+    }
+    for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
+        let config = serde_json::json!({"edges": [], "acme": {(field): 1}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        let config = serde_json::json!({"edges": [], "acme": {(field): serde_json::Value::Null}});
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+    }
 }
 
 #[test]

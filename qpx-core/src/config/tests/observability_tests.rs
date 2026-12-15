@@ -281,6 +281,157 @@ edges:
 
 #[cfg(feature = "tls-rustls")]
 #[test]
+fn load_config_rejects_zero_failure_backoff_bounds() {
+    for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
+        let dir = unique_tmp_dir();
+        fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = dir.join("zero-backoff.yaml");
+        write_config(
+            &cfg,
+            &format!(
+                r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+  {field}: 0
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+            ),
+        )
+        .expect("write");
+        let err = load_config(&cfg).expect_err("must reject zero backoff");
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            err.to_string()
+                .contains(&format!("acme.{field} must be >= 1")),
+            "unexpected error: {err}",
+        );
+    }
+}
+
+#[cfg(feature = "tls-rustls")]
+#[test]
+fn load_config_rejects_failure_backoff_max_below_initial() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    // Explicit max below the (default) initial is rejected after defaults resolve.
+    let cfg = dir.join("backoff-max-below-initial.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+  failure_backoff_max_secs: 3599
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("must reject max < initial");
+    assert!(
+        err.to_string().contains(
+            "acme.failure_backoff_max_secs (3599) must be >= acme.failure_backoff_initial_secs (3600)"
+        ),
+        "unexpected error: {err}",
+    );
+    // An initial-only value above the default max is likewise rejected (never clamped).
+    let cfg = dir.join("backoff-initial-above-max.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+  failure_backoff_initial_secs: 90000
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("must reject initial > max");
+    fs::remove_dir_all(&dir).ok();
+    assert!(
+        err.to_string().contains(
+            "acme.failure_backoff_max_secs (86400) must be >= acme.failure_backoff_initial_secs (90000)"
+        ),
+        "unexpected error: {err}",
+    );
+}
+
+#[cfg(feature = "tls-rustls")]
+#[test]
+fn load_config_accepts_custom_failure_backoff_bounds() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("custom-backoff.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+  failure_backoff_initial_secs: 60
+  failure_backoff_max_secs: 120
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    let acme = loaded.acme.as_ref().unwrap();
+    assert_eq!(acme.effective_failure_backoff_initial_secs(), 60);
+    assert_eq!(acme.effective_failure_backoff_max_secs(), 120);
+    // Omitted bounds keep the exact historical defaults.
+    let cfg = dir.join("default-backoff.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    fs::remove_dir_all(&dir).ok();
+    let acme = loaded.acme.as_ref().unwrap();
+    assert_eq!(acme.failure_backoff_initial_secs, None);
+    assert_eq!(acme.failure_backoff_max_secs, None);
+    assert_eq!(acme.effective_failure_backoff_initial_secs(), 3600);
+    assert_eq!(acme.effective_failure_backoff_max_secs(), 86400);
+}
+
+#[cfg(feature = "tls-rustls")]
+#[test]
 fn load_config_rejects_tls_alpn01_without_acme_managed_tls() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");

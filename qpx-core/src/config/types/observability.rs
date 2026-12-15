@@ -1,6 +1,7 @@
 use super::super::defaults::*;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct SystemLogConfig {
@@ -113,6 +114,39 @@ pub struct AcmeConfig {
     pub dns_hook: Option<AcmeDnsHookConfig>,
     #[serde(default = "default_acme_renew_before_days")]
     pub renew_before_days: u64,
+    #[serde(default)]
+    pub failure_backoff_initial_secs: Option<u64>,
+    #[serde(default)]
+    pub failure_backoff_max_secs: Option<u64>,
+}
+
+impl AcmeConfig {
+    /// Default initial ACME failure backoff in seconds.
+    pub const DEFAULT_FAILURE_BACKOFF_INITIAL_SECS: u64 = 3600;
+    /// Default maximum ACME failure backoff in seconds.
+    pub const DEFAULT_FAILURE_BACKOFF_MAX_SECS: u64 = 86400;
+
+    /// Effective initial failure backoff: configured value or 3600s when omitted.
+    pub fn effective_failure_backoff_initial_secs(&self) -> u64 {
+        self.failure_backoff_initial_secs
+            .unwrap_or(Self::DEFAULT_FAILURE_BACKOFF_INITIAL_SECS)
+    }
+
+    /// Effective maximum failure backoff: configured value or 86400s when omitted.
+    pub fn effective_failure_backoff_max_secs(&self) -> u64 {
+        self.failure_backoff_max_secs
+            .unwrap_or(Self::DEFAULT_FAILURE_BACKOFF_MAX_SECS)
+    }
+
+    /// Effective initial failure backoff as a [`Duration`].
+    pub fn effective_failure_backoff_initial(&self) -> Duration {
+        Duration::from_secs(self.effective_failure_backoff_initial_secs())
+    }
+
+    /// Effective maximum failure backoff as a [`Duration`].
+    pub fn effective_failure_backoff_max(&self) -> Duration {
+        Duration::from_secs(self.effective_failure_backoff_max_secs())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

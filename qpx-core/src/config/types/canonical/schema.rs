@@ -145,7 +145,9 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "timeout_secs": {"type": "integer", "minimum": 1, "default": 60}
                         }
                     },
-                    "renew_before_days": {"type": "integer", "minimum": 1, "default": 30}
+                    "renew_before_days": {"type": "integer", "minimum": 1, "default": 30},
+                    "failure_backoff_initial_secs": {"type": ["integer", "null"], "minimum": 1, "default": 3600},
+                    "failure_backoff_max_secs": {"type": ["integer", "null"], "minimum": 1, "default": 86400}
                 }
             },
             "capturePolicy": {

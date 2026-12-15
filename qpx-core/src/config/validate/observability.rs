@@ -214,6 +214,19 @@ pub(super) fn validate_acme_config(config: &Config, acme: &AcmeConfig) -> Result
     if acme.renew_before_days == 0 {
         return Err(anyhow!("acme.renew_before_days must be >= 1"));
     }
+    if acme.failure_backoff_initial_secs.is_some_and(|v| v == 0) {
+        return Err(anyhow!("acme.failure_backoff_initial_secs must be >= 1"));
+    }
+    if acme.failure_backoff_max_secs.is_some_and(|v| v == 0) {
+        return Err(anyhow!("acme.failure_backoff_max_secs must be >= 1"));
+    }
+    let effective_initial = acme.effective_failure_backoff_initial_secs();
+    let effective_max = acme.effective_failure_backoff_max_secs();
+    if effective_max < effective_initial {
+        return Err(anyhow!(
+            "acme.failure_backoff_max_secs ({effective_max}) must be >= acme.failure_backoff_initial_secs ({effective_initial})"
+        ));
+    }
     let challenge = acme.challenge.trim();
     match challenge {
         "http-01" | "tls-alpn-01" | "dns-01" => {}

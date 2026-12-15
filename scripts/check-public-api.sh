@@ -62,6 +62,9 @@ check_crate() {
 # writers, and `allow_local_only_remote_coordination` (default false) which opts
 # into reduced-guarantee single-process remote coordination.
 # AcmeDnsHookConfig exposes `timeout_secs` (default 60) to bound DNS challenge hooks.
+# AcmeConfig exposes optional `failure_backoff_initial_secs` (default 3600) and
+# `failure_backoff_max_secs` (default 86400) with effective-value accessors so the
+# ACME failure backoff is configurable without changing omitted-field behaviour.
 # qpx-core intentionally exposes `canonical_fields_for_serialization`, the narrow
 # owner-based header serialization API used by IPC request metadata, and
 # `CompiledMatch::matches_response_size` for known-size response-rule filtering
@@ -88,7 +91,7 @@ check_crate() {
 # recovery controls.
 # UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
-check_crate qpx-core 19e0511373f93b91948b473969f493153729d60103bebd9850001f9201a7a03c
+check_crate qpx-core a8dd8378b3fff41fc3c5ca9cd3d75c7c5e6d880d64c96c5b4a6aea96753f0f81
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

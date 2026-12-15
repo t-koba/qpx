@@ -68,6 +68,8 @@ pub struct AcmeRuntime {
     pub(crate) dns_hook: Option<AcmeDnsHookConfig>,
     pub(crate) certs_dir: PathBuf,
     pub(crate) account_path: PathBuf,
+    pub(crate) failure_backoff_initial: Duration,
+    pub(crate) failure_backoff_max: Duration,
     pub(crate) store: Arc<AcmeCertStore>,
     #[cfg(feature = "http3")]
     pub(crate) quic_store: Arc<AcmeQuicCertStore>,
@@ -134,6 +136,8 @@ pub fn init(
         dns_hook: acme.dns_hook.clone(),
         certs_dir,
         account_path,
+        failure_backoff_initial: acme.effective_failure_backoff_initial(),
+        failure_backoff_max: acme.effective_failure_backoff_max(),
         store: Arc::new(AcmeCertStore::new()),
         #[cfg(feature = "http3")]
         quic_store: Arc::new(AcmeQuicCertStore::new()),

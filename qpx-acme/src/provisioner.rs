@@ -24,18 +24,15 @@ const POST_ISSUANCE_DEFERRAL: Duration = Duration::from_secs(24 * 3600);
 const POST_ISSUANCE_EXPIRY_MARGIN: Duration = Duration::from_secs(3600);
 const MANAGER_PASS_INTERVAL: Duration = Duration::from_secs(3600);
 const MANAGER_WAKEUP_MIN_DELAY: Duration = Duration::from_millis(1);
-const FAILURE_BACKOFF_INITIAL: Duration = Duration::from_secs(3600);
-const FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(24 * 3600);
-
-fn failure_backoff_for_streak(streak: u32) -> Duration {
-    let mut backoff = FAILURE_BACKOFF_INITIAL;
+fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> Duration {
+    let mut backoff = initial;
     for _ in 1..streak {
-        if backoff >= FAILURE_BACKOFF_MAX {
+        if backoff >= max {
             break;
         }
         backoff = backoff.saturating_mul(2);
     }
-    backoff.min(FAILURE_BACKOFF_MAX)
+    backoff.min(max)
 }
 
 // An active deferral is the manager's next deadline: sleeping a full interval past
@@ -318,7 +315,11 @@ fn record_failure_deferral(state: &AcmeRuntime, sni: &str, now: SystemTime) {
     let streak = deferrals
         .get(&key)
         .map_or(1, |&(_, streak)| streak.saturating_add(1));
-    let Some(deadline) = now.checked_add(failure_backoff_for_streak(streak)) else {
+    let Some(deadline) = now.checked_add(failure_backoff_for_streak(
+        state.failure_backoff_initial,
+        state.failure_backoff_max,
+        streak,
+    )) else {
         warn!(sni = %sni, "acme failure backoff exceeds the clock range");
         return;
     };
@@ -1224,6 +1225,13 @@ mod tests {
     const TEST_SNI: &str = "acme.example";
 
     #[cfg(unix)]
+    const FAILURE_BACKOFF_INITIAL: Duration =
+        Duration::from_secs(AcmeConfig::DEFAULT_FAILURE_BACKOFF_INITIAL_SECS);
+    #[cfg(unix)]
+    const FAILURE_BACKOFF_MAX: Duration =
+        Duration::from_secs(AcmeConfig::DEFAULT_FAILURE_BACKOFF_MAX_SECS);
+
+    #[cfg(unix)]
     struct UnusedConfigProvider;
 
     #[cfg(unix)]
@@ -1285,6 +1293,8 @@ mod tests {
                 dns_hook: None,
                 account_path: dir.join("account.json"),
                 certs_dir: dir,
+                failure_backoff_initial: FAILURE_BACKOFF_INITIAL,
+                failure_backoff_max: FAILURE_BACKOFF_MAX,
                 store: Arc::new(AcmeCertStore::new()),
                 #[cfg(feature = "http3")]
                 quic_store: Arc::new(crate::AcmeQuicCertStore::new()),
@@ -2423,6 +2433,8 @@ mod tests {
             http01_listen: None,
             dns_hook: None,
             renew_before_days: 30,
+            failure_backoff_initial_secs: None,
+            failure_backoff_max_secs: None,
         }
     }
 
@@ -2917,6 +2929,8 @@ edges:
                 dns_hook: None,
                 account_path: dir.join("account.json"),
                 certs_dir: dir.clone(),
+                failure_backoff_initial: FAILURE_BACKOFF_INITIAL,
+                failure_backoff_max: FAILURE_BACKOFF_MAX,
                 store: Arc::new(AcmeCertStore::new()),
                 #[cfg(feature = "http3")]
                 quic_store: Arc::new(crate::AcmeQuicCertStore::new()),
@@ -3157,16 +3171,79 @@ edges:
     #[cfg(unix)]
     #[test]
     fn failure_backoff_for_streak_doubles_and_caps() {
-        assert_eq!(failure_backoff_for_streak(1), Duration::from_secs(3600));
-        assert_eq!(failure_backoff_for_streak(2), Duration::from_secs(2 * 3600));
-        assert_eq!(failure_backoff_for_streak(3), Duration::from_secs(4 * 3600));
-        assert_eq!(failure_backoff_for_streak(4), Duration::from_secs(8 * 3600));
         assert_eq!(
-            failure_backoff_for_streak(5),
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 1),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 2),
+            Duration::from_secs(2 * 3600)
+        );
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 3),
+            Duration::from_secs(4 * 3600)
+        );
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 4),
+            Duration::from_secs(8 * 3600)
+        );
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 5),
             Duration::from_secs(16 * 3600)
         );
-        assert_eq!(failure_backoff_for_streak(6), FAILURE_BACKOFF_MAX);
-        assert_eq!(failure_backoff_for_streak(u32::MAX), FAILURE_BACKOFF_MAX);
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, 6),
+            FAILURE_BACKOFF_MAX
+        );
+        assert_eq!(
+            failure_backoff_for_streak(FAILURE_BACKOFF_INITIAL, FAILURE_BACKOFF_MAX, u32::MAX),
+            FAILURE_BACKOFF_MAX
+        );
+        // Custom bounds keep the same doubling shape with their own ceiling.
+        let initial = Duration::from_secs(10);
+        let max = Duration::from_secs(25);
+        assert_eq!(failure_backoff_for_streak(initial, max, 1), initial);
+        assert_eq!(
+            failure_backoff_for_streak(initial, max, 2),
+            Duration::from_secs(20)
+        );
+        assert_eq!(failure_backoff_for_streak(initial, max, 3), max);
+        assert_eq!(failure_backoff_for_streak(initial, max, u32::MAX), max);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failure_deferral_uses_configured_backoff_bounds() {
+        let mut fixture = CertFixture::new();
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // Simulate config-resolved bounds: init() copies the effective
+        // AcmeConfig durations onto the runtime, and the deferral deadline
+        // must follow the configured initial rather than the default hour.
+        let configured_initial = Duration::from_secs(60);
+        let configured_max = Duration::from_secs(120);
+        fixture.0.failure_backoff_initial = configured_initial;
+        fixture.0.failure_backoff_max = configured_max;
+        let state = &fixture.0;
+        record_failure_deferral(state, TEST_SNI, now);
+        assert_eq!(
+            state
+                .failure_deferrals
+                .lock()
+                .unwrap()
+                .get(TEST_SNI)
+                .copied(),
+            Some((now + configured_initial, 1))
+        );
+        record_failure_deferral(state, TEST_SNI, now + configured_initial);
+        assert_eq!(
+            state
+                .failure_deferrals
+                .lock()
+                .unwrap()
+                .get(TEST_SNI)
+                .copied(),
+            Some((now + configured_initial + configured_max, 2))
+        );
     }
 
     #[cfg(unix)]

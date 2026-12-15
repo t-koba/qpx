@@ -249,7 +249,11 @@ not persisted and is lost on restart. A failed certificate ensure records a sepa
 in-memory per-SNI failure backoff: the manager skips new orders for that SNI for one
 hour measured from that failed attempt's completion, doubling after each consecutive
 failure up to a 24-hour ceiling, and clears the streak after a successful issuance or
-reuse. Local validation and reuse of a persisted pair remain available during that
+reuse. The initial interval and the ceiling are configurable with
+`failure_backoff_initial_secs` (default 3600) and `failure_backoff_max_secs`
+(default 86400); both must be at least 1 and the effective max must be at least the
+effective initial, so an initial-only value above 86400 is rejected rather than
+clamped. Local validation and reuse of a persisted pair remain available during that
 backoff, so restoring a valid pair recovers without waiting for the deadline. Like the
 post-success deferral, it is lost on restart.
 qpx does not query ACME Renewal Information (ARI) or randomize the hourly manager
