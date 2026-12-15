@@ -1083,6 +1083,7 @@ impl CacheBackend for DiskCacheBackend {
         namespace: &str,
         key: &str,
     ) -> Result<Option<std::sync::Arc<PrimaryCacheRecord>>> {
+        self.ensure_background_sweep();
         let Some(raw) = self.read_response_metadata(namespace, key).await? else {
             return Ok(None);
         };
@@ -2347,6 +2348,61 @@ mod tests {
             assert_eq!(value.as_ref(), expected);
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn primary_read_starts_expiry_after_construction_outside_runtime() {
+        let dir = temp_dir("primary-expiry-outside-runtime");
+        let config = cfg(dir.clone(), 1024 * 1024);
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+        };
+        {
+            let seed = runtime();
+            seed.block_on(async {
+                let backend = DiskCacheBackend::new(config.clone()).expect("seed backend");
+                backend
+                    .put_primary_index(
+                        "ns",
+                        "primary:maintenance",
+                        serde_json::to_vec(&VariantIndex::default()).expect("encode index"),
+                        BodyStreamWriteOptions {
+                            max_body_bytes: 0,
+                            body_read_timeout: Duration::from_secs(1),
+                            ttl_secs: 1,
+                        },
+                    )
+                    .await
+                    .expect("publish real primary");
+            });
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        let backend = DiskCacheBackend::new(config).expect("backend outside runtime");
+        let file = backend.path_for("ns", &cache_body_storage_key("primary:maintenance"));
+        assert!(
+            file.is_file(),
+            "expired primary must exist before maintenance"
+        );
+        runtime().block_on(async {
+            assert!(
+                backend
+                    .get_decoded_primary_record("ns", "primary:maintenance")
+                    .await
+                    .expect("read expired primary")
+                    .is_none()
+            );
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while file.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("primary reads must start real expired-file reclamation");
+        });
+        fs::remove_dir_all(dir).expect("remove cache directory");
     }
 
     #[tokio::test]
