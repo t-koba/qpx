@@ -3,7 +3,7 @@ use bytes::{Bytes, BytesMut};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, StatusCode, Version};
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use tracing::warn;
 
 const MAX_POOLED_RAW_HEAD_BUFFERS: usize = 64;
@@ -183,32 +183,6 @@ impl RawHttp1ResponseHead {
             return Ok(headers.clone());
         }
 
-        let headers = self.parse_materialized_headers()?;
-        let _ = self.materialized_headers.set(headers);
-        self.materialized_headers
-            .get()
-            .cloned()
-            .ok_or_else(|| anyhow!("materialized response headers were not initialized"))
-    }
-
-    pub(crate) fn into_materialized_headers(self: Arc<Self>) -> Result<HeaderMap> {
-        if !self.finalized {
-            return Err(anyhow!("raw HTTP/1 response head was not finalized"));
-        }
-        match Arc::try_unwrap(self) {
-            Ok(mut raw) => match raw.materialized_headers.take() {
-                Some(headers) => Ok(headers),
-                None => raw.parse_materialized_headers(),
-            },
-            Err(raw) => raw.materialized_headers(),
-        }
-    }
-
-    fn parse_materialized_headers(&self) -> Result<HeaderMap> {
-        if !self.finalized {
-            return Err(anyhow!("raw HTTP/1 response head was not finalized"));
-        }
-
         let mut block = BytesMut::with_capacity(self.header_lines.len() + 2);
         block.extend_from_slice(&self.header_lines);
         block.extend_from_slice(b"\r\n");
@@ -224,7 +198,11 @@ impl RawHttp1ResponseHead {
                 return Err(anyhow!("raw HTTP/1 response head is incomplete"));
             }
         };
-        Ok(headers)
+        let _ = self.materialized_headers.set(headers);
+        self.materialized_headers
+            .get()
+            .cloned()
+            .ok_or_else(|| anyhow!("materialized response headers were not initialized"))
     }
 
     fn append_proxy_status(&mut self, proxy_name: &str) {
@@ -425,9 +403,10 @@ fn is_sanitized_hop_header(name: &[u8], preserve_proxy_auth: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
-    fn consumed_headers_preserve_repeated_fields_and_shared_head() {
+    fn materialized_headers_preserve_repeated_fields_and_shared_head() {
         for shared in [false, true] {
             for pre_materialized in [false, true] {
                 let headers = [
@@ -454,11 +433,11 @@ mod tests {
                 }
                 let raw = Arc::new(raw);
                 let retained = shared.then(|| raw.clone());
-                let mut consumed = raw.into_materialized_headers().expect("consume headers");
-                let cookies: Vec<_> = consumed.get_all("set-cookie").iter().collect();
+                let mut materialized = raw.materialized_headers().expect("materialize headers");
+                let cookies: Vec<_> = materialized.get_all("set-cookie").iter().collect();
                 assert_eq!(cookies, ["first=1", "second=2"]);
-                assert_eq!(consumed["via"], "2 qpx");
-                consumed.remove("set-cookie");
+                assert_eq!(materialized["via"], "2 qpx");
+                materialized.remove("set-cookie");
                 if let Some(retained) = retained {
                     let unchanged = retained.materialized_headers().expect("shared headers");
                     assert_eq!(unchanged.get_all("set-cookie").iter().count(), 2);
@@ -468,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn consumed_headers_reject_unfinalized_and_incomplete_heads() {
+    fn materialized_headers_reject_unfinalized_and_incomplete_heads() {
         for shared in [false, true] {
             for finalized in [false, true] {
                 let mut raw = RawHttp1ResponseHead::from_parsed(
@@ -484,7 +463,7 @@ mod tests {
                 }
                 let raw = Arc::new(raw);
                 let _retained = shared.then(|| raw.clone());
-                assert!(raw.into_materialized_headers().is_err());
+                assert!(raw.materialized_headers().is_err());
             }
         }
     }

@@ -4026,3 +4026,15 @@ distinct. The `http2-revision` diagnostic now uses pinned duration/drain for
 both source revisions, enforcing diagnostic quality and retaining manifests.
 It cannot replace ordinary acceptance: normal CI still invokes the existing
 `http2` fixed-count revision comparison and all performance objectives remain.
+
+The raw-header ownership trial `f27c657` is rejected after duration/drain source
+comparisons [49609427757](https://github.com/t-koba/qpx/actions/runs/49609427757)
+and [49615294350](https://github.com/t-koba/qpx/actions/runs/49615294350).
+Both orders passed raw and diagnostic-quality audits, totaling 144 windows
+and 65,209,288 requests. At 100 streams, current/baseline total CPU efficiency
+was 0.97878/0.99256 for 1 KiB and 0.98011/0.95647 for 1 MiB. Reference drift
+prevents attributing every difference to the trial, but improvement was not
+repeatable. Restore the original materialization path and remove the extra
+ownership branch. Retain repeated-header, shared-head immutability, unfinished
+head, and incomplete-header tests against that path. This rejection is not
+completion of the outstanding performance goals.

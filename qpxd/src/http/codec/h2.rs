@@ -139,7 +139,7 @@ pub(crate) async fn send_h2_response_with_interim(
             && parts.status.is_success()
             && !allow_successful_connect_body);
     let mut headers = if let Some(raw) = parts.extensions.remove::<Arc<RawHttp1ResponseHead>>() {
-        raw.into_materialized_headers()?
+        raw.materialized_headers()?
     } else {
         parts.headers
     };
