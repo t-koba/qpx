@@ -152,17 +152,46 @@ async fn head_lookup_reuses_get_cache_entry_without_body() {
     .await
     .expect("store");
 
-    let head_req = qpx_core::http_message::Request::from_http(
-        http::Request::builder()
-            .method(Method::HEAD)
-            .uri("http://example.com/head-shared")
-            .header(HOST, "example.com")
-            .body(())
-            .expect("head request"),
+    let mut head_req = make_head_request("/head-shared");
+    head_req.headers_mut().insert(
+        ord("cache-control"),
+        http::HeaderValue::from_static("only-if-cached"),
     );
     let head_key = CacheRequestKey::for_lookup(&head_req, "http")
-        .expect("key")
-        .expect("some key");
+        .unwrap()
+        .unwrap();
+
+    // A pre-upgrade HEAD index must not hide the fresh GET representation.
+    let backend = &backends["b"];
+    let namespace = &super::util::cache_namespace(&policy(), "default");
+    let get_index = backend
+        .get_decoded_variant_index(namespace, &key.primary_index_storage_key_arc())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut legacy = backend
+        .get(namespace, &get_index.variants[0])
+        .await
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    legacy[crate::types::CACHE_METADATA_MAGIC.len() - 1] = 1;
+    let variant = variant_storage_key(&head_key.primary_hash(), &[]);
+    backend.put(namespace, &variant, &legacy, 60).await.unwrap();
+    let index = VariantIndex {
+        variants: vec![variant],
+        search_path: None,
+    };
+    backend
+        .put(
+            namespace,
+            &head_key.primary_index_storage_key_arc(),
+            &serde_json::to_vec(&index).unwrap(),
+            60,
+        )
+        .await
+        .unwrap();
+
     let out = lookup(
         &head_req,
         &head_key,

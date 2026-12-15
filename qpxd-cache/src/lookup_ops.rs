@@ -10,7 +10,7 @@ use super::freshness::{
 use super::no_vary_search;
 use super::types::{
     CACHE_HEADER, CacheBackend, CacheEntryDisposition, CacheRequestKey, CachedResponseCandidate,
-    CachedResponseEnvelope, LookupOutcome, RequestDirectives, RevalidationState, VariantIndex,
+    CachedResponseEnvelope, LookupOutcome, RequestDirectives, RevalidationState,
     cache_body_storage_key, cache_status_header,
 };
 use super::util::{cache_namespace, now_millis};
@@ -136,8 +136,6 @@ pub async fn lookup(
             ));
         }
     }
-    let index =
-        load_candidate_variant_keys(backend.as_ref(), namespace, key, request_method).await?;
     let lookup = Lookup {
         backend,
         namespace,
@@ -149,51 +147,14 @@ pub async fn lookup(
         content_digest: key.content_digest.as_deref(),
         revalidations,
     };
-    if !index.variants.is_empty() {
-        let metadata = backend
-            .get_decoded_response_metadata_many(namespace, &index.variants)
-            .await?;
-        anyhow::ensure!(
-            metadata.len() == index.variants.len(),
-            "cache backend returned {} metadata values for {} keys",
-            metadata.len(),
-            index.variants.len()
-        );
-        let get = (*request_method == Method::HEAD).then(|| key.with_method_group("GET"));
-        let get_hash = get.as_ref().map(CacheRequestKey::primary_hash_arc);
-        let exact = index
-            .variants
-            .iter()
-            .zip(&metadata)
-            .filter_map(|(variant, envelope)| {
-                let stored_key =
-                    if crate::entry::primary_from_variant_key(variant) == get_hash.as_deref() {
-                        get.as_ref().unwrap_or(key)
-                    } else {
-                        key
-                    };
-                Some((stored_key, variant, envelope.as_deref()?))
-            });
-        let outcome = if index.variants.len() > 1 {
-            let mut exact: Vec<_> = exact.collect();
-            // RFC 9111 §§4 and 4.1 prefer the newest matching response. Use
-            // receipt time for missing or invalid Dates (RFC 9110 §6.6.1),
-            // and keep index order when effective Dates tie.
-            exact.sort_by_cached_key(|(_, _, envelope)| {
-                Reverse(
-                    envelope
-                        .date()
-                        .and_then(parse_http_date_secs)
-                        .unwrap_or(envelope.stored_at_ms / 1000),
-                )
-            });
-            lookup.evaluate(exact.into_iter()).await?
-        } else {
-            lookup.evaluate(exact).await?
-        };
-        if let Some(outcome) = outcome {
-            return Ok(outcome);
-        }
+    if let Some(outcome) = lookup.exact(key).await? {
+        return Ok(outcome);
+    }
+    // A nonempty HEAD index may contain only unusable entries.
+    if *request_method == Method::HEAD
+        && let Some(outcome) = lookup.exact(&key.with_method_group("GET")).await?
+    {
+        return Ok(outcome);
     }
 
     // Inconsistent or inaccessible secondary state must not affect exact URI
@@ -225,6 +186,52 @@ struct Lookup<'a> {
 }
 
 impl Lookup<'_> {
+    async fn exact(&self, key: &CacheRequestKey) -> Result<Option<LookupOutcome>> {
+        let storage_key = key.primary_index_storage_key_arc();
+        let Some(index) = self
+            .backend
+            .get_decoded_variant_index(self.namespace, &storage_key)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if index.variants.is_empty() {
+            return Ok(None);
+        }
+        let metadata = self
+            .backend
+            .get_decoded_response_metadata_many(self.namespace, &index.variants)
+            .await?;
+        anyhow::ensure!(
+            metadata.len() == index.variants.len(),
+            "cache backend returned {} metadata values for {} keys",
+            metadata.len(),
+            index.variants.len()
+        );
+        let exact = index
+            .variants
+            .iter()
+            .zip(&metadata)
+            .filter_map(|(variant, envelope)| Some((key, variant, envelope.as_deref()?)));
+        if index.variants.len() > 1 {
+            let mut exact: Vec<_> = exact.collect();
+            // RFC 9111 §§4 and 4.1 prefer the newest matching response. Use
+            // receipt time for missing or invalid Dates (RFC 9110 §6.6.1),
+            // and keep index order when effective Dates tie.
+            exact.sort_by_cached_key(|(_, _, envelope)| {
+                Reverse(
+                    envelope
+                        .date()
+                        .and_then(parse_http_date_secs)
+                        .unwrap_or(envelope.stored_at_ms / 1000),
+                )
+            });
+            self.evaluate(exact.into_iter()).await
+        } else {
+            self.evaluate(exact).await
+        }
+    }
+
     async fn evaluate<'a>(
         &self,
         candidates: impl Iterator<Item = (&'a CacheRequestKey, &'a String, &'a CachedResponseEnvelope)>,
@@ -396,32 +403,6 @@ fn miss_or_only_if_cached(req: &RequestDirectives) -> LookupOutcome {
     } else {
         LookupOutcome::Miss
     }
-}
-
-async fn load_candidate_variant_keys(
-    backend: &dyn CacheBackend,
-    namespace: &str,
-    key: &CacheRequestKey,
-    request_method: &Method,
-) -> Result<Arc<VariantIndex>> {
-    let primary = key.primary_hash_arc();
-    let storage_key = super::vary::index_storage_key(primary.as_ref());
-    let mut variants = backend
-        .get_decoded_variant_index(namespace, storage_key.as_str())
-        .await?
-        .unwrap_or_else(|| Arc::new(VariantIndex::default()));
-    if variants.variants.is_empty() && *request_method == Method::HEAD {
-        let get_key = key.with_method_group("GET");
-        let get_storage_key = get_key.primary_index_storage_key_arc();
-        let get_variants = backend
-            .get_decoded_variant_index(namespace, &get_storage_key)
-            .await?
-            .unwrap_or_else(|| Arc::new(VariantIndex::default()));
-        if !get_variants.variants.is_empty() {
-            variants = get_variants;
-        }
-    }
-    Ok(variants)
 }
 
 async fn load_cached_response(
