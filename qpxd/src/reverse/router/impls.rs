@@ -2,7 +2,9 @@
 use super::TlsPassthroughRoute;
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::compile::compile_upstream_pool;
-use super::compile::refresh_dynamic_upstreams;
+use super::compile::{
+    ReverseDiscoveryEntry, apply_reverse_discovery_outcomes, refresh_dynamic_upstreams,
+};
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::selection::select_upstream_inner;
 use super::selection::{
@@ -40,7 +42,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::watch;
 use tokio::time::Duration;
-use tracing::warn;
 
 mod http_route;
 
@@ -262,6 +263,13 @@ impl UpstreamEndpointSet {
         }
         let pool = self.clone();
         tokio::spawn(async move {
+            // Per-entry stale-hold state plus last-good endpoints: one entry's
+            // failure or expiry never clears another entry's endpoints.
+            let mut entries: Vec<ReverseDiscoveryEntry> = pool
+                .discovery
+                .iter()
+                .map(|entry| ReverseDiscoveryEntry::new(entry.base_upstream.clone(), &entry.config))
+                .collect();
             let mut delay = Duration::ZERO;
             loop {
                 tokio::select! {
@@ -273,22 +281,20 @@ impl UpstreamEndpointSet {
                         continue;
                     }
                 }
-                match refresh_dynamic_upstreams(&pool.discovery).await {
-                    Ok((resolved, next_delay)) => {
-                        let combined = pool.reconcile_dynamic_endpoints(resolved);
-                        pool.endpoints.store(Arc::new(combined));
-                        delay = next_delay;
-                    }
-                    Err(err) => {
-                        warn!(error = ?err, "reverse dynamic upstream discovery failed");
-                        delay = pool
-                            .discovery
-                            .iter()
-                            .map(|entry| Duration::from_millis(entry.config.interval_ms))
-                            .min()
-                            .unwrap_or_else(|| Duration::from_secs(30));
-                    }
+                // Sequential per-entry refresh: one entry's error or timeout is
+                // that entry's outcome and never discards other entries'
+                // successes.
+                let outcomes = refresh_dynamic_upstreams(&pool.discovery).await;
+                let now_ms = now_millis();
+                let (maybe_flattened, next_delay) =
+                    apply_reverse_discovery_outcomes(&mut entries, &outcomes, now_ms);
+                // `None` before any entry's first valid answer preserves the
+                // seed endpoints instead of storing an empty combined set.
+                if let Some(flattened) = maybe_flattened {
+                    let combined = pool.reconcile_dynamic_endpoints(flattened);
+                    pool.endpoints.store(Arc::new(combined));
                 }
+                delay = next_delay;
             }
         });
     }
