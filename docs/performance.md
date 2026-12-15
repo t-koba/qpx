@@ -3989,3 +3989,12 @@ against generated/persisted certificates and real rotated pcap files. Remove
 two stale dependency-duplication exceptions, without adding any advisory ignore
 or disabling features. Security updates do not establish performance adoption;
 all existing performance criteria and independent-run requirements remain.
+
+
+The Windows run after the security update exposes an invalid assumption in
+its new capture test: secure output creation deliberately fails closed on
+non-Unix platforms without owner-only file permissions. Keep that policy.
+Test UTC filename formatting on all platforms, real capture rotation on Unix,
+and actual secure-creation rejection on non-Unix. The shared filename helper
+normalizes its timestamp to UTC; the portable test crosses a UTC date boundary.
+No production file permission check or supported feature is removed.

@@ -222,13 +222,7 @@ impl RotatingFileSink {
 
     fn rotate(&mut self) -> Result<()> {
         self.index = self.index.saturating_add(1);
-        let filename = format!(
-            "capture-{}-{:06}.pcapng",
-            time::OffsetDateTime::now_utc().format(time::macros::format_description!(
-                "[year][month][day][hour][minute][second]"
-            ))?,
-            self.index
-        );
+        let filename = capture_file_name(time::OffsetDateTime::now_utc(), self.index)?;
         let path = self.dir.join(filename);
         self.file = open_secure_file(&path)?;
         self.current_size = 0;
@@ -238,6 +232,15 @@ impl RotatingFileSink {
         self.blocks_since_flush = 0;
         Ok(())
     }
+}
+
+fn capture_file_name(now: time::OffsetDateTime, index: u64) -> Result<String> {
+    let timestamp =
+        now.to_offset(time::UtcOffset::UTC)
+            .format(time::macros::format_description!(
+                "[year][month][day][hour][minute][second]"
+            ))?;
+    Ok(format!("capture-{timestamp}-{index:06}.pcapng"))
 }
 
 fn duration_as_saturating_nanos(duration: Duration) -> u64 {
@@ -392,6 +395,37 @@ fn ensure_not_symlink(path: &Path, label: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn capture_file_names_use_utc_and_fixed_width_components() {
+        let now = time::macros::datetime!(2026-12-15 01:04:05 +02:00);
+        assert_eq!(
+            capture_file_name(now, 7).expect("format capture name"),
+            "capture-20261214230405-000007.pcapng"
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn capture_sink_rejects_platforms_without_secure_file_creation() {
+        let dir = tempfile::tempdir().expect("real capture directory");
+        let preface = Arc::new(crate::pcap::build_pcap_preface().expect("pcap preface"));
+        let error = RotatingFileSink::new(dir.path().to_path_buf(), 1024, preface)
+            .err()
+            .expect("unsupported secure creation must fail closed");
+        assert!(
+            error
+                .to_string()
+                .contains("secure file creation is not supported")
+        );
+        assert!(
+            fs::read_dir(dir.path())
+                .expect("read capture directory")
+                .next()
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn rotated_capture_files_keep_timestamp_names_and_real_pcap_headers() {
         let dir = tempfile::tempdir().expect("real capture directory");
