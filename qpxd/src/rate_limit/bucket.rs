@@ -158,13 +158,24 @@ impl BucketState {
         )
     }
 
-    fn is_full(&mut self, now: Instant, now_nanos: u64) -> bool {
+    fn full_at(&mut self, now: Instant, now_nanos: u64) -> u64 {
         match self {
-            Self::Atomic(bucket) => *bucket.theoretical_arrival_nanos.get_mut() <= now_nanos,
+            Self::Atomic(bucket) => *bucket.theoretical_arrival_nanos.get_mut(),
             Self::Locked(bucket) => {
                 let mut projected = bucket.get_mut().clone();
                 projected.refill(now);
-                projected.tokens >= projected.capacity
+                if projected.tokens >= projected.capacity {
+                    return now_nanos;
+                }
+                let seconds = (projected.capacity - projected.tokens) / projected.refill_per_sec;
+                let delay = (seconds * 1e9).round() as u64;
+                let skew = projected
+                    .last_refill
+                    .saturating_duration_since(now)
+                    .as_nanos();
+                now_nanos
+                    .saturating_add(skew.min(u64::MAX as u128) as u64)
+                    .saturating_add(delay.max(1))
             }
         }
     }
@@ -194,51 +205,77 @@ struct BucketEntry {
 struct LimiterInner {
     buckets: LruCache<LimiterKey, Arc<BucketEntry>>,
     ttl_nanos: u64,
+    next_scan_at_nanos: u64,
+    next_victim_at_nanos: u64,
 }
 
 impl LimiterInner {
     fn new(max_entries: usize, ttl: Duration) -> Self {
         Self {
+            next_scan_at_nanos: u64::MAX,
+            next_victim_at_nanos: u64::MAX,
             buckets: LruCache::new(nonzero_capacity(max_entries)),
             ttl_nanos: ttl.as_nanos().min(u64::MAX as u128) as u64,
         }
     }
 
-    // Only on a miss. Return the oldest fresh replacement if TTL pruning makes no room.
+    // Touches only postpone idleness or full refill. Fold new entries into both
+    // minima after their first charge: pruning must wait at least another TTL,
+    // but capacity replacement need only wait for refill.
+    fn track(&mut self, last_seen: u64, full_at: u64) {
+        let idle_at = last_seen.saturating_add(self.ttl_nanos);
+        self.next_scan_at_nanos = self.next_scan_at_nanos.min(idle_at.max(full_at));
+        self.next_victim_at_nanos = self.next_victim_at_nanos.min(full_at);
+    }
+
     fn prune(&mut self, now: Instant, now_nanos: u64) -> Option<LimiterKey> {
+        let prune_due = now_nanos >= self.next_scan_at_nanos;
         let at_capacity = self.buckets.len() == self.buckets.cap().get();
-        let cutoff = now_nanos.checked_sub(self.ttl_nanos);
-        if !at_capacity && cutoff.is_none() {
+        if !prune_due && (!at_capacity || now_nanos < self.next_victim_at_nanos) {
             return None;
         }
         let mut expired = Vec::new();
         let mut replacement = None;
+        let mut next_scan = u64::MAX;
+        let mut next_victim = u64::MAX;
         // Neither hot-cache activity nor outstanding debt follows shard LRU order.
         for (key, entry) in self.buckets.iter_mut().rev() {
-            let need_victim = at_capacity && expired.is_empty() && replacement.is_none();
-            if !need_victim
-                && cutoff.is_none_or(|t| entry.last_seen_nanos.load(Ordering::Relaxed) > t)
-            {
-                continue;
-            }
-            // Recheck idleness after excluding hot-cache readers and in-flight operations.
+            // Shared buckets have no known release time and cannot be removed.
             let Some(entry) = Arc::get_mut(entry) else {
                 continue;
             };
-            if !entry.bucket.is_full(now, now_nanos) {
-                continue;
-            }
-            if cutoff.is_some_and(|t| *entry.last_seen_nanos.get_mut() <= t) {
-                expired.push(key.clone());
-            } else if need_victim {
-                replacement = Some(key.clone());
-                if cutoff.is_none() {
-                    break;
+            let full_at = entry.bucket.full_at(now, now_nanos);
+            let seen = *entry.last_seen_nanos.get_mut();
+            let idle_at = seen.saturating_add(self.ttl_nanos);
+            if full_at <= now_nanos {
+                if idle_at <= now_nanos {
+                    expired.push(key.clone());
+                    continue;
+                }
+                if at_capacity && expired.is_empty() && replacement.is_none() {
+                    if !prune_due {
+                        // Partial victim search: keep the conservative gates.
+                        return Some(key.clone());
+                    }
+                    replacement = Some((key.clone(), seen, full_at));
+                    continue;
                 }
             }
+            next_scan = next_scan.min(idle_at.max(full_at));
+            next_victim = next_victim.min(full_at);
         }
-        if expired.is_empty() {
-            return replacement;
+        // Bound the retry when only shared entries remain.
+        if next_victim == u64::MAX {
+            next_victim = now_nanos.saturating_add(self.ttl_nanos);
+            next_scan = next_victim;
+        }
+        self.next_scan_at_nanos = next_scan;
+        self.next_victim_at_nanos = next_victim;
+        if let Some((key, seen, full_at)) = replacement {
+            if expired.is_empty() {
+                return Some(key);
+            }
+            self.track(seen, full_at);
         }
         for key in expired {
             self.buckets.pop(&key);
@@ -246,27 +283,48 @@ impl LimiterInner {
         None
     }
 
+    fn insert<R>(
+        &mut self,
+        key: LimiterKey,
+        now: Instant,
+        now_nanos: u64,
+        mut bucket: BucketState,
+        operation: impl FnOnce(&BucketState) -> R,
+    ) -> (Arc<BucketEntry>, R) {
+        // Leave put's LRU eviction as a last resort when no unshared bucket is full.
+        if let Some(victim) = self.prune(now, now_nanos) {
+            self.buckets.pop(&victim);
+        }
+        let result = operation(&bucket);
+        self.track(now_nanos, bucket.full_at(now, now_nanos));
+        let entry = Arc::new(BucketEntry {
+            bucket,
+            last_seen_nanos: AtomicU64::new(now_nanos),
+        });
+        self.buckets.put(key, entry.clone());
+        (entry, result)
+    }
+
+    #[cfg(test)]
     fn entry(
         &mut self,
         key: LimiterKey,
         now: Instant,
         now_nanos: u64,
         capacity: f64,
-        refill_per_sec: f64,
+        rate: f64,
     ) -> Arc<BucketEntry> {
         if let Some(entry) = self.buckets.get(&key) {
             return entry.clone();
         }
-        // Leave put's LRU eviction as a last resort when no unshared bucket is full.
-        if let Some(victim) = self.prune(now, now_nanos) {
-            self.buckets.pop(&victim);
-        }
-        let entry = Arc::new(BucketEntry {
-            bucket: BucketState::new(capacity, refill_per_sec, now),
-            last_seen_nanos: AtomicU64::new(now_nanos),
-        });
-        self.buckets.put(key, entry.clone());
-        entry
+        self.insert(
+            key,
+            now,
+            now_nanos,
+            BucketState::new(capacity, rate, now),
+            |_| (),
+        )
+        .0
     }
 }
 
@@ -329,19 +387,26 @@ impl RateLimiter {
         drop(cached);
 
         let shard = qpx_http::sharding::masked(&key, self.shard_mask);
-        let entry = self.shards[shard].lock().entry(
-            key.clone(),
-            now,
-            now_nanos,
-            self.capacity,
-            self.refill_per_sec,
-        );
-        self.hot.store(Some(Arc::new(HotBucketEntry {
-            key,
-            entry: entry.clone(),
-        })));
-        entry.last_seen_nanos.store(now_nanos, Ordering::Relaxed);
-        operation(&entry.bucket)
+        let mut inner = self.shards[shard].lock();
+        let (entry, result) = if let Some(entry) = inner.buckets.get(&key).cloned() {
+            drop(inner);
+            entry
+                .last_seen_nanos
+                .fetch_max(now_nanos, Ordering::Relaxed);
+            let result = operation(&entry.bucket);
+            (entry, result)
+        } else {
+            inner.insert(
+                key.clone(),
+                now,
+                now_nanos,
+                BucketState::new(self.capacity, self.refill_per_sec, now),
+                operation,
+            )
+        };
+        self.hot
+            .store(Some(Arc::new(HotBucketEntry { key, entry })));
+        result
     }
 
     pub(crate) fn try_acquire_with_context(
@@ -399,6 +464,62 @@ mod atomic_tests {
     use super::*;
 
     #[test]
+    fn fresh_miss_skips_scan_until_refreshed_ttl() {
+        let start = Instant::now();
+        let mut shard = LimiterInner::new(4, Duration::from_nanos(100));
+        let entry = shard.entry(LimiterKey::Global, start, 0, 1.0, 1.0);
+        entry.last_seen_nanos.store(90, Ordering::Relaxed);
+        drop(entry);
+        shard.prune(start + Duration::from_nanos(100), 100);
+        assert_eq!(shard.next_scan_at_nanos, 190);
+        // A rescan would notice this touch and advance the gate.
+        shard
+            .buckets
+            .peek(&LimiterKey::Global)
+            .unwrap()
+            .last_seen_nanos
+            .store(150, Ordering::Relaxed);
+        shard.entry(
+            LimiterKey::Text("b".into()),
+            start + Duration::from_nanos(189),
+            189,
+            1.0,
+            1.0,
+        );
+        assert_eq!(shard.next_scan_at_nanos, 190);
+        assert_eq!(shard.buckets.len(), 2);
+    }
+
+    #[test]
+    fn capacity_miss_waits_for_refill_not_idle_ttl() {
+        let start = Instant::now();
+        let mut shard = LimiterInner::new(2, Duration::from_secs(10));
+        for key in ["a", "b"] {
+            shard
+                .entry(LimiterKey::Text(key.into()), start, 0, 1.0, 1.0)
+                .bucket
+                .reserve_delay(start, 0, 2);
+        }
+        assert_eq!(shard.prune(start, 0), None);
+        assert_eq!(shard.next_victim_at_nanos, 2_000_000_000);
+        let b = LimiterKey::Text("b".into());
+        let early = start + Duration::from_secs(1);
+        shard.insert(
+            LimiterKey::Global,
+            early,
+            1_000_000_000,
+            BucketState::new(1.0, 1.0, early),
+            |bucket| bucket.reserve_delay(early, 1_000_000_000, 3),
+        );
+        assert_eq!(shard.next_victim_at_nanos, 2_000_000_000);
+        assert_eq!(shard.next_scan_at_nanos, 10_000_000_000);
+        assert_eq!(
+            shard.prune(start + Duration::from_secs(2), 2_000_000_000),
+            Some(b)
+        );
+    }
+
+    #[test]
     fn configured_entry_ttl_controls_idle_bucket_pruning() {
         let limiter = RateLimiter::new(KeyKind::Global, 1.0, 1.0, Duration::from_millis(1));
         let mut shard = limiter.shards[0].lock();
@@ -424,13 +545,14 @@ mod atomic_tests {
                 }
                 drop(entry);
 
+                let full_secs = if debt { 2.0 } else { 1.0 } / rate;
                 if debt {
                     shard.prune(start + Duration::from_millis(200), 200_000_000);
                     assert_eq!(shard.buckets.len(), 1, "reservation still outstanding");
+                    assert_eq!(shard.next_scan_at_nanos, (full_secs * 1e9) as u64);
                 }
 
                 // Half a second short of full, including after any pacing delay has elapsed.
-                let full_secs = if debt { 2.0 } else { 1.0 } / rate;
                 let early = start + Duration::from_secs_f64(full_secs - 0.5);
                 let nanos = early.duration_since(start).as_nanos() as u64;
                 shard.prune(early, nanos);
