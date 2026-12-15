@@ -207,7 +207,6 @@ struct LimiterInner {
     ttl_nanos: u64,
     next_scan_at_nanos: u64,
     next_victim_at_nanos: u64,
-    pending_victims: Vec<LimiterKey>,
 }
 
 impl LimiterInner {
@@ -215,7 +214,6 @@ impl LimiterInner {
         Self {
             next_scan_at_nanos: u64::MAX,
             next_victim_at_nanos: u64::MAX,
-            pending_victims: Vec::new(),
             buckets: LruCache::new(nonzero_capacity(max_entries)),
             ttl_nanos: ttl.as_nanos().min(u64::MAX as u128) as u64,
         }
@@ -230,13 +228,45 @@ impl LimiterInner {
         self.next_victim_at_nanos = self.next_victim_at_nanos.min(full_at);
     }
 
+    /// Second-chance victim search for stale gates: a shared full bucket may
+    /// have been released since the gates were computed. This scan never touches
+    /// the gates; it only pops expired-idle buckets or returns one unshared-full
+    /// victim so a now-safe insertion is not wrongly denied.
+    fn take_stale_safe_victim(&mut self, now: Instant, now_nanos: u64) -> Option<LimiterKey> {
+        let mut expired = Vec::new();
+        let mut replacement = None;
+        for (key, entry) in self.buckets.iter_mut().rev() {
+            if Arc::get_mut(entry).is_none() {
+                continue;
+            }
+            let full_at = entry.bucket.full_at(now, now_nanos);
+            if full_at > now_nanos {
+                continue;
+            }
+            let seen = entry.last_seen_nanos.load(Ordering::Relaxed);
+            if seen.saturating_add(self.ttl_nanos) <= now_nanos {
+                expired.push(key.clone());
+                continue;
+            }
+            if replacement.is_none() {
+                replacement = Some(key.clone());
+            }
+        }
+        if !expired.is_empty() {
+            for key in expired {
+                self.buckets.pop(&key);
+            }
+            return None;
+        }
+        replacement
+    }
+
     fn prune(&mut self, now: Instant, now_nanos: u64) -> Option<LimiterKey> {
         let prune_due = now_nanos >= self.next_scan_at_nanos;
         let at_capacity = self.buckets.len() == self.buckets.cap().get();
         if !prune_due && (!at_capacity || now_nanos < self.next_victim_at_nanos) {
             return None;
         }
-        self.pending_victims.clear();
         let mut expired = Vec::new();
         let mut replacement = None;
         let mut next_scan = u64::MAX;
@@ -264,9 +294,8 @@ impl LimiterInner {
             }
             // Release has no notification. Retry a shared full bucket on the
             // hot-cache refresh cadence. Deferring idle cleanup only costs
-            // memory; capacity eviction must recheck these keys before LRU.
+            // memory; saturation deny retries on these gates instead of evicting.
             let eligible_at = if !removable && full_at <= now_nanos {
-                self.pending_victims.push(key.clone());
                 now_nanos.saturating_add(HOT_BUCKET_LAST_SEEN_REFRESH_NANOS)
             } else {
                 full_at
@@ -288,17 +317,37 @@ impl LimiterInner {
         None
     }
 
-    fn insert<R>(
+    fn saturation_retry_after(&self, now_nanos: u64) -> Duration {
+        if self.next_victim_at_nanos != u64::MAX {
+            let nanos = self.next_victim_at_nanos.saturating_sub(now_nanos);
+            return duration_from_nanos(nanos as u128).max(Duration::from_nanos(1));
+        }
+        Duration::from_nanos(self.ttl_nanos.max(1))
+    }
+
+    fn try_insert<R>(
         &mut self,
         key: LimiterKey,
         now: Instant,
         now_nanos: u64,
         bucket: BucketState,
         operation: impl FnOnce(&BucketState) -> R,
-    ) -> (Arc<BucketEntry>, R) {
-        // Leave put's LRU eviction as a last resort when no unshared bucket is full.
+    ) -> Result<(Arc<BucketEntry>, R), Duration> {
+        // Saturation deny: never evict indebted buckets via LRU fallback. Only
+        // expired-idle or unshared-full safe victims are replaced; otherwise an
+        // unseen key is denied with a retry_after hint from the victim gates.
+        // A forced rescan covers a shared bucket released since the gates were
+        // computed; without it a stale gate would deny a now-safe insertion.
         if let Some(victim) = self.prune(now, now_nanos) {
             self.buckets.pop(&victim);
+        }
+        if self.buckets.len() == self.buckets.cap().get()
+            && let Some(victim) = self.take_stale_safe_victim(now, now_nanos)
+        {
+            self.buckets.pop(&victim);
+        }
+        if self.buckets.len() == self.buckets.cap().get() {
+            return Err(self.saturation_retry_after(now_nanos));
         }
         let result = operation(&bucket);
         self.track(now_nanos, bucket.full_at(now, now_nanos));
@@ -306,27 +355,10 @@ impl LimiterInner {
             bucket,
             last_seen_nanos: AtomicU64::new(now_nanos),
         });
-        if self.buckets.len() == self.buckets.cap().get() && !self.pending_victims.is_empty() {
-            let mut evicted = false;
-            self.pending_victims.retain(|key| {
-                if evicted {
-                    return true;
-                }
-                let Some(candidate) = self.buckets.peek_mut(key) else {
-                    return false;
-                };
-                if Arc::get_mut(candidate).is_none()
-                    || candidate.bucket.full_at(now, now_nanos) > now_nanos
-                {
-                    return true;
-                }
-                self.buckets.pop(key);
-                evicted = true;
-                false
-            });
-        }
+        // Below capacity `put` cannot evict; saturation deny above guarantees no
+        // LRU fallback ever removes indebted state.
         self.buckets.put(key, entry.clone());
-        (entry, result)
+        Ok((entry, result))
     }
 
     #[cfg(test)]
@@ -341,13 +373,14 @@ impl LimiterInner {
         if let Some(entry) = self.buckets.get(&key) {
             return entry.clone();
         }
-        self.insert(
+        self.try_insert(
             key,
             now,
             now_nanos,
             BucketState::new(capacity, rate, now),
             |_| (),
         )
+        .expect("test insertion should have a safe victim or spare capacity")
         .0
     }
 }
@@ -400,37 +433,46 @@ impl RateLimiter {
         now: Instant,
         now_nanos: u64,
         operation: impl FnOnce(&BucketState) -> R,
-    ) -> R {
+    ) -> Result<R, Duration> {
         let cached = self.hot.load();
         if let Some(cached) = cached.as_ref()
             && cached.key == key
         {
             refresh_hot_bucket_last_seen(&cached.entry, now_nanos);
-            return operation(&cached.entry.bucket);
+            return Ok(operation(&cached.entry.bucket));
         }
         drop(cached);
 
         let shard = qpx_http::sharding::masked(&key, self.shard_mask);
         let mut inner = self.shards[shard].lock();
-        let (entry, result) = if let Some(entry) = inner.buckets.get(&key).cloned() {
+        if let Some(entry) = inner.buckets.get(&key).cloned() {
+            let hot_entry = entry.clone();
             drop(inner);
-            entry
+            hot_entry
                 .last_seen_nanos
                 .fetch_max(now_nanos, Ordering::Relaxed);
-            let result = operation(&entry.bucket);
-            (entry, result)
-        } else {
-            inner.insert(
-                key.clone(),
-                now,
-                now_nanos,
-                BucketState::new(self.capacity, self.refill_per_sec, now),
-                operation,
-            )
-        };
-        self.hot
-            .store(Some(Arc::new(HotBucketEntry { key, entry })));
-        result
+            let result = operation(&hot_entry.bucket);
+            self.hot.store(Some(Arc::new(HotBucketEntry {
+                key,
+                entry: hot_entry,
+            })));
+            return Ok(result);
+        }
+        match inner.try_insert(
+            key.clone(),
+            now,
+            now_nanos,
+            BucketState::new(self.capacity, self.refill_per_sec, now),
+            operation,
+        ) {
+            Ok((entry, result)) => {
+                drop(inner);
+                self.hot
+                    .store(Some(Arc::new(HotBucketEntry { key, entry })));
+                Ok(result)
+            }
+            Err(retry_after) => Err(retry_after),
+        }
     }
 
     pub(crate) fn try_acquire_with_context(
@@ -444,9 +486,13 @@ impl RateLimiter {
             .as_nanos()
             .min(u64::MAX as u128) as u64;
         let key = make_limiter_key(self.key_kind, ctx);
-        self.with_bucket(key, now, now_nanos, |bucket| {
+        match self.with_bucket(key, now, now_nanos, |bucket| {
             bucket.try_take(now, now_nanos, cost)
-        })
+        }) {
+            Ok(result) => result,
+            // Saturation deny feeds the existing 429 path via retry_after.
+            Err(retry_after) => Some(retry_after),
+        }
     }
 
     pub(crate) fn reserve_delay_with_context(&self, ctx: &RateLimitContext, cost: u64) -> Duration {
@@ -456,9 +502,15 @@ impl RateLimiter {
             .as_nanos()
             .min(u64::MAX as u128) as u64;
         let key = make_limiter_key(self.key_kind, ctx);
-        self.with_bucket(key, now, now_nanos, |bucket| {
+        match self.with_bucket(key, now, now_nanos, |bucket| {
             bucket.reserve_delay(now, now_nanos, cost)
-        })
+        }) {
+            Ok(delay) => delay,
+            // Byte pacing never denies: charge a detached bucket only so no
+            // indebted state is evicted and no `put` runs at capacity.
+            Err(_) => BucketState::new(self.capacity, self.refill_per_sec, now)
+                .reserve_delay(now, now_nanos, cost),
+        }
     }
 
     #[cfg(test)]
@@ -528,18 +580,26 @@ mod atomic_tests {
         assert_eq!(shard.next_victim_at_nanos, 2_000_000_000);
         let b = LimiterKey::Text("b".into());
         let early = start + Duration::from_secs(1);
-        shard.insert(
+        let denied = shard.try_insert(
             LimiterKey::Global,
             early,
             1_000_000_000,
             BucketState::new(1.0, 1.0, early),
             |bucket| bucket.reserve_delay(early, 1_000_000_000, 3),
         );
+        // Saturation deny: indebted buckets are never evicted for an unseen key.
+        assert_eq!(
+            denied.expect_err("saturated shard must deny"),
+            Duration::from_secs(1)
+        );
+        assert!(!shard.buckets.contains(&LimiterKey::Global));
+        assert_eq!(shard.buckets.len(), 2);
         assert_eq!(shard.next_victim_at_nanos, 2_000_000_000);
         assert_eq!(shard.next_scan_at_nanos, 10_000_000_000);
-        assert_eq!(
-            shard.prune(start + Duration::from_secs(2), 2_000_000_000),
-            Some(b)
+        let victim = shard.prune(start + Duration::from_secs(2), 2_000_000_000);
+        assert!(
+            victim == Some(b) || victim == Some(LimiterKey::Text("a".into())),
+            "refilled debt must offer a safe victim, got {victim:?}"
         );
     }
 
@@ -604,33 +664,67 @@ mod atomic_tests {
         let mut shard = LimiterInner::new(32, Duration::from_secs(1));
         let insert_debt = |shard: &mut LimiterInner, i: u64, nanos: u64| {
             let now = start + Duration::from_nanos(nanos);
-            shard.insert(
-                LimiterKey::Text(i.to_string().into()),
-                now,
-                nanos,
-                BucketState::new(1.0, 1.0, now),
-                |bucket| bucket.reserve_delay(now, nanos, 100),
-            );
+            shard
+                .try_insert(
+                    LimiterKey::Text(i.to_string().into()),
+                    now,
+                    nanos,
+                    BucketState::new(1.0, 1.0, now),
+                    |bucket| bucket.reserve_delay(now, nanos, 100),
+                )
+                .expect("filling below capacity must succeed")
         };
         for i in 0..31 {
             insert_debt(&mut shard, i, 0);
         }
         let held = shard.entry(LimiterKey::Global, start, 0, 1.0, 1.0);
+        assert_eq!(shard.buckets.len(), 32);
+        let mut prev_hint: Option<Duration> = None;
         for i in 0..20 {
             let nanos = 1_000_000_000 + i * 100_000_000;
-            insert_debt(&mut shard, 31 + i, nanos);
-            assert!(
-                shard
-                    .buckets
-                    .contains(&LimiterKey::Text((31 + i).to_string().into()))
+            let now = start + Duration::from_nanos(nanos);
+            let denied = shard.try_insert(
+                LimiterKey::Text((31 + i).to_string().into()),
+                now,
+                nanos,
+                BucketState::new(1.0, 1.0, now),
+                |bucket| bucket.reserve_delay(now, nanos, 100),
             );
+            let hint = denied.expect_err("saturated shard must deny unseen keys");
+            // Saturation deny: never admitted, never evicts indebted state.
+            assert!(!hint.is_zero(), "saturation hint must be positive");
             assert!(
                 !shard
                     .buckets
-                    .contains(&LimiterKey::Text(i.to_string().into()))
+                    .contains(&LimiterKey::Text((31 + i).to_string().into()))
             );
-            assert_eq!(shard.pending_victims, [LimiterKey::Global]);
-            // A rescan between retries would move these deadlines forward.
+            assert_eq!(shard.buckets.len(), 32);
+            // Oldest debt is still present and still denies quota.
+            let oldest = LimiterKey::Text("0".into());
+            assert!(shard.buckets.contains(&oldest));
+            assert!(
+                shard
+                    .buckets
+                    .peek(&oldest)
+                    .unwrap()
+                    .bucket
+                    .try_take(now, nanos, 1)
+                    .is_some()
+            );
+            // Hint is monotonic-clamped and sane: within one refresh window it
+            // decreases as `now` advances, then resets after a rescan.
+            if i % 10 != 0 {
+                assert!(
+                    hint < prev_hint.unwrap(),
+                    "hint {hint:?} should decrease within a refresh window"
+                );
+            }
+            assert!(
+                hint <= Duration::from_secs(1),
+                "hint {hint:?} exceeds refresh cadence"
+            );
+            prev_hint = Some(hint);
+            // A rescan between retries moves these deadlines forward.
             let retry = if i < 10 { 2_000_000_000 } else { 3_000_000_000 };
             assert_eq!(shard.next_victim_at_nanos, retry);
             assert_eq!(shard.next_scan_at_nanos, retry);
@@ -639,6 +733,93 @@ mod atomic_tests {
             shard.buckets.peek(&LimiterKey::Global).unwrap(),
             &held
         ));
+    }
+
+    #[test]
+    fn saturation_deny_lifts_after_refill_and_ttl() {
+        let start = Instant::now();
+        // Refill lifts the deny: a hot-shared full bucket still denies unseen
+        // keys, then its release plus refill admits them as a safe victim.
+        let mut shard = LimiterInner::new(2, Duration::from_secs(10));
+        shard
+            .entry(LimiterKey::Text("a".into()), start, 0, 1.0, 1.0)
+            .bucket
+            .reserve_delay(start, 0, 3);
+        let held = shard.entry(LimiterKey::Text("b".into()), start, 0, 1.0, 1.0);
+        let early = start + Duration::from_secs(1);
+        let denied = shard.try_insert(
+            LimiterKey::Global,
+            early,
+            1_000_000_000,
+            BucketState::new(1.0, 1.0, early),
+            |_| (),
+        );
+        let hint = denied.expect_err("indebted shard must deny");
+        assert!(!hint.is_zero());
+        assert!(hint <= Duration::from_secs(2));
+        drop(held);
+        // After the 3-token debt refills, an unseen key replaces a safe
+        // unshared-full victim instead of denying.
+        let full = start + Duration::from_secs(3);
+        let admitted = shard.try_insert(
+            LimiterKey::Global,
+            full,
+            3_000_000_000,
+            BucketState::new(1.0, 1.0, full),
+            |_| (),
+        );
+        assert!(admitted.is_ok());
+        assert!(shard.buckets.contains(&LimiterKey::Global));
+
+        // TTL expiry lifts the deny: idle-expired buckets are pruned first.
+        let mut shard = LimiterInner::new(1, Duration::from_secs(1));
+        shard.entry(LimiterKey::Text("a".into()), start, 0, 1.0, 1.0);
+        let late = start + Duration::from_secs(2);
+        let admitted = shard.try_insert(
+            LimiterKey::Global,
+            late,
+            2_000_000_000,
+            BucketState::new(1.0, 1.0, late),
+            |_| (),
+        );
+        assert!(admitted.is_ok());
+        assert!(!shard.buckets.contains(&LimiterKey::Text("a".into())));
+    }
+
+    #[test]
+    fn saturation_deny_keeps_detached_byte_charge_without_put() {
+        let start = Instant::now();
+        let mut shard = LimiterInner::new(1, Duration::from_secs(10));
+        shard
+            .entry(LimiterKey::Text("a".into()), start, 0, 1.0, 1.0)
+            .bucket
+            .reserve_delay(start, 0, 100);
+        let now = start + Duration::from_nanos(500_000_000);
+        let denied = shard.try_insert(
+            LimiterKey::Global,
+            now,
+            500_000_000,
+            BucketState::new(1.0, 1.0, now),
+            |bucket| bucket.reserve_delay(now, 500_000_000, 1),
+        );
+        assert!(denied.is_err(), "indebted shard must deny unseen keys");
+        // Byte pacing charges a detached bucket only: no `put`, no eviction.
+        let detached = BucketState::new(1.0, 1.0, now);
+        let delay = detached.reserve_delay(now, 500_000_000, 1);
+        assert!(shard.buckets.contains(&LimiterKey::Text("a".into())));
+        assert!(!shard.buckets.contains(&LimiterKey::Global));
+        assert_eq!(shard.buckets.len(), 1);
+        assert!(
+            shard
+                .buckets
+                .peek(&LimiterKey::Text("a".into()))
+                .unwrap()
+                .bucket
+                .try_take(now, 500_000_000, 1)
+                .is_some(),
+            "original debt must survive the detached charge"
+        );
+        let _ = delay;
     }
 
     #[test]

@@ -267,9 +267,11 @@ cargo build -p qpxd -p qpxf
 - `runtime.rate_limit_entry_ttl_secs` (minimum `1`, default `600` seconds) sets
   how long idle request and byte rate-limit buckets are retained before they
   become eligible for pruning when new keys arrive. TTL pruning removes only
-  fully refilled buckets with no outstanding byte pacing debt. Capacity pressure
-  can still evict buckets before refill. This setting does not govern separate
-  quota or concurrency limits.
+  fully refilled buckets with no outstanding byte pacing debt. At capacity only
+  expired-idle or unshared-full buckets are replaced; unseen keys are denied
+  with a 429 `retry_after` hint instead of evicting indebted buckets, and byte
+  pacing charges a detached bucket without inserting. This setting does not
+  govern separate quota or concurrency limits.
 - `runtime.nameserver_cache_ttl_secs` (minimum `1`, default `60` seconds) controls how long
   forward and reverse DNS discovery reuse the system nameserver list, not DNS answers.
 - `runtime.dns_query_timeout_ms` (minimum `1`, default `2000` ms) bounds each DNS
