@@ -564,12 +564,29 @@ mod epsv_tests {
 
     #[test]
     fn epsv_accepts_delimiters_that_appear_in_port_or_are_parentheses() {
-        // Compatibility tolerance for unframed forms (curl tolerates a missing
-        // outer paren; Apache rejects); the framed paren-delimiter form is
-        // shown in the trailing-text test.
+        // `reply` wraps its argument in `(` + `)`, so each case below is a
+        // framed tuple whose delimiter appears in the port or is a paren:
+        // `(66664466)` (delimiter `6`), `()))6446))` (delimiter `)`), and
+        // `((((6446()` (delimiter `(`).
         assert_eq!(parse_epsv_port(&reply("66664466")).unwrap(), 6446);
         assert_eq!(parse_epsv_port(&reply(")))6446)")).unwrap(), 6446);
         assert_eq!(parse_epsv_port(&reply("(((6446(")).unwrap(), 6446);
+    }
+
+    #[test]
+    fn epsv_tolerates_missing_outer_paren_for_paren_delimiter() {
+        // Compatibility tolerance: curl tolerates a missing outer paren while
+        // Apache rejects it. With a `)` delimiter the tuple terminator doubles
+        // as the line's only `)`, so `reply_line` (which, unlike `reply`, does
+        // not append an outer `)`) still parses. A `|`-delimited line such as
+        // `Entering Extended Passive Mode (|||6446| ready` has no terminator
+        // and is rejected, so only the paren-delimited unframed form is shown.
+        for line in [
+            "Entering Extended Passive Mode ()))6446)",
+            "Entering Extended Passive Mode ()))6446) ready :)",
+        ] {
+            assert_eq!(parse_epsv_port(&reply_line(line)).unwrap(), 6446, "{line}");
+        }
     }
 
     #[test]
