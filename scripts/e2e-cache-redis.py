@@ -54,7 +54,7 @@ results = []
 try:
     with running_server(redis_args, port, root / "redis.log"):
         for scenario in ("small", "large", "head", "range", "no-store", "conditional",
-                         "foreign-validator", "vary-transitions"):
+                         "foreign-validator", "vary-no-store", "vary-transitions"):
             env = {**os.environ, "QPXD_BIN": binary, "QPX_E2E_CACHE_KIND": "redis",
                    "QPX_E2E_CACHE_ENDPOINT": f"redis://127.0.0.1:{port}/0",
                    "PYTHONDONTWRITEBYTECODE": "1"}

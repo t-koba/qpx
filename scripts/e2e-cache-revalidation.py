@@ -14,7 +14,8 @@ import time
 
 root = pathlib.Path(tempfile.mkdtemp(prefix='qpx-revalidation-real-')).resolve()
 case = sys.argv[1] if len(sys.argv) > 1 else 'small'
-assert case in ('small', 'large', 'head', 'range', 'no-store', 'conditional', 'foreign-validator', 'vary-transitions')
+assert case in ('small', 'large', 'head', 'range', 'no-store', 'conditional', 'foreign-validator', 'vary-transitions', 'vary-no-store')
+no_store_case = case in ('no-store', 'vary-no-store')
 cache_kind = os.environ.get('QPX_E2E_CACHE_KIND', 'disk')
 assert cache_kind in ('disk', 'http', 'redis')
 endpoint = os.environ.get('QPX_E2E_CACHE_ENDPOINT', '')
@@ -22,7 +23,7 @@ if cache_kind != 'disk' and not endpoint:
     raise ValueError('External cache endpoint is required')
 cache_storage = f'path: "{root}/cache"\n  max_bytes: 10485760' if cache_kind == 'disk' else f'endpoint: "{endpoint}"'
 payload = root / 'origin.bin'
-payload.write_bytes((b'real persistent response body\n' * 40000)[:1048593] if case in ('large', 'no-store') else b'real persistent response body\n' * 32)
+payload.write_bytes((b'real persistent response body\n' * 40000)[:1048593] if (case == 'large' or no_store_case) else b'real persistent response body\n' * 32)
 etag = '"' + hashlib.sha256(payload.read_bytes()).hexdigest() + '"'
 class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -47,7 +48,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
 origin = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
 origin.daemon_threads = True
 origin.requests = []
-origin.vary = None
+origin.vary = 'accept-language' if case == 'vary-no-store' else None
 origin.cache_control = 'max-age=1, stale-if-error=120'
 threading.Thread(target=origin.serve_forever, daemon=True).start()
 with socket.socket() as port_probe:
@@ -155,7 +156,7 @@ try:
     start()
     results.append(fetch('initial'))
     time.sleep(2.5)
-    origin.cache_control = 'no-store' if case == 'no-store' else 'max-age=120, stale-if-error=120'
+    origin.cache_control = 'no-store' if no_store_case else 'max-age=120, stale-if-error=120'
     if case in ('foreign-validator', 'vary-transitions'):
         payload.write_bytes(b'changed origin response body\n' * 32)
         if case == 'vary-transitions':
@@ -182,7 +183,7 @@ try:
         results.append(fetch('default_after_vary', extra_headers={'Cache-Control': 'no-cache'}))
         await_published_body(previous_body)
     results.append(fetch('warm_after_revalidation'))
-    if case != 'no-store':
+    if not no_store_case:
         await_published_body()
     stop()
     start()
@@ -198,7 +199,7 @@ finally:
     (root / 'result.json').write_text(json.dumps(report, indent=2)+'\n')
 print(json.dumps(report))
 expected_counts = [1, 2, 2, 2]
-if case == 'no-store':
+if no_store_case:
     expected_counts = [1, 2, 3, 4]
 elif case == 'foreign-validator':
     expected_counts = [1, 2, 3, 3]
