@@ -136,10 +136,12 @@ required_lanes = {
 }
 diagnostic_samples = None
 diagnostic_full_matrix = False
+DRAIN = False
 if DIAGNOSTIC:
     with open(sys.argv[4], encoding="utf-8") as handle:
         manifest = json.load(handle)
-    if (manifest.get("measurement") not in ("http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
+    DRAIN = manifest.get("measurement") == "http2_isolated_duration_drain_v1"
+    if (manifest.get("measurement") not in ("http2_isolated_duration_drain_v1", "http2_isolated_mtu_v3", "http2_isolated_full_quality_v1",
                                                 "http2_isolated_full_affinity_quality_v1",
                                                 "http2_isolated_balanced_affinity_quality_v1",
                                                 "http2_client_cpu_profile_v1")
@@ -152,13 +154,13 @@ if DIAGNOSTIC:
     diagnostic_full_matrix = manifest["measurement"] in (
         "http2_isolated_full_quality_v1", "http2_isolated_full_affinity_quality_v1",
         "http2_isolated_balanced_affinity_quality_v1",
-        "http2_client_cpu_profile_v1")
+        "http2_client_cpu_profile_v1", "http2_isolated_duration_drain_v1")
     if manifest["measurement"] == "http2_client_cpu_profile_v1":
         if (manifest.get("client_usage_includes_profiler") is not True
                 or manifest.get("client_cpu_profiler") != "perf cpu-clock at 199 Hz without call graphs"):
             fail("HTTP/2 client CPU diagnostic lacks profiler provenance")
     if manifest["measurement"] in ("http2_isolated_full_affinity_quality_v1",
-                                   "http2_isolated_balanced_affinity_quality_v1"):
+                                   "http2_isolated_balanced_affinity_quality_v1", "http2_isolated_duration_drain_v1"):
         cpu_sets = []
         for field in ("available_cpus", "client_cpus", "server_cpus"):
             values = manifest.get(field)
@@ -168,7 +170,7 @@ if DIAGNOSTIC:
                 fail(f"invalid HTTP/2 diagnostic CPU set: {field}")
             cpu_sets.append(set(values))
         available, client, server = cpu_sets
-        balanced = manifest["measurement"] == "http2_isolated_balanced_affinity_quality_v1"
+        balanced = DRAIN or manifest["measurement"] == "http2_isolated_balanced_affinity_quality_v1"
         if (len(client) != (2 if balanced else 1) or len(server) < (2 if balanced else 1)
                 or client & server or client | server != available):
             fail("HTTP/2 diagnostic CPU sets must form a disjoint available-CPU partition")
@@ -239,7 +241,7 @@ with open(JSONL_PATH, "r", encoding="utf-8") as handle:
             fail(f"{owner} uses an unsupported aggregation")
         if record.get("sampling_order") != "round_robin_interleaved":
             fail(f"{owner} uses an unsupported sampling order")
-        if nonnegative_int(record, "benchmark_schema_version", owner) != 11:
+        if nonnegative_int(record, "benchmark_schema_version", owner) != (12 if DRAIN else 11):
             fail(f"{owner} uses an unsupported benchmark schema")
         if record.get("scheduler_accounting") != "linux_taskstats_tgid_cpu_delay_ns_v1":
             fail(f"{owner} lacks completed-thread scheduler accounting")
@@ -305,10 +307,27 @@ with open(JSONL_PATH, "r", encoding="utf-8") as handle:
             fail(f"{owner} contains failed requests")
         if nonnegative_int(record, "non_2xx_responses", owner) != 0:
             fail(f"{owner} contains non-2xx responses")
-        if nonnegative_int(record, "calibration_requests", owner) == 0:
-            fail(f"{owner} has an empty calibration workload")
-        if nonnegative_int(record, "benchmark_request_count", owner) != requests:
-            fail(f"{owner} benchmark request count does not match completed requests")
+        if DRAIN:
+            if (record.get("request_mode") != "duration_drain" or record.get("drain_timeout_seconds") != 2
+                    or target_duration != 10 or manifest.get("loopback_mtu") != 1500
+                    or manifest.get("request_mode") != "duration_drain" or manifest.get("drain_timeout_seconds") != 2
+                    or record.get("measurement_environment") != manifest
+                    or record.get("configured_clients") != record.get("concurrency")
+                    or record.get("active_clients") != record.get("concurrency")
+                    or any(field in record for field in ("calibration_requests", "calibration_duration_ms", "benchmark_request_count"))):
+                fail(f"{owner} lacks complete duration drain accounting")
+            client = record.get("load_generator", {})
+            if (client.get("version") != "h2load nghttp2/1.71.0" or client.get("build_type") != "Release"
+                    or client.get("source_sha256") != "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc"
+                    or client.get("replaces_required_gate") is not False):
+                fail(f"{owner} lacks the pinned diagnostic client")
+        else:
+            if record.get("request_mode", "fixed_count") != "fixed_count":
+                fail(f"{owner} uses an unadopted request mode")
+            if nonnegative_int(record, "calibration_requests", owner) == 0:
+                fail(f"{owner} has an empty calibration workload")
+            if nonnegative_int(record, "benchmark_request_count", owner) != requests:
+                fail(f"{owner} benchmark request count does not match completed requests")
         for field in (
             "calibration_duration_ms",
             "requests_per_sec",
@@ -331,7 +350,8 @@ with open(JSONL_PATH, "r", encoding="utf-8") as handle:
             "backend_fd_peak",
             "total_fd_peak",
         ):
-            positive_number(record, field, owner)
+            if not DRAIN or field != "calibration_duration_ms":
+                positive_number(record, field, owner)
         if positive_number(record, "total_cpu_ms", owner) < positive_number(record, "cpu_ms", owner):
             fail(f"{owner} total CPU excludes the measured proxy or direct backend")
         if positive_number(record, "total_cpu_ms", owner) < positive_number(record, "backend_cpu_ms", owner):

@@ -7,13 +7,13 @@ if [ "$(uname -s)" != Linux ]; then
   exit 1
 fi
 if [ "${1:-}" != --inside ]; then
-  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ]; }; }; then
-    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections] <comparison-jsonl>" >&2
+  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ] && [ "$1" != --drain ]; }; }; then
+    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections|--drain] <comparison-jsonl>" >&2
     exit 2
   fi
   # The unprivileged measurement must own a newly created output directory.
   mkdir -p "$(dirname "${!#}")"
-  exec sudo --preserve-env=QPXD_BIN,GITHUB_SHA,QPX_HTTP2_COMPARE_LOG_DIR,QPXD_REAL_BIN,QPX_NATIVE_PROFILE_DIR,QPX_NATIVE_PERF_BIN,QPX_NATIVE_WRAPPER_SOURCE,QPX_PERF_NATIVE_IO_TIMELINE,QPX_PERF_MEMORY_MAP_DIAGNOSTICS,QPX_PERF_PROCESS_IO_COUNTERS,QPX_PERF_NATIVE_FD_TARGETS,QPX_HTTP2_COMPARE_BODY_SIZES \
+  exec sudo --preserve-env=QPXD_BIN,GITHUB_SHA,QPX_HTTP2_COMPARE_LOG_DIR,QPXD_REAL_BIN,QPX_NATIVE_PROFILE_DIR,QPX_NATIVE_PERF_BIN,QPX_NATIVE_WRAPPER_SOURCE,QPX_PERF_NATIVE_IO_TIMELINE,QPX_PERF_MEMORY_MAP_DIAGNOSTICS,QPX_PERF_PROCESS_IO_COUNTERS,QPX_PERF_NATIVE_FD_TARGETS,QPX_HTTP2_COMPARE_BODY_SIZES,QPX_HTTP2_COMPARE_DRAIN_DIRECTORY \
     unshare --net bash "$ROOT_DIR/scripts/perf-audit-http2-isolated.sh" --inside "$@"
 fi
 shift
@@ -23,6 +23,7 @@ events=0
 body_sizes="1024 1048576"
 stream_values="1 100"
 case "${1:-}" in
+  --drain) native=1; export QPX_HTTP2_COMPARE_REQUEST_MODE=duration_drain; shift ;;
   --native) native=1; shift ;;
   --phases) native=1; phases=1; shift ;;
   --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values=100; shift ;;
@@ -55,6 +56,9 @@ trap 'rm -rf "$work_dir"' EXIT
 ip link set dev lo mtu 1500 up
 ip -json link show dev lo > "$work_dir/interfaces.json"
 h2load_binary="$(command -v h2load)"
+if [ "${QPX_HTTP2_COMPARE_REQUEST_MODE:-fixed_count}" = duration_drain ]; then
+  h2load_binary="${QPX_HTTP2_COMPARE_DRAIN_DIRECTORY:?duration drain directory is required}/h2load"
+fi
 read -r client_cpus server_cpus < <(python3 - "$work_dir" "$output.environment.json" "$namespace" "$host_namespace" "$h2load_binary" "$native" <<'PY'
 import json
 import os
@@ -70,6 +74,7 @@ interfaces = json.loads((root / "interfaces.json").read_text())
 if len(interfaces) != 1 or interfaces[0]["ifname"] != "lo" or interfaces[0]["mtu"] != 1500:
     raise SystemExit("HTTP/2 isolated loopback MTU was not applied")
 client, server = available[:2], available[2:]
+drain = os.environ.get("QPX_HTTP2_COMPARE_REQUEST_MODE") == "duration_drain"
 manifest = {
     "measurement": "http2_isolated_balanced_v1",
     "network_namespace": sys.argv[3], "host_network_namespace": sys.argv[4],
@@ -81,6 +86,12 @@ manifest = {
     "configuration_diagnostic": False,
     "replaces_required_gate": False,
 }
+if drain:
+    manifest.update(measurement="http2_isolated_duration_drain_v1", request_mode="duration_drain",
+                    drain_timeout_seconds=2, required_body_bytes=[1024, 1048576],
+                    required_max_concurrent_streams=[1, 100], required_samples_per_role=3,
+                    strict_default_spread_limits=True, tcp_sampling=False)
+    del manifest["calibration_min_duration_ms"]
 Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2) + "\n")
 client_arg = ",".join(map(str, client))
 wrapper = root / "h2load"
@@ -105,7 +116,7 @@ if [ "$events" = 1 ]; then
   comparison=(bash "$ROOT_DIR/scripts/perf-diagnose-http2-events.sh" --inside-isolated "$output")
 fi
 taskset -c "$server_cpus" setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups env \
-  PATH="$work_dir:$PATH" QPX_HTTP2_COMPARE_ENVIRONMENT_JSON="$output.environment.json" \
+  PYTHONDONTWRITEBYTECODE=1 PATH="$work_dir:$PATH" QPX_HTTP2_COMPARE_ENVIRONMENT_JSON="$output.environment.json" \
   QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS="$native" QPX_HTTP2_COMPARE_CALIBRATION_MIN_DURATION_MS=8000 \
   QPX_HTTP2_COMPARE_BODY_SIZES="$body_sizes" \
   QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES="$stream_values" QPX_HTTP2_COMPARE_SAMPLE_ATTEMPTS=3 \

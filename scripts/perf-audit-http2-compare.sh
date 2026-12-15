@@ -21,6 +21,12 @@ case "${QPX_PERF_NATIVE_FD_TARGETS:-0}:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
   1:1) ;;
   *) echo "HTTP/2 descriptor target capture requires native diagnostics" >&2; exit 2 ;;
 esac
+export QPX_HTTP2_COMPARE_REQUEST_MODE="${QPX_HTTP2_COMPARE_REQUEST_MODE:-fixed_count}"
+case "$QPX_HTTP2_COMPARE_REQUEST_MODE:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
+  fixed_count:*) ;;
+  duration_drain:1) ;;
+  *) echo "Duration drain requires explicit diagnostic instrumentation" >&2; exit 2 ;;
+esac
 TARGET_DURATION_SECONDS="${QPX_HTTP2_COMPARE_TARGET_DURATION_SECONDS:-10}"
 CALIBRATION_BYTES="${QPX_HTTP2_COMPARE_CALIBRATION_BYTES:-16777216}"
 CALIBRATION_MIN_DURATION_MS="${QPX_HTTP2_COMPARE_CALIBRATION_MIN_DURATION_MS:-2000}"
@@ -128,6 +134,33 @@ body_profile() {
     echo "long"
   fi
 }
+
+if [ "$QPX_HTTP2_COMPARE_REQUEST_MODE" = duration_drain ]; then
+  if [ "$TARGET_DURATION_SECONDS" != 10 ]; then
+    echo "Duration drain diagnostic requires a ten-second target" >&2
+    exit 2
+  fi
+  python3 - "$QPX_HTTP2_COMPARE_DRAIN_DIRECTORY" "$ROOT_DIR/scripts/lib/h2load-duration-drain.patch" <<'PY_CLIENT'
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+root = Path(sys.argv[1])
+record = json.loads((root / "provenance.json").read_text())
+sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+if (record["source_sha256"] != "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc"
+        or record["patch_sha256"] != sha(Path(sys.argv[2]))
+        or record["binary_sha256"] != sha(root / "h2load")
+        or record["version"] != "h2load nghttp2/1.71.0"
+        or record["build_type"] != "Release" or not record["libraries"]
+        or subprocess.check_output([str(root / "h2load"), "--version"], text=True).strip() != record["version"]):
+    raise SystemExit("HTTP/2 duration drain client provenance mismatch")
+for name, expected in record["libraries"].items():
+    if Path(name).name != name or sha(root / "lib" / name) != expected:
+        raise SystemExit("HTTP/2 duration drain library provenance mismatch")
+PY_CLIENT
+fi
 
 source "$ROOT_DIR/scripts/lib/perf-process-metrics.sh"
 prepare_process_scheduler_accounting
@@ -388,6 +421,7 @@ parse_h2load() {
   python3 - "$file" "$latency_file" <<'PY'
 import json
 import math
+import os
 import re
 import sys
 
@@ -450,6 +484,8 @@ with open(latency_path, "r", encoding="utf-8") as handle:
         if len(columns) < 3:
             raise SystemExit(f"invalid h2load latency row {line_number}")
         try:
+            if int(columns[0]) <= 0 or int(columns[2]) < 0:
+                raise ValueError("invalid timestamp or negative latency")
             latency_statuses.append(int(columns[1]))
             latencies_us.append(int(columns[2]))
         except ValueError as error:
@@ -495,7 +531,17 @@ else:
     )
     if first_byte:
         first_byte_mean_ms = ms(first_byte.group(5), first_byte.group(6))
+participation = {}
+if os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"] == "duration_drain":
+    configured = number(r"clients: (\d+) total", cast=int)
+    active = number(r"clients: \d+ total, (\d+) active", cast=int)
+    if configured <= 0 or configured != active:
+        raise SystemExit("duration drain did not activate every configured client")
+    if duration <= .005 or abs(requests_per_sec - done / duration) > done * .005 / (duration * (duration - .005)) + .01:
+        raise SystemExit("duration drain throughput does not use full elapsed time")
+    participation = {"configured_clients": configured, "active_clients": active}
 print(json.dumps({
+    **participation,
     "duration_seconds": duration,
     "requests_per_sec": requests_per_sec,
     "requests": requests,
@@ -643,6 +689,12 @@ run_one() {
     cat "$warmup_out" >&2 || true
     exit 1
   }
+  local request_arguments=()
+  calibration_requests=0 calibration_duration_us=0 benchmark_requests=0
+  if [ "$QPX_HTTP2_COMPARE_REQUEST_MODE" = duration_drain ]; then
+    parse_h2load_calibration "$warmup_out" >/dev/null
+    request_arguments=(-D "$TARGET_DURATION_SECONDS" -T 2 -N 2)
+  else
   minimum_requests=$((load_concurrency * MAX_CONCURRENT_STREAMS))
   calibration_request_count=$(((CALIBRATION_BYTES + body_bytes - 1) / body_bytes))
   if [ "$calibration_request_count" -lt "$minimum_requests" ]; then
@@ -741,6 +793,8 @@ PY_PLAN
     INVALID_SAMPLES=$((INVALID_SAMPLES + 1))
     return
   fi
+    request_arguments=(-n "$benchmark_requests")
+  fi
   attempt=1
   failed_sample=""
   while [ "$attempt" -le "$SAMPLE_ATTEMPTS" ]; do
@@ -809,7 +863,7 @@ PY_PLAN
       fi
     fi
     h2load_succeeded=true
-    if ! run_h2load_with_client_usage "$out" -n "$benchmark_requests" -c "$load_concurrency" -t "$load_client_threads" -m "$MAX_CONCURRENT_STREAMS" --log-file="$latency_file" --connect-to "127.0.0.1:${port}" "https://${TLS_HOST}:${port}/bench-${body_bytes}"; then
+    if ! run_h2load_with_client_usage "$out" "${request_arguments[@]}" -c "$load_concurrency" -t "$load_client_threads" -m "$MAX_CONCURRENT_STREAMS" --log-file="$latency_file" --connect-to "127.0.0.1:${port}" "https://${TLS_HOST}:${port}/bench-${body_bytes}"; then
       h2load_succeeded=false
     fi
     cpu_after_ms="$(process_tree_cpu_ms "$resource_pid")"
@@ -1029,9 +1083,13 @@ record["scheduler_queue_delay_us_per_request"] = float(scheduler_queue_delay_us_
 record["kernel_resource_metrics"] = kernel_resource_metrics == "true"
 record["requests_per_cpu_second"] = None if rpcpu == "null" else float(rpcpu)
 record["requests_per_total_cpu_second"] = None if total_rpcpu == "null" else float(total_rpcpu)
-record["calibration_requests"] = int(calibration_requests)
-record["calibration_duration_ms"] = int(calibration_duration_us) / 1000.0
-record["benchmark_request_count"] = int(benchmark_requests)
+if os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"] == "duration_drain":
+    record.update(request_mode="duration_drain", drain_timeout_seconds=2,
+                  load_generator=json.load(open(os.environ["QPX_HTTP2_COMPARE_DRAIN_DIRECTORY"] + "/provenance.json")))
+else:
+    record["calibration_requests"] = int(calibration_requests)
+    record["calibration_duration_ms"] = int(calibration_duration_us) / 1000.0
+    record["benchmark_request_count"] = int(benchmark_requests)
 with open(path, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
 PY
@@ -1271,12 +1329,14 @@ python3 - "$RAW_OUT_JSON" "$FINAL_OUT_JSON" "$REQUESTED_SAMPLE_ATTEMPTS" \
   "$TARGET_DURATION_SECONDS" <<'PY'
 import json
 import math
+import os
 import sys
 from collections import defaultdict
 
 raw_path, out_path, attempts, body_sizes, stream_values, target_duration = sys.argv[1:7]
 attempts = int(attempts)
 target_duration = float(target_duration)
+drain = os.environ["QPX_HTTP2_COMPARE_REQUEST_MODE"] == "duration_drain"
 expected = {
     (proxy, int(body_bytes), int(max_streams))
     for proxy in ("direct-backend", "qpxd", "nginx")
@@ -1339,7 +1399,8 @@ for key in sorted(expected):
         "requests_per_cpu_second",
         "requests_per_total_cpu_second",
     ):
-        record[field] = lower(records, field)
+        if not drain or field not in ("calibration_requests", "benchmark_request_count"):
+            record[field] = lower(records, field)
     for field in (
         "duration_seconds",
         "calibration_duration_ms",
@@ -1352,7 +1413,8 @@ for key in sorted(expected):
         "backend_cpu_ms",
         "total_cpu_ms",
     ):
-        record[field] = upper(records, field)
+        if not drain or field != "calibration_duration_ms":
+            record[field] = upper(records, field)
     record["latency_min_ms"] = lower(records, "latency_min_ms")
     for field in (
         "failed_requests",
@@ -1425,6 +1487,8 @@ for key in sorted(expected):
         "total_fd_growth",
         "total_scheduler_run_delay_ns",
     ):
+        if drain and field in ("calibration_requests", "benchmark_request_count"):
+            continue
         if record[field] is not None:
             record[field] = int(record[field])
     record.update({
@@ -1450,6 +1514,8 @@ for key in sorted(expected):
         },
         "valid_samples": len(records),
     })
+    if drain:
+        record["benchmark_schema_version"] = 12
     aggregated.append(record)
 
 with open(out_path, "w", encoding="utf-8") as handle:
