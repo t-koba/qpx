@@ -380,17 +380,28 @@ async fn explicit_retry_budget_finances_retries_only_from_first_attempt_successe
     let listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind backend")?;
     listener.set_nonblocking(true)?;
     let origin_addr = listener.local_addr()?;
-    // Cold 503, four qualifying 200s, a 503 retried into a 200, then a 503
-    // that must not be retried by the success of the preceding retry.
+    // Boundary credits: retry_percent 100 with burst 1 means one first-attempt
+    // success funds exactly one retry (credit 100, cost 100, cap 100), so each
+    // prohibited credit changes an observable hit count or status. The 25%
+    // fractional behavior stays covered by the router unit tests.
+    // hit0: first cold 503 (empty budget denies the retry).
+    // hit1: second cold 503 (still denied; a wrongly credited first-attempt
+    //   5xx would fund this retry and return hit2's 200 with 3 hits).
+    // hit2: qualifying 200 (earns the single credit).
+    // hit3..hit4: 503 retried into 200 (consumes the credit; the post-retry
+    //   200 must not credit).
+    // hit5: final 503 (must be denied; a wrongly credited post-retry success
+    //   would fund this retry and return hit6's 200 with 7 hits).
+    // hit6: would-be retry target for the final 503 (only a prohibited
+    //   credit reaches it).
     let statuses = Arc::new([
         StatusCode::SERVICE_UNAVAILABLE,
-        StatusCode::OK,
-        StatusCode::OK,
-        StatusCode::OK,
-        StatusCode::OK,
         StatusCode::SERVICE_UNAVAILABLE,
         StatusCode::OK,
         StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::OK,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::OK,
     ]);
     let service_hits = hits.clone();
     let service = service_fn(move |_req| {
@@ -438,8 +449,8 @@ edges:
         attempts: 2
         backoff_ms: 0
         budget:
-          retry_percent: 25
-          burst_tokens: 4
+          retry_percent: 100
+          burst_tokens: 1
     timeout_ms: 1000
     target:
       type: upstream
@@ -472,30 +483,42 @@ edges:
         }
     };
 
-    let cold = request().await?;
-    assert_eq!(cold.status(), StatusCode::SERVICE_UNAVAILABLE);
-    collect_body(cold.into_body()).await?;
+    // Two consecutive cold 503s with an empty budget: neither may retry. A
+    // first-attempt 5xx credited before the retry decision would retry the
+    // first request itself (2 hits); one credited after the denial would fund
+    // the second request (3 hits with a 200).
+    let first_cold = request().await?;
+    assert_eq!(first_cold.status(), StatusCode::SERVICE_UNAVAILABLE);
+    collect_body(first_cold.into_body()).await?;
     wait_for_counter(&hits, 1).await?;
     assert_eq!(hits.load(Ordering::Relaxed), 1);
 
-    for expected_hits in 2..=5 {
-        let success = request().await?;
-        assert_eq!(success.status(), StatusCode::OK);
-        collect_body(success.into_body()).await?;
-        wait_for_counter(&hits, expected_hits).await?;
-        assert_eq!(hits.load(Ordering::Relaxed), expected_hits);
-    }
+    let second_cold = request().await?;
+    assert_eq!(second_cold.status(), StatusCode::SERVICE_UNAVAILABLE);
+    collect_body(second_cold.into_body()).await?;
+    wait_for_counter(&hits, 2).await?;
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+    // The single qualifying first-attempt success earns exactly one retry.
+    let success = request().await?;
+    assert_eq!(success.status(), StatusCode::OK);
+    collect_body(success.into_body()).await?;
+    wait_for_counter(&hits, 3).await?;
+    assert_eq!(hits.load(Ordering::Relaxed), 3);
 
     let financed = request().await?;
     assert_eq!(financed.status(), StatusCode::OK);
     collect_body(financed.into_body()).await?;
-    wait_for_counter(&hits, 7).await?;
-    assert_eq!(hits.load(Ordering::Relaxed), 7);
+    wait_for_counter(&hits, 5).await?;
+    assert_eq!(hits.load(Ordering::Relaxed), 5);
 
+    // The post-retry 200 above must not credit: this 503 stays unfunded. A
+    // wrongly credited post-retry success would fund a retry here (7 hits
+    // with a 200); so would any residual wrongly credited first-attempt 5xx.
     let unfunded = request().await?;
     assert_eq!(unfunded.status(), StatusCode::SERVICE_UNAVAILABLE);
     collect_body(unfunded.into_body()).await?;
-    wait_for_counter(&hits, 8).await?;
-    assert_eq!(hits.load(Ordering::Relaxed), 8);
+    wait_for_counter(&hits, 6).await?;
+    assert_eq!(hits.load(Ordering::Relaxed), 6);
     Ok(())
 }
