@@ -1,9 +1,10 @@
 ## HTTP and proxying
 
 - The default HTTP/3 backend relays WebSocket extended CONNECT (RFC 9220) and still rejects unknown
-  `:protocol` tokens. CONNECT-UDP works with either backend; RFC 9484 CONNECT-IP and opt-in
-  CONNECT-TCP require `http3-backend-qpx`. Packaged `x86_64-unknown-linux-gnu` binaries use qpx-h3;
-  other targets can select it in source builds. CONNECT-TCP uses the shared root `connect_tcp`
+  `:protocol` tokens. CONNECT-UDP works with either backend; RFC 9484 CONNECT-IP requires
+  `http3-backend-qpx`. Opt-in CONNECT-TCP works over HTTP/2 with either backend and over HTTP/3
+  only with `http3-backend-qpx`. Packaged `x86_64-unknown-linux-gnu` binaries use qpx-h3; other
+  targets can select it in source builds. CONNECT-TCP uses the shared root `connect_tcp`
   policy and local Authorization authentication (`401` challenge); `http3.connect_tcp_enabled`
   selects only its HTTP/3 transport (automatic by default).
 - Forward edges can restrict direct CONNECT-UDP destinations with
