@@ -12,6 +12,8 @@ on:
       - scripts/lib/perf-thread-sampler.sh
       - scripts/check-perf-process-sampler.sh
       - scripts/perf-audit-streaming-compare.sh
+      - scripts/perf-record-streaming-scheduler.sh
+      - .github/workflows/perf-diagnostics.yml
       - qpxd/src/config_watch/**
   workflow_dispatch:
     inputs:
@@ -47,6 +49,7 @@ permissions:
   actions: read
 
 env:
+  CATEGORY: ${{ inputs.category || 'streaming-scheduler' }}
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -62,7 +65,6 @@ jobs:
       - name: validate and record comparison revision
         env:
           COMPARISON_REF: ${{ inputs.comparison_ref }}
-          CATEGORY: ${{ inputs.category }}
           SOURCE_RUN: ${{ inputs.profile_source_run }}
           WORKFLOW_SHA: ${{ github.sha }}
         run: |
@@ -100,17 +102,17 @@ jobs:
       - name: record environment
         run: bash scripts/check-perf-runner.sh
       - name: install comparison dependencies
-        if: inputs.category != 'scheduler-accounting'
+        if: env.CATEGORY != 'scheduler-accounting'
         run: |
           sudo apt-get update
           sudo apt-get install -y apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
-          if [[ "${{ inputs.category }}" = http2-drain-contract || "${{ inputs.category }}" = http2-drain-matrix || "${{ inputs.category }}" = http2-drain-control || "${{ inputs.category }}" = http2-revision ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-drain-contract || "${{ env.CATEGORY }}" = http2-drain-matrix || "${{ env.CATEGORY }}" = http2-drain-control || "${{ env.CATEGORY }}" = http2-revision ]]; then
             sudo apt-get install -y cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
-        if: inputs.category == 'proxy-native' || inputs.category == 'feature-large-native' || inputs.category == 'http1-native' || inputs.category == 'http2-native' || inputs.category == 'http2-timeline-native' || inputs.category == 'http2-client' || inputs.category == 'streaming-native' || inputs.category == 'streaming-scheduler' || inputs.category == 'webdav-native' || (inputs.category == 'http2-events' || inputs.category == 'http2-io-timeline')
+        if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline')
         run: |
-          if [[ "${{ inputs.category }}" = http2-events || "${{ inputs.category }}" = http2-io-timeline || "${{ inputs.category }}" = http2-timeline-native || "${{ inputs.category }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
             sudo apt-get install -y "linux-tools-$(uname -r)" ripgrep
           else
             sudo apt-get install -y linux-tools-generic ripgrep
@@ -124,7 +126,7 @@ jobs:
             exit 1
           fi
           dpkg-query -L "${perf_packages[@]}" > target/perf/native-perf-package-files.txt
-          if [[ "${{ inputs.category }}" = http2-events || "${{ inputs.category }}" = http2-io-timeline || "${{ inputs.category }}" = http2-timeline-native || "${{ inputs.category }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
             kernel_release="$(uname -r)"
             kernel_tools_dir="/usr/lib/linux-tools/$kernel_release"
             if ! rg -F -x -q "$kernel_tools_dir" target/perf/native-perf-package-files.txt; then
@@ -148,7 +150,7 @@ jobs:
           "$perf_binary" record -e cpu-clock -F 199 --clockid CLOCK_MONOTONIC \
             --call-graph dwarf,16384 -o target/perf/native-perf-probe.data \
             -- python3 -c $'import time\nend = time.monotonic() + 0.1\nwhile time.monotonic() < end:\n    pass'
-          if [[ "${{ inputs.category }}" = http2-events || "${{ inputs.category }}" = http2-io-timeline || "${{ inputs.category }}" = http2-timeline-native || "${{ inputs.category }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
             if ! mountpoint -q /sys/kernel/tracing; then
               sudo mount -t tracefs tracefs /sys/kernel/tracing
             fi
@@ -156,9 +158,9 @@ jobs:
             sudo chmod -R a+rX /sys/kernel/tracing/events/syscalls /sys/kernel/tracing/events/ftrace /sys/kernel/tracing/events/tcp /sys/kernel/tracing/events/sched
             sudo chmod a+r /sys/kernel/tracing/events/header_page /sys/kernel/tracing/events/header_event \
               /sys/kernel/tracing/printk_formats /sys/kernel/tracing/saved_cmdlines
-            if [ "${{ inputs.category }}" = streaming-scheduler ]; then
+            if [ "${{ env.CATEGORY }}" = streaming-scheduler ]; then
               QPX_NATIVE_PERF_BIN="$perf_binary" bash scripts/perf-record-streaming-scheduler.sh --probe
-            elif [[ "${{ inputs.category }}" = http2-io-timeline || "${{ inputs.category }}" = http2-timeline-native ]]; then
+            elif [[ "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native ]]; then
               QPX_PERF_NATIVE_IO_TIMELINE=1 QPX_NATIVE_PERF_BIN="$perf_binary" \
                 bash scripts/perf-diagnose-http2-events.sh --probe-only
             else
@@ -167,7 +169,7 @@ jobs:
           fi
           echo "QPX_NATIVE_PERF_BIN=$perf_binary" >> "$GITHUB_ENV"
       - name: build before measurement
-        if: inputs.category != 'scheduler-accounting' && inputs.profile_source_run == ''
+        if: env.CATEGORY != 'scheduler-accounting' && inputs.profile_source_run == ''
         run: |
           if [[ "$CATEGORY" = *-callgrind || "$CATEGORY" = *-native ]]; then
             cargo build -p qpxd --profile callgrind --locked --features http3-backend-qpx
@@ -175,11 +177,10 @@ jobs:
             cargo build -p qpxd --release --locked --features http3-backend-qpx
           fi
         env:
-          CATEGORY: ${{ inputs.category || 'streaming-scheduler' }}
           RUSTFLAGS: "-D warnings"
       - name: build comparison baseline before measurement
         id: baseline
-        if: inputs.category == 'webdav-revision' || inputs.category == 'cache-revision' || inputs.category == 'http2-revision' || inputs.category == 'streaming-revision'
+        if: env.CATEGORY == 'webdav-revision' || env.CATEGORY == 'cache-revision' || env.CATEGORY == 'http2-revision' || env.CATEGORY == 'streaming-revision'
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
           RUSTFLAGS: "-D warnings"
@@ -193,7 +194,6 @@ jobs:
         if: inputs.profile_source_run != ''
         env:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
-          CATEGORY: ${{ inputs.category }}
         run: |
           if { [ "$CATEGORY" != http2-client ] && [ "$CATEGORY" != streaming-native ]; } || [[ ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
             echo "existing profile analysis requires http2-client or streaming-native and a numeric run ID" >&2
@@ -203,7 +203,7 @@ jobs:
         if: inputs.profile_source_run != ''
         uses: actions/download-artifact@v8
         with:
-          name: ${{ format('performance-diagnostics-{0}', inputs.category) }}
+          name: ${{ format('performance-diagnostics-{0}', env.CATEGORY) }}
           path: target/perf
           run-id: ${{ inputs.profile_source_run }}
           github-token: ${{ github.token }}
@@ -212,7 +212,6 @@ jobs:
         env:
           QPX_PERF_BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
           QPX_PERF_BASELINE_BIN: ${{ github.workspace }}/target/perf-baseline-build/release/qpxd
-          CATEGORY: ${{ inputs.category || 'streaming-scheduler' }}
           REVISION_ORDER: ${{ inputs.revision_order }}
         run: |
           case "$CATEGORY" in
@@ -456,7 +455,7 @@ jobs:
             *) echo "unsupported diagnostic category: $CATEGORY" >&2; exit 2 ;;
           esac
       - name: decode retained native streaming CPU profiles
-        if: inputs.category == 'streaming-native' && inputs.profile_source_run != ''
+        if: env.CATEGORY == 'streaming-native' && inputs.profile_source_run != ''
         env:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
           GH_TOKEN: ${{ github.token }}
@@ -475,7 +474,7 @@ jobs:
             target/perf/splice-counter-summary.json || status=1
           exit "$status"
       - name: summarize retained load-generator CPU profiles
-        if: always() && inputs.category == 'http2-client'
+        if: always() && env.CATEGORY == 'http2-client'
         env:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
         run: |
@@ -504,12 +503,12 @@ jobs:
           PY
           exit "$status"
       - name: summarize retained cache writeback counters
-        if: always() && inputs.category == 'cache-writeback'
+        if: always() && env.CATEGORY == 'cache-writeback'
         run: python3 scripts/summarize-perf-writeback.py target/perf/proxy-compare-logs target/perf/cache-writeback-summary.json
       - name: upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: performance-diagnostics-${{ inputs.category || 'streaming-scheduler' }}
+          name: performance-diagnostics-${{ env.CATEGORY }}
           path: target/perf/**
           if-no-files-found: error
