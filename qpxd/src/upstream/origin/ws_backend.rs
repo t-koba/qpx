@@ -17,14 +17,19 @@ use qpx_http::tls::builder::connect_client_http1;
 use super::OriginEndpoint;
 use super::dispatch::{OriginScheme, origin_scheme};
 
+pub(crate) struct OriginWebsocketOptions<'a> {
+    pub timeout_dur: Duration,
+    pub upgrade_wait_timeout: Duration,
+    pub tunnel_idle_timeout: Duration,
+    pub header_bytes: Option<usize>,
+    pub trust: Option<&'a CompiledUpstreamTlsTrust>,
+}
+
 pub(crate) async fn proxy_websocket(
     req: OwnerRequest<Body>,
     origin: &OriginEndpoint,
     proxy_name: &str,
-    timeout_dur: Duration,
-    upgrade_wait_timeout: Duration,
-    tunnel_idle_timeout: Duration,
-    trust: Option<&CompiledUpstreamTlsTrust>,
+    options: OriginWebsocketOptions<'_>,
 ) -> Result<OwnerResponse<Body>> {
     let scheme = match origin_scheme(origin)? {
         OriginScheme::Ws | OriginScheme::Http => OriginScheme::Ws,
@@ -50,9 +55,10 @@ pub(crate) async fn proxy_websocket(
                 upstream_proxy: None,
                 direct_connect_authority: connect_authority.as_str(),
                 direct_host_header: host_authority.as_str(),
-                timeout_dur,
-                upgrade_wait_timeout,
-                tunnel_idle_timeout,
+                timeout_dur: options.timeout_dur,
+                header_bytes: options.header_bytes,
+                upgrade_wait_timeout: options.upgrade_wait_timeout,
+                tunnel_idle_timeout: options.tunnel_idle_timeout,
                 tunnel_label: "reverse_edges",
                 upstream_context: "reverse_edges websocket upstream proxy",
                 direct_context: "reverse_edges websocket direct",
@@ -66,10 +72,7 @@ pub(crate) async fn proxy_websocket(
         req,
         connect_authority.as_str(),
         server_name.as_str(),
-        timeout_dur,
-        upgrade_wait_timeout,
-        tunnel_idle_timeout,
-        trust,
+        options,
     )
     .await
 }
@@ -92,11 +95,15 @@ async fn proxy_wss(
     mut req: OwnerRequest<Body>,
     connect_authority: &str,
     server_name: &str,
-    timeout_dur: Duration,
-    upgrade_wait_timeout: Duration,
-    tunnel_idle_timeout: Duration,
-    trust: Option<&CompiledUpstreamTlsTrust>,
+    options: OriginWebsocketOptions<'_>,
 ) -> Result<OwnerResponse<Body>> {
+    let OriginWebsocketOptions {
+        timeout_dur,
+        upgrade_wait_timeout,
+        tunnel_idle_timeout,
+        header_bytes,
+        trust,
+    } = options;
     let (expected_accept, offered_protocols) =
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
     let client_upgrade = crate::http::protocol::upgrade::on(req.extensions_mut());
@@ -110,7 +117,7 @@ async fn proxy_wss(
     .0;
     let (mut sender, conn) = timeout(
         timeout_dur,
-        qpx_http::protocol::common::handshake_http1(tls),
+        qpx_http::protocol::common::handshake_http1_with_header_limit(tls, header_bytes),
     )
     .await??;
     let authority = connect_authority.to_string();

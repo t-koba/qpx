@@ -14,6 +14,7 @@ use qpx_core::http_message::{
 };
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
+use qpx_http::protocol::common::handshake_http1_with_header_limit;
 use qpx_http::tls::builder::connect_client_http1;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -25,6 +26,7 @@ pub struct WebsocketProxyConfig<'a> {
     pub upstream_proxy: Option<&'a crate::upstream::pool::ResolvedUpstreamProxy>,
     pub direct_connect_authority: &'a str,
     pub direct_host_header: &'a str,
+    pub header_bytes: Option<usize>,
     pub timeout_dur: Duration,
     pub upgrade_wait_timeout: Duration,
     pub tunnel_idle_timeout: Duration,
@@ -261,6 +263,7 @@ pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamPr
 pub(crate) async fn open_upstream_proxy_sender(
     endpoint: &UpstreamProxyEndpoint,
     timeout_dur: Option<Duration>,
+    header_bytes: Option<usize>,
     context: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
@@ -270,11 +273,10 @@ pub(crate) async fn open_upstream_proxy_sender(
     };
     match endpoint.scheme {
         UpstreamProxyScheme::Http => {
+            let handshake = handshake_http1_with_header_limit(tcp, header_bytes);
             let (sender, conn) = match timeout_dur {
-                Some(dur) => {
-                    timeout(dur, qpx_http::protocol::common::handshake_http1(tcp)).await??
-                }
-                None => qpx_http::protocol::common::handshake_http1(tcp).await?,
+                Some(dur) => timeout(dur, handshake).await??,
+                None => handshake.await?,
             };
             let authority = endpoint.authority.clone();
             let context = context.to_string();
@@ -306,11 +308,10 @@ pub(crate) async fn open_upstream_proxy_sender(
                         .0
                 }
             };
+            let handshake = handshake_http1_with_header_limit(tls, header_bytes);
             let (sender, conn) = match timeout_dur {
-                Some(dur) => {
-                    timeout(dur, qpx_http::protocol::common::handshake_http1(tls)).await??
-                }
-                None => qpx_http::protocol::common::handshake_http1(tls).await?,
+                Some(dur) => timeout(dur, handshake).await??,
+                None => handshake.await?,
             };
             let authority = endpoint.authority.clone();
             let context = context.to_string();
@@ -332,15 +333,17 @@ pub(crate) async fn open_upstream_proxy_sender(
 pub(crate) async fn open_http1_sender(
     authority: &str,
     timeout_dur: Option<Duration>,
+    header_bytes: Option<usize>,
     context: &str,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
     let stream = match timeout_dur {
         Some(dur) => timeout(dur, TcpStream::connect(authority)).await??,
         None => TcpStream::connect(authority).await?,
     };
+    let handshake = handshake_http1_with_header_limit(stream, header_bytes);
     let (sender, conn) = match timeout_dur {
-        Some(dur) => timeout(dur, qpx_http::protocol::common::handshake_http1(stream)).await??,
-        None => qpx_http::protocol::common::handshake_http1(stream).await?,
+        Some(dur) => timeout(dur, handshake).await??,
+        None => handshake.await?,
     };
     let authority = authority.to_string();
     let context = context.to_string();
@@ -365,6 +368,7 @@ pub(crate) async fn proxy_websocket_http1_owned(
         upstream_proxy,
         direct_connect_authority,
         direct_host_header,
+        header_bytes,
         timeout_dur,
         upgrade_wait_timeout,
         tunnel_idle_timeout,
@@ -382,6 +386,7 @@ pub(crate) async fn proxy_websocket_http1_owned(
         let sender = open_upstream_proxy_sender(
             endpoint,
             Some(timeout_dur),
+            header_bytes,
             upstream_context,
             upstream_proxy.trust(),
         )
@@ -391,8 +396,13 @@ pub(crate) async fn proxy_websocket_http1_owned(
         }
         sender
     } else {
-        let sender =
-            open_http1_sender(direct_connect_authority, Some(timeout_dur), direct_context).await?;
+        let sender = open_http1_sender(
+            direct_connect_authority,
+            Some(timeout_dur),
+            header_bytes,
+            direct_context,
+        )
+        .await?;
         ensure_origin_form_uri(&mut req)?;
         ensure_host_header(&mut req, direct_host_header)?;
         sender
@@ -424,12 +434,13 @@ pub(crate) async fn proxy_http1_request(
     upstream_proxy: Option<&crate::upstream::pool::ResolvedUpstreamProxy>,
     direct_authority: &str,
     timeout_dur: Duration,
+    header_bytes: Option<usize>,
     proxy_pool: &crate::upstream::pool::UpstreamProxyPool,
 ) -> Result<OwnerResponse<Body>> {
     ensure_absolute_uri(&mut req, "http", direct_authority)?;
     *req.version_mut() = http::Version::HTTP_11;
     let response = if let Some(upstream) = upstream_proxy {
-        send_via_upstream_proxy(req, upstream, timeout_dur, proxy_pool).await?
+        send_via_upstream_proxy(req, upstream, timeout_dur, header_bytes, proxy_pool).await?
     } else {
         let hyper_req = into_http1_for_codec(req)?;
         timeout(timeout_dur, request_with_shared_client(hyper_req)).await??
@@ -526,10 +537,16 @@ mod tests {
             1
         );
         let pool = crate::upstream::pool::UpstreamProxyPool::default();
-        let response =
-            proxy_http1_request(req, None, &addr.to_string(), Duration::from_secs(3), &pool)
-                .await
-                .unwrap();
+        let response = proxy_http1_request(
+            req,
+            None,
+            &addr.to_string(),
+            Duration::from_secs(3),
+            None,
+            &pool,
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), http::StatusCode::OK);
         assert_eq!(
             response.headers().declared_content_length().unwrap(),

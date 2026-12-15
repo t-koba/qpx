@@ -151,6 +151,7 @@ pub(super) async fn prepare_forward_dispatch(
         let host_header = forward_authority(host, None);
         let response = proxy_forward_websocket(ForwardWebsocketInput {
             req,
+            header_bytes: selected_plan.header_bytes(),
             upstream: upstream.as_ref(),
             connect_authority: connect_authority.as_str(),
             host_header: host_header.as_str(),

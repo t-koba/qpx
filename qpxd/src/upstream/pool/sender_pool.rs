@@ -18,7 +18,7 @@ struct UpstreamProxySlotLimiter {
 }
 
 pub(crate) struct UpstreamProxySlot {
-    pub(crate) senders: Mutex<Vec<UpstreamProxySender>>,
+    pub(crate) senders: Mutex<Vec<(Option<usize>, UpstreamProxySender)>>,
     pub(crate) semaphore: Arc<Semaphore>,
     limiter: StdMutex<UpstreamProxySlotLimiter>,
 }

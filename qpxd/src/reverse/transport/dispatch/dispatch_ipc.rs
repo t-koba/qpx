@@ -16,7 +16,7 @@ use crate::http::dispatch::{
 };
 use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::ipc_client::{ClientConnInfo, IpcUpstreamRequestContext, proxy_ipc_upstream};
-use crate::upstream::origin::{OriginEndpoint, proxy_websocket};
+use crate::upstream::origin::{OriginEndpoint, OriginWebsocketOptions, proxy_websocket};
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
 use tokio::time::{Duration, Instant, timeout};
@@ -332,10 +332,13 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
             req,
             upstream_origin,
             proxy_name,
-            route_timeout,
-            upgrade_wait_timeout,
-            tunnel_idle_timeout,
-            route.upstream_trust.as_deref(),
+            OriginWebsocketOptions {
+                timeout_dur: route_timeout,
+                upgrade_wait_timeout,
+                tunnel_idle_timeout,
+                header_bytes: route.plan.header_bytes(),
+                trust: route.upstream_trust.as_deref(),
+            },
         ),
     )
     .await;

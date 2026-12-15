@@ -1,5 +1,5 @@
 use super::resolved::ResolvedUpstreamProxy;
-use super::sender_pool::{UpstreamProxyPool, UpstreamProxySender};
+use super::sender_pool::UpstreamProxyPool;
 use crate::http::protocol::header_control::set_proxy_authorization_header;
 use crate::upstream::http1::{
     UpstreamProxyEndpoint, UpstreamProxyScheme,
@@ -18,6 +18,7 @@ pub(crate) async fn send_via_upstream_proxy(
     mut req: OwnerRequest<Body>,
     upstream: &ResolvedUpstreamProxy,
     timeout_dur: Duration,
+    header_bytes: Option<usize>,
     pool: &UpstreamProxyPool,
 ) -> Result<Response<Body>> {
     let endpoint = upstream.endpoint().clone();
@@ -32,32 +33,28 @@ pub(crate) async fn send_via_upstream_proxy(
         .await
         .map_err(|_| anyhow!("upstream proxy concurrency limiter closed"))?;
 
-    let sender = { slot.senders.lock().await.pop() };
-    // Idle pooled senders may have been closed by the peer while parked;
-    // hyper reports those as "connection was not ready" at send time, so
-    // validate before reuse and fall through to a fresh dial.
+    // The parser limit is fixed at handshake, but the concurrency permit
+    // must remain shared across all policies for this endpoint.
+    let sender = slot.senders.lock().await.pop();
+    let open = || async {
+        open_proxy_sender_once(
+            &endpoint,
+            Some(timeout_dur),
+            header_bytes,
+            "upstream proxy pooled",
+            upstream.trust(),
+        )
+        .await
+        .inspect_err(|_| upstream.mark_connect_error())
+    };
     let mut sender = match sender {
-        Some(mut pooled) if !pooled.is_closed() => {
+        Some((limit, mut pooled)) if limit == header_bytes && !pooled.is_closed() => {
             match timeout(timeout_dur, pooled.ready()).await {
                 Ok(Ok(())) => pooled,
-                _ => match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust())
-                    .await
-                {
-                    Ok(sender) => sender,
-                    Err(err) => {
-                        upstream.mark_connect_error();
-                        return Err(err);
-                    }
-                },
+                _ => open().await?,
             }
         }
-        _ => match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust()).await {
-            Ok(sender) => sender,
-            Err(err) => {
-                upstream.mark_connect_error();
-                return Err(err);
-            }
-        },
+        _ => open().await?,
     };
     let started = Instant::now();
 
@@ -71,7 +68,7 @@ pub(crate) async fn send_via_upstream_proxy(
             let response = response.map(Body::from);
             upstream.mark_http_response(response.status(), started.elapsed());
             if !sender.is_closed() {
-                slot.senders.lock().await.push(sender);
+                slot.senders.lock().await.push((header_bytes, sender));
             }
             Ok(response)
         }
@@ -80,20 +77,13 @@ pub(crate) async fn send_via_upstream_proxy(
                 upstream.mark_reset();
                 return Err(err.into_error().into());
             };
-            let mut fresh =
-                match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust()).await {
-                    Ok(sender) => sender,
-                    Err(err) => {
-                        upstream.mark_connect_error();
-                        return Err(err);
-                    }
-                };
+            let mut fresh = open().await?;
             match timeout(timeout_dur, fresh.send_request(req)).await {
                 Ok(Ok(response)) => {
                     let response = response.map(Body::from);
                     upstream.mark_http_response(response.status(), started.elapsed());
                     if !fresh.is_closed() {
-                        slot.senders.lock().await.push(fresh);
+                        slot.senders.lock().await.push((header_bytes, fresh));
                     }
                     Ok(response)
                 }
@@ -170,14 +160,6 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
             Err(anyhow!("upstream proxy request timed out"))
         }
     }
-}
-
-async fn open_upstream_proxy_sender(
-    endpoint: &UpstreamProxyEndpoint,
-    timeout_dur: Duration,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-) -> Result<UpstreamProxySender> {
-    open_proxy_sender_once(endpoint, Some(timeout_dur), "upstream proxy pooled", trust).await
 }
 
 async fn open_upstream_proxy_stream(

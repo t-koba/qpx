@@ -634,6 +634,10 @@ pub struct CompiledPlaintextCapturePlan {
 }
 
 impl ExecutionPlan {
+    pub(crate) fn header_bytes(&self) -> Option<usize> {
+        self.guard.as_ref().and_then(|guard| guard.header_bytes())
+    }
+
     pub(super) fn empty() -> Self {
         Self {
             flags: PlanFlags::empty(),

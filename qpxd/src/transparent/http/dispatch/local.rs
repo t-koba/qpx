@@ -14,6 +14,7 @@ pub(super) struct TransparentWebsocketInput<'a> {
     pub(super) upstream: Option<&'a crate::upstream::pool::ResolvedUpstreamProxy>,
     pub(super) authority: &'a str,
     pub(super) upstream_timeout: Duration,
+    pub(super) header_bytes: Option<usize>,
     pub(super) upgrade_wait_timeout: Duration,
     pub(super) tunnel_idle_timeout: Duration,
     pub(super) http_modules: &'a mut crate::http::modules::HttpModuleExecution,
@@ -32,6 +33,7 @@ pub(super) async fn proxy_transparent_websocket(
         upstream,
         authority,
         upstream_timeout,
+        header_bytes,
         upgrade_wait_timeout,
         tunnel_idle_timeout,
         http_modules,
@@ -47,6 +49,7 @@ pub(super) async fn proxy_transparent_websocket(
         direct_connect_authority: authority,
         direct_host_header: authority,
         timeout_dur: upstream_timeout,
+        header_bytes,
         upgrade_wait_timeout,
         tunnel_idle_timeout,
         tunnel_label: "transparent",
@@ -85,7 +88,7 @@ mod tests {
     #[tokio::test]
     async fn websocket_owner_boundary_preserves_upgrade_rejection_and_errors() {
         timeout(Duration::from_secs(5), async {
-            for status in [101, 403, 400] {
+            for status in [101, 403, 400, 431] {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let authority = listener.local_addr().unwrap().to_string();
                 let server = tokio::spawn(async move {
@@ -96,7 +99,9 @@ mod tests {
                         assert!(head.len() < 8192);
                     }
                     let accept = if status == 400 { "invalid" } else { "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" };
-                    let response = if status == 403 {
+                    let response = if status == 431 {
+                        format!("HTTP/1.1 431 Too Large\r\nX-Pad: {}\r\nContent-Length: 0\r\n\r\n", "x".repeat(10000))
+                    } else if status == 403 {
                         "HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\nX-Duplicate: first\r\nX-Duplicate: second\r\n\r\ndenied!".to_owned()
                     } else {
                         format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\nX-Duplicate: first\r\nX-Duplicate: second\r\n\r\n")
@@ -128,6 +133,7 @@ mod tests {
                     req: OwnerRequest::from_http(req),
                     upstream: None,
                     authority: &authority,
+                    header_bytes: (status == 431).then_some(100),
                     upstream_timeout: Duration::from_secs(2),
                     upgrade_wait_timeout: Duration::from_secs(2),
                     tunnel_idle_timeout: Duration::from_secs(2),
@@ -138,7 +144,9 @@ mod tests {
                     audit: &audit,
                     export_session: None,
                 }).await;
-                if status == 400 {
+                if status == 431 {
+                    assert!(result.unwrap_err().downcast_ref::<hyper::Error>().is_some_and(hyper::Error::is_parse_too_large));
+                } else if status == 400 {
                     assert!(format!("{:#}", result.unwrap_err()).contains("accept"));
                 } else {
                     // An explicit type prevents regression to an in-domain raw carrier.
