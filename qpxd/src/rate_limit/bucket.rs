@@ -207,6 +207,7 @@ struct LimiterInner {
     ttl_nanos: u64,
     next_scan_at_nanos: u64,
     next_victim_at_nanos: u64,
+    pending_victims: Vec<LimiterKey>,
 }
 
 impl LimiterInner {
@@ -214,6 +215,7 @@ impl LimiterInner {
         Self {
             next_scan_at_nanos: u64::MAX,
             next_victim_at_nanos: u64::MAX,
+            pending_victims: Vec::new(),
             buckets: LruCache::new(nonzero_capacity(max_entries)),
             ttl_nanos: ttl.as_nanos().min(u64::MAX as u128) as u64,
         }
@@ -234,6 +236,7 @@ impl LimiterInner {
         if !prune_due && (!at_capacity || now_nanos < self.next_victim_at_nanos) {
             return None;
         }
+        self.pending_victims.clear();
         let mut expired = Vec::new();
         let mut replacement = None;
         let mut next_scan = u64::MAX;
@@ -260,9 +263,10 @@ impl LimiterInner {
                 }
             }
             // Release has no notification. Retry a shared full bucket on the
-            // hot-cache refresh cadence, not every miss. Fold the retry into
-            // both gates so neither has to wait for unrelated debt to clear.
+            // hot-cache refresh cadence. Deferring idle cleanup only costs
+            // memory; capacity eviction must recheck these keys before LRU.
             let eligible_at = if !removable && full_at <= now_nanos {
+                self.pending_victims.push(key.clone());
                 now_nanos.saturating_add(HOT_BUCKET_LAST_SEEN_REFRESH_NANOS)
             } else {
                 full_at
@@ -302,6 +306,25 @@ impl LimiterInner {
             bucket,
             last_seen_nanos: AtomicU64::new(now_nanos),
         });
+        if self.buckets.len() == self.buckets.cap().get() && !self.pending_victims.is_empty() {
+            let mut evicted = false;
+            self.pending_victims.retain(|key| {
+                if evicted {
+                    return true;
+                }
+                let Some(candidate) = self.buckets.peek_mut(key) else {
+                    return false;
+                };
+                if Arc::get_mut(candidate).is_none()
+                    || candidate.bucket.full_at(now, now_nanos) > now_nanos
+                {
+                    return true;
+                }
+                self.buckets.pop(key);
+                evicted = true;
+                false
+            });
+        }
         self.buckets.put(key, entry.clone());
         (entry, result)
     }
@@ -596,6 +619,17 @@ mod atomic_tests {
         for i in 0..20 {
             let nanos = 1_000_000_000 + i * 100_000_000;
             insert_debt(&mut shard, 31 + i, nanos);
+            assert!(
+                shard
+                    .buckets
+                    .contains(&LimiterKey::Text((31 + i).to_string().into()))
+            );
+            assert!(
+                !shard
+                    .buckets
+                    .contains(&LimiterKey::Text(i.to_string().into()))
+            );
+            assert_eq!(shard.pending_victims, [LimiterKey::Global]);
             // A rescan between retries would move these deadlines forward.
             let retry = if i < 10 { 2_000_000_000 } else { 3_000_000_000 };
             assert_eq!(shard.next_victim_at_nanos, retry);
@@ -611,12 +645,16 @@ mod atomic_tests {
     fn insertion_preserves_oldest_debt_over_newer_full_bucket() {
         let start = Instant::now();
         let first = start + Duration::from_secs(1);
-        let now = start + Duration::from_secs(2);
-        let nanos = 2_000_000_000;
         let a = LimiterKey::Text("a".into());
         let b = LimiterKey::Text("b".into());
         // Force capacity replacement before TTL, or idle pruning below capacity.
-        for (limit, ttl, rate) in [(2, 10, 1.0), (3, 1, 0.5)] {
+        // At capacity, release before the retry must also preserve debt.
+        for (limit, ttl, rate, nanos) in [
+            (2, 10, 1.0, 1_000_000_001),
+            (2, 10, 1.0, 2_000_000_000),
+            (3, 1, 0.5, 2_000_000_000),
+        ] {
+            let now = start + Duration::from_nanos(nanos);
             let mut shard = LimiterInner::new(limit, Duration::from_secs(ttl));
             shard
                 .entry(a.clone(), start, 0, 1.0, rate)
