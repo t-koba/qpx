@@ -124,7 +124,6 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "properties": {
                     "enabled": {"type": "boolean", "default": false},
                     "challenge": {"enum": ["http-01", "tls-alpn-01", "dns-01"], "default": "http-01"},
-                    "staging": {"type": "boolean", "default": false},
                     "directory_url": {"type": ["string", "null"]},
                     "email": {"type": ["string", "null"]},
                     "terms_of_service_agreed": {"type": "boolean", "default": false},

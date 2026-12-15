@@ -33,6 +33,9 @@
 
 ## Configuration and operations
 
+- The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
+  directory; omitting it uses Let's Encrypt production.
+
 - Configuration reload now follows file and directory symlink replacement and repair, preserves
   spaces in paths, and recovers after missing directories return. For consistent directory swaps,
   use one root config with relative includes; separate `--config` paths may span generations.

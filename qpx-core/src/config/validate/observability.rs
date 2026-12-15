@@ -223,11 +223,6 @@ pub(super) fn validate_acme_config(config: &Config, acme: &AcmeConfig) -> Result
             ));
         }
     }
-    if acme.staging && acme.directory_url.is_some() {
-        return Err(anyhow!(
-            "acme.staging and acme.directory_url are mutually exclusive"
-        ));
-    }
     if let Some(email) = acme.email.as_deref()
         && email.trim().is_empty()
     {

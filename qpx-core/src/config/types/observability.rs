@@ -102,8 +102,6 @@ pub struct AcmeConfig {
     #[serde(default = "default_acme_challenge")]
     pub challenge: String,
     #[serde(default)]
-    pub staging: bool,
-    #[serde(default)]
     pub directory_url: Option<String>,
     #[serde(default)]
     pub email: Option<String>,

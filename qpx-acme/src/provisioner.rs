@@ -138,18 +138,12 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
     }
 }
 pub(crate) fn acme_directory_url(acme: &AcmeConfig) -> String {
-    if let Some(url) = acme
-        .directory_url
+    acme.directory_url
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-    {
-        return url.to_string();
-    }
-    if acme.staging {
-        return "https://acme-staging-v02.api.letsencrypt.org/directory".to_string();
-    }
-    "https://acme-v02.api.letsencrypt.org/directory".to_string()
+        .unwrap_or("https://acme-v02.api.letsencrypt.org/directory")
+        .to_string()
 }
 
 fn desired_acme_snis(config: &Config) -> Vec<String> {
@@ -2423,7 +2417,6 @@ mod tests {
         AcmeConfig {
             enabled: true,
             challenge: "http-01".to_string(),
-            staging: false,
             directory_url: None,
             email: None,
             terms_of_service_agreed: false,
@@ -2442,25 +2435,13 @@ mod tests {
     }
 
     #[test]
-    fn directory_url_uses_staging_when_requested() {
+    fn directory_url_honors_explicit_endpoint() {
+        let staging = "https://acme-staging-v02.api.letsencrypt.org/directory";
         let config = AcmeConfig {
-            staging: true,
+            directory_url: Some(format!("  {staging}  ")),
             ..base_acme_config()
         };
-        assert_eq!(
-            acme_directory_url(&config),
-            "https://acme-staging-v02.api.letsencrypt.org/directory"
-        );
-    }
-
-    #[test]
-    fn directory_url_prefers_explicit_url_over_staging() {
-        let config = AcmeConfig {
-            staging: true,
-            directory_url: Some("  https://custom.example/dir  ".to_string()),
-            ..base_acme_config()
-        };
-        assert_eq!(acme_directory_url(&config), "https://custom.example/dir");
+        assert_eq!(acme_directory_url(&config), staging);
     }
 
     #[test]
