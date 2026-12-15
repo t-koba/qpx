@@ -875,8 +875,7 @@ async fn http_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
     // Pin the gateway's clock before acquisition: no scheduler delay can let
     // the lease expire while this test waits for renewal handshakes.
     clock.pin(std::time::Instant::now());
-    let held = first
-        .lock_commit("ns", "primary-a")
+    let held = HttpCommitLease::acquire(&first, "ns")
         .await
         .expect("first lease")
         .expect("backend lease");
@@ -913,7 +912,31 @@ async fn http_heartbeat_keeps_a_live_writer_lease_past_its_initial_ttl() {
         .expect("renewed lease still excludes the second writer");
     assert!(denied.to_string().contains("already has an active writer"));
 
-    held.release().await.expect("release renewed lease");
+    // Stopping the heartbeat must let the renewed lease expire, proving the
+    // survival above came from renewals rather than a stuck lease. The
+    // heartbeat task exits on wall-clock time; the expiry itself advances on
+    // the gateway clock so the added wall wait stays bounded.
+    held.stop.notify_one();
+    tokio::time::sleep(heartbeat * 2 + Duration::from_millis(50)).await;
+    while renewed.try_recv().is_ok() {}
+    clock.pin(original_deadline + ttl + Duration::from_millis(50));
+    let reclaimed = second
+        .lock_commit("ns", "primary-c")
+        .await
+        .expect("stopped heartbeat lets the renewed lease expire")
+        .expect("backend lease");
+    assert_eq!(leases.lock().expect("lease map").len(), 1);
+    let stale = held
+        .validate()
+        .await
+        .expect_err("the stopped holder can no longer publish");
+    assert!(stale.to_string().contains("no longer held"), "{stale}");
+    reclaimed
+        .validate()
+        .await
+        .expect("successor holds the lease");
+
+    reclaimed.release().await.expect("release successor lease");
     server.abort();
 }
 
