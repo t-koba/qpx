@@ -815,10 +815,12 @@ carries the statistics of the paired rounds.
 
 ## Allocation gate
 
-The system allocator is the production default. The optional `mimalloc-allocator`
-build feature is available when a workload demonstrates a benefit. The
-allocation profiler builds the same code with the `system-allocator` feature so
-Valgrind DHAT can observe every allocation accurately.
+mimalloc is the production default: at high HTTP/2 stream concurrency the
+system allocator's retained arenas measurably inflated resident memory.
+The `system-allocator` feature remains an explicit opt-out (it disables
+mimalloc). The allocation profiler builds the same code with the
+`system-allocator` feature so Valgrind DHAT can observe every allocation
+accurately.
 `scripts/check-allocation-budget.sh` enforces the per-request byte and
 allocation-count budgets in `perf/allocation-budget.json`; profiling does not
 disable HTTP functionality.

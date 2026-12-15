@@ -16,11 +16,12 @@ default = [
   "acme",
   "auth-digest",
   "auth-ldap",
+  "mimalloc-allocator",
 ]
 
-# The system allocator is the production default. Workloads that prove they
-# benefit from mimalloc can select it explicitly, while profiling tools can
-# force the system allocator when all features are enabled.
+# mimalloc is the production default: it avoids retained-arena RSS growth
+# observed at high HTTP/2 stream concurrency. The system allocator remains
+# as an explicit opt-out for profiling (enabling it disables mimalloc).
 mimalloc-allocator = ["dep:mimalloc"]
 system-allocator = []
 
