@@ -167,9 +167,15 @@ where
                             .min(*remaining as usize)
                             .min(this.max_frame_size);
                         *remaining -= take as u64;
-                        return Poll::Ready(Some(Ok(Frame::data(
-                            this.buf.split_to(take).freeze(),
-                        ))));
+                        // A split tail, even at zero capacity, would pin the last
+                        // frame's allocation in the idle pool. Keep any excess
+                        // bytes visible to finish() so they prevent reuse.
+                        let frame = if *remaining == 0 && take == this.buf.len() {
+                            std::mem::take(&mut this.buf)
+                        } else {
+                            this.buf.split_to(take)
+                        };
+                        return Poll::Ready(Some(Ok(Frame::data(frame.freeze()))));
                     }
                     // Bounded read-ahead keeps unexpected bytes from entering the reusable pool.
                     let read_size = (*remaining)
@@ -500,6 +506,9 @@ mod tests {
                 .into_data()
                 .expect("data frame");
             assert_eq!(frame.len(), expected);
+            if body.is_end_stream() {
+                assert!(frame.is_unique(), "idle read buffer still owns final frame");
+            }
         }
         assert!(body.frame().await.is_none());
     }
