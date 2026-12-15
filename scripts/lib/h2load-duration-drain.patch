@@ -1,84 +1,97 @@
-# Diagnostic-only patch for nghttp2 v1.59.0 (MIT license).
-# Upstream source: https://github.com/nghttp2/nghttp2/tree/v1.59.0
+# Diagnostic-only patch for nghttp2 v1.71.0 (MIT license).
+# Upstream source: https://github.com/nghttp2/nghttp2/tree/v1.71.0
 --- a/src/h2load.cc
 +++ b/src/h2load.cc
-@@ -293,6 +293,11 @@
+@@ -245,7 +245,16 @@
 -  worker->current_phase = Phase::DURATION_OVER;
 -
--  std::cout << "Main benchmark duration is over for thread #" << worker->id
--            << ". Stopping all clients." << std::endl;
+-  std::println(
+-    "Main benchmark duration is over for thread #{}. Stopping all clients.",
+-    worker->id);
 -  worker->stop_all_clients();
--  std::cout << "Stopped all clients for thread #" << worker->id << std::endl;
+-  std::println("Stopped all clients for thread #{}", worker->id);
 +  worker->requests_draining = true;
-+  for (auto client : worker->clients) {
++  for (auto [_, client] : worker->clients) {
 +    if (client) {
 +      client->req_left = 0;
 +      if (client->req_inflight == 0) {
-+        client->terminate_session();
++        if (!client->terminate_session()) {
++          worker->drain_failed = true;
++          client->fail();
++          worker->free_client(client);
++          delete client;
++        }
 +      } else if (worker->config->conn_active_timeout > 0.) {
 +        ev_timer_start(worker->loop, &client->conn_active_watcher);
 +      }
 +    }
 +  }
-@@ -762,0 +768,6 @@
+@@ -721,0 +731,10 @@
 +  if (worker->requests_draining) {
 +    if (req_inflight == 0) {
-+      terminate_session();
++      auto result = terminate_session();
++      if (!result) {
++        worker->drain_failed = true;
++      }
++      return result;
 +    }
-+    return 0;
++    return {};
 +  }
-@@ -770,0 +782,3 @@
+@@ -729,0 +749,3 @@
 +  if (req_started == 0) {
 +    ++worker->requesting_clients;
 +  }
-@@ -808 +822 @@
+@@ -767 +789 @@
 -  auto req_abandoned = req_inflight + req_left;
 +  auto req_abandoned = req_inflight + (worker->config->is_timing_based_mode() ? 0 : req_left);
-@@ -3200,0 +3215,14 @@
+@@ -3871,0 +3894,15 @@
 +  size_t requesting_clients = 0;
++  bool drain_failed = false;
 +  for (const auto &worker : workers) {
 +    requesting_clients += worker->requesting_clients;
++    drain_failed = drain_failed || worker->drain_failed;
 +  }
 +  if (config.is_timing_based_mode()) {
 +    stats.req_todo = stats.req_started;
-+    std::cout << "clients: " << config.nclients << " total, "
-+              << requesting_clients << " active" << std::endl;
++    std::println("clients: {} total, {} active", config.nclients, requesting_clients);
 +  }
 +  if (stats.req_status_success > stats.req_todo ||
 +      stats.req_failed > stats.req_todo - stats.req_status_success) {
-+    std::cerr << "Inconsistent request accounting" << std::endl;
++    std::println(stderr, "Inconsistent request accounting");
 +    return 1;
 +  }
-@@ -3213,11 +3241,4 @@
+@@ -3884,12 +3921,4 @@
 -    if (config.is_timing_based_mode()) {
 -      // we only want to consider the main duration if warm-up is given
--      rps = stats.req_success / config.duration;
--      bps = stats.bytes_total / config.duration;
+-      rps = static_cast<ev_tstamp>(stats.req_success) / config.duration;
+-      bps = static_cast<int64_t>(static_cast<ev_tstamp>(stats.bytes_total) /
+-                                 config.duration);
 -    } else {
 -      auto secd = std::chrono::duration_cast<
--          std::chrono::duration<double, std::chrono::seconds::period>>(
--          duration);
--      rps = stats.req_success / secd.count();
--      bps = stats.bytes_total / secd.count();
+-        std::chrono::duration<double, std::chrono::seconds::period>>(duration);
+-      rps = static_cast<double>(stats.req_success) / secd.count();
+-      bps = static_cast<int64_t>(static_cast<double>(stats.bytes_total) /
+-                                 secd.count());
 -    }
 +    auto secd = std::chrono::duration_cast<
-+        std::chrono::duration<double, std::chrono::seconds::period>>(duration);
-+    rps = stats.req_success / secd.count();
-+    bps = stats.bytes_total / secd.count();
-@@ -3286,0 +3308,5 @@
++      std::chrono::duration<double, std::chrono::seconds::period>>(duration);
++    rps = static_cast<double>(stats.req_success) / secd.count();
++    bps = static_cast<int64_t>(static_cast<double>(stats.bytes_total) / secd.count());
+@@ -3957,0 +3987,5 @@
 +  if (config.is_timing_based_mode() &&
-+      (requesting_clients != config.nclients || stats.req_started != stats.req_done ||
++      (drain_failed || requesting_clients != config.nclients || stats.req_started != stats.req_done ||
 +       stats.req_failed != 0 || stats.req_error != 0 || stats.req_timedout != 0)) {
 +    return 1;
 +  }
 --- a/src/h2load.h
 +++ b/src/h2load.h
-@@ -301,0 +302,2 @@
+@@ -363,0 +364,3 @@
 +  bool requests_draining = false;
++  bool drain_failed = false;
 +  size_t requesting_clients = 0;
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -243,0 +244,4 @@
+@@ -264,0 +265,4 @@
 +
 +# Prefer the headers from this verified source over installed dependency headers.
 +target_include_directories(h2load BEFORE PRIVATE

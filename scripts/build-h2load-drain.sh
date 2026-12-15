@@ -6,8 +6,8 @@ mkdir -p "$output/lib"
 output="$(cd "$output" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/qpx-h2load-build.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-url=https://api.github.com/repos/nghttp2/nghttp2/tarball/v1.59.0
-source_sha=0131315e003479ac25143fb14c0872cc9f115d98df36ec2a95ecd30134b10f75
+url=https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.gz
+source_sha=0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc
 if [ -n "${QPX_NGHTTP2_SOURCE_ARCHIVE:-}" ]; then
   cp "$QPX_NGHTTP2_SOURCE_ARCHIVE" "$work/source.tar.gz"
 else
@@ -27,6 +27,7 @@ patch_file="$ROOT_DIR/scripts/lib/h2load-duration-drain.patch"
 cmake -S "$work/source" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
   -DENABLE_APP=ON -DENABLE_HTTP3=OFF -DENABLE_EXAMPLES=OFF \
   -DENABLE_HPACK_TOOLS=OFF -DENABLE_ASIO_LIB=OFF \
+  -DCMAKE_DISABLE_FIND_PACKAGE_Libbrotlienc=ON -DCMAKE_DISABLE_FIND_PACKAGE_Libbrotlidec=ON \
   -DCMAKE_DISABLE_FIND_PACKAGE_Jemalloc=ON -DCMAKE_DISABLE_FIND_PACKAGE_LibXml2=ON \
   -DCMAKE_DISABLE_FIND_PACKAGE_Libngtcp2=ON -DCMAKE_DISABLE_FIND_PACKAGE_Libngtcp2_crypto_quictls=ON \
   -DCMAKE_DISABLE_FIND_PACKAGE_Libnghttp3=ON -DCMAKE_DISABLE_FIND_PACKAGE_Libcares=ON \
@@ -49,7 +50,7 @@ root, patch = Path(sys.argv[1]), Path(sys.argv[2])
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 version = subprocess.check_output([str(root / "h2load"), "--version"], text=True).strip()
-if version != "h2load nghttp2/1.59.0":
+if version != "h2load nghttp2/1.71.0":
     raise SystemExit("nghttp2 client headers differ from the verified source version")
 record = {"measurement": "diagnostic_h2load_duration_drain_v1",
           "replaces_required_gate": False, "source_sha256": sys.argv[3],

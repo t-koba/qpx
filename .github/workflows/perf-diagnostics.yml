@@ -105,7 +105,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
           if [ "${{ inputs.category }}" = http2-drain-contract ]; then
-            sudo apt-get install -y build-essential cmake curl libev-dev libssl-dev libnginx-mod-stream pkg-config
+            sudo apt-get install -y cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
         if: inputs.category == 'proxy-native' || inputs.category == 'feature-large-native' || inputs.category == 'http1-native' || inputs.category == 'http2-native' || inputs.category == 'http2-timeline-native' || inputs.category == 'http2-client' || inputs.category == 'streaming-native' || inputs.category == 'webdav-native' || (inputs.category == 'http2-events' || inputs.category == 'http2-io-timeline')
@@ -401,7 +401,7 @@ jobs:
               python3 scripts/perf-evaluate.py "HTTP/2 syscall wait diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-socket-io.sh
               ;;
             http2-drain-contract)
-              bash scripts/build-h2load-drain.sh target/perf/h2load-drain
+              CC=gcc-14 CXX=g++-14 bash scripts/build-h2load-drain.sh target/perf/h2load-drain
               PYTHONDONTWRITEBYTECODE=1 python3 scripts/perf-evaluate.py "HTTP/2 duration drain real-server contract" -- timeout --signal=TERM --kill-after=10s 3m python3 -B scripts/check-h2load-drain.py target/perf/h2load-drain/h2load target/perf/h2load-drain-contract
               ;;
             http2-connections)
