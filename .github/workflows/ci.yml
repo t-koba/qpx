@@ -1031,11 +1031,17 @@ jobs:
     steps:
       - name: require every HTTP RFC gate
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS_CONTEXT: ${{ toJSON(needs) }}
         run: |
-          for result in $RESULTS; do
-            if [ "$result" != "success" ]; then
-              echo "HTTP RFC dependency failed or was skipped: $RESULTS" >&2
-              exit 1
-            fi
-          done
+          python3 - <<'PYEOF'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_CONTEXT"])
+          failed = [
+              (name, value.get("result", "missing"))
+              for name, value in needs.items()
+              if value.get("result") != "success"
+          ]
+          for name, result in failed:
+              print(f"HTTP RFC prerequisite {name}: {result}", file=sys.stderr)
+          sys.exit(1 if failed else 0)
+          PYEOF
