@@ -618,6 +618,15 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             }
                         }
                     },
+                    "half_open": {
+                        "type": ["object", "null"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "max_probes": {"type": ["integer", "null"], "minimum": 1},
+                            "successes_to_close": {"type": ["integer", "null"], "minimum": 1, "maximum": u32::MAX},
+                            "probe_timeout_ms": {"type": ["integer", "null"], "minimum": 1}
+                        }
+                    },
                     "ejection": {
                         "type": ["object", "null"],
                         "properties": {

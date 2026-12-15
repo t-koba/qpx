@@ -91,7 +91,12 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
         };
         let inflight_guard = selected_upstream
             .as_ref()
-            .map(|upstream| upstream.hold_inflight());
+            .map(|upstream| {
+                upstream
+                    .try_hold_inflight(route.policy.lifecycle.half_open)
+                    .ok_or_else(|| anyhow!("no healthy upstream"))
+            })
+            .transpose()?;
         let started = (qpx_observability::metrics_enabled()
             || cache_policy.is_some()
             || route

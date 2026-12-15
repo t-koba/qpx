@@ -66,11 +66,11 @@ pub use self::policy::{
 };
 pub use self::reverse::{
     AdaptiveThresholdConfig, ConsecutiveFailuresConfig, EjectionConfig, EndpointLifecycleConfig,
-    HealthCheckConfig, HttpHealthCheckConfig, IpcBodyLimitConfig, IpcMode, IpcUpstreamConfig,
-    LatencyThresholdConfig, OutlierDetectionConfig, PathRewriteConfig, RegexPathRewriteConfig,
-    ResilienceConfig, ResilienceRetryConfig, RetryBudgetConfig, ReverseAffinityConfig,
-    ReverseEdgeConfig, ReverseHttp3Config, ReverseRouteBackendConfig, ReverseRouteConfig,
-    ReverseRouteMirrorConfig, ReverseRouteTargetConfig, ReverseTlsConfig,
+    HalfOpenConfig, HealthCheckConfig, HttpHealthCheckConfig, IpcBodyLimitConfig, IpcMode,
+    IpcUpstreamConfig, LatencyThresholdConfig, OutlierDetectionConfig, PathRewriteConfig,
+    RegexPathRewriteConfig, ResilienceConfig, ResilienceRetryConfig, RetryBudgetConfig,
+    ReverseAffinityConfig, ReverseEdgeConfig, ReverseHttp3Config, ReverseRouteBackendConfig,
+    ReverseRouteConfig, ReverseRouteMirrorConfig, ReverseRouteTargetConfig, ReverseTlsConfig,
     ReverseTlsPassthroughRouteConfig, TlsCertConfig, TlsPassthroughMatchConfig,
 };
 pub use self::rules::{

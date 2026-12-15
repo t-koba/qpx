@@ -2,9 +2,9 @@ use super::ConnectionPool;
 use super::resolved::{EndpointConcurrencyPermit, ResolvedUpstreamProxy};
 use crate::runtime::now_millis;
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, LATENCY_P95_DEFAULT_MIN_SAMPLES, LatencyWindow,
-    PassiveFailureCounters, PassiveFailureKind, SuccessRateCohort, SuccessRatePolicy,
-    SuccessRateWindow, monotonic_now_ms,
+    AdaptiveEjection, EjectionReason, HalfOpenPolicy, LATENCY_P95_DEFAULT_MIN_SAMPLES,
+    LatencyWindow, PassiveFailureCounters, PassiveFailureKind, SuccessRateCohort,
+    SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
 };
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use crate::upstream::origin::discover_origin_endpoints;
@@ -13,13 +13,14 @@ use arc_swap::ArcSwap;
 use qpx_core::config::{ResilienceConfig, UpstreamConfig};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use tokio::time::Duration;
 use tracing::warn;
 
 #[derive(Debug, Clone)]
 pub(super) struct PassiveHealthPolicy {
+    pub(super) half_open: HalfOpenPolicy,
     pub(super) consecutive_5xx: u32,
     pub(super) consecutive_timeouts: u32,
     pub(super) consecutive_connect_errors: u32,
@@ -47,6 +48,7 @@ impl PassiveHealthPolicy {
             .as_ref()
             .and_then(|policy| policy.success_rate.as_ref());
         let derived = Self {
+            half_open: HalfOpenPolicy::from_config(cfg.half_open.as_ref()),
             consecutive_5xx: consecutive
                 .and_then(|policy| policy.http_5xx)
                 .unwrap_or_default(),
@@ -98,6 +100,7 @@ pub(super) struct DynamicDiscovery {
 pub(super) struct ManagedUpstreamEndpoint {
     pub(super) endpoint: UpstreamProxyEndpoint,
     unhealthy_until_ms: AtomicU64,
+    probe_successes: AtomicU32,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
     success_window: SuccessRateWindow,
@@ -110,6 +113,7 @@ impl ManagedUpstreamEndpoint {
         Self {
             endpoint,
             unhealthy_until_ms: AtomicU64::new(0),
+            probe_successes: AtomicU32::new(0),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
             success_window: SuccessRateWindow::new(),
@@ -122,21 +126,20 @@ impl ManagedUpstreamEndpoint {
         self.unhealthy_until_ms.load(Ordering::Relaxed) <= now_ms
     }
 
-    fn is_half_open(&self, now_ms: u64) -> bool {
-        let unhealthy_until = self.unhealthy_until_ms.load(Ordering::Relaxed);
-        unhealthy_until != 0 && unhealthy_until <= now_ms
-    }
-
-    /// Atomically admit one selection, including the single-probe half-open
-    /// window. The counter is always tracked because half-open recovery needs
-    /// to know whether its probe is still in flight even without a configured
-    /// concurrency cap.
-    fn try_reserve(&self, now_ms: u64, max_concurrency: Option<usize>) -> bool {
+    /// Track inflight even without a concurrency cap for half-open recovery.
+    fn try_reserve(
+        &self,
+        now_ms: u64,
+        max_concurrency: Option<usize>,
+        half_open: HalfOpenPolicy,
+    ) -> bool {
         let mut inflight = self.inflight.load(Ordering::Relaxed);
         loop {
-            if !self.is_healthy(now_ms)
-                || (self.is_half_open(now_ms) && inflight != 0)
-                || max_concurrency.is_some_and(|max| inflight >= max)
+            if !half_open.admits(
+                self.unhealthy_until_ms.load(Ordering::Acquire),
+                now_ms,
+                inflight,
+            ) || max_concurrency.is_some_and(|max| inflight >= max)
             {
                 return false;
             }
@@ -199,7 +202,10 @@ impl ManagedUpstreamEndpoint {
         // `is_healthy` and must see this recovery. Recording and scanning
         // happen atomically below, so the order between recovery and the
         // record itself does not affect bucket contents.
-        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
+        let recovered = policy
+            .map(|p| p.half_open)
+            .unwrap_or_default()
+            .recover(&self.unhealthy_until_ms, &self.probe_successes);
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
         if recovered {
@@ -305,6 +311,7 @@ impl ManagedUpstreamEndpoint {
     ) where
         F: FnOnce(u64, u64) -> Option<(u64, ())>,
     {
+        self.probe_successes.store(0, Ordering::Relaxed);
         let Some(policy) = policy else {
             return;
         };
@@ -379,7 +386,8 @@ impl ManagedUpstreamEndpoint {
         let shift = self.adaptive.next_backoff_shift();
         let scaled_ms = (duration.as_millis() as u64).saturating_mul(1u64 << shift);
         let until = now_millis().saturating_add(scaled_ms);
-        self.unhealthy_until_ms.fetch_max(until, Ordering::Relaxed);
+        self.probe_successes.store(0, Ordering::Relaxed);
+        self.unhealthy_until_ms.fetch_max(until, Ordering::Release);
         self.adaptive.reset();
         super::metrics::ejection(reason.as_label());
     }
@@ -465,7 +473,14 @@ impl UpstreamProxyCluster {
         let start = self.rr_counter.fetch_add(1, Ordering::Relaxed) % endpoints.len();
         for offset in 0..endpoints.len() {
             let endpoint = endpoints[(start + offset) % endpoints.len()].clone();
-            if endpoint.try_reserve(now_ms, self.max_concurrency) {
+            if endpoint.try_reserve(
+                now_ms,
+                self.max_concurrency,
+                self.passive_health
+                    .as_ref()
+                    .map(|p| p.half_open)
+                    .unwrap_or_default(),
+            ) {
                 return Ok(ResolvedUpstreamProxy {
                     key: self.key.clone(),
                     endpoint: endpoint.clone(),
@@ -797,6 +812,34 @@ fn upstream_proxy_endpoint_identity(endpoint: &UpstreamProxyEndpoint) -> String 
 #[cfg(test)]
 mod half_open_tests {
     use super::*;
+
+    #[test]
+    fn half_open_probes_are_bounded_and_require_consecutive_successes() {
+        let cfg: ResilienceConfig = serde_json::from_value(serde_json::json!({
+            "outlier_detection": {"consecutive_failures": {"http_5xx": 3}},
+            "half_open": {"max_probes": 2, "successes_to_close": 2, "probe_timeout_ms": 10}
+        }))
+        .unwrap();
+        let policy = PassiveHealthPolicy::from_resilience(Some(&cfg)).unwrap();
+        let endpoint = ManagedUpstreamEndpoint::new(
+            parse_upstream_proxy_endpoint("http://127.0.0.1:3128").unwrap(),
+        );
+        endpoint.unhealthy_until_ms.store(100, Ordering::Relaxed);
+        let reserve = |now| endpoint.try_reserve(now, None, policy.half_open);
+        assert!(!reserve(99));
+        assert!(!reserve(111));
+        assert!(reserve(100));
+        assert!(reserve(110));
+        assert!(!reserve(110));
+        let success = || endpoint.mark_passive_success(Some(&policy));
+        success();
+        assert!(!reserve(110));
+        endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
+        success();
+        assert!(!reserve(110));
+        success();
+        assert!(reserve(111));
+    }
 
     #[test]
     fn half_open_allows_one_probe_without_concurrency_cap() {

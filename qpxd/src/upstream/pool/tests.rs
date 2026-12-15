@@ -19,6 +19,7 @@ use tokio::time::Duration;
 
 fn policy() -> PassiveHealthPolicy {
     PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 1,
         consecutive_timeouts: 1,
         consecutive_connect_errors: 1,
@@ -201,6 +202,7 @@ fn pooled_endpoint_outlier_does_not_trip_p95() {
         parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
     ));
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 100,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,
@@ -240,6 +242,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
         peers.push(failing.clone());
         let cohort = SuccessRateCohort::new();
         let policy = PassiveHealthPolicy {
+            half_open: Default::default(),
             consecutive_5xx: 100,
             consecutive_timeouts: 100,
             consecutive_connect_errors: 100,
@@ -338,6 +341,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     all_peers.push(failing.clone());
     let cohort = Arc::new(SuccessRateCohort::new());
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 100,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,
@@ -466,6 +470,7 @@ fn removed_forward_endpoint_late_outcome_does_not_consume_live_scan() {
     assert_eq!(new_peers.len(), 6);
     let cohort = Arc::new(SuccessRateCohort::new());
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 100,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,
@@ -589,6 +594,7 @@ fn unsampled_peer_triggers_group_chosen_cohort_scan() {
     assert_eq!(members.len(), 6);
     let cohort = Arc::new(SuccessRateCohort::new());
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 100,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,
@@ -691,6 +697,7 @@ fn cluster_adaptive_failure_rate_ejects_endpoint() {
         parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
     ));
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 100,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,
@@ -797,6 +804,7 @@ fn forward_local_failures_follow_include_flag() {
     }
     fn policy_with(include_local: bool) -> PassiveHealthPolicy {
         PassiveHealthPolicy {
+            half_open: Default::default(),
             consecutive_5xx: 100,
             consecutive_timeouts: 100,
             consecutive_connect_errors: 100,
@@ -882,6 +890,7 @@ fn unconfigured_failure_kind_breaks_forward_consecutive_streaks() {
         parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
     ));
     let policy = PassiveHealthPolicy {
+        half_open: Default::default(),
         consecutive_5xx: 2,
         consecutive_timeouts: 100,
         consecutive_connect_errors: 100,

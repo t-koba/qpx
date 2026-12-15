@@ -36,7 +36,7 @@ pub use types::{
     DestinationResolutionOverrideConfig, DestinationResolutionPolicyConfig, DpopConfig, EdgeConfig,
     EjectionConfig, EndpointLifecycleConfig, ExporterCaptureConfig, ExporterConfig,
     ForwardedConfig, FtpConfig, GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode,
-    HeaderCaptureConfig, HeaderControl, HeaderMatch, HealthCheckConfig, HstsConfig,
+    HalfOpenConfig, HeaderCaptureConfig, HeaderControl, HeaderMatch, HealthCheckConfig, HstsConfig,
     Http3IngressEdgeConfig, HttpGlobalConfig, HttpGuardJsonConfig, HttpGuardLimitsConfig,
     HttpGuardMultipartConfig, HttpGuardNormalizeConfig, HttpGuardProfileConfig,
     HttpGuardProtocolSafetyConfig, HttpHealthCheckConfig, HttpModuleChainConfig, HttpModuleConfig,

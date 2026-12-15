@@ -4,6 +4,62 @@ use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::Instant;
 use tokio::time::Duration;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HalfOpenPolicy {
+    pub(crate) max_probes: usize,
+    pub(crate) successes_to_close: u32,
+    pub(crate) probe_timeout_ms: Option<u64>,
+}
+
+impl Default for HalfOpenPolicy {
+    fn default() -> Self {
+        Self::from_config(None)
+    }
+}
+
+impl HalfOpenPolicy {
+    pub(crate) fn from_config(cfg: Option<&qpx_core::config::HalfOpenConfig>) -> Self {
+        Self {
+            max_probes: cfg.and_then(|c| c.max_probes).unwrap_or(1),
+            successes_to_close: cfg.and_then(|c| c.successes_to_close).unwrap_or(1),
+            probe_timeout_ms: cfg.and_then(|c| c.probe_timeout_ms),
+        }
+    }
+
+    pub(crate) fn admits(self, until: u64, now: u64, inflight: usize) -> bool {
+        until == 0
+            || (now >= until
+                && inflight < self.max_probes
+                && self
+                    .probe_timeout_ms
+                    .is_none_or(|limit| now - until <= limit))
+    }
+
+    /// Ejection uses wall time, not the monotonic success-rate bucket clock.
+    /// Timeout limits admission only: an admitted probe may finish later.
+    pub(crate) fn recover(self, deadline: &AtomicU64, streak: &AtomicU32) -> bool {
+        let until = deadline.load(Ordering::Acquire);
+        if until == 0 {
+            return false;
+        }
+        if self.successes_to_close > 1
+            && until <= crate::runtime::now_millis()
+            && streak.fetch_add(1, Ordering::Relaxed) < self.successes_to_close - 1
+        {
+            return false;
+        }
+        // A concurrent re-ejection must not be cleared by this success.
+        if deadline
+            .compare_exchange(until, 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        streak.store(0, Ordering::Relaxed);
+        true
+    }
+}
+
 static SUCCESS_RATE_CLOCK_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Monotonic milliseconds for success-rate interval buckets.

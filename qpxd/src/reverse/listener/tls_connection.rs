@@ -207,7 +207,7 @@ async fn prepare_reverse_tls_connection(
     let stream = PrefixedIo::new(stream, Bytes::from(peek));
 
     let compiled = reverse.compiled().await;
-    if let Some(upstream) = compiled.router.select_tls_passthrough_upstream(
+    if let Some((upstream, _probe)) = compiled.router.select_tls_passthrough_upstream(
         remote_addr.ip(),
         local_port,
         sni.as_deref(),

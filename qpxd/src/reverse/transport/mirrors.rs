@@ -193,7 +193,9 @@ pub(super) fn dispatch_mirrors(
                 continue;
             }
         };
-        let inflight_guard = upstream.hold_inflight();
+        let Some(inflight_guard) = upstream.try_hold_inflight(lifecycle.half_open) else {
+            continue;
+        };
         let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else {
             continue;
         };
@@ -251,7 +253,9 @@ pub(super) fn dispatch_streaming_mirrors(input: StreamingMirrorDispatch<'_>) {
             }
         };
         let upstream = mirror.upstream;
-        let inflight_guard = upstream.hold_inflight();
+        let Some(inflight_guard) = upstream.try_hold_inflight(lifecycle.half_open) else {
+            continue;
+        };
         let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else {
             continue;
         };

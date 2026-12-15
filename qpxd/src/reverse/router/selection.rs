@@ -277,12 +277,12 @@ fn eligible_state(
     policy: &RoutePolicy,
     now_ms: u64,
 ) -> Option<EndpointLifecycleState> {
-    if !endpoint.is_healthy(now_ms)
-        || (endpoint.is_half_open(now_ms) && endpoint.inflight.load(Ordering::Relaxed) != 0)
+    let inflight = endpoint.inflight.load(Ordering::Relaxed);
+    if !endpoint.admits_probe(policy.lifecycle.half_open, now_ms, inflight)
         || endpoint.is_draining()
         || policy
             .max_upstream_concurrency
-            .is_some_and(|max| endpoint.inflight.load(Ordering::Relaxed) >= max)
+            .is_some_and(|max| inflight >= max)
     {
         return None;
     }

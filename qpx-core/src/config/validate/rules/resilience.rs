@@ -138,6 +138,19 @@ pub(crate) fn validate_sse_policy_fields(sse: &SseStreamingPolicy, context: &str
 }
 
 fn validate_resilience_fields(resilience: &ResilienceConfig, context: &str) -> Result<()> {
+    if let Some(policy) = &resilience.half_open {
+        for (field, zero) in [
+            ("max_probes", policy.max_probes == Some(0)),
+            ("successes_to_close", policy.successes_to_close == Some(0)),
+            ("probe_timeout_ms", policy.probe_timeout_ms == Some(0)),
+        ] {
+            if zero {
+                return Err(anyhow!(
+                    "{context} resilience.half_open.{field} must be >= 1"
+                ));
+            }
+        }
+    }
     if let Some(retry) = resilience.retry.as_ref() {
         if retry.attempts == 0 {
             return Err(anyhow!("{context} resilience.retry.attempts must be >= 1"));
@@ -525,6 +538,29 @@ mod unsupported_knob_tests {
         AdaptiveThresholdConfig, EjectionConfig, LatencyThresholdConfig, OutlierDetectionConfig,
         ResilienceConfig, ResilienceRetryConfig,
     };
+
+    #[test]
+    fn half_open_bounds() {
+        let mut value = serde_json::json!({"half_open": {
+            "max_probes": 2, "successes_to_close": 3, "probe_timeout_ms": 1
+        }});
+        let validate = |v| {
+            serde_json::from_value::<ResilienceConfig>(v)
+                .unwrap()
+                .validate("route")
+        };
+        validate(value.clone()).unwrap();
+        for field in ["max_probes", "successes_to_close", "probe_timeout_ms"] {
+            value["half_open"][field] = 0.into();
+            assert!(
+                validate(value.clone())
+                    .unwrap_err()
+                    .to_string()
+                    .contains(field)
+            );
+            value["half_open"][field] = 1.into();
+        }
+    }
 
     #[test]
     fn success_rate_bounds_are_rejected() {

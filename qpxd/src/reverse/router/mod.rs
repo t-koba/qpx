@@ -582,7 +582,10 @@ impl ReverseRouter {
         remote_ip: IpAddr,
         dst_port: u16,
         sni: Option<&str>,
-    ) -> Option<Arc<UpstreamEndpoint>> {
+    ) -> Option<(
+        Arc<UpstreamEndpoint>,
+        Option<super::health::InflightAttemptGuard>,
+    )> {
         // Deterministic hashing for stable selection across connections.
         let mut tls_seed = feed_ip(fnv_offset(), remote_ip);
         tls_seed = feed(tls_seed, &dst_port.to_be_bytes());
@@ -619,7 +622,11 @@ impl ReverseRouter {
             let route = &self.tls_routes[idx];
             if route.matcher.matches(&ctx) {
                 let sticky_seed = route.affinity.seed_tls_passthrough(remote_ip, sni);
-                return route.select_upstream(tls_seed, sticky_seed);
+                let endpoint = route.select_upstream(tls_seed, sticky_seed)?;
+                let probe = endpoint
+                    .reserve_if_recovering(route.policy.lifecycle.half_open)
+                    .ok()?;
+                return Some((endpoint, probe));
             }
             None
         })

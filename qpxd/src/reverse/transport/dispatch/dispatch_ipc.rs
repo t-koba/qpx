@@ -315,7 +315,12 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
     };
     let inflight_guard = selected_upstream
         .as_ref()
-        .map(|upstream| upstream.hold_inflight());
+        .map(|upstream| {
+            upstream
+                .try_hold_inflight(route.policy.lifecycle.half_open)
+                .ok_or_else(|| anyhow!("no healthy upstream"))
+        })
+        .transpose()?;
     let started = Instant::now();
     if let Some(session) = export_session.as_ref() {
         let preview = crate::exporter::serialize_request_preview_async(&req).await;

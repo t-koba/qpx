@@ -1,6 +1,6 @@
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, LatencyWindow, PassiveFailureCounters, PassiveFailureKind,
-    SuccessRateCohort, SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
+    AdaptiveEjection, EjectionReason, HalfOpenPolicy, LatencyWindow, PassiveFailureCounters,
+    PassiveFailureKind, SuccessRateCohort, SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
 };
 use qpx_core::config::{EndpointLifecycleConfig, HealthCheckConfig, HttpHealthCheckConfig};
 use std::sync::Arc;
@@ -45,6 +45,7 @@ pub(super) struct PassiveHealthRuntime {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct EndpointLifecycleRuntime {
+    pub(super) half_open: HalfOpenPolicy,
     pub(super) slow_start: Option<Duration>,
     pub(super) warmup: Option<Duration>,
     pub(super) drain_timeout: Option<Duration>,
@@ -102,11 +103,19 @@ impl HttpHealthCheckRuntime {
 }
 
 impl EndpointLifecycleRuntime {
-    pub(super) fn from_config(config: Option<&EndpointLifecycleConfig>) -> Self {
+    pub(super) fn from_config(
+        config: Option<&EndpointLifecycleConfig>,
+        half_open: Option<&qpx_core::config::HalfOpenConfig>,
+    ) -> Self {
+        let half_open = HalfOpenPolicy::from_config(half_open);
         let Some(cfg) = config else {
-            return Self::default();
+            return Self {
+                half_open,
+                ..Self::default()
+            };
         };
         Self {
+            half_open,
             slow_start: cfg
                 .slow_start_ms
                 .map(|value| Duration::from_millis(value.max(1))),
@@ -130,6 +139,7 @@ pub(super) struct UpstreamEndpoint {
     pub(super) origin: OriginEndpoint,
     failures: AtomicU32,
     unhealthy_until_ms: AtomicU64,
+    probe_successes: AtomicU32,
     pub(super) inflight: AtomicUsize,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
@@ -152,6 +162,7 @@ impl UpstreamEndpoint {
             origin,
             failures: AtomicU32::new(0),
             unhealthy_until_ms: AtomicU64::new(0),
+            probe_successes: AtomicU32::new(0),
             inflight: AtomicUsize::new(0),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
@@ -164,26 +175,56 @@ impl UpstreamEndpoint {
         }
     }
 
+    pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
+        self.unhealthy_until_ms.load(Ordering::Relaxed) <= now_ms
+    }
+
+    pub(super) fn admits_probe(
+        &self,
+        policy: HalfOpenPolicy,
+        now_ms: u64,
+        inflight: usize,
+    ) -> bool {
+        policy.admits(
+            self.unhealthy_until_ms.load(Ordering::Acquire),
+            now_ms,
+            inflight,
+        )
+    }
+
     /// Hold one in-flight attempt count, released exactly once: explicitly
     /// at the normal completion point via [`InflightAttemptGuard::release`],
     /// or on drop for early returns, `?`, loop breaks, and task
     /// cancellation. Mirrors the acquire/release pairing of
     /// `EndpointConcurrencyPermit`, but the release point stays explicit so
     /// normal-path limit accounting is unchanged.
-    pub(super) fn hold_inflight(self: &Arc<Self>) -> InflightAttemptGuard {
-        self.inflight.fetch_add(1, Ordering::Relaxed);
-        InflightAttemptGuard {
-            endpoint: Some(Arc::clone(self)),
+    /// Selection is only a snapshot; reserve atomically before dispatch.
+    pub(super) fn try_hold_inflight(
+        self: &Arc<Self>,
+        policy: HalfOpenPolicy,
+    ) -> Option<InflightAttemptGuard> {
+        self.inflight
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                (!self.has_time_dependent_admission_state()
+                    || self.admits_probe(policy, now_millis(), n))
+                .then_some(n + 1)
+            })
+            .ok()?;
+        Some(InflightAttemptGuard {
+            endpoint: Some(self.clone()),
+        })
+    }
+
+    /// Background refreshes and TLS tunnels normally do not affect load
+    /// balancing. Reserve a slot only when they are recovery probes.
+    pub(super) fn reserve_if_recovering(
+        self: &Arc<Self>,
+        policy: HalfOpenPolicy,
+    ) -> Result<Option<InflightAttemptGuard>, ()> {
+        if self.unhealthy_until_ms.load(Ordering::Acquire) == 0 {
+            return Ok(None);
         }
-    }
-
-    pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
-        self.unhealthy_until_ms.load(Ordering::Relaxed) <= now_ms
-    }
-
-    pub(super) fn is_half_open(&self, now_ms: u64) -> bool {
-        let unhealthy_until = self.unhealthy_until_ms.load(Ordering::Relaxed);
-        unhealthy_until != 0 && unhealthy_until <= now_ms
+        self.try_hold_inflight(policy).map(Some).ok_or(())
     }
 
     pub(super) fn has_time_dependent_admission_state(&self) -> bool {
@@ -218,7 +259,9 @@ impl UpstreamEndpoint {
         if !allow {
             return;
         }
-        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
+        let recovered = lifecycle
+            .half_open
+            .recover(&self.unhealthy_until_ms, &self.probe_successes);
         self.passive.reset_all();
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -227,10 +270,14 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn mark_response_success(&self, lifecycle: &EndpointLifecycleRuntime) {
-        if self.failures.load(Ordering::Relaxed) == 0 {
+        if self.failures.load(Ordering::Relaxed) == 0
+            && self.probe_successes.load(Ordering::Relaxed) == 0
+        {
             return;
         }
-        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
+        let recovered = lifecycle
+            .half_open
+            .recover(&self.unhealthy_until_ms, &self.probe_successes);
         self.failures.store(0, Ordering::Relaxed);
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -243,6 +290,7 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn mark_failure_at(&self, policy: &HealthCheckRuntime, now_ms: u64) {
+        self.probe_successes.store(0, Ordering::Relaxed);
         let fails = self
             .failures
             .fetch_add(1, Ordering::Relaxed)
@@ -300,7 +348,9 @@ impl UpstreamEndpoint {
         // Recover before closing any cohort: the close-time scan checks
         // `is_healthy` and must see this recovery. Recording and scanning
         // happen atomically below.
-        let recovered = self.unhealthy_until_ms.swap(0, Ordering::Relaxed) != 0;
+        let recovered = lifecycle
+            .half_open
+            .recover(&self.unhealthy_until_ms, &self.probe_successes);
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
         if recovered {
@@ -449,6 +499,7 @@ impl UpstreamEndpoint {
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
     ) {
+        self.probe_successes.store(0, Ordering::Relaxed);
         let Some(policy) = policy else {
             return;
         };
@@ -596,7 +647,8 @@ impl UpstreamEndpoint {
             None => scaled_ms,
         };
         let until = now_ms.saturating_add(scaled_ms);
-        self.unhealthy_until_ms.fetch_max(until, Ordering::Relaxed);
+        self.probe_successes.store(0, Ordering::Relaxed);
+        self.unhealthy_until_ms.fetch_max(until, Ordering::Release);
         self.admission_state_active.store(true, Ordering::Release);
         self.adaptive.reset();
         super::metrics::upstream_ejection(reason.as_label());
@@ -1307,6 +1359,7 @@ mod tests {
         // while refreshes outpace the timeout. Uses a synthetic clock instead
         // of sleeping between the two marks.
         let lifecycle = EndpointLifecycleRuntime {
+            half_open: Default::default(),
             slow_start: None,
             warmup: None,
             drain_timeout: Some(Duration::from_secs(10)),
@@ -1359,7 +1412,7 @@ mod inflight_guard_tests {
     #[test]
     fn inflight_guard_releases_on_explicit_release() {
         let endpoint = Arc::new(UpstreamEndpoint::new("http://example".to_string()));
-        let guard = endpoint.hold_inflight();
+        let guard = endpoint.try_hold_inflight(Default::default()).unwrap();
         assert_eq!(endpoint.inflight.load(Ordering::Relaxed), 1);
         guard.release();
         assert_eq!(endpoint.inflight.load(Ordering::Relaxed), 0);
@@ -1369,7 +1422,7 @@ mod inflight_guard_tests {
     fn inflight_guard_releases_on_drop() {
         let endpoint = Arc::new(UpstreamEndpoint::new("http://example".to_string()));
         {
-            let _guard = endpoint.hold_inflight();
+            let _guard = endpoint.try_hold_inflight(Default::default()).unwrap();
             assert_eq!(endpoint.inflight.load(Ordering::Relaxed), 1);
         }
         assert_eq!(endpoint.inflight.load(Ordering::Relaxed), 0);
@@ -1382,7 +1435,7 @@ mod inflight_guard_tests {
         let task = tokio::spawn({
             let endpoint = endpoint.clone();
             async move {
-                let _guard = endpoint.hold_inflight();
+                let _guard = endpoint.try_hold_inflight(Default::default()).unwrap();
                 let _ = held_tx.send(());
                 std::future::pending::<()>().await;
             }

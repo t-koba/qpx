@@ -283,6 +283,7 @@ fn draining_endpoint_is_not_selected_while_healthy_peers_exist() {
         health: HealthCheckRuntime::from_config(None),
         passive_health: None,
         lifecycle: EndpointLifecycleRuntime {
+            half_open: Default::default(),
             slow_start: None,
             warmup: None,
             drain_timeout: Some(Duration::from_secs(30)),
@@ -302,6 +303,42 @@ fn draining_endpoint_is_not_selected_while_healthy_peers_exist() {
     )
     .expect("selected");
     assert_eq!(selected.target, stable.target);
+}
+
+#[test]
+fn half_open_reverse_selection_and_recovery() {
+    let mut policy = policy_for(LoadBalanceStrategy::RoundRobin);
+    policy.max_upstream_concurrency = None;
+    policy.health.fail_threshold = 1;
+    policy.health.cooldown = Duration::from_millis(1);
+    policy.lifecycle.half_open.max_probes = 2;
+    policy.lifecycle.half_open.successes_to_close = 2;
+    let endpoint = Arc::new(UpstreamEndpoint::new("http://recovering".to_string()));
+    endpoint.mark_failure_at(&policy.health, 100);
+    let select = |policy: &RoutePolicy, now| {
+        select_upstream_inner_at(
+            std::slice::from_ref(&endpoint),
+            policy,
+            &AtomicUsize::new(0),
+            0,
+            0,
+            now,
+        )
+        .is_some()
+    };
+    policy.lifecycle.half_open.probe_timeout_ms = Some(10);
+    assert!(select(&policy, 111));
+    assert!(!select(&policy, 112));
+    policy.lifecycle.half_open.probe_timeout_ms = None;
+    let reserve = || endpoint.try_hold_inflight(policy.lifecycle.half_open);
+    let _first = reserve().unwrap();
+    assert!(select(&policy, 101));
+    let _second = reserve().unwrap();
+    assert!(reserve().is_none());
+    endpoint.mark_passive_success(&policy.lifecycle, None);
+    assert!(!select(&policy, 101));
+    endpoint.mark_passive_success(&policy.lifecycle, None);
+    assert!(select(&policy, 101));
 }
 
 #[test]
@@ -363,6 +400,7 @@ fn recovered_endpoint_enters_warmup_then_slow_start() {
     let endpoint = Arc::new(UpstreamEndpoint::new("http://recover".to_string()));
     let health = HealthCheckRuntime::from_config(None);
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         slow_start: Some(Duration::from_secs(30)),
         warmup: Some(Duration::from_secs(5)),
         drain_timeout: None,
@@ -394,6 +432,7 @@ fn recovered_endpoint_enters_warmup_then_slow_start() {
 #[test]
 fn dynamic_discovery_churn_reuses_draining_endpoint_when_target_returns() {
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         slow_start: Some(Duration::from_secs(30)),
         warmup: Some(Duration::from_secs(5)),
         drain_timeout: Some(Duration::from_secs(10)),
@@ -483,7 +522,7 @@ fn tls_passthrough_prefilter_does_not_require_host_or_path() {
     );
     let selected_addr = selected
         .as_ref()
-        .and_then(|upstream| upstream.origin.connect_authority(443).ok());
+        .and_then(|(upstream, _)| upstream.origin.connect_authority(443).ok());
     assert_eq!(selected_addr.as_deref(), Some("127.0.0.1:8443"));
 }
 
@@ -978,6 +1017,7 @@ fn policy_for(lb: LoadBalanceStrategy) -> RoutePolicy {
         health: HealthCheckRuntime::from_config(None),
         passive_health: None,
         lifecycle: EndpointLifecycleRuntime {
+            half_open: Default::default(),
             slow_start: None,
             warmup: None,
             drain_timeout: Some(Duration::from_secs(30)),
@@ -1126,6 +1166,7 @@ fn removed_dynamic_endpoint_retires_after_drain_timeout() {
     // refreshes must not renew its drain deadline. Uses a synthetic clock
     // instead of sleeping past the 100ms drain timeout.
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         slow_start: None,
         warmup: None,
         drain_timeout: Some(Duration::from_millis(100)),
@@ -1166,6 +1207,7 @@ fn removed_dynamic_endpoint_retires_after_repeated_refreshes() {
     // sleeping on the wall clock. No in-flight requests, so retention
     // depends only on the deadline.
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         slow_start: None,
         warmup: None,
         drain_timeout: Some(Duration::from_millis(2000)),
@@ -1217,6 +1259,7 @@ fn removed_dynamic_endpoint_retires_after_repeated_refreshes() {
 fn slow_start_starts_at_zero_progress_when_warmup_ends() {
     let endpoint = Arc::new(UpstreamEndpoint::new("http://boundary".to_string()));
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         slow_start: Some(Duration::from_millis(1_000)),
         warmup: Some(Duration::from_millis(100)),
         drain_timeout: None,
@@ -1957,6 +2000,7 @@ fn reverse_discovery_unchanged_outcomes_skip_pool_rebuild() {
     // With a drain timeout, an unchanged outcome still publishes once a
     // draining endpoint reaches its deadline, so expiry is not deferred.
     let drain_lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         drain_timeout: Some(Duration::from_secs(10)),
         ..Default::default()
     };
@@ -2047,6 +2091,7 @@ fn reverse_discovery_unchanged_outcomes_skip_scan_with_draining_endpoints() {
     let fixed = Arc::new(UpstreamEndpoint::new("http://static:8080".to_string()));
     let config = reverse_discovery_config(10_000, 30_000);
     let lifecycle = EndpointLifecycleRuntime {
+        half_open: Default::default(),
         drain_timeout: Some(Duration::from_secs(10)),
         ..Default::default()
     };

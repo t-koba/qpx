@@ -546,6 +546,10 @@ impl RoutePolicy {
             health_check: config.health_check.as_ref(),
             passive_health,
             lifecycle: config.lifecycle.as_ref(),
+            half_open: config
+                .resilience
+                .as_ref()
+                .and_then(|r| r.half_open.as_ref()),
             max_upstream_concurrency,
         })
     }
@@ -581,6 +585,10 @@ impl RoutePolicy {
             health_check: config.health_check.as_ref(),
             passive_health,
             lifecycle: config.lifecycle.as_ref(),
+            half_open: config
+                .resilience
+                .as_ref()
+                .and_then(|r| r.half_open.as_ref()),
             max_upstream_concurrency,
         })
     }
@@ -609,7 +617,7 @@ impl RoutePolicy {
             retry_budget: RetryBudgetRuntime::from_config(parts.retry_attempts, parts.retry_budget),
             timeout: Duration::from_millis(parts.timeout_ms.unwrap_or(30_000)),
             passive_health: parts.passive_health,
-            lifecycle: EndpointLifecycleRuntime::from_config(parts.lifecycle),
+            lifecycle: EndpointLifecycleRuntime::from_config(parts.lifecycle, parts.half_open),
             max_upstream_concurrency: parts.max_upstream_concurrency,
             health,
         })
@@ -626,6 +634,7 @@ struct RoutePolicyParts<'a> {
     timeout_ms: Option<u64>,
     health_check: Option<&'a qpx_core::config::HealthCheckConfig>,
     passive_health: Option<PassiveHealthRuntime>,
+    half_open: Option<&'a qpx_core::config::HalfOpenConfig>,
     lifecycle: Option<&'a qpx_core::config::EndpointLifecycleConfig>,
     max_upstream_concurrency: Option<usize>,
 }

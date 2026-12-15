@@ -344,12 +344,16 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
     let Some(target_key) = target_key else {
         return;
     };
-    let Some(target) = override_upstream.map(OriginEndpoint::direct).or_else(|| {
-        route
-            .select_upstream(seed, sticky_seed)
-            .map(|u| u.origin.clone())
-    }) else {
-        return;
+    let (target, probe) = if let Some(target) = override_upstream {
+        (OriginEndpoint::direct(target), None)
+    } else {
+        let Some(endpoint) = route.select_upstream(seed, sticky_seed) else {
+            return;
+        };
+        let Ok(probe) = endpoint.reserve_if_recovering(route.policy.lifecycle.half_open) else {
+            return;
+        };
+        (endpoint.origin.clone(), probe)
     };
     if target.upstream.starts_with("ipc://") || target.upstream.starts_with("ipc+unix://") {
         return;
@@ -370,6 +374,7 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
     let pools = runtime_state.pools.clone();
     tokio::spawn(async move {
         let _guard = guard;
+        let _probe = probe;
         let started = tokio::time::Instant::now();
         let resp = timeout(
             route_timeout,
