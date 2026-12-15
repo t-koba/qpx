@@ -228,6 +228,43 @@ pub(crate) async fn connect_tunnel_target(
 mod tests {
     use crate::upstream::connect::*;
 
+    #[tokio::test]
+    async fn configured_connect_timeout_bounds_stalled_response() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let upstream =
+            ResolvedUpstreamProxy::direct(&format!("http://{}", listener.local_addr()?))?;
+        let stall = || async {
+            let (mut socket, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await?);
+            }
+            assert!(head.starts_with(b"CONNECT example.com:443 HTTP/1.1\r\n"));
+            // join! retains the open socket until the client finishes.
+            Ok::<_, anyhow::Error>(socket)
+        };
+        let connect = |limit| connect_via_upstream(&upstream, "example.com", 443, "qpx", limit);
+        timeout(Duration::from_secs(4), async {
+            let bound = Duration::from_secs(2);
+            let start = std::time::Instant::now();
+            let (peer, result) =
+                tokio::join!(stall(), timeout(bound, connect(Duration::from_millis(125))));
+            peer?;
+            let err = result?.err().expect("stalled CONNECT must fail");
+            assert_eq!(err.to_string(), "upstream CONNECT response timed out");
+            assert!(start.elapsed() < bound);
+
+            let (peer, result) = tokio::join!(
+                stall(),
+                timeout(Duration::from_millis(300), connect(Duration::from_secs(10)))
+            );
+            peer?;
+            assert!(result.is_err(), "long CONNECT timeout fired early");
+            Ok(())
+        })
+        .await?
+    }
+
     #[test]
     fn build_upstream_connect_request_adds_via_and_trace_context() {
         let request =
