@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PERF_BIN="${QPX_NATIVE_PERF_BIN:?native perf executable is required}"
+directory="$ROOT_DIR/target/perf/streaming-scheduler"
+mkdir -p "$directory"
+case "${1:-}" in
+  --probe)
+    name=qpx-sched-probe
+    prefix="$directory/probe"
+    cat > "$prefix.py" <<'PY'
+import ctypes
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(15, ctypes.c_char_p(b"qpx-sched-probe"), 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), "Failed to name scheduler probe")
+started = time.monotonic_ns()
+for _ in range(20):
+    end = time.monotonic_ns() + 1_000_000
+    while time.monotonic_ns() < end:
+        pass
+    time.sleep(0.002)
+Path(sys.argv[1]).write_text(json.dumps({
+    "pid": os.getpid(), "started_monotonic_ns": started,
+    "finished_monotonic_ns": time.monotonic_ns(),
+}) + "\n")
+PY
+    set -- python3 -B "$prefix.py" "$prefix.process.json"
+    ;;
+  --measure)
+    name=qpxd
+    prefix="$directory/measurement"
+    export QPX_PERF_SCHEDULER_THREADS=1 QPX_STREAMING_COMPARE_NATIVE_DIAGNOSTICS=1
+    set -- bash "$ROOT_DIR/scripts/perf-audit-streaming-compare.sh"
+    ;;
+  *) echo "usage: perf-record-streaming-scheduler.sh --probe|--measure" >&2; exit 2 ;;
+esac
+
+for event in sched_switch sched_wakeup sched_wakeup_new; do
+  if [ ! -r "/sys/kernel/tracing/events/sched/$event/id" ]; then
+    echo "required scheduler tracepoint is unavailable: $event" >&2
+    exit 1
+  fi
+done
+
+# Record all CPUs so wakeups issued by another task and switch-ins are visible.
+# Comm filters bound collection; workload snapshots retain PID/start identity for replay.
+status=0
+"$PERF_BIN" record --no-buildid --clockid CLOCK_MONOTONIC -a -m 8M \
+  -e sched:sched_switch --filter "prev_comm == \"$name\" || next_comm == \"$name\"" \
+  -e sched:sched_wakeup --filter "comm == \"$name\"" \
+  -e sched:sched_wakeup_new --filter "comm == \"$name\"" \
+  -o "$prefix.data" -- "$@" || status=$?
+"$PERF_BIN" script --ns --show-lost-events -F comm,pid,tid,cpu,time,event,trace \
+  -i "$prefix.data" > "$prefix.trace" 2> "$prefix.decode.log"
+"$PERF_BIN" script -D -i "$prefix.data" > "$prefix.raw" 2> "$prefix.raw-decode.log"
+python3 -B - "$prefix" "$status" "$name" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+prefix, status, name = sys.argv[1:]
+trace = Path(prefix + ".trace").read_text()
+raw = Path(prefix + ".raw").read_text()
+counts = {event: trace.count("sched:" + event + ":")
+          for event in ("sched_switch", "sched_wakeup", "sched_wakeup_new")}
+lost = raw.count("PERF_RECORD_LOST")
+probe_pid = None
+if name == "qpx-sched-probe":
+    identity = json.loads(Path(prefix + ".process.json").read_text())
+    probe_pid = identity["pid"]
+    if (f"comm={name} pid={probe_pid} " not in trace
+            or f"next_pid={probe_pid} " not in trace):
+        raise SystemExit("Scheduler probe did not record its real process identity")
+valid = int(status) == 0 and lost == 0 and all(counts[event] > 0
+                                             for event in ("sched_switch", "sched_wakeup"))
+Path(prefix + ".quality.json").write_text(json.dumps({
+    "valid": valid, "workload_exit_status": int(status), "comm_filter": name,
+    "clock": "CLOCK_MONOTONIC", "event_counts": counts,
+    "probe_pid": probe_pid,
+    "workload_window_ownership_checked": False,
+    "lost_records": lost, "diagnostic_instrumentation": True,
+    "normal_goal_pass": False,
+}, indent=2) + "\n")
+if not valid:
+    raise SystemExit("Scheduler trace is incomplete, lost events, or workload failed")
+print("Scheduler trace recorded without lost events")
+PY
