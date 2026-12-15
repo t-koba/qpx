@@ -6,7 +6,7 @@ use super::types::{
     decode_cached_response_metadata, encode_cached_response_metadata,
 };
 use super::util::{cacheable_content_length, load_variant_index, upsert_variant_with_cap};
-use super::vary::{index_storage_key, matches_vary, parse_vary, variant_storage_key};
+use super::vary::{matches_vary, parse_vary, primary_storage_key, variant_storage_key};
 use super::*;
 use crate::purge_cache_key;
 use anyhow::Result;

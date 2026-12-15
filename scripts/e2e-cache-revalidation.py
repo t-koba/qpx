@@ -14,7 +14,13 @@ import time
 
 root = pathlib.Path(tempfile.mkdtemp(prefix='qpx-revalidation-real-')).resolve()
 case = sys.argv[1] if len(sys.argv) > 1 else 'small'
-assert case in ('small', 'large', 'head', 'range', 'no-store', 'conditional', 'foreign-validator')
+assert case in ('small', 'large', 'head', 'range', 'no-store', 'conditional', 'foreign-validator', 'vary-transitions')
+cache_kind = os.environ.get('QPX_E2E_CACHE_KIND', 'disk')
+assert cache_kind in ('disk', 'http', 'redis')
+endpoint = os.environ.get('QPX_E2E_CACHE_ENDPOINT', '')
+if cache_kind != 'disk' and not endpoint:
+    raise ValueError('External cache endpoint is required')
+cache_storage = f'path: "{root}/cache"\n  max_bytes: 10485760' if cache_kind == 'disk' else f'endpoint: "{endpoint}"'
 payload = root / 'origin.bin'
 payload.write_bytes((b'real persistent response body\n' * 40000)[:1048593] if case in ('large', 'no-store') else b'real persistent response body\n' * 32)
 etag = '"' + hashlib.sha256(payload.read_bytes()).hexdigest() + '"'
@@ -25,6 +31,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
         not_modified = self.headers.get('If-None-Match') == etag
         self.send_response(304 if not_modified else 200)
         self.send_header('ETag', etag)
+        if self.server.vary:
+            self.send_header('Vary', self.server.vary)
         self.send_header('Cache-Control', self.server.cache_control)
         if not not_modified:
             self.send_header('Content-Length', str(payload.stat().st_size))
@@ -39,6 +47,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
 origin = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
 origin.daemon_threads = True
 origin.requests = []
+origin.vary = None
 origin.cache_control = 'max-age=1, stale-if-error=120'
 threading.Thread(target=origin.serve_forever, daemon=True).start()
 with socket.socket() as port_probe:
@@ -48,9 +57,8 @@ config = root / 'qpx.yaml'
 config.write_text(f'''state_dir: "{root}/state"
 caches:
 - name: disk
-  kind: disk
-  path: "{root}/cache"
-  max_bytes: 10485760
+  kind: {cache_kind}
+  {cache_storage}
   timeout_ms: 1500
   max_object_bytes: 2097152
 runtime:
@@ -67,7 +75,7 @@ edges:
     cache:
       enabled: true
       backend: disk
-      namespace: revalidation
+      namespace: revalidation-{root.name}
       default_ttl_secs: 120
       max_object_bytes: 2097152
     target:
@@ -102,7 +110,7 @@ def stop():
         logs[-1].close()
 def fetch(label, method='GET', extra_headers=None):
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
-    connection.request(method, '/document', headers={'Host': 'cache.test', **(extra_headers or {})})
+    connection.request(method, '/document', headers={'Host': 'cache.test', **({'Accept-Language': 'en'} if case == 'vary-transitions' else {}), **(extra_headers or {})})
     response = connection.getresponse()
     body = response.read()
     expected = payload.read_bytes()
@@ -121,38 +129,58 @@ def fetch(label, method='GET', extra_headers=None):
     connection.close()
     return record
 
-def await_published_body():
+def await_published_body(previous_body=None):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
         connection.request('GET', '/document', headers={
             'Host': 'cache.test', 'Cache-Control': 'only-if-cached',
+            **({'Accept-Language': 'en'} if case == 'vary-transitions' else {}),
         })
         response = connection.getresponse()
         body = response.read()
         connection.close()
         if response.status == 200:
-            assert body == payload.read_bytes()
-            return
-        assert response.status == 504, response.status
+            if body == payload.read_bytes():
+                return
+            assert previous_body is not None and body == previous_body
+        else:
+            assert response.status == 504, response.status
         time.sleep(.02)
     raise TimeoutError('Real cache publication did not finish')
 
 results = []
+initial_etag = etag
 try:
     start()
     results.append(fetch('initial'))
     time.sleep(2.5)
     origin.cache_control = 'no-store' if case == 'no-store' else 'max-age=120, stale-if-error=120'
-    if case == 'foreign-validator':
+    if case in ('foreign-validator', 'vary-transitions'):
         payload.write_bytes(b'changed origin response body\n' * 32)
+        if case == 'vary-transitions':
+            origin.vary = 'accept-language'
         etag = '"' + hashlib.sha256(payload.read_bytes()).hexdigest() + '"'
     conditions = {'If-None-Match': etag} if case in ('conditional', 'foreign-validator') else None
     if case == 'range':
         conditions = {'Range': 'bytes=10-42'}
     results.append(fetch('revalidated', 'HEAD' if case == 'head' else 'GET', conditions))
-    assert len(origin.requests) == 2 and origin.requests[-1]['conditional'] == etag, origin.requests
+    assert len(origin.requests) == 2 and origin.requests[-1]['conditional'] == (initial_etag if case == 'vary-transitions' else etag), origin.requests
     assert results[-1]['headers']['cache-control'] == origin.cache_control, results[-1]
+    if case == 'vary-transitions':
+        await_published_body()
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+        connection.request('GET', '/document', headers={'Host': 'cache.test', 'Accept-Language': 'fr', 'Cache-Control': 'only-if-cached'})
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        assert response.status == 504, response.status
+        previous_body = payload.read_bytes()
+        payload.write_bytes(b'default replacement body\n' * 32)
+        etag = '"' + hashlib.sha256(payload.read_bytes()).hexdigest() + '"'
+        origin.vary = None
+        results.append(fetch('default_after_vary', extra_headers={'Cache-Control': 'no-cache'}))
+        await_published_body(previous_body)
     results.append(fetch('warm_after_revalidation'))
     if case != 'no-store':
         await_published_body()
@@ -164,7 +192,7 @@ finally:
         stop()
     origin.shutdown()
     origin.server_close()
-    report = dict(root=str(root), binary=binary, case=case, results=results, origin_requests=origin.requests)
+    report = dict(root=str(root), binary=binary, case=case, cache_kind=cache_kind, results=results, origin_requests=origin.requests)
     if sys.exc_info()[1] is not None:
         report['error'] = str(sys.exc_info()[1])
     (root / 'result.json').write_text(json.dumps(report, indent=2)+'\n')
@@ -174,5 +202,7 @@ if case == 'no-store':
     expected_counts = [1, 2, 3, 4]
 elif case == 'foreign-validator':
     expected_counts = [1, 2, 3, 3]
+elif case == 'vary-transitions':
+    expected_counts = [1, 2, 3, 3, 3]
 assert all(row['body_matches'] for row in results), report
 assert [row['origin_requests'] for row in results] == expected_counts, report

@@ -13,7 +13,7 @@ use super::util::{
     upsert_variant_with_cap,
 };
 use super::vary::{
-    index_storage_key, parse_vary, variant_storage_key, vary_values_from_request_headers,
+    parse_vary, primary_storage_key, variant_storage_key, vary_values_from_request_headers,
 };
 use anyhow::{Context, Result};
 use http::header::{
@@ -234,9 +234,8 @@ impl CacheWriteback {
             }),
         );
         let index_load = async {
-            // Vary-less responses use the deterministic `obj:{primary}:default`
-            // key without loading or publishing an index. Remove an older Vary
-            // index only after the replacement object has been published.
+            // Default responses atomically replace the authoritative primary.
+            // Only varied responses need the previous primary's variant list.
             if vary_less {
                 return Ok(None);
             }
@@ -269,20 +268,15 @@ impl CacheWriteback {
         };
         if let Some(index_payload) = index_payload {
             self.backend
-                .put(
+                .put_primary_index(
                     self.namespace.as_str(),
-                    index_storage_key(self.storage_primary.as_ref()).as_str(),
-                    &index_payload,
-                    self.ttl.max(INDEX_TTL_SECS),
-                )
-                .await?;
-        } else {
-            // Publish the default object before removing an older Vary index.
-            // Otherwise its variants continue to shadow the replacement.
-            self.backend
-                .delete(
-                    self.namespace.as_str(),
-                    index_storage_key(self.storage_primary.as_ref()).as_str(),
+                    primary_storage_key(self.storage_primary.as_ref()).as_str(),
+                    index_payload,
+                    BodyStreamWriteOptions {
+                        max_body_bytes: 0,
+                        body_read_timeout: self.body_read_timeout,
+                        ttl_secs: self.ttl.max(INDEX_TTL_SECS),
+                    },
                 )
                 .await?;
         }

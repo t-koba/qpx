@@ -1,7 +1,6 @@
 use super::key::normalize_url_authority;
 use super::types::{CacheBackend, CacheRequestKey, cache_body_storage_key};
 use super::util::{cache_namespace, load_variant_index};
-use super::vary::index_storage_key;
 use super::vary::variant_storage_key;
 use anyhow::Result;
 use http::header::{CONTENT_LOCATION, LOCATION};
@@ -74,8 +73,7 @@ pub async fn invalidate_primary(
             .delete(namespace, cache_body_storage_key(variant.as_str()).as_str())
             .await?;
     }
-    // Vary-less responses publish no variant index, so the canonical default
-    // variant is removed directly.
+    // The primary body file contains either the default response or the Vary index.
     let default_variant = variant_storage_key(primary, &[]);
     backend.delete(namespace, default_variant.as_str()).await?;
     backend
@@ -83,9 +81,6 @@ pub async fn invalidate_primary(
             namespace,
             cache_body_storage_key(default_variant.as_str()).as_str(),
         )
-        .await?;
-    backend
-        .delete(namespace, index_storage_key(primary).as_str())
         .await?;
     Ok(())
 }

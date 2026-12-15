@@ -1,7 +1,9 @@
+#[cfg(test)]
+use super::types::VariantIndex;
 use super::types::{
     BodyStreamWriteOptions, CacheBackend, CachedBody, CachedBodyStream, CachedResponseCandidate,
-    CachedResponseEnvelope, MetadataEncoder, VariantIndex, cache_body_storage_key,
-    decode_cached_response_metadata, is_cache_body_storage_key,
+    CachedResponseEnvelope, MetadataEncoder, PrimaryCacheRecord, cache_body_storage_key,
+    decode_cached_response_metadata, decode_primary_cache_record, is_cache_body_storage_key,
 };
 use anyhow::{Context, Result, anyhow};
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -65,7 +67,7 @@ pub struct DiskCacheBackend {
     hot_recent: std::sync::Arc<ArcSwap<RecentHotCache>>,
     hot_recent_update: std::sync::Arc<std::sync::Mutex<()>>,
     hot_recent_generation: std::sync::Arc<AtomicU64>,
-    decoded_variants: std::sync::Arc<Vec<ArcSwapOption<DecodedVariantIndexEntry>>>,
+    decoded_primaries: std::sync::Arc<Vec<ArcSwapOption<DecodedPrimaryEntry>>>,
     decoded_metadata: std::sync::Arc<Vec<ArcSwapOption<DecodedMetadataEntry>>>,
     hot_responses: std::sync::Arc<Vec<ArcSwapOption<HotResponseEntry>>>,
     background_sweep_started: std::sync::Arc<AtomicBool>,
@@ -167,11 +169,11 @@ impl Default for RecentHotCache {
     }
 }
 
-struct DecodedVariantIndexEntry {
+struct DecodedPrimaryEntry {
     namespace: std::sync::Arc<str>,
     key: std::sync::Arc<str>,
     raw: Bytes,
-    value: std::sync::Arc<VariantIndex>,
+    value: std::sync::Arc<PrimaryCacheRecord>,
 }
 
 struct DecodedMetadataEntry {
@@ -183,7 +185,7 @@ struct DecodedMetadataEntry {
 
 struct HotResponseEntry {
     namespace: std::sync::Arc<str>,
-    index_key: std::sync::Arc<str>,
+    primary_key: std::sync::Arc<str>,
     envelope: std::sync::Arc<CachedResponseEnvelope>,
     body: Bytes,
     body_offset: u64,
@@ -305,7 +307,7 @@ impl DiskCacheBackend {
             hot_recent: std::sync::Arc::new(ArcSwap::from_pointee(RecentHotCache::default())),
             hot_recent_update: std::sync::Arc::new(std::sync::Mutex::new(())),
             hot_recent_generation: std::sync::Arc::new(AtomicU64::new(0)),
-            decoded_variants: std::sync::Arc::new(decoded_slots()),
+            decoded_primaries: std::sync::Arc::new(decoded_slots()),
             decoded_metadata: std::sync::Arc::new(decoded_slots()),
             hot_responses: std::sync::Arc::new(decoded_slots()),
             background_sweep_started: std::sync::Arc::new(AtomicBool::new(false)),
@@ -526,23 +528,22 @@ impl DiskCacheBackend {
         HotCacheLookup::Miss(path)
     }
 
-    fn decode_variant_index(
+    fn decode_primary_record(
         &self,
         namespace: &str,
         key: &str,
         raw: Bytes,
-    ) -> Result<std::sync::Arc<VariantIndex>> {
-        let slot = qpx_http::sharding::modulo(&(namespace, key), self.decoded_variants.len());
-        if let Some(entry) = self.decoded_variants[slot].load_full()
+    ) -> Result<std::sync::Arc<PrimaryCacheRecord>> {
+        let slot = qpx_http::sharding::modulo(&(namespace, key), self.decoded_primaries.len());
+        if let Some(entry) = self.decoded_primaries[slot].load_full()
             && entry.namespace.as_ref() == namespace
             && entry.key.as_ref() == key
             && same_bytes_allocation(&entry.raw, &raw)
         {
             return Ok(entry.value.clone());
         }
-        let value: std::sync::Arc<VariantIndex> =
-            std::sync::Arc::new(serde_json::from_slice(&raw)?);
-        self.decoded_variants[slot].store(Some(std::sync::Arc::new(DecodedVariantIndexEntry {
+        let value = std::sync::Arc::new(decode_primary_cache_record(raw.clone())?);
+        self.decoded_primaries[slot].store(Some(std::sync::Arc::new(DecodedPrimaryEntry {
             namespace: std::sync::Arc::from(namespace),
             key: std::sync::Arc::from(key),
             raw,
@@ -1077,15 +1078,15 @@ impl CacheBackend for DiskCacheBackend {
         Ok(out)
     }
 
-    async fn get_decoded_variant_index(
+    async fn get_decoded_primary_record(
         &self,
         namespace: &str,
         key: &str,
-    ) -> Result<Option<std::sync::Arc<VariantIndex>>> {
-        let Some(raw) = self.get(namespace, key).await? else {
+    ) -> Result<Option<std::sync::Arc<PrimaryCacheRecord>>> {
+        let Some(raw) = self.read_response_metadata(namespace, key).await? else {
             return Ok(None);
         };
-        self.decode_variant_index(namespace, key, raw).map(Some)
+        self.decode_primary_record(namespace, key, raw).map(Some)
     }
 
     async fn get_decoded_response_metadata_many(
@@ -1108,11 +1109,10 @@ impl CacheBackend for DiskCacheBackend {
     fn get_response_candidate(
         &self,
         namespace: &str,
-        index_key: &str,
-        default_variant_key: &str,
+        primary_key: &str,
         now: u64,
     ) -> Result<Option<CachedResponseCandidate>> {
-        let slot_index = hot_slot(namespace, index_key);
+        let slot_index = hot_slot(namespace, primary_key);
         let slot = &self.hot_responses[slot_index];
         let generation = self.hot_recent_generation.load(Ordering::Acquire);
         if generation & 1 != 0 {
@@ -1121,7 +1121,7 @@ impl CacheBackend for DiskCacheBackend {
         let cached = slot.load();
         if let Some(entry) = cached.as_ref()
             && entry.namespace.as_ref() == namespace
-            && entry.index_key.as_ref() == index_key
+            && entry.primary_key.as_ref() == primary_key
             && entry.source_generation == generation
             && entry.expires_at_ms > now
             && self.hot_recent_generation.load(Ordering::Acquire) == generation
@@ -1137,31 +1137,32 @@ impl CacheBackend for DiskCacheBackend {
         }
 
         let recent = self.hot_recent.load();
-        // Vary-less responses publish no variant index; when the index is
-        // missing or holds no single variant, the canonical default variant
-        // is probed directly.
-        let resolved = match recent_hot_entry(&recent, namespace, index_key, now) {
-            Some(index_entry) => {
-                let variants =
-                    self.decode_variant_index(namespace, index_key, index_entry.value.clone())?;
-                if variants.variants.len() == 1 {
-                    Some((variants, index_entry.expires_at_ms))
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        // Neither an absent object nor a decoded variant needs an owned key copy.
-        let (variant_key, index_expires_at_ms) = match &resolved {
-            Some((variants, expires_at_ms)) => (variants.variants[0].as_str(), *expires_at_ms),
-            None => (default_variant_key, u64::MAX),
-        };
-        let Some(metadata_entry) = recent_hot_entry(&recent, namespace, variant_key, now) else {
+        let Some(index_entry) = recent_hot_entry(&recent, namespace, primary_key, now) else {
             return Ok(None);
         };
-        let envelope =
-            self.decode_response_metadata(namespace, variant_key, metadata_entry.value.clone())?;
+        let primary =
+            self.decode_primary_record(namespace, primary_key, index_entry.value.clone())?;
+        let (variant_key, envelope, metadata_expires_at_ms) = match primary.as_ref() {
+            PrimaryCacheRecord::Response(envelope) => {
+                (primary_key, envelope.clone(), index_entry.expires_at_ms)
+            }
+            PrimaryCacheRecord::Variants(index) => {
+                if index.variants.len() != 1 {
+                    return Ok(None);
+                }
+                let variant_key = index.variants[0].as_str();
+                let Some(metadata_entry) = recent_hot_entry(&recent, namespace, variant_key, now)
+                else {
+                    return Ok(None);
+                };
+                let envelope = self.decode_response_metadata(
+                    namespace,
+                    variant_key,
+                    metadata_entry.value.clone(),
+                )?;
+                (variant_key, envelope, metadata_entry.expires_at_ms)
+            }
+        };
         let body_key = cache_body_storage_key(variant_key);
         let Some(body_entry) = recent_hot_entry(&recent, namespace, body_key.as_str(), now) else {
             return Ok(None);
@@ -1171,13 +1172,14 @@ impl CacheBackend for DiskCacheBackend {
         }
         let entry = std::sync::Arc::new(HotResponseEntry {
             namespace: std::sync::Arc::from(namespace),
-            index_key: std::sync::Arc::from(index_key),
+            primary_key: std::sync::Arc::from(primary_key),
             envelope,
             body: body_entry.value.clone(),
             body_offset: body_entry.body_offset,
             file: body_entry.file.clone(),
-            expires_at_ms: index_expires_at_ms
-                .min(metadata_entry.expires_at_ms)
+            expires_at_ms: index_entry
+                .expires_at_ms
+                .min(metadata_expires_at_ms)
                 .min(body_entry.expires_at_ms),
             source_generation: generation,
         });
@@ -1383,6 +1385,29 @@ impl CacheBackend for DiskCacheBackend {
             ),
         )
         .await?
+    }
+
+    async fn put_primary_index(
+        &self,
+        namespace: &str,
+        key: &str,
+        metadata: Vec<u8>,
+        options: BodyStreamWriteOptions,
+    ) -> Result<()> {
+        self.put_response(
+            namespace,
+            key,
+            Body::empty(),
+            options,
+            Box::new(move |body_len| {
+                if body_len != 0 {
+                    return Err(anyhow!("variant index body must be empty"));
+                }
+                Ok(metadata)
+            }),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> Result<()> {
@@ -2332,22 +2357,27 @@ mod tests {
             variants: vec!["v1".to_string()],
         };
         backend
-            .put(
+            .put_response(
                 "ns",
                 "index",
-                &serde_json::to_vec(&first_index).expect("encode index"),
-                60,
+                Body::empty(),
+                BodyStreamWriteOptions {
+                    max_body_bytes: 0,
+                    body_read_timeout: Duration::from_secs(1),
+                    ttl_secs: 60,
+                },
+                Box::new(move |_| Ok(serde_json::to_vec(&first_index)?)),
             )
             .await
             .expect("put index");
 
         let first = backend
-            .get_decoded_variant_index("ns", "index")
+            .get_decoded_primary_record("ns", "index")
             .await
             .expect("decode first index")
             .expect("first index");
         let repeated = backend
-            .get_decoded_variant_index("ns", "index")
+            .get_decoded_primary_record("ns", "index")
             .await
             .expect("decode repeated index")
             .expect("repeated index");
@@ -2357,21 +2387,29 @@ mod tests {
             variants: vec!["v2".to_string()],
         };
         backend
-            .put(
+            .put_response(
                 "ns",
                 "index",
-                &serde_json::to_vec(&second_index).expect("encode replacement index"),
-                60,
+                Body::empty(),
+                BodyStreamWriteOptions {
+                    max_body_bytes: 0,
+                    body_read_timeout: Duration::from_secs(1),
+                    ttl_secs: 60,
+                },
+                Box::new(move |_| Ok(serde_json::to_vec(&second_index)?)),
             )
             .await
             .expect("replace index");
         let replaced = backend
-            .get_decoded_variant_index("ns", "index")
+            .get_decoded_primary_record("ns", "index")
             .await
             .expect("decode replacement index")
             .expect("replacement index");
         assert!(!std::sync::Arc::ptr_eq(&first, &replaced));
-        assert_eq!(replaced.variants, vec!["v2"]);
+        let PrimaryCacheRecord::Variants(index) = replaced.as_ref() else {
+            panic!("expected variant index");
+        };
+        assert_eq!(index.variants, vec!["v2"]);
 
         let envelope = CachedResponseEnvelope {
             status: 200,
@@ -2473,7 +2511,7 @@ mod tests {
             .expect("put index");
 
         let mut first = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get candidate")
             .expect("candidate");
         assert_eq!(first.envelope.status, 200);
@@ -2503,13 +2541,13 @@ mod tests {
                 .store(std::sync::Arc::new(updated_recent));
             assert!(
                 backend
-                    .get_response_candidate("ns", "index", "obj:default", now_ms())
+                    .get_response_candidate("ns", "index", now_ms())
                     .expect("get candidate during replacement")
                     .is_none()
             );
         }
         let raced_replacement = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get concurrently replaced candidate")
             .expect("concurrently replaced candidate");
         assert_eq!(raced_replacement.envelope.status, 201);
@@ -2526,7 +2564,7 @@ mod tests {
             .await
             .expect("replace metadata");
         let replaced = backend
-            .get_response_candidate("ns", "index", "obj:default", now_ms())
+            .get_response_candidate("ns", "index", now_ms())
             .expect("get replaced candidate")
             .expect("replaced candidate");
         assert_eq!(replaced.envelope.status, 202);
@@ -2537,7 +2575,7 @@ mod tests {
             .expect("delete body");
         assert!(
             backend
-                .get_response_candidate("ns", "index", "obj:default", now_ms())
+                .get_response_candidate("ns", "index", now_ms())
                 .expect("get deleted candidate")
                 .is_none()
         );

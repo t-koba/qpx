@@ -1,12 +1,11 @@
 use super::types::{CacheBackend, MAX_VARIANTS_PER_PRIMARY, ResponseDirectives, VariantIndex};
-use super::vary::index_storage_key;
+use super::vary::primary_storage_key;
 use anyhow::Result;
 #[cfg(test)]
 use http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use qpx_core::config::CachePolicyConfig;
 pub use qpx_http::now_millis;
 use std::collections::HashSet;
-use tracing::warn;
 
 pub fn sanitize_cached_headers_for_storage(
     headers: &http::HeaderMap,
@@ -72,25 +71,16 @@ pub async fn load_variant_index(
     namespace: &str,
     primary: &str,
 ) -> Result<VariantIndex> {
-    let raw = backend
-        .get(namespace, index_storage_key(primary).as_str())
-        .await?;
-    let Some(raw) = raw else {
-        return Ok(VariantIndex::default());
-    };
-    let parsed = match serde_json::from_slice::<VariantIndex>(&raw) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            warn!(
-                error = ?err,
-                namespace = %namespace,
-                primary = %primary,
-                "cache variant index parse failed"
-            );
-            return Err(err.into());
-        }
-    };
-    Ok(parsed)
+    match backend
+        .get_decoded_primary_record(namespace, primary_storage_key(primary).as_str())
+        .await?
+    {
+        Some(record) => match record.as_ref() {
+            super::types::PrimaryCacheRecord::Variants(index) => Ok(index.clone()),
+            super::types::PrimaryCacheRecord::Response(_) => Ok(VariantIndex::default()),
+        },
+        None => Ok(VariantIndex::default()),
+    }
 }
 
 pub fn cache_namespace<'a>(policy: &'a CachePolicyConfig, fallback: &'a str) -> &'a str {

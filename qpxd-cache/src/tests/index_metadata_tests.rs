@@ -30,7 +30,7 @@ async fn purge_cache_key_removes_variant_objects_and_index() {
     backend
         .put(
             namespace,
-            index_storage_key(primary.as_str()).as_str(),
+            primary_storage_key(primary.as_str()).as_str(),
             serde_json::to_vec(&index)
                 .expect("serialize index")
                 .as_slice(),
@@ -62,7 +62,7 @@ async fn purge_cache_key_removes_variant_objects_and_index() {
     );
     assert!(
         backend
-            .get(namespace, index_storage_key(primary.as_str()).as_str(),)
+            .get(namespace, primary_storage_key(primary.as_str()).as_str(),)
             .await
             .expect("get index")
             .is_none()
@@ -171,7 +171,7 @@ async fn load_variant_index_rejects_corrupted_payload() {
     backend
         .put(
             "ns",
-            super::vary::index_storage_key("primary").as_str(),
+            super::vary::primary_storage_key("primary").as_str(),
             b"{",
             60,
         )
@@ -187,7 +187,7 @@ async fn load_variant_index_rejects_corrupted_payload() {
     );
 
     let raw = backend
-        .get("ns", super::vary::index_storage_key("primary").as_str())
+        .get("ns", super::vary::primary_storage_key("primary").as_str())
         .await
         .expect("get");
     assert!(raw.is_some(), "corrupted index must not self-delete");

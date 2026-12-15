@@ -170,7 +170,7 @@ async fn maybe_store_does_not_block_downstream_on_idle_cacheable_body() {
 }
 
 #[tokio::test]
-async fn vary_less_store_publishes_no_variant_index() {
+async fn vary_less_store_publishes_authoritative_response() {
     let req = make_get_request("/vary-less");
     let key = CacheRequestKey::for_lookup(&req, "http")
         .expect("key")
@@ -196,14 +196,15 @@ async fn vary_less_store_publishes_no_variant_index() {
     .expect("store");
 
     let primary = key.primary_hash();
-    assert!(
-        backend
-            .get("ns", index_storage_key(primary.as_str()).as_str())
-            .await
-            .expect("get index")
-            .is_none(),
-        "Vary-less stores must not publish a variant index"
-    );
+    let primary_record = backend
+        .get_decoded_primary_record("ns", primary_storage_key(primary.as_str()).as_str())
+        .await
+        .expect("get primary")
+        .expect("primary response");
+    assert!(matches!(
+        primary_record.as_ref(),
+        crate::types::PrimaryCacheRecord::Response(_)
+    ));
 
     let outcome = lookup(
         req.method(),
@@ -217,7 +218,7 @@ async fn vary_less_store_publishes_no_variant_index() {
     .expect("lookup");
     assert!(
         matches!(outcome, LookupOutcome::Hit(_)),
-        "lookup must hit the canonical default variant without an index"
+        "lookup must hit the authoritative default response"
     );
 }
 

@@ -187,34 +187,20 @@ impl CacheRequestKey {
             .clone()
     }
 
-    pub(crate) fn primary_index_storage_key_arc(&self) -> Arc<str> {
+    pub(crate) fn primary_storage_key_arc(&self) -> Arc<str> {
         self.derived
-            .primary_index_storage_key
+            .primary_storage_key
             .get_or_init(|| {
-                Arc::from(super::vary::index_storage_key(
+                Arc::from(super::vary::primary_storage_key(
                     self.primary_hash_arc().as_ref(),
                 ))
             })
             .clone()
     }
 
-    /// Storage key of the primary variant index, computed once per key.
-    pub fn primary_index_storage_key(&self) -> Arc<str> {
-        self.primary_index_storage_key_arc()
-    }
-
-    /// Storage key of the canonical Vary-less variant. Vary-less responses
-    /// publish no variant index, so lookups probe this deterministic key.
-    pub fn primary_default_variant_storage_key(&self) -> Arc<str> {
-        self.derived
-            .primary_default_variant_storage_key
-            .get_or_init(|| {
-                Arc::from(super::vary::variant_storage_key(
-                    self.primary_hash_arc().as_ref(),
-                    &[],
-                ))
-            })
-            .clone()
+    /// Storage key of the authoritative primary record, computed once per key.
+    pub fn primary_storage_key(&self) -> Arc<str> {
+        self.primary_storage_key_arc()
     }
 
     fn compute_primary_hash(&self) -> String {
@@ -318,8 +304,7 @@ mod tests {
             "example.com".to_string(),
             "/raw-generic-identity?sequence=1".to_string(),
         );
-        let index = raw.primary_index_storage_key();
-        let variant = raw.primary_default_variant_storage_key();
+        let index = raw.primary_storage_key();
         let request = Request::builder()
             .uri("/raw-generic-identity?sequence=1")
             .header(HOST, "Example.COM:443")
@@ -329,11 +314,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(&raw.derived, &generic.derived));
-        assert!(Arc::ptr_eq(&index, &generic.primary_index_storage_key()));
-        assert!(Arc::ptr_eq(
-            &variant,
-            &generic.primary_default_variant_storage_key()
-        ));
+        assert!(Arc::ptr_eq(&index, &generic.primary_storage_key()));
 
         for (method, uri, host, scheme) in [
             (
@@ -449,20 +430,18 @@ mod tests {
             &second.primary_hash_arc()
         ));
         assert!(std::sync::Arc::ptr_eq(
-            &first.primary_index_storage_key_arc(),
-            &second.primary_index_storage_key_arc()
+            &first.primary_storage_key_arc(),
+            &second.primary_storage_key_arc()
         ));
         assert!(std::sync::Arc::ptr_eq(
-            &first.primary_index_storage_key_arc(),
+            &first.primary_storage_key_arc(),
             &first
                 .with_content_digest("sha-256:body")
-                .primary_index_storage_key_arc()
+                .primary_storage_key_arc()
         ));
         assert!(!std::sync::Arc::ptr_eq(
-            &first.primary_index_storage_key_arc(),
-            &first
-                .with_method_group("HEAD")
-                .primary_index_storage_key_arc()
+            &first.primary_storage_key_arc(),
+            &first.with_method_group("HEAD").primary_storage_key_arc()
         ));
 
         let other_host = Request::builder()

@@ -26,7 +26,8 @@ pub use lookup_ops::{
 };
 pub use store::{CacheStoreContext, CacheStoreTiming, maybe_store, revalidate_not_modified};
 pub use types::{
-    CacheBackend, CacheRequestKey, CacheWritebackAdmission, LookupOutcome, RevalidationState,
+    CacheBackend, CacheRequestKey, CacheWritebackAdmission, LookupOutcome, PrimaryCacheRecord,
+    RevalidationState,
 };
 pub use types::{
     CachedBody, CachedBodyStream, InFlightLookups, InFlightRevalidations, RequestCollapseGuard,

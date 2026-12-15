@@ -50,7 +50,7 @@ async fn lookup_fetches_body_only_for_matching_vary_variant() {
     backend
         .put(
             namespace,
-            index_storage_key(primary.as_str()).as_str(),
+            primary_storage_key(primary.as_str()).as_str(),
             serde_json::to_vec(&index).expect("index").as_slice(),
             60,
         )

@@ -131,7 +131,7 @@ jobs:
       - name: install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y netcat-openbsd lsof curl openssl procps
+          sudo apt-get install -y netcat-openbsd lsof curl openssl procps redis-server
       - name: build qpxd (no warnings)
         env:
           RUSTFLAGS: "-D warnings"
@@ -146,9 +146,11 @@ jobs:
         run: bash ./scripts/e2e-local-response.sh
       - name: run persistent cache revalidation e2e
         run: |
-          for scenario in small large head range no-store conditional foreign-validator; do
+          for scenario in small large head range no-store conditional foreign-validator vary-transitions; do
             python3 -B ./scripts/e2e-cache-revalidation.py "$scenario"
           done
+      - name: run real Redis cache e2e
+        run: python3 -B ./scripts/e2e-cache-redis.py
       - name: run real-browser origin policy e2e
         env:
           CHROMIUM_BIN: /usr/bin/google-chrome

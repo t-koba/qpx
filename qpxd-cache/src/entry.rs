@@ -24,6 +24,9 @@ pub fn header_map_from_vec(headers: &[(String, String)]) -> http::HeaderMap {
 }
 
 pub fn primary_from_variant_key(variant_key: &str) -> Option<&str> {
+    if let Some(primary) = variant_key.strip_prefix("primary:") {
+        return Some(primary);
+    }
     let rest = variant_key.strip_prefix("obj:")?;
     rest.split(':').next()
 }

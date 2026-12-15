@@ -8,8 +8,8 @@ use super::freshness::{
 };
 use super::types::{
     CACHE_HEADER, CacheBackend, CacheEntryDisposition, CacheRequestKey, CachedResponseCandidate,
-    CachedResponseEnvelope, LookupOutcome, RequestDirectives, RevalidationState, VariantIndex,
-    cache_body_storage_key, cache_status_header,
+    CachedResponseEnvelope, LookupOutcome, PrimaryCacheRecord, RequestDirectives,
+    RevalidationState, cache_body_storage_key, cache_status_header,
 };
 use super::util::{cache_namespace, now_millis};
 use super::vary::matches_vary;
@@ -43,21 +43,20 @@ pub async fn lookup(
 
     let namespace = cache_namespace(policy, "default");
     if can_use_hot_response_candidate(request_method, &req) {
-        let storage_key = key.primary_index_storage_key_arc();
+        let storage_key = key.primary_storage_key_arc();
         let now = now_millis();
-        if let Some(candidate) = backend.get_response_candidate(
-            namespace,
-            storage_key.as_ref(),
-            key.primary_default_variant_storage_key().as_ref(),
-            now,
-        )? && matches_vary(
-            request_headers,
-            key.content_digest.as_deref(),
-            candidate.envelope.as_ref(),
-        ) && matches!(
-            classify_for_request(&req, candidate.envelope.as_ref(), now),
-            CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
-        ) {
+        if let Some(candidate) =
+            backend.get_response_candidate(namespace, storage_key.as_ref(), now)?
+            && matches_vary(
+                request_headers,
+                key.content_digest.as_deref(),
+                candidate.envelope.as_ref(),
+            )
+            && matches!(
+                classify_for_request(&req, candidate.envelope.as_ref(), now),
+                CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
+            )
+        {
             return Ok(LookupOutcome::Hit(
                 response_from_envelope_for_request_with_body(
                     request_method,
@@ -94,25 +93,31 @@ async fn lookup_from_storage(
     namespace: &str,
     revalidations: &Arc<crate::InFlightRevalidations>,
 ) -> Result<LookupOutcome> {
-    let variant_index =
-        load_candidate_variant_keys(backend.as_ref(), namespace, key, request_method).await?;
-    if variant_index.variants.is_empty() {
+    let Some((primary, primary_key)) =
+        load_primary_record(backend.as_ref(), namespace, key, request_method).await?
+    else {
         return Ok(miss_or_only_if_cached(&req));
-    }
-    let metadata = backend
-        .get_decoded_response_metadata_many(namespace, &variant_index.variants)
-        .await?;
-    if metadata.len() != variant_index.variants.len() {
+    };
+    let (variant_keys, metadata) = match primary.as_ref() {
+        PrimaryCacheRecord::Response(envelope) => (vec![primary_key], vec![Some(envelope.clone())]),
+        PrimaryCacheRecord::Variants(index) => {
+            let metadata = backend
+                .get_decoded_response_metadata_many(namespace, &index.variants)
+                .await?;
+            (index.variants.clone(), metadata)
+        }
+    };
+    if metadata.len() != variant_keys.len() {
         return Err(anyhow::anyhow!(
             "cache backend returned {} metadata values for {} keys",
             metadata.len(),
-            variant_index.variants.len()
+            variant_keys.len()
         ));
     }
 
     let now = now_millis();
     let mut revalidation: Option<Box<RevalidationState>> = None;
-    for (variant_key, envelope) in variant_index.variants.iter().zip(metadata) {
+    for (variant_key, envelope) in variant_keys.iter().zip(metadata) {
         let Some(envelope) = envelope else {
             continue;
         };
@@ -305,41 +310,30 @@ fn miss_or_only_if_cached(req: &RequestDirectives) -> LookupOutcome {
     }
 }
 
-async fn load_candidate_variant_keys(
+async fn load_primary_record(
     backend: &dyn CacheBackend,
     namespace: &str,
     key: &CacheRequestKey,
     request_method: &Method,
-) -> Result<Arc<VariantIndex>> {
-    let primary = key.primary_hash_arc();
-    let storage_key = super::vary::index_storage_key(primary.as_ref());
-    let mut variants = backend
-        .get_decoded_variant_index(namespace, storage_key.as_str())
-        .await?
-        .unwrap_or_else(|| Arc::new(VariantIndex::default()));
-    let mut get_primary = None;
-    if variants.variants.is_empty() && *request_method == Method::HEAD {
+) -> Result<Option<(Arc<PrimaryCacheRecord>, String)>> {
+    let storage_key = key.primary_storage_key_arc();
+    let primary = backend
+        .get_decoded_primary_record(namespace, storage_key.as_ref())
+        .await?;
+    if let Some(primary) = primary
+        && !matches!(primary.as_ref(), PrimaryCacheRecord::Variants(index) if index.variants.is_empty())
+    {
+        return Ok(Some((primary, storage_key.to_string())));
+    }
+    if *request_method == Method::HEAD {
         let get_key = key.with_method_group("GET");
-        get_primary = Some(get_key.primary_hash_arc());
-        let get_storage_key = super::vary::index_storage_key(get_primary.as_ref().unwrap());
-        let get_variants = backend
-            .get_decoded_variant_index(namespace, get_storage_key.as_str())
+        let storage_key = get_key.primary_storage_key_arc();
+        return Ok(backend
+            .get_decoded_primary_record(namespace, storage_key.as_ref())
             .await?
-            .unwrap_or_else(|| Arc::new(VariantIndex::default()));
-        if !get_variants.variants.is_empty() {
-            variants = get_variants;
-        }
+            .map(|record| (record, storage_key.to_string())));
     }
-    if variants.variants.is_empty() {
-        // Vary-less stores publish no variant index; probe the canonical
-        // default variant, falling back to the GET method group for HEAD.
-        let mut probed = vec![super::vary::variant_storage_key(primary.as_ref(), &[])];
-        if let Some(get_primary) = get_primary.as_ref() {
-            probed.push(super::vary::variant_storage_key(get_primary, &[]));
-        }
-        variants = Arc::new(VariantIndex { variants: probed });
-    }
-    Ok(variants)
+    Ok(None)
 }
 
 async fn load_cached_response(

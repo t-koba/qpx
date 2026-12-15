@@ -439,9 +439,9 @@ async fn prepared_cache_hit_keeps_vary_negotiation_on_generic_path() {
         loop {
             if fast
                 .backend
-                .get(
+                .get_decoded_primary_record(
                     &fast.namespace,
-                    fast.key.primary_index_storage_key().as_ref(),
+                    fast.key.primary_storage_key().as_ref(),
                 )
                 .await
                 .expect("persistent variant index")

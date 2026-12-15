@@ -143,15 +143,16 @@ impl InFlightRevalidations {
 pub trait CacheBackend: Send + Sync {
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<Bytes>>;
     async fn get_many(&self, namespace: &str, keys: &[String]) -> Result<Vec<Option<Bytes>>>;
-    async fn get_decoded_variant_index(
+    async fn get_decoded_primary_record(
         &self,
         namespace: &str,
         key: &str,
-    ) -> Result<Option<Arc<VariantIndex>>> {
-        let Some(raw) = self.get(namespace, key).await? else {
-            return Ok(None);
-        };
-        Ok(Some(Arc::new(serde_json::from_slice(&raw)?)))
+    ) -> Result<Option<Arc<PrimaryCacheRecord>>> {
+        self.get(namespace, key)
+            .await?
+            .map(decode_primary_cache_record)
+            .transpose()
+            .map(|record| record.map(Arc::new))
     }
     async fn get_decoded_response_metadata_many(
         &self,
@@ -170,13 +171,10 @@ pub trait CacheBackend: Send + Sync {
     }
     /// Returns a compound single-variant response when the backend can do so
     /// without making the normal index, metadata, and body reads separately.
-    /// `default_variant_key` is the canonical Vary-less variant the backend
-    /// probes when no variant index exists for the primary.
     fn get_response_candidate(
         &self,
         _namespace: &str,
-        _index_key: &str,
-        _default_variant_key: &str,
+        _primary_key: &str,
         _now_ms: u64,
     ) -> Result<Option<CachedResponseCandidate>> {
         Ok(None)
@@ -254,6 +252,18 @@ pub trait CacheBackend: Send + Sync {
             .await?;
         Ok(body_len)
     }
+    /// Replaces a primary's metadata with its Vary index. Separate-object
+    /// backends must retain the previous body until readers observe the new
+    /// metadata. Co-locating backends override this with one atomic publication.
+    async fn put_primary_index(
+        &self,
+        namespace: &str,
+        key: &str,
+        metadata: Vec<u8>,
+        options: BodyStreamWriteOptions,
+    ) -> Result<()> {
+        self.put(namespace, key, &metadata, options.ttl_secs).await
+    }
     async fn delete(&self, namespace: &str, key: &str) -> Result<()>;
 }
 
@@ -282,8 +292,7 @@ pub struct CacheRequestKey {
 #[derive(Debug, Default)]
 pub(crate) struct DerivedCacheRequestKeys {
     pub(crate) primary_hash: OnceLock<std::sync::Arc<str>>,
-    pub(crate) primary_index_storage_key: OnceLock<std::sync::Arc<str>>,
-    pub(crate) primary_default_variant_storage_key: OnceLock<std::sync::Arc<str>>,
+    pub(crate) primary_storage_key: OnceLock<std::sync::Arc<str>>,
 }
 
 #[derive(Debug)]
@@ -508,6 +517,24 @@ pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvel
         response_base_headers: Default::default(),
         response_header_values: OnceLock::new(),
     })
+}
+
+/// The authoritative primary is either a complete default response or a Vary index.
+/// Both forms are published through `put_response`, so disk storage uses one file.
+#[derive(Debug, Clone)]
+pub enum PrimaryCacheRecord {
+    Response(Arc<CachedResponseEnvelope>),
+    Variants(VariantIndex),
+}
+
+pub fn decode_primary_cache_record(raw: Bytes) -> Result<PrimaryCacheRecord> {
+    if raw.starts_with(CACHE_METADATA_MAGIC) {
+        return decode_cached_response_metadata(raw)
+            .map(|envelope| PrimaryCacheRecord::Response(Arc::new(envelope)));
+    }
+    serde_json::from_slice(&raw)
+        .map(PrimaryCacheRecord::Variants)
+        .map_err(Into::into)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

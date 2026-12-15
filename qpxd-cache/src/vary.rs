@@ -66,7 +66,7 @@ pub fn matches_vary(
 
 pub fn variant_storage_key(primary: &str, vary_values: &[(String, String)]) -> String {
     if vary_values.is_empty() {
-        return format!("obj:{}:default", primary);
+        return primary_storage_key(primary);
     }
     let mut raw = String::new();
     for (name, value) in vary_values {
@@ -79,6 +79,6 @@ pub fn variant_storage_key(primary: &str, vary_values: &[(String, String)]) -> S
     format!("obj:{}:{}", primary, hash)
 }
 
-pub fn index_storage_key(primary: &str) -> String {
-    format!("idx:{}", primary)
+pub fn primary_storage_key(primary: &str) -> String {
+    format!("primary:{}", primary)
 }
