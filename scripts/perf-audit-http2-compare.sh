@@ -83,6 +83,7 @@ collect_artifacts() {
   find "$TMP_DIR" -name '*.sample.txt' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.valid-samples.jsonl' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
   find "$TMP_DIR" -name '*.invalid-samples.jsonl' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \; 2>/dev/null || true
+  find "$TMP_DIR" -name '*.calibration-plan.jsonl' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
   find "$TMP_DIR" -name '*.samples.csv' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
   find "$TMP_DIR" -name '*.sampling.json' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
   find "$TMP_DIR" -name '*.memory-maps.json' -type f -exec cp {} "$LOG_ARTIFACT_DIR"/ \;
@@ -515,7 +516,7 @@ match = re.search(
 if match is None:
     raise SystemExit("h2load calibration output is missing request counters")
 total, started, done, succeeded, failed, errored, timed_out = map(int, match.groups())
-if total <= 0 or done != total or succeeded != done or failed or errored or timed_out:
+if total <= 0 or started != total or done != total or succeeded != done or failed or errored or timed_out:
     raise SystemExit("h2load calibration did not produce clean completed requests")
 finished = re.search(r"finished in\s+([0-9.]+)(us|ms|s),", text)
 if finished is None:
@@ -674,6 +675,56 @@ PY_DURATION
   benchmark_requests=$(((calibration_requests * TARGET_DURATION_SECONDS * 1000000 + calibration_duration_us - 1) / calibration_duration_us))
   if [ "$benchmark_requests" -lt "$minimum_requests" ]; then
     benchmark_requests="$minimum_requests"
+  fi
+  # Validate the exact fixed workload before measurement. A rate estimate alone
+  # cannot account for changes in connection completion tails between runs.
+  local calibration_refinement=1 calibration_plan_valid=false
+  while [ "$calibration_refinement" -le "$REQUESTED_SAMPLE_ATTEMPTS" ]; do
+    calibration_round=$((calibration_round + 1))
+    calibration_out="$TMP_DIR/${artifact}.calibration-${calibration_round}.h2load"
+    if ! run_h2load_calibration "$benchmark_requests" "$load_concurrency" "$load_client_threads" "$port" "$resource_pid" "$backend_pid" "$body_bytes" "$calibration_out"; then
+      echo "h2load workload calibration failed for ${proxy}" >&2
+      cat "$calibration_out" >&2
+      return 1
+    fi
+    read -r calibration_requests calibration_duration_us < <(parse_h2load_calibration "$calibration_out")
+    if [ "$calibration_requests" -ne "$benchmark_requests" ]; then
+      echo "h2load workload calibration did not complete its planned request count" >&2
+      return 1
+    fi
+    calibration_plan_valid=false
+    if [ "$((calibration_duration_us * 5))" -ge "$((TARGET_DURATION_SECONDS * 1000000 * 4))" ] \
+      && [ "$((calibration_duration_us * 4))" -le "$((TARGET_DURATION_SECONDS * 1000000 * 5))" ]; then
+      calibration_plan_valid=true
+    fi
+    python3 - "$TMP_DIR/${artifact}.calibration-plan.jsonl" "$proxy" "$calibration_refinement" \
+      "$benchmark_requests" "$calibration_duration_us" "$TARGET_DURATION_SECONDS" "$calibration_plan_valid" <<'PY_PLAN'
+import json
+import sys
+path, proxy, refinement, requests, elapsed, target, valid = sys.argv[1:]
+record = {
+    "stage": "fixed_workload_calibration", "proxy": proxy,
+    "refinement": int(refinement), "requests": int(requests),
+    "duration_seconds": int(elapsed) / 1_000_000,
+    "minimum_duration_seconds": float(target) * 0.8,
+    "maximum_duration_seconds": float(target) * 1.25, "valid": valid == "true",
+}
+with open(path, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(record) + "\n")
+PY_PLAN
+    if [ "$calibration_plan_valid" = true ]; then
+      break
+    fi
+    benchmark_requests=$(((calibration_requests * TARGET_DURATION_SECONDS * 1000000 + calibration_duration_us - 1) / calibration_duration_us))
+    if [ "$benchmark_requests" -lt "$minimum_requests" ]; then
+      benchmark_requests="$minimum_requests"
+    fi
+    calibration_refinement=$((calibration_refinement + 1))
+  done
+  if [ "$calibration_plan_valid" != true ]; then
+    echo "h2load could not calibrate a complete fixed workload within the duration budget for ${proxy}" >&2
+    INVALID_SAMPLES=$((INVALID_SAMPLES + 1))
+    return
   fi
   attempt=1
   failed_sample=""
