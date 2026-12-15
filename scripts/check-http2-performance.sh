@@ -551,8 +551,9 @@ for body_bytes, max_streams in sorted(required_lanes):
                 "requests_per_sec", "requests_per_total_cpu_second", "latency_p99_ms",
                 "rss_baseline_kb", "rss_peak_kb", "rss_growth_kb", "total_rss_peak_kb",
                 "scheduler_queue_delay_us_per_request", "sample_spread",
-                "benchmark_request_count", "complete_requests", "concurrency", "client_threads",
-            )}
+                "complete_requests", "concurrency", "client_threads",
+            ) + (("request_mode", "configured_clients", "active_clients") if DRAIN
+                 else ("benchmark_request_count",))}
             for proxy, sample in (("direct-backend", direct), ("qpxd", qpx), ("nginx", nginx))
         },
     }, sort_keys=True), flush=True)
