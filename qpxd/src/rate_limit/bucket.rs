@@ -1,8 +1,7 @@
 // Extracted from rate_limit.rs; public surface is re-exported by mod.rs.
 use super::RateLimitContext;
 use super::key::{
-    DEFAULT_ENTRY_TTL, KeyKind, LimiterKey, make_limiter_key, max_entries_for_key_kind,
-    shard_count_for_key_kind,
+    KeyKind, LimiterKey, make_limiter_key, max_entries_for_key_kind, shard_count_for_key_kind,
 };
 use super::nonzero_capacity;
 use arc_swap::ArcSwapOption;
@@ -244,13 +243,18 @@ pub(crate) struct RateLimiter {
 }
 
 impl RateLimiter {
-    pub(super) fn new(key_kind: KeyKind, capacity: f64, refill_per_sec: f64) -> Self {
+    pub(super) fn new(
+        key_kind: KeyKind,
+        capacity: f64,
+        refill_per_sec: f64,
+        entry_ttl: Duration,
+    ) -> Self {
         let max_entries = max_entries_for_key_kind(key_kind);
         let shard_count = shard_count_for_key_kind(key_kind);
         debug_assert!(shard_count.is_power_of_two());
         let per_shard_max_entries = (max_entries / shard_count).max(1);
         let shards = (0..shard_count)
-            .map(|_| Mutex::new(LimiterInner::new(per_shard_max_entries, DEFAULT_ENTRY_TTL)))
+            .map(|_| Mutex::new(LimiterInner::new(per_shard_max_entries, entry_ttl)))
             .collect::<Vec<_>>();
         Self {
             key_kind,
@@ -348,6 +352,17 @@ fn refresh_hot_bucket_last_seen(entry: &BucketEntry, now_nanos: u64) {
 #[cfg(test)]
 mod atomic_tests {
     use super::*;
+
+    #[test]
+    fn configured_entry_ttl_controls_idle_bucket_pruning() {
+        let limiter = RateLimiter::new(KeyKind::Global, 1.0, 1.0, Duration::from_millis(1));
+        let mut shard = limiter.shards[0].lock();
+        shard.entry(LimiterKey::Global, Instant::now(), 0, 1.0, 1.0);
+        shard.prune(999_999);
+        assert_eq!(shard.buckets.len(), 1);
+        shard.prune(1_000_001);
+        assert!(shard.buckets.is_empty());
+    }
 
     #[test]
     fn gcra_preserves_burst_rejection_and_refill_without_advancing_on_reject() {

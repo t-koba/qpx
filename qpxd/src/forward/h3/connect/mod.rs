@@ -341,7 +341,7 @@ mod h3_connect_rate_limited_response_tests {
             ))
             .unwrap();
             let plan = CompiledRateLimitPlan::from_sets(
-                RateLimitSet::from_config(Some(&config)),
+                RateLimitSet::from_config(Some(&config), None),
                 RateLimitSet::default(),
             );
             let mut limits = plan.collect(TransportScope::Connect);
@@ -385,7 +385,7 @@ requests: { quota: { interval_secs: 60, amount: 1 } }",
         )
         .unwrap();
         let plan = CompiledRateLimitPlan::from_sets(
-            RateLimitSet::from_config(Some(&config)),
+            RateLimitSet::from_config(Some(&config), None),
             RateLimitSet::default(),
         );
         let mut limits = plan.collect(TransportScope::Request);

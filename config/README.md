@@ -263,6 +263,10 @@ cargo build -p qpxd -p qpxf
   (default `256`), with no separate knob. These server settings do not change
   upstream H2 client header limits, flow-control windows, frame/send sizes,
   reset-flood limits, or HTTP/3 policy.
+- `runtime.rate_limit_entry_ttl_secs` (minimum `1`, default `600` seconds) sets
+  how long idle request and byte rate-limit buckets are retained before they
+  become eligible for pruning when new keys arrive. Capacity pressure can
+  evict buckets earlier. Quotas and concurrency limits are unaffected.
 - `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
   separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
   request write and each response header read. The overall tunnel setup timeout

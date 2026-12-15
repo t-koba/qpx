@@ -1,11 +1,8 @@
 // Extracted from rate_limit.rs; public surface is re-exported by mod.rs.
-use super::key::{DEFAULT_MAX_ENTRIES, KeyKind, LimiterKey, SRC_IP_SHARDS};
+use super::key::{DEFAULT_ENTRY_TTL, DEFAULT_MAX_ENTRIES, KeyKind, LimiterKey, SRC_IP_SHARDS};
 use super::quota::QuotaState;
 use super::*;
-use qpx_core::config::{
-    ActionConfig, ActionKind, IngressEdgeConfig, IngressEdgeMode, RateLimitApplyTo,
-    RateLimitConfig, RateLimitProfileConfig,
-};
+use qpx_core::config::{RateLimitApplyTo, RateLimitConfig, RateLimitProfileConfig};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -36,7 +33,7 @@ fn rate_limit_plan_requires_extended_context_only_for_extended_keys() {
             sessions: None,
         };
         let plan = CompiledRateLimitPlan::from_sets(
-            RateLimitSet::from_config(Some(&config)),
+            RateLimitSet::from_config(Some(&config), None),
             RateLimitSet::default(),
         );
 
@@ -51,37 +48,6 @@ fn rate_limit_plan_requires_extended_context_only_for_extended_keys() {
 
 #[test]
 fn collect_profile_rejects_unknown_profile_name() {
-    let listener = IngressEdgeConfig {
-        name: "forward".to_string(),
-        mode: IngressEdgeMode::Forward,
-        listen: "127.0.0.1:0".to_string(),
-        default_action: ActionConfig {
-            kind: ActionKind::Direct,
-            upstream: None,
-            local_response: None,
-        },
-        original_dst: None,
-        tls_inspection: None,
-        rules: Vec::new(),
-        connection_filter: Vec::new(),
-        streaming: None,
-        grpc: None,
-        sse: None,
-        streaming_requirement: None,
-        upstream_proxy: None,
-        http3: None,
-        connect_tcp: None,
-        ftp: Default::default(),
-        xdp: None,
-        cache: None,
-        capture: None,
-        rate_limit: None,
-        policy_context: None,
-        http: None,
-        http_guard_profile: None,
-        destination_resolution: None,
-        http_modules: Vec::new(),
-    };
     let profile = RateLimitProfileConfig {
         name: "known".to_string(),
         limit: RateLimitConfig {
@@ -98,7 +64,7 @@ fn collect_profile_rejects_unknown_profile_name() {
             sessions: None,
         },
     };
-    let limiters = RateLimiters::from_config(&[listener], &[profile]);
+    let limiters = RateLimiters::from_config(None, &[profile]);
 
     assert!(
         limiters
@@ -134,7 +100,7 @@ fn absent_decision_profile_does_not_consume_route_limit_twice() {
         sessions: None,
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::from_config(Some(&config), None),
         RateLimitSet::default(),
     );
     let rate_limiters = RateLimiters::default();
@@ -195,13 +161,10 @@ fn initial_profile_check_also_enforces_route_limit() {
         },
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&route_config)),
+        RateLimitSet::from_config(Some(&route_config), None),
         RateLimitSet::default(),
     );
-    let rate_limiters = RateLimiters::from_config(
-        std::iter::empty::<&IngressEdgeConfig>(),
-        std::slice::from_ref(&profile),
-    );
+    let rate_limiters = RateLimiters::from_config(None, std::slice::from_ref(&profile));
     let ctx = RateLimitContext::default();
 
     assert_eq!(
@@ -254,13 +217,10 @@ fn admit_request_keys_the_admission_by_identity_and_matched_rule() {
         sessions: None,
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&route_config)),
+        RateLimitSet::from_config(Some(&route_config), None),
         RateLimitSet::default(),
     );
-    let limiters = RateLimiters::from_config(
-        std::iter::empty::<&IngressEdgeConfig>(),
-        &[] as &[RateLimitProfileConfig],
-    );
+    let limiters = RateLimiters::from_config(None, &[] as &[RateLimitProfileConfig]);
     let identity = crate::policy_context::ResolvedIdentity {
         user: Some("alice".to_string()),
         groups: Vec::new(),
@@ -315,7 +275,7 @@ fn experimental_rate_limit_fields_describe_rejected_fixed_quota() {
         sessions: None,
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::from_config(Some(&config), None),
         RateLimitSet::default(),
     );
     let mut limits = plan.collect(TransportScope::Request);
@@ -372,7 +332,7 @@ fn rate_limit_fields_are_not_emitted_without_opt_in() {
         sessions: None,
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::from_config(Some(&config), None),
         RateLimitSet::default(),
     );
     let mut limits = plan.collect(TransportScope::Request);
@@ -403,7 +363,7 @@ fn concurrency_admission_reports_limit_separately_from_quota() {
         }),
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::from_config(Some(&config), None),
         RateLimitSet::default(),
     );
     let mut limits = plan.collect(TransportScope::Request);
@@ -436,7 +396,7 @@ fn experimental_rate_limit_fields_describe_rejected_session_quota() {
         }),
     };
     let plan = CompiledRateLimitPlan::from_sets(
-        RateLimitSet::from_config(Some(&config)),
+        RateLimitSet::from_config(Some(&config), None),
         RateLimitSet::default(),
     );
     let mut limits = plan.collect(TransportScope::Request);
@@ -565,7 +525,7 @@ fn quota_state_prunes_expired_and_caps_cardinality() {
 
 #[test]
 fn token_bucket_lru_refresh_keeps_single_entry() {
-    let limiter = RateLimiter::new(KeyKind::User, 1_000_000.0, 1_000_000.0);
+    let limiter = RateLimiter::new(KeyKind::User, 1_000_000.0, 1_000_000.0, DEFAULT_ENTRY_TTL);
     let ctx = RateLimitContext {
         user: Some("alice".to_string()),
         ..Default::default()

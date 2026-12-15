@@ -106,7 +106,10 @@ impl<'a> PlanCompiler<'a> {
                 },
                 Some(&listener.default_action),
             )?;
-            let listener_rate_limits = RateLimitSet::from_config(listener.rate_limit.as_ref());
+            let listener_rate_limits = RateLimitSet::from_config(
+                listener.rate_limit.as_ref(),
+                self.config.operational.runtime.rate_limit_entry_ttl_secs,
+            );
             let mut default_plan = default_plan;
             default_plan.rate_limits = CompiledRateLimitPlan::from_sets(
                 listener_rate_limits.clone(),
@@ -154,7 +157,10 @@ impl<'a> PlanCompiler<'a> {
                     )?;
                     plan.rate_limits = CompiledRateLimitPlan::from_sets(
                         listener_rate_limits.clone(),
-                        RateLimitSet::from_config(rule.rate_limit.as_ref()),
+                        RateLimitSet::from_config(
+                            rule.rate_limit.as_ref(),
+                            self.config.operational.runtime.rate_limit_entry_ttl_secs,
+                        ),
                     );
                     if rule
                         .auth

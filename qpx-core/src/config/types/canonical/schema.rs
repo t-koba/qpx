@@ -96,6 +96,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "upgrade_drain_deadline_secs": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},
                     "tunnel_idle_timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
                     "connect_handshake_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},
+                    "rate_limit_entry_ttl_secs": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},
                     "max_connection_duration_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},
                     "max_upstream_connection_duration_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},
                     "h3_read_timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},

@@ -207,7 +207,7 @@ mod tests {
         )
         .unwrap();
         CompiledRateLimitPlan::from_sets(
-            RateLimitSet::from_config(Some(&config)),
+            RateLimitSet::from_config(Some(&config), None),
             RateLimitSet::default(),
         )
         .collect(TransportScope::Udp)

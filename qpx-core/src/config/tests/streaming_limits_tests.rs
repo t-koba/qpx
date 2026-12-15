@@ -564,27 +564,27 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     assert_eq!(loaded.runtime.max_upstream_connection_duration_ms, None);
     assert_eq!(loaded.runtime.connect_handshake_timeout_ms, None);
 
-    write_config(
-        &cfg,
-        &format!("runtime:\n  connect_handshake_timeout_ms: 0\n{edge}"),
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("zero handshake timeout must be rejected");
-    assert!(
-        format!("{err:#}").contains("runtime.connect_handshake_timeout_ms must be >= 1"),
-        "{err:#}"
-    );
+    assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, None);
+    for field in ["connect_handshake_timeout_ms", "rate_limit_entry_ttl_secs"] {
+        write_config(&cfg, &format!("runtime:\n  {field}: 0\n{edge}")).expect("write");
+        let err = load_config(&cfg).expect_err("zero must be rejected");
+        assert!(
+            format!("{err:#}").contains(&format!("runtime.{field} must be >= 1")),
+            "{err:#}"
+        );
+    }
 
     write_config(
         &cfg,
         &format!(
-            "runtime:\n  max_connection_duration_ms: 1\n  connect_handshake_timeout_ms: 125\n{edge}"
+            "runtime:\n  max_connection_duration_ms: 1\n  connect_handshake_timeout_ms: 125\n  rate_limit_entry_ttl_secs: 30\n{edge}"
         ),
     )
     .expect("write");
     let loaded = load_config(&cfg).expect("load config");
     assert_eq!(loaded.runtime.max_connection_duration_ms, Some(1));
     assert_eq!(loaded.runtime.connect_handshake_timeout_ms, Some(125));
+    assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, Some(30));
 
     write_config(
         &cfg,

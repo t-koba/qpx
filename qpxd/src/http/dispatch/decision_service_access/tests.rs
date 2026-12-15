@@ -244,10 +244,7 @@ requests:
 "#,
     )
     .unwrap();
-    let limiters = RateLimiters::from_config(
-        std::iter::empty::<&qpx_core::config::IngressEdgeConfig>(),
-        std::slice::from_ref(&config),
-    );
+    let limiters = RateLimiters::from_config(None, std::slice::from_ref(&config));
     let audit = DispatchAuditContext::new(
         None,
         ProxyKind::Forward,

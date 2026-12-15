@@ -70,7 +70,10 @@ pub(super) fn execution_plan_for_reverse_route(
     )?;
     plan.rate_limits = CompiledRateLimitPlan::from_sets(
         RateLimitSet::default(),
-        RateLimitSet::from_config(route.rate_limit.as_ref()),
+        RateLimitSet::from_config(
+            route.rate_limit.as_ref(),
+            config.operational.runtime.rate_limit_entry_ttl_secs,
+        ),
     );
     if route.target.is_ipc() {
         plan.flags.insert(PlanFlags::IPC);

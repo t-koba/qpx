@@ -1,12 +1,10 @@
 // Extracted from rate_limit.rs; public surface is re-exported by mod.rs.
 use super::bucket::RateLimiter;
 use super::concurrency::{ConcurrencyLimiter, ConcurrencyPermit};
-use super::key::{KeyKind, RateLimitContext};
+use super::key::{DEFAULT_ENTRY_TTL, KeyKind, RateLimitContext};
 use super::quota::QuotaLimiter;
 use anyhow::{Result, anyhow};
-use qpx_core::config::{
-    IngressEdgeConfig, RateLimitApplyTo, RateLimitConfig, RateLimitProfileConfig,
-};
+use qpx_core::config::{RateLimitApplyTo, RateLimitConfig, RateLimitProfileConfig};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -167,13 +165,13 @@ pub(crate) fn admit_request(
 }
 
 impl RateLimiters {
-    pub(crate) fn from_config<'a>(
-        _listeners: impl IntoIterator<Item = &'a IngressEdgeConfig>,
+    pub(crate) fn from_config(
+        entry_ttl_secs: Option<u64>,
         profiles: &[RateLimitProfileConfig],
     ) -> Self {
         let mut compiled_profiles = HashMap::new();
         for profile in profiles {
-            let set = RateLimitSet::from_config(Some(&profile.limit));
+            let set = RateLimitSet::from_config(Some(&profile.limit), entry_ttl_secs);
             if set.requests.is_some()
                 || set.bytes.is_some()
                 || set.concurrency.is_some()
@@ -500,10 +498,13 @@ impl RateLimitSet {
         self.applies_to(scope) && self.requires_extended_context
     }
 
-    pub(crate) fn from_config(cfg: Option<&RateLimitConfig>) -> Self {
+    pub(crate) fn from_config(cfg: Option<&RateLimitConfig>, entry_ttl_secs: Option<u64>) -> Self {
         let Some(cfg) = cfg.filter(|c| c.enabled) else {
             return Self::default();
         };
+        let entry_ttl = entry_ttl_secs
+            .map(Duration::from_secs)
+            .unwrap_or(DEFAULT_ENTRY_TTL);
         let key_kind = Self::parse_key_kind(cfg.key.as_str());
         let requests = cfg
             .requests
@@ -516,7 +517,12 @@ impl RateLimitSet {
                     .and_then(|requests| requests.burst)
                     .unwrap_or(rps)
                     .max(1) as f64;
-                Arc::new(RateLimiter::new(key_kind, burst, rps.max(1) as f64))
+                Arc::new(RateLimiter::new(
+                    key_kind,
+                    burst,
+                    rps.max(1) as f64,
+                    entry_ttl,
+                ))
             });
         let bytes = cfg
             .traffic
@@ -529,7 +535,12 @@ impl RateLimitSet {
                     .and_then(|traffic| traffic.burst_bytes)
                     .unwrap_or(bps)
                     .max(1) as f64;
-                Arc::new(RateLimiter::new(key_kind, burst, bps.max(1) as f64))
+                Arc::new(RateLimiter::new(
+                    key_kind,
+                    burst,
+                    bps.max(1) as f64,
+                    entry_ttl,
+                ))
             });
         let concurrency = cfg
             .sessions

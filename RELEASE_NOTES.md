@@ -34,6 +34,7 @@
 
 ## Configuration and operations
 
+- `runtime.rate_limit_entry_ttl_secs` sets the idle TTL for request and byte rate-limit buckets (default `600` seconds).
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.

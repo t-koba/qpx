@@ -44,7 +44,7 @@ impl PolicyRuntime {
         }
 
         let rate_limiters = RateLimiters::from_config(
-            config.operational.ingress_edge_configs(),
+            config.operational.runtime.rate_limit_entry_ttl_secs,
             config.operational.traffic.rate_limit_profiles.as_slice(),
         );
         let destination_classifier =
