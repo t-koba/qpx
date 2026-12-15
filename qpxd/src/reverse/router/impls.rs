@@ -727,20 +727,13 @@ mod affinity_key_tests {
     #[test]
     fn every_validated_affinity_key_constructs() {
         for key in [
-            "src_ip",
-            "source_ip",
-            "host",
-            "header",
-            "cookie",
-            "user",
-            "tenant",
-            "query",
+            "src_ip", "host", "header", "cookie", "user", "tenant", "query",
         ] {
             let config = affinity(key);
             let runtime = ReverseAffinityRuntime::from_config(Some(&config)).expect("constructs");
             assert!(matches!(
                 (key, &runtime.key),
-                ("src_ip" | "source_ip", ReverseAffinityKey::SrcIp)
+                ("src_ip", ReverseAffinityKey::SrcIp)
                     | ("host", ReverseAffinityKey::Host)
                     | ("user", ReverseAffinityKey::User)
                     | ("tenant", ReverseAffinityKey::Tenant)

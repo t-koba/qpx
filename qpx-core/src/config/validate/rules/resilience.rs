@@ -463,28 +463,21 @@ mod affinity_key_tests {
     }
 
     #[test]
-    fn validated_affinity_keys_include_source_ip_alias() {
+    fn known_affinity_keys_are_accepted() {
         for key in [
-            "src_ip",
-            "source_ip",
-            "host",
-            "header",
-            "cookie",
-            "user",
-            "tenant",
-            "query",
+            "src_ip", "host", "header", "cookie", "user", "tenant", "query",
         ] {
             validate_affinity_config(Some(&affinity(key)), "test").expect("valid key");
         }
-        assert_eq!(
-            affinity("source_ip").canonical_key(),
-            affinity("src_ip").canonical_key()
-        );
     }
 
     #[test]
     fn unknown_affinity_key_is_rejected() {
-        assert!(validate_affinity_config(Some(&affinity("dc")), "test").is_err());
+        let err = validate_affinity_config(Some(&affinity("source_ip")), "test").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("affinity.key must be one of: src_ip,")
+        );
     }
 }
 
