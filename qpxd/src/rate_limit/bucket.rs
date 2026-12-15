@@ -158,6 +158,17 @@ impl BucketState {
         )
     }
 
+    fn is_full(&mut self, now: Instant, now_nanos: u64) -> bool {
+        match self {
+            Self::Atomic(bucket) => *bucket.theoretical_arrival_nanos.get_mut() <= now_nanos,
+            Self::Locked(bucket) => {
+                let mut projected = bucket.get_mut().clone();
+                projected.refill(now);
+                projected.tokens >= projected.capacity
+            }
+        }
+    }
+
     fn try_take(&self, now: Instant, now_nanos: u64, cost: u64) -> Option<Duration> {
         match self {
             Self::Atomic(bucket) => bucket.try_take(now_nanos, cost),
@@ -193,11 +204,18 @@ impl LimiterInner {
         }
     }
 
-    fn prune(&mut self, now_nanos: u64) {
-        while self.buckets.peek_lru().is_some_and(|(_, entry)| {
-            now_nanos.saturating_sub(entry.last_seen_nanos.load(Ordering::Relaxed)) > self.ttl_nanos
-        }) {
-            let _ = self.buckets.pop_lru();
+    fn prune(&mut self, now: Instant, now_nanos: u64) {
+        while let Some((_, entry)) = self.buckets.iter_mut().next_back() {
+            // Hot-cache readers and in-flight operations can spend outside the shard lock.
+            let Some(entry) = Arc::get_mut(entry) else {
+                break;
+            };
+            if now_nanos.saturating_sub(*entry.last_seen_nanos.get_mut()) < self.ttl_nanos
+                || !entry.bucket.is_full(now, now_nanos)
+            {
+                break;
+            }
+            self.buckets.pop_lru();
         }
     }
 
@@ -215,7 +233,7 @@ impl LimiterInner {
             };
             return entry.clone();
         }
-        self.prune(now_nanos);
+        self.prune(now, now_nanos);
         let entry = Arc::new(BucketEntry {
             bucket: BucketState::new(capacity, refill_per_sec, now),
             last_seen_nanos: AtomicU64::new(now_nanos),
@@ -357,11 +375,54 @@ mod atomic_tests {
     fn configured_entry_ttl_controls_idle_bucket_pruning() {
         let limiter = RateLimiter::new(KeyKind::Global, 1.0, 1.0, Duration::from_millis(1));
         let mut shard = limiter.shards[0].lock();
-        shard.entry(LimiterKey::Global, Instant::now(), 0, 1.0, 1.0);
-        shard.prune(999_999);
+        let start = Instant::now();
+        shard.entry(LimiterKey::Global, start, 0, 1.0, 1.0);
+        shard.prune(start + Duration::from_nanos(999_999), 999_999);
         assert_eq!(shard.buckets.len(), 1);
-        shard.prune(1_000_001);
+        shard.prune(start + Duration::from_millis(1), 1_000_000);
         assert!(shard.buckets.is_empty());
+    }
+
+    #[test]
+    fn idle_pruning_preserves_spent_quota_and_byte_debt_until_full() {
+        let start = Instant::now();
+        for rate in [1.0, 0.5] {
+            // Atomic GCRA and locked token bucket
+            for debt in [false, true] {
+                let mut shard = LimiterInner::new(2, Duration::from_millis(100));
+                let entry = shard.entry(LimiterKey::Global, start, 0, 1.0, rate);
+                assert_eq!(entry.bucket.try_take(start, 0, 1), None);
+                if debt {
+                    assert!(!entry.bucket.reserve_delay(start, 0, 1).is_zero());
+                }
+                drop(entry);
+
+                if debt {
+                    shard.prune(start + Duration::from_millis(200), 200_000_000);
+                    assert_eq!(shard.buckets.len(), 1, "reservation still outstanding");
+                }
+
+                // Half a second short of full, including after any pacing delay has elapsed.
+                let full_secs = if debt { 2.0 } else { 1.0 } / rate;
+                let early = start + Duration::from_secs_f64(full_secs - 0.5);
+                let nanos = early.duration_since(start).as_nanos() as u64;
+                shard.prune(early, nanos);
+                assert_eq!(shard.buckets.len(), 1);
+                let entry = shard.entry(LimiterKey::Global, early, nanos, 1.0, rate);
+                assert_eq!(
+                    entry.bucket.try_take(early, nanos, 1),
+                    Some(Duration::from_millis(500))
+                );
+                drop(entry);
+
+                let full = start + Duration::from_secs_f64(full_secs);
+                let nanos = full.duration_since(start).as_nanos() as u64;
+                shard.prune(full, nanos);
+                assert!(shard.buckets.is_empty());
+                let fresh = shard.entry(LimiterKey::Global, full, nanos, 1.0, rate);
+                assert_eq!(fresh.bucket.try_take(full, nanos, 1), None);
+            }
+        }
     }
 
     #[test]

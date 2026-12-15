@@ -265,8 +265,10 @@ cargo build -p qpxd -p qpxf
   reset-flood limits, or HTTP/3 policy.
 - `runtime.rate_limit_entry_ttl_secs` (minimum `1`, default `600` seconds) sets
   how long idle request and byte rate-limit buckets are retained before they
-  become eligible for pruning when new keys arrive. Capacity pressure can
-  evict buckets earlier. Quotas and concurrency limits are unaffected.
+  become eligible for pruning when new keys arrive. TTL pruning removes only
+  fully refilled buckets with no outstanding byte pacing debt. Capacity pressure
+  can still evict buckets before refill. This setting does not govern separate
+  quota or concurrency limits.
 - `runtime.nameserver_cache_ttl_secs` (minimum `1`, default `60` seconds) controls how long
   forward and reverse DNS discovery reuse the system nameserver list, not DNS answers.
 - `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
