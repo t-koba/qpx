@@ -76,3 +76,10 @@
 @@ -301,0 +302,2 @@
 +  bool requests_draining = false;
 +  size_t requesting_clients = 0;
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -243,0 +244,4 @@
++
++# Prefer the headers from this verified source over installed dependency headers.
++target_include_directories(h2load BEFORE PRIVATE
++  "${PROJECT_BINARY_DIR}/lib/includes" "${PROJECT_SOURCE_DIR}/lib/includes")
