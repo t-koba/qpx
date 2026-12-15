@@ -1,4 +1,6 @@
-use crate::http::codec::h1_common::{MAX_HEADER_BYTES, parse_header_map, take_crlf_line};
+use crate::http::codec::h1_common::{
+    MAX_CHUNKED_BODY_BYTES, MAX_HEADER_BYTES, parse_header_map, take_crlf_line,
+};
 use crate::http::codec::lazy_timeout::timeout_after_pending;
 use anyhow::{Result, anyhow};
 use bytes::{Buf, BytesMut};
@@ -9,7 +11,6 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::Duration;
 
 const READ_BUF_SIZE: usize = 16 * 1024;
-const MAX_CHUNKED_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(crate) async fn forward_content_length_request_body<R>(
     mut read_half: R,

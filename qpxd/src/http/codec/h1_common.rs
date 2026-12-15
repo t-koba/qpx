@@ -10,6 +10,7 @@ use memchr::memchr;
 use std::cell::RefCell;
 
 pub(crate) const MAX_HEADER_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_CHUNKED_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(crate) fn serialize_status_line(head: &mut BytesMut, version: Version, status: StatusCode) {
     let version = match version {

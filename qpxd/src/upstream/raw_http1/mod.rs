@@ -25,15 +25,14 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use crate::http::codec::h1_common::{MAX_CHUNKED_BODY_BYTES, MAX_HEADER_BYTES};
 pub(crate) use request::{
     BodylessHttp1Request, classify_bodyless_http1_request, serialize_bodyless_http1_request,
 };
 
-const MAX_HEADER_BYTES: usize = 128 * 1024;
 const INITIAL_READ_BUF_SIZE: usize = 2 * 1024;
 pub(crate) const READ_BUF_SIZE: usize = 512 * 1024;
 const MAX_EMITTED_BODY_FRAME_SIZE: usize = READ_BUF_SIZE;
-const MAX_CHUNKED_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT: tokio::time::Duration =
     tokio::time::Duration::from_secs(30);
 
