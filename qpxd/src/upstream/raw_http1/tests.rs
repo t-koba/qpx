@@ -25,6 +25,39 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 
 #[tokio::test]
+async fn streaming_connect_closes_origin_hop_and_never_recycles_rejection() {
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    peer.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method(Method::CONNECT)
+        .uri("origin.example:443")
+        .header("connection", "keep-alive")
+        .body(Body::from("early data"))
+        .unwrap();
+    let recycler = Http1ConnectionRecycler::new(|_, _, _| panic!("recycled CONNECT hop"));
+    let response = super::send_http1_request_with_interim_reusable(
+        stream,
+        BytesMut::new(),
+        BytesMut::new(),
+        request,
+        recycler,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.response.status(), StatusCode::FORBIDDEN);
+    let mut wire = String::new();
+    peer.read_to_string(&mut wire).await.unwrap();
+    let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case("connection: close"))
+    );
+    assert!(body.contains("early data"));
+}
+
+#[tokio::test]
 async fn send_http1_request_with_interim_preserves_absolute_form_target() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");

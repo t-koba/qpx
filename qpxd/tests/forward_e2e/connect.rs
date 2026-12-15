@@ -65,6 +65,46 @@ runtime:
     Ok(())
 }
 
+#[tokio::test]
+async fn forward_connect_withholds_early_bytes_on_upstream_rejection() -> Result<()> {
+    let dir = temp_dir("qpxd-connect-rejection")?;
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = proxy.local_addr()?;
+    let (port, _qpxd) =
+        spawn_qpxd_on_random_port(&dir.join("proxy.yaml"), dir.join("proxy.log"), |port| {
+            format!(
+                r#"upstreams:
+- name: egress
+  url: http://{addr}
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:{port}
+  default_action:
+    type: proxy
+    upstream: egress
+  rules: []
+runtime:
+  acceptor_tasks_per_listener: 1
+  reuse_port: false"#
+            )
+        })?;
+    timeout(Duration::from_secs(5), async {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
+        client.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\nearly data").await?;
+        let (mut upstream, _) = proxy.accept().await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(upstream.read_u8().await?);
+        }
+        assert!(head.starts_with(b"CONNECT example.com:443 HTTP/1.1\r\n"));
+        upstream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await?;
+        assert_eq!(upstream.read(&mut [0]).await?, 0);
+        assert_eq!(read_http1_head(&mut client).await?.0, 502);
+        Ok(())
+    }).await?
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum H2ExtendedConnectTestMode {
     Payload,

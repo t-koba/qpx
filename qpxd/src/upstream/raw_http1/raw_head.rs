@@ -158,7 +158,8 @@ impl RawHttp1ResponseHead {
             };
         let upstream_keep_alive = http1_keep_alive_from_tokens(version, |token| {
             raw_has_connection_token(headers, token.as_bytes())
-        }) && reset_content_upstream_reusable
+        }) && request_method != Method::CONNECT
+            && reset_content_upstream_reusable
             && !conflicting_framing;
         let strip_content_length = response_status_forbids_content_length(status)
             || (no_body && request_method != Method::HEAD && status != StatusCode::NOT_MODIFIED)

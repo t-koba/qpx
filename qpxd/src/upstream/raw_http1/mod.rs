@@ -403,6 +403,7 @@ where
     request::write_http1_request(&mut stream, req, &mut write_buf).await?;
     let (interim, final_head, buffered_body) =
         response::read_response_head_with_interim(&mut stream, read_buf, &request_method).await?;
+    let recycler = recycler.filter(|_| request_method != http::Method::CONNECT);
     let response = response::build_response(stream, final_head, buffered_body, write_buf, recycler);
     Ok(Http1ResponseWithInterim {
         interim,
