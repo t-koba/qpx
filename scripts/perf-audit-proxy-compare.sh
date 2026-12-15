@@ -842,7 +842,9 @@ events {
 http {
   ${rich_http}
   ${access_log}
-  proxy_cache_path $prefix/cache levels=1:2 keys_zone=${name}_cache:128m max_size=1g inactive=10m use_temp_path=off;
+  # A full 1 GiB cache of 1 KiB objects needs over 131 MiB at about 8,000
+  # keys per MiB. Round metadata capacity up to leave allocator headroom.
+  proxy_cache_path $prefix/cache levels=1:2 keys_zone=${name}_cache:256m max_size=1g inactive=10m use_temp_path=off;
   upstream ${name}_backend {
     server 127.0.0.1:${BACKEND_PORT};
     keepalive 256;
