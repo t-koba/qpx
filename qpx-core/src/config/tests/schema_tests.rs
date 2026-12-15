@@ -106,7 +106,6 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "trace_reflect_all_headers": true,
             "reuse_port": false,
             "unknown_length_exact_size": "buffer",
-            "datagram_overflow_strategy": "drop_newest",
             "h3_request_body_drain": {
                 "mode": "best_effort", "max_concurrent": 1, "timeout_ms": 1
             },
@@ -146,7 +145,6 @@ fn canonical_schema_runtime_rejects_malformed_known_fields() {
         serde_json::json!({"tcp_backlog": i64::from(i32::MAX) + 1}),
         serde_json::json!({"trace_enabled": "yes"}),
         serde_json::json!({"unknown_length_exact_size": "ignore"}),
-        serde_json::json!({"datagram_overflow_strategy": "drop_oldest"}),
         serde_json::json!({"h3_request_body_drain": null}),
         serde_json::json!({"h3_request_body_drain": {"mode": "unbounded"}}),
         serde_json::json!({"h3_request_body_drain": {"max_concurrent": -1}}),

@@ -103,7 +103,6 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "datagram_channel_capacity": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
                     "webtransport_datagram_channel_capacity": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
                     "webtransport_stream_channel_capacity": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
-                    "datagram_overflow_strategy": {"enum": ["drop_newest"]},
                     "max_grpc_message_bytes": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
                     "max_grpc_web_trailer_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_GRPC_WEB_TRAILER_BYTES},
                     "max_grpc_stream_duration_ms": {"type": "integer", "minimum": 1, "maximum": MAX_GRPC_STREAM_DURATION_MS},

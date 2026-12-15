@@ -30,11 +30,11 @@ pub use self::canonical::{
     TrafficConfig, canonical_schema_value,
 };
 pub use self::core::{
-    DatagramOverflowStrategyConfig, GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode,
-    IdentityConfig, MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES,
-    MAX_OBSERVED_BODY_BYTES, MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES,
-    MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS, MessagesConfig, RuntimeConfig, SseFlushPolicy,
-    SseStreamingPolicy, StreamingConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
+    GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode, IdentityConfig,
+    MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES, MAX_OBSERVED_BODY_BYTES,
+    MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES, MAX_SSE_LINE_BYTES,
+    MAX_SSE_STREAM_DURATION_MS, MessagesConfig, RuntimeConfig, SseFlushPolicy, SseStreamingPolicy,
+    StreamingConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
 };
 pub use self::http::{
     ApiMetadataConfig, ApiMetadataLinkConfig, CachePurgeModuleConfig,

@@ -78,13 +78,6 @@ impl Default for MessagesConfig {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum DatagramOverflowStrategyConfig {
-    #[default]
-    DropNewest,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
 pub enum UnknownLengthExactSizePolicy {
     #[default]
     Reject,
@@ -285,8 +278,6 @@ pub struct RuntimeConfig {
     pub webtransport_datagram_channel_capacity: usize,
     #[serde(default = "default_runtime_webtransport_stream_channel_capacity")]
     pub webtransport_stream_channel_capacity: usize,
-    #[serde(default)]
-    pub datagram_overflow_strategy: DatagramOverflowStrategyConfig,
     #[serde(default = "default_runtime_max_grpc_message_bytes")]
     pub max_grpc_message_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_web_trailer_bytes")]
@@ -355,7 +346,6 @@ impl Default for RuntimeConfig {
                 default_runtime_webtransport_datagram_channel_capacity(),
             webtransport_stream_channel_capacity:
                 default_runtime_webtransport_stream_channel_capacity(),
-            datagram_overflow_strategy: DatagramOverflowStrategyConfig::default(),
             max_grpc_message_bytes: default_runtime_max_grpc_message_bytes(),
             max_grpc_web_trailer_bytes: default_runtime_max_grpc_web_trailer_bytes(),
             max_grpc_stream_duration_ms: default_runtime_max_grpc_stream_duration_ms(),
