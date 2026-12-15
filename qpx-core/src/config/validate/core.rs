@@ -223,6 +223,12 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if matches!(runtime.nameserver_cache_ttl_secs, Some(0)) {
         return Err(anyhow!("runtime.nameserver_cache_ttl_secs must be >= 1"));
     }
+    if matches!(runtime.dns_query_timeout_ms, Some(0)) {
+        return Err(anyhow!("runtime.dns_query_timeout_ms must be >= 1"));
+    }
+    if matches!(runtime.dns_ttl_fallback_secs, Some(0)) {
+        return Err(anyhow!("runtime.dns_ttl_fallback_secs must be >= 1"));
+    }
     if matches!(runtime.connect_handshake_timeout_ms, Some(0)) {
         return Err(anyhow!("runtime.connect_handshake_timeout_ms must be >= 1"));
     }

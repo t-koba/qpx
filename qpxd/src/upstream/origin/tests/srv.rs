@@ -36,6 +36,8 @@ async fn srv_discovery_uses_logical_sni_and_clamps_ttl() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -79,6 +81,8 @@ async fn srv_discovery_skips_target_root_unavailable_records() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -128,6 +132,8 @@ async fn srv_discovery_keeps_resolvable_target_when_preferred_target_lookup_fail
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 

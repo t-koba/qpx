@@ -265,6 +265,10 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub nameserver_cache_ttl_secs: Option<u64>,
     #[serde(default)]
+    pub dns_query_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub dns_ttl_fallback_secs: Option<u64>,
+    #[serde(default)]
     pub connect_handshake_timeout_ms: Option<u64>,
     #[serde(default)]
     pub idle_timeout_ms: Option<u64>,
@@ -345,6 +349,8 @@ impl Default for RuntimeConfig {
             upgrade_drain_deadline_secs: None,
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
             nameserver_cache_ttl_secs: None,
+            dns_query_timeout_ms: None,
+            dns_ttl_fallback_secs: None,
             connect_handshake_timeout_ms: None,
             idle_timeout_ms: None,
             rate_limit_entry_ttl_secs: None,

@@ -569,6 +569,8 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, None);
     for field in [
         "nameserver_cache_ttl_secs",
+        "dns_query_timeout_ms",
+        "dns_ttl_fallback_secs",
         "connect_handshake_timeout_ms",
         "idle_timeout_ms",
         "rate_limit_entry_ttl_secs",
@@ -584,13 +586,15 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     write_config(
         &cfg,
         &format!(
-            "runtime:\n  max_connection_duration_ms: 1\n  nameserver_cache_ttl_secs: 1\n  connect_handshake_timeout_ms: 125\n  idle_timeout_ms: 125\n  rate_limit_entry_ttl_secs: 30\n{edge}"
+            "runtime:\n  max_connection_duration_ms: 1\n  nameserver_cache_ttl_secs: 1\n  dns_query_timeout_ms: 2000\n  dns_ttl_fallback_secs: 30\n  connect_handshake_timeout_ms: 125\n  idle_timeout_ms: 125\n  rate_limit_entry_ttl_secs: 30\n{edge}"
         ),
     )
     .expect("write");
     let loaded = load_config(&cfg).expect("load config");
     assert_eq!(loaded.runtime.max_connection_duration_ms, Some(1));
     assert_eq!(loaded.runtime.nameserver_cache_ttl_secs, Some(1));
+    assert_eq!(loaded.runtime.dns_query_timeout_ms, Some(2000));
+    assert_eq!(loaded.runtime.dns_ttl_fallback_secs, Some(30));
     assert_eq!(loaded.runtime.connect_handshake_timeout_ms, Some(125));
     assert_eq!(loaded.runtime.idle_timeout_ms, Some(125));
     assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, Some(30));

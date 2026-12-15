@@ -39,6 +39,9 @@
 
 - `runtime.rate_limit_entry_ttl_secs` sets the idle TTL for request and byte rate-limit buckets (default `600` seconds).
 - `runtime.nameserver_cache_ttl_secs` sets the system nameserver list cache lifetime (default `60` seconds).
+- `runtime.dns_query_timeout_ms` bounds each DNS query stage during discovery (default `2000` ms),
+  and `runtime.dns_ttl_fallback_secs` sets the refresh delay when answers carry no usable TTL
+  (default `30` seconds).
 - `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response head reads and HTTP/2 extended CONNECT error body reads (default `30000` ms).
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging

@@ -54,6 +54,8 @@ impl RuntimeResources {
         let upstream_proxies = build_named_upstream_proxies(
             operational.upstreams.as_slice(),
             crate::upstream::origin::nameserver_cache_ttl(&operational.runtime),
+            crate::upstream::origin::dns_query_timeout(&operational.runtime),
+            crate::upstream::origin::dns_ttl_fallback(&operational.runtime),
         )?;
         let access_log = access_log_with_observability_redaction(operational.as_ref());
         Ok(Self {

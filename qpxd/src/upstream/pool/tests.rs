@@ -1069,6 +1069,8 @@ fn discovery_sched_cluster(
     let cluster = UpstreamProxyCluster::from_config(
         &cfg,
         crate::upstream::origin::nameserver_cache_ttl(&Default::default()),
+        crate::upstream::origin::dns_query_timeout(&Default::default()),
+        crate::upstream::origin::dns_ttl_fallback(&Default::default()),
     )
     .expect("cluster");
     (cluster, config)

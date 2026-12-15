@@ -264,6 +264,8 @@ impl UpstreamEndpointSet {
         self: &Arc<Self>,
         shutdown: watch::Receiver<()>,
         nameserver_ttl: Duration,
+        query_timeout: Duration,
+        ttl_fallback: Duration,
     ) {
         if self.discovery.is_empty() || self.discovery_started.swap(true, Ordering::Relaxed) {
             return;
@@ -283,6 +285,8 @@ impl UpstreamEndpointSet {
                             &discovery.base_upstream,
                             &discovery.config,
                             nameserver_ttl,
+                            query_timeout,
+                            ttl_fallback,
                         )
                         .await
                     }

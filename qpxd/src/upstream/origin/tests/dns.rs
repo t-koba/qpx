@@ -23,6 +23,8 @@ async fn dns_discovery_resolves_connect_authority_and_refresh_delay() -> Result<
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -66,6 +68,8 @@ async fn dns_discovery_queries_ipv6_nameserver() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -98,6 +102,8 @@ async fn dns_discovery_retries_truncated_udp_response_over_tcp() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -139,6 +145,8 @@ async fn dns_discovery_retries_truncated_ipv6_response_over_tcp() -> Result<()> 
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -173,6 +181,8 @@ async fn dns_discovery_falls_back_after_resolver_error_rcode() -> Result<()> {
         "https://service.example:9443",
         &config,
         &[bad_nameserver, good_nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -205,6 +215,8 @@ async fn dns_discovery_retains_usable_a_when_aaaa_fails() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -236,6 +248,8 @@ async fn dns_discovery_retains_usable_aaaa_when_a_fails() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -262,6 +276,8 @@ async fn dns_discovery_errors_when_both_families_fail() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -304,6 +320,7 @@ async fn dns_query_isolates_ipv6_bind_failure() -> Result<()> {
         "service.example",
         DNS_TYPE_A,
         &[unavailable_v6, nameserver],
+        test_dns_tuning().0,
         ipv6_bind_failure as DnsSocketBinder,
     )
     .await;
@@ -336,10 +353,64 @@ async fn dns_query_reports_last_bind_failure_when_no_nameserver_is_usable() -> R
         "service.example",
         DNS_TYPE_A,
         &[v4, v6],
+        test_dns_tuning().0,
         all_bind_failure as DnsSocketBinder,
     )
     .await
     .expect_err("no nameserver socket can be bound");
     assert_eq!(format!("{err:#}"), "forced IPv6 bind failure");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_query_timeout_aborts_stalled_tcp_fallback() -> Result<()> {
+    let (nameserver, udp_server, tcp_server) = spawn_truncated_udp_with_stalling_tcp().await?;
+    let config = discovery_config(UpstreamDiscoveryKind::Dns);
+    let start = std::time::Instant::now();
+    let result = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+    )
+    .await;
+    let elapsed = start.elapsed();
+
+    udp_server.abort();
+    tcp_server.abort();
+    let _ = udp_server.await;
+    let _ = tcp_server.await;
+
+    assert!(
+        result.is_err(),
+        "stalled TCP fallback must fail, not hang or succeed"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "configured 100ms timeout must fail promptly, took {elapsed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_uses_configured_ttl_fallback_without_records() -> Result<()> {
+    let (nameserver, server) = spawn_fake_dns_server(HashMap::new()).await?;
+    let config = discovery_config(UpstreamDiscoveryKind::Dns);
+    let ttl_fallback = Duration::from_secs(7);
+    let (endpoints, delay) = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        Duration::from_secs(2),
+        ttl_fallback,
+    )
+    .await?;
+
+    server.abort();
+    let _ = server.await;
+
+    assert!(endpoints.is_empty());
+    assert_eq!(delay, ttl_fallback);
     Ok(())
 }

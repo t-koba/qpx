@@ -121,6 +121,8 @@ impl ReloadableReverse {
             name.clone(),
             unhealthy_metric.clone(),
             crate::upstream::origin::nameserver_cache_ttl(&current_operational.runtime),
+            crate::upstream::origin::dns_query_timeout(&current_operational.runtime),
+            crate::upstream::origin::dns_ttl_fallback(&current_operational.runtime),
         );
         Ok(Self {
             name,
@@ -198,6 +200,10 @@ impl ReloadableReverse {
                             crate::upstream::origin::nameserver_cache_ttl(
                                 &current_operational.runtime,
                             ),
+                            crate::upstream::origin::dns_query_timeout(
+                                &current_operational.runtime,
+                            ),
+                            crate::upstream::origin::dns_ttl_fallback(&current_operational.runtime),
                         );
                         self.compiled.store(Arc::new(next));
                     }

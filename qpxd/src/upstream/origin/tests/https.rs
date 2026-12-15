@@ -29,6 +29,8 @@ async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -85,6 +87,8 @@ async fn dns_discovery_follows_https_alias_mode_for_h3_endpoints() -> Result<()>
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -143,6 +147,8 @@ async fn dns_discovery_resolves_alias_service_mode_dot_owner_without_hints() -> 
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -198,6 +204,8 @@ async fn dns_discovery_orders_https_service_mode_by_priority() -> Result<()> {
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -240,6 +248,8 @@ async fn dns_discovery_skips_https_rr_with_unsupported_mandatory_param() -> Resu
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -281,6 +291,8 @@ async fn dns_discovery_skips_https_rr_with_missing_mandatory_param() -> Result<(
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -322,6 +334,8 @@ async fn dns_discovery_skips_https_rr_with_mandatory_self_reference() -> Result<
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 
@@ -378,6 +392,8 @@ async fn dns_discovery_falls_back_to_a_and_aaaa_when_https_rrset_is_malformed() 
         "https://service.example",
         &config,
         &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
     )
     .await;
 

@@ -21,6 +21,7 @@ pub(super) const DNS_TYPE_SRV: u16 = 33;
 pub(super) const DNS_TYPE_HTTPS: u16 = 65;
 const DNS_CLASS_IN: u16 = 1;
 const DNS_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+const DNS_TTL_FALLBACK: Duration = Duration::from_secs(30);
 const SYSTEM_NAMESERVER_CACHE_TTL: Duration = Duration::from_secs(60);
 
 pub(crate) fn nameserver_cache_ttl(runtime: &qpx_core::config::RuntimeConfig) -> Duration {
@@ -28,6 +29,20 @@ pub(crate) fn nameserver_cache_ttl(runtime: &qpx_core::config::RuntimeConfig) ->
         .nameserver_cache_ttl_secs
         .map(Duration::from_secs)
         .unwrap_or(SYSTEM_NAMESERVER_CACHE_TTL)
+}
+
+pub(crate) fn dns_query_timeout(runtime: &qpx_core::config::RuntimeConfig) -> Duration {
+    runtime
+        .dns_query_timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(DNS_QUERY_TIMEOUT)
+}
+
+pub(crate) fn dns_ttl_fallback(runtime: &qpx_core::config::RuntimeConfig) -> Duration {
+    runtime
+        .dns_ttl_fallback_secs
+        .map(Duration::from_secs)
+        .unwrap_or(DNS_TTL_FALLBACK)
 }
 
 #[derive(Clone)]
@@ -69,15 +84,26 @@ pub(crate) async fn discover_origin_endpoints(
     base_upstream: &str,
     config: &UpstreamDiscoveryConfig,
     nameserver_ttl: Duration,
+    query_timeout: Duration,
+    ttl_fallback: Duration,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
     let nameservers = system_nameservers(nameserver_ttl).await?;
-    discover_origin_endpoints_with_nameservers(base_upstream, config, nameservers.as_slice()).await
+    discover_origin_endpoints_with_nameservers(
+        base_upstream,
+        config,
+        nameservers.as_slice(),
+        query_timeout,
+        ttl_fallback,
+    )
+    .await
 }
 
 pub(super) async fn discover_origin_endpoints_with_nameservers(
     base_upstream: &str,
     config: &UpstreamDiscoveryConfig,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
+    ttl_fallback: Duration,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
     let base = parse_origin_target(base_upstream)?;
     let logical_host = base.host.clone();
@@ -91,7 +117,13 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
 
     match config.kind {
         UpstreamDiscoveryKind::Dns => {
-            let (records, delay) = resolve_host_records(logical_host.as_str(), nameservers).await?;
+            let (records, delay) = resolve_host_records(
+                logical_host.as_str(),
+                nameservers,
+                query_timeout,
+                ttl_fallback,
+            )
+            .await?;
             let mut endpoints = records
                 .into_iter()
                 .map(|record| {
@@ -112,6 +144,8 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                     logical_port,
                     config.port,
                     nameservers,
+                    query_timeout,
+                    ttl_fallback,
                 )
                 .await
             {
@@ -126,22 +160,29 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(logical_host.as_str());
-            let (srv_records, srv_delay) = query_srv_records(name, nameservers).await?;
+            let (srv_records, srv_delay) =
+                query_srv_records(name, nameservers, query_timeout, ttl_fallback).await?;
             let mut endpoints = Vec::new();
             let mut ttl = Some(srv_delay);
             let mut first_error = None;
             for record in order_srv_records(srv_records) {
                 let port = config.port.unwrap_or(record.port);
-                let (records, delay) =
-                    match resolve_host_records(record.target.as_str(), nameservers).await {
-                        Ok(resolved) => resolved,
-                        Err(err) => {
-                            if first_error.is_none() {
-                                first_error = Some(err);
-                            }
-                            continue;
+                let (records, delay) = match resolve_host_records(
+                    record.target.as_str(),
+                    nameservers,
+                    query_timeout,
+                    ttl_fallback,
+                )
+                .await
+                {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
                         }
-                    };
+                        continue;
+                    }
+                };
                 ttl = Some(match ttl {
                     Some(current) => current.min(delay),
                     None => delay,
@@ -164,7 +205,7 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
             }
             Ok((
                 endpoints,
-                clamp_refresh_delay(ttl.unwrap_or_else(|| Duration::from_secs(30)), config),
+                clamp_refresh_delay(ttl.unwrap_or(ttl_fallback), config),
             ))
         }
     }
@@ -247,14 +288,16 @@ fn random_mod(upper_exclusive: u32) -> u32 {
 async fn resolve_host_records(
     host: &str,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
+    ttl_fallback: Duration,
 ) -> Result<(Vec<DnsARecord>, Duration)> {
     let mut records = Vec::new();
     let mut ttl = None::<Duration>;
     // RFC 8305 section 3: a failed family must not discard a usable answer
     // from the other family, so retain a nonempty successful family.
     let (a_result, aaaa_result) = tokio::join!(
-        query_dns_records(host, DNS_TYPE_A, nameservers),
-        query_dns_records(host, DNS_TYPE_AAAA, nameservers)
+        query_dns_records(host, DNS_TYPE_A, nameservers, query_timeout),
+        query_dns_records(host, DNS_TYPE_AAAA, nameservers, query_timeout)
     );
     let (a_records, aaaa_records): (Vec<DnsARecord>, Vec<DnsARecord>) =
         match (a_result, aaaa_result) {
@@ -274,39 +317,43 @@ async fn resolve_host_records(
             records.push(record);
         }
     }
-    Ok((records, ttl.unwrap_or_else(|| Duration::from_secs(30))))
+    Ok((records, ttl.unwrap_or(ttl_fallback)))
 }
 
 async fn query_srv_records(
     name: &str,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
+    ttl_fallback: Duration,
 ) -> Result<(Vec<DnsSrvRecord>, Duration)> {
     let mut ttl = None::<Duration>;
     let mut records = Vec::new();
-    for record in query_dns_srv_records(name, nameservers).await? {
+    for record in query_dns_srv_records(name, nameservers, query_timeout).await? {
         ttl = Some(match ttl {
             Some(current) => current.min(Duration::from_secs(record.ttl_secs as u64)),
             None => Duration::from_secs(record.ttl_secs as u64),
         });
         records.push(record);
     }
-    Ok((records, ttl.unwrap_or_else(|| Duration::from_secs(30))))
+    Ok((records, ttl.unwrap_or(ttl_fallback)))
 }
 
 async fn query_dns_records(
     name: &str,
     qtype: u16,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
 ) -> Result<Vec<DnsARecord>> {
-    let response = query_raw_dns(name, qtype, nameservers).await?;
+    let response = query_raw_dns(name, qtype, nameservers, query_timeout).await?;
     parse_address_records(response.as_slice(), qtype)
 }
 
 async fn query_dns_srv_records(
     name: &str,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
 ) -> Result<Vec<DnsSrvRecord>> {
-    let response = query_raw_dns(name, DNS_TYPE_SRV, nameservers).await?;
+    let response = query_raw_dns(name, DNS_TYPE_SRV, nameservers, query_timeout).await?;
     parse_srv_records(response.as_slice())
 }
 
@@ -315,8 +362,10 @@ async fn resolve_https_h3_endpoints(
     logical_port: u16,
     configured_port: Option<u16>,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
+    ttl_fallback: Duration,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
-    let mut records = query_dns_https_records(logical_host, nameservers).await?;
+    let mut records = query_dns_https_records(logical_host, nameservers, query_timeout).await?;
     let mut alias_ttl = records
         .iter()
         .filter(|record| record.priority == 0)
@@ -335,7 +384,8 @@ async fn resolve_https_h3_endpoints(
             break;
         }
         for alias in aliases {
-            let alias_records = query_dns_https_records(alias.as_str(), nameservers).await?;
+            let alias_records =
+                query_dns_https_records(alias.as_str(), nameservers, query_timeout).await?;
             for record in &alias_records {
                 if record.priority == 0 {
                     alias_ttl = Some(match alias_ttl {
@@ -376,7 +426,8 @@ async fn resolve_https_h3_endpoints(
             None => Duration::from_secs(record.ttl_secs as u64),
         });
         if record.ipv4_hints.is_empty() && record.ipv6_hints.is_empty() {
-            let (addresses, address_delay) = resolve_host_records(target, nameservers).await?;
+            let (addresses, address_delay) =
+                resolve_host_records(target, nameservers, query_timeout, ttl_fallback).await?;
             ttl = Some(ttl.unwrap_or(address_delay).min(address_delay));
             endpoints.extend(addresses.into_iter().map(|address| {
                 OriginEndpoint::discovered(
@@ -411,14 +462,15 @@ async fn resolve_https_h3_endpoints(
             }));
         }
     }
-    Ok((endpoints, ttl.unwrap_or_else(|| Duration::from_secs(30))))
+    Ok((endpoints, ttl.unwrap_or(ttl_fallback)))
 }
 
 async fn query_dns_https_records(
     name: &str,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
 ) -> Result<Vec<DnsHttpsRecord>> {
-    let response = query_raw_dns(name, DNS_TYPE_HTTPS, nameservers).await?;
+    let response = query_raw_dns(name, DNS_TYPE_HTTPS, nameservers, query_timeout).await?;
     parse_https_records(response.as_slice())
 }
 
@@ -435,8 +487,13 @@ fn bind_dns_socket(ipv6: bool) -> Pin<Box<dyn Future<Output = std::io::Result<Ud
     })
 }
 
-async fn query_raw_dns(name: &str, qtype: u16, nameservers: &[SocketAddr]) -> Result<Vec<u8>> {
-    query_raw_dns_with(name, qtype, nameservers, bind_dns_socket).await
+async fn query_raw_dns(
+    name: &str,
+    qtype: u16,
+    nameservers: &[SocketAddr],
+    query_timeout: Duration,
+) -> Result<Vec<u8>> {
+    query_raw_dns_with(name, qtype, nameservers, query_timeout, bind_dns_socket).await
 }
 
 #[cfg(test)]
@@ -444,15 +501,17 @@ pub(crate) async fn query_raw_dns_with_binder(
     name: &str,
     qtype: u16,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
     bind_socket: DnsSocketBinder,
 ) -> Result<Vec<u8>> {
-    query_raw_dns_with(name, qtype, nameservers, bind_socket).await
+    query_raw_dns_with(name, qtype, nameservers, query_timeout, bind_socket).await
 }
 
 async fn query_raw_dns_with(
     name: &str,
     qtype: u16,
     nameservers: &[SocketAddr],
+    query_timeout: Duration,
     bind_socket: DnsSocketBinder,
 ) -> Result<Vec<u8>> {
     let mut request = Vec::with_capacity(256);
@@ -518,7 +577,7 @@ async fn query_raw_dns_with(
 
     let mut ipv4_buf = [0u8; 2048];
     let mut ipv6_buf = [0u8; 2048];
-    let deadline = Instant::now() + DNS_QUERY_TIMEOUT;
+    let deadline = Instant::now() + query_timeout;
     while !pending.is_empty() {
         let now = Instant::now();
         if now >= deadline {
@@ -554,7 +613,8 @@ async fn query_raw_dns_with(
             continue;
         }
         if dns_response_is_truncated_match(response, id, name, qtype).unwrap_or(false) {
-            return query_raw_dns_tcp(request.as_slice(), id, name, qtype, peer).await;
+            return query_raw_dns_tcp(request.as_slice(), id, name, qtype, peer, query_timeout)
+                .await;
         }
         match dns_response_query_status(response, id, name, qtype) {
             Ok(DnsResponseStatus::Success) => return Ok(response.to_vec()),
@@ -577,23 +637,20 @@ async fn query_raw_dns_tcp(
     name: &str,
     qtype: u16,
     nameserver: SocketAddr,
+    query_timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let mut stream = timeout(DNS_QUERY_TIMEOUT, TcpStream::connect(nameserver)).await??;
+    let mut stream = timeout(query_timeout, TcpStream::connect(nameserver)).await??;
     let len = u16::try_from(request.len()).map_err(|_| anyhow!("DNS request too large"))?;
     let mut framed = Vec::with_capacity(request.len() + 2);
     framed.extend_from_slice(&len.to_be_bytes());
     framed.extend_from_slice(request);
-    timeout(DNS_QUERY_TIMEOUT, stream.write_all(framed.as_slice())).await??;
+    timeout(query_timeout, stream.write_all(framed.as_slice())).await??;
 
     let mut len_buf = [0u8; 2];
-    timeout(DNS_QUERY_TIMEOUT, stream.read_exact(&mut len_buf)).await??;
+    timeout(query_timeout, stream.read_exact(&mut len_buf)).await??;
     let response_len = u16::from_be_bytes(len_buf) as usize;
     let mut response = vec![0u8; response_len];
-    timeout(
-        DNS_QUERY_TIMEOUT,
-        stream.read_exact(response.as_mut_slice()),
-    )
-    .await??;
+    timeout(query_timeout, stream.read_exact(response.as_mut_slice())).await??;
     match dns_response_query_status(response.as_slice(), id, name, qtype)? {
         DnsResponseStatus::Success => return Ok(response),
         DnsResponseStatus::ErrorRcode(rcode) => {
@@ -771,6 +828,29 @@ fn parse_system_nameservers() -> Result<Vec<SocketAddr>> {
         return Err(anyhow!("no DNS nameservers found in /etc/resolv.conf"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod dns_tuning_tests {
+    use super::*;
+
+    #[test]
+    fn dns_tuning_helpers_default_to_current_behavior() {
+        let runtime = qpx_core::config::RuntimeConfig::default();
+        assert_eq!(dns_query_timeout(&runtime), Duration::from_secs(2));
+        assert_eq!(dns_ttl_fallback(&runtime), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn dns_tuning_helpers_honor_configured_values() {
+        let runtime = qpx_core::config::RuntimeConfig {
+            dns_query_timeout_ms: Some(150),
+            dns_ttl_fallback_secs: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(dns_query_timeout(&runtime), Duration::from_millis(150));
+        assert_eq!(dns_ttl_fallback(&runtime), Duration::from_secs(7));
+    }
 }
 
 #[cfg(test)]

@@ -80,12 +80,15 @@ check_crate() {
 # unlimited downstream connection age).
 # RuntimeConfig also exposes max_upstream_connection_duration_ms (default
 # unset = pooled upstream connections reused indefinitely), independent of
-# the downstream cap. AdaptiveThresholdConfig exposes peer success-rate
+# the downstream cap. RuntimeConfig also exposes dns_query_timeout_ms
+# (default unset = 2s per query stage) and dns_ttl_fallback_secs (default
+# unset = 30s no-TTL refresh delay) for DNS discovery tuning.
+# AdaptiveThresholdConfig exposes peer success-rate
 # interval, request-volume, host-count, deviation, local-failure and probe
 # recovery controls.
 # UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
-check_crate qpx-core 19bde6bdd42671cd6b63be822b8216380d03a07760e2f746c78228098cb3acdd
+check_crate qpx-core 19e0511373f93b91948b473969f493153729d60103bebd9850001f9201a7a03c
 check_crate qpx-auth 7ec39677db4cf2709526b71d89f3eaac1cf469f38109ab8ef0bb5b4cfda29ca3
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

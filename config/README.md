@@ -271,6 +271,12 @@ cargo build -p qpxd -p qpxf
   quota or concurrency limits.
 - `runtime.nameserver_cache_ttl_secs` (minimum `1`, default `60` seconds) controls how long
   forward and reverse DNS discovery reuse the system nameserver list, not DNS answers.
+- `runtime.dns_query_timeout_ms` (minimum `1`, default `2000` ms) bounds each DNS
+  query stage (UDP wait and each TCP connect/write/read) during forward and reverse
+  discovery. Smaller values fail stalled nameservers faster; larger values tolerate
+  slow resolvers.
+- `runtime.dns_ttl_fallback_secs` (minimum `1`, default `30` seconds) is the refresh
+  delay forward and reverse DNS discovery use when an answer carries no usable TTL.
 - `runtime.idle_timeout_ms` (minimum `1`, default `30000` ms) bounds each HTTP/1
   response write or flush, each HTTP/1 response head read through an upstream
   proxy, and waits for response body data or trailers on unsuccessful forward
