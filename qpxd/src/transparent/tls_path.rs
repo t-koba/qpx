@@ -129,6 +129,7 @@ where
             preview_upstream.as_ref(),
             state.plan.identity.proxy_name.as_ref(),
             upstream_timeout,
+            state.plan.limits.timeouts.connect_handshake_timeout(),
         )
         .await
         {
@@ -380,6 +381,7 @@ where
         upstream.as_ref(),
         state.plan.identity.proxy_name.as_ref(),
         upstream_timeout,
+        state.plan.limits.timeouts.connect_handshake_timeout(),
     )
     .await?;
     let export = upstream_connected

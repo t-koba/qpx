@@ -65,6 +65,12 @@ where
             upstream_proxy.as_ref(),
             runtime.state().plan.identity.proxy_name.as_ref(),
             upstream_timeout,
+            runtime
+                .state()
+                .plan
+                .limits
+                .timeouts
+                .connect_handshake_timeout(),
         ),
     )
     .await??;

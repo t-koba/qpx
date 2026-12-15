@@ -56,11 +56,16 @@ pub struct TimeoutLimits {
     pub http_header_read_timeout_ms: u64,
     pub upgrade_wait_timeout_ms: u64,
     pub tunnel_idle_timeout_ms: u64,
+    pub connect_handshake_timeout_ms: Option<u64>,
     pub max_connection_duration_ms: Option<u64>,
     pub h3_read_timeout_ms: u64,
 }
 
 impl TimeoutLimits {
+    pub(crate) fn connect_handshake_timeout(&self) -> Duration {
+        Duration::from_millis(self.connect_handshake_timeout_ms.unwrap_or(10_000))
+    }
+
     pub(crate) fn upstream_body_read_timeout(&self) -> Duration {
         Duration::from_millis(self.upstream_http_timeout_ms.max(1))
     }

@@ -149,6 +149,7 @@ pub(super) async fn run_connect_tcp_relay(
             Some(&upstream),
             proxy_name.as_str(),
             upstream_timeout,
+            state.plan.limits.timeouts.connect_handshake_timeout(),
         )
         .await
         {

@@ -20,7 +20,6 @@ pub struct ConnectedTunnel {
 }
 
 const MAX_CONNECT_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
-const CONNECT_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn build_upstream_connect_request(
     authority: &str,
@@ -65,11 +64,12 @@ pub(crate) async fn connect_via_upstream(
     host: &str,
     port: u16,
     proxy_name: &str,
+    handshake_timeout: Duration,
 ) -> Result<ConnectedTunnel> {
     let endpoint = upstream.endpoint().clone();
     let started = std::time::Instant::now();
     let tcp = match timeout(
-        CONNECT_IO_TIMEOUT,
+        handshake_timeout,
         TcpStream::connect(endpoint.authority.as_str()),
     )
     .await
@@ -89,7 +89,7 @@ pub(crate) async fn connect_via_upstream(
     let mut stream: TunnelIo = match endpoint.scheme {
         UpstreamProxyScheme::Http => Box::new(tcp),
         UpstreamProxyScheme::Https => match timeout(
-            CONNECT_IO_TIMEOUT,
+            handshake_timeout,
             connect_client_http1(endpoint.host.as_str(), tcp, true, upstream.trust()),
         )
         .await
@@ -111,7 +111,7 @@ pub(crate) async fn connect_via_upstream(
         endpoint.proxy_authorization.as_ref(),
         proxy_name,
     )?;
-    match timeout(CONNECT_IO_TIMEOUT, stream.write_all(connect_req.as_bytes())).await {
+    match timeout(handshake_timeout, stream.write_all(connect_req.as_bytes())).await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             upstream.mark_reset();
@@ -127,7 +127,7 @@ pub(crate) async fn connect_via_upstream(
     let mut one = [0u8; 1];
     loop {
         raw.clear();
-        match timeout(CONNECT_IO_TIMEOUT, async {
+        match timeout(handshake_timeout, async {
             loop {
                 if raw.len() >= MAX_CONNECT_RESPONSE_HEADER_BYTES {
                     return Err(anyhow!("upstream CONNECT response headers too large"));
@@ -199,11 +199,12 @@ pub(crate) async fn connect_tunnel_target(
     upstream: Option<&ResolvedUpstreamProxy>,
     proxy_name: &str,
     timeout_dur: Duration,
+    handshake_timeout: Duration,
 ) -> Result<ConnectedTunnel> {
     if let Some(upstream) = upstream {
         return match timeout(
             timeout_dur,
-            connect_via_upstream(upstream, host, port, proxy_name),
+            connect_via_upstream(upstream, host, port, proxy_name, handshake_timeout),
         )
         .await
         {

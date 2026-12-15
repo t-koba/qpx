@@ -263,6 +263,10 @@ cargo build -p qpxd -p qpxf
   (default `256`), with no separate knob. These server settings do not change
   upstream H2 client header limits, flow-control windows, frame/send sizes,
   reset-flood limits, or HTTP/3 policy.
+- `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
+  separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
+  request write and each response header read. The overall tunnel setup timeout
+  still applies. Direct connections are unaffected.
 - `runtime.cache_writeback_concurrency` limits concurrent cache writebacks per
   runtime (default `16`). On saturation, cacheable misses are forwarded without
   waiting or storing. See [the schema guide](../docs/config-schema.md#cache-writeback-concurrency)

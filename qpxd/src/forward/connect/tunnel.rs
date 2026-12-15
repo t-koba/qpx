@@ -405,6 +405,7 @@ async fn prepare_connect_upstream_after_preview(
                 upstream.as_ref(),
                 state.plan.identity.proxy_name.as_ref(),
                 upstream_timeout,
+                state.plan.limits.timeouts.connect_handshake_timeout(),
             )
             .await?,
         );

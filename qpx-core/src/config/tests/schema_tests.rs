@@ -204,6 +204,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
         "http_header_read_timeout_ms",
         "max_blocking_threads",
         "max_concurrent_connections",
+        "connect_handshake_timeout_ms",
         "max_connection_duration_ms",
         "max_upstream_connection_duration_ms",
         "max_ftp_concurrency",

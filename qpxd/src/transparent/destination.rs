@@ -189,6 +189,7 @@ pub(super) async fn connect_target_stream(
     upstream_proxy: Option<&crate::upstream::pool::ResolvedUpstreamProxy>,
     proxy_name: &str,
     timeout_dur: Duration,
+    handshake_timeout: Duration,
 ) -> Result<ConnectedTunnel> {
     let host = target.host_for_connect();
     connect_tunnel_target(
@@ -197,6 +198,7 @@ pub(super) async fn connect_target_stream(
         upstream_proxy,
         proxy_name,
         timeout_dur,
+        handshake_timeout,
     )
     .await
 }

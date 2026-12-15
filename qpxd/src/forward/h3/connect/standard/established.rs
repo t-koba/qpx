@@ -166,6 +166,7 @@ pub(super) async fn finish_h3_connect(input: EstablishedH3Connect) -> Result<()>
                 upstream.as_ref(),
                 proxy_name.as_str(),
                 upstream_timeout,
+                state.plan.limits.timeouts.connect_handshake_timeout(),
             )
             .await?
             .io,

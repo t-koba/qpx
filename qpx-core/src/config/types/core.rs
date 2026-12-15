@@ -263,6 +263,8 @@ pub struct RuntimeConfig {
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
     pub tunnel_idle_timeout_ms: u64,
     #[serde(default)]
+    pub connect_handshake_timeout_ms: Option<u64>,
+    #[serde(default)]
     pub max_connection_duration_ms: Option<u64>,
     #[serde(default)]
     pub max_upstream_connection_duration_ms: Option<u64>,
@@ -336,6 +338,7 @@ impl Default for RuntimeConfig {
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
             upgrade_drain_deadline_secs: None,
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
+            connect_handshake_timeout_ms: None,
             max_connection_duration_ms: None,
             max_upstream_connection_duration_ms: None,
             h3_read_timeout_ms: default_runtime_h3_read_timeout_ms(),

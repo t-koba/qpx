@@ -553,7 +553,7 @@ fn load_config_rejects_invalid_h2_server_limits() {
 }
 
 #[test]
-fn load_config_max_connection_duration_defaults_opt_in_and_rejects_zero() {
+fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");
     let cfg = dir.join("max-connection-duration.yaml");
@@ -562,14 +562,29 @@ fn load_config_max_connection_duration_defaults_opt_in_and_rejects_zero() {
     let loaded = load_config(&cfg).expect("load config");
     assert_eq!(loaded.runtime.max_connection_duration_ms, None);
     assert_eq!(loaded.runtime.max_upstream_connection_duration_ms, None);
+    assert_eq!(loaded.runtime.connect_handshake_timeout_ms, None);
 
     write_config(
         &cfg,
-        &format!("runtime:\n  max_connection_duration_ms: 1\n{edge}"),
+        &format!("runtime:\n  connect_handshake_timeout_ms: 0\n{edge}"),
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("zero handshake timeout must be rejected");
+    assert!(
+        format!("{err:#}").contains("runtime.connect_handshake_timeout_ms must be >= 1"),
+        "{err:#}"
+    );
+
+    write_config(
+        &cfg,
+        &format!(
+            "runtime:\n  max_connection_duration_ms: 1\n  connect_handshake_timeout_ms: 125\n{edge}"
+        ),
     )
     .expect("write");
     let loaded = load_config(&cfg).expect("load config");
     assert_eq!(loaded.runtime.max_connection_duration_ms, Some(1));
+    assert_eq!(loaded.runtime.connect_handshake_timeout_ms, Some(125));
 
     write_config(
         &cfg,

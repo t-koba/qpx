@@ -884,6 +884,7 @@ async fn handle_h2_connect_tcp(
             Some(&upstream),
             proxy_name,
             upstream_timeout,
+            state.plan.limits.timeouts.connect_handshake_timeout(),
         )
         .await
         {

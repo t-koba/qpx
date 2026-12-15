@@ -418,6 +418,7 @@ pub(super) async fn handle_connect(
                     upstream.as_ref(),
                     proxy_name,
                     upstream_timeout,
+                    state.plan.limits.timeouts.connect_handshake_timeout(),
                 )
                 .await
                 {
@@ -491,6 +492,7 @@ pub(super) async fn handle_connect(
                 upstream.as_ref(),
                 proxy_name,
                 upstream_timeout,
+                state.plan.limits.timeouts.connect_handshake_timeout(),
             )
             .await
             {

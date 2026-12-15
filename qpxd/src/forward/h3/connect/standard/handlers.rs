@@ -182,6 +182,7 @@ pub(crate) async fn handle_h3_connect(
         upstream.as_ref(),
         proxy_name.as_str(),
         upstream_timeout,
+        state.plan.limits.timeouts.connect_handshake_timeout(),
     )
     .await
     {
