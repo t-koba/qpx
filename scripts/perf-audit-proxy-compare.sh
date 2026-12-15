@@ -184,7 +184,7 @@ collect_artifacts() {
       continue
     fi
     name="$(basename "$source")"
-    if [[ "$name" == *-access.log ]]; then
+    if [[ "$name" == *-access.log || "$name" == *-error.log ]]; then
       copy_bounded_log_artifact "$source" "$LOG_ARTIFACT_DIR/${name%.log}.sample.log"
     else
       cp "$source" "$LOG_ARTIFACT_DIR/"
@@ -412,7 +412,7 @@ start_backend() {
   ln -s "../bench-$(first_body_size)" "$ORIGIN_ROOT/dav/forbidden-symlink"
   cat >"$config" <<NGINX
 pid $prefix/backend-nginx.pid;
-error_log $prefix/logs/error.log warn;
+error_log $LOG_DIR/backend-error.log warn;
 worker_processes ${BACKEND_WORKERS};
 events {
   worker_connections 4096;
@@ -771,7 +771,7 @@ start_nginx() {
   mkdir -p "$prefix/logs"
   cat >"$config" <<NGINX
 pid $prefix/nginx.pid;
-error_log $prefix/logs/error.log warn;
+error_log $LOG_DIR/nginx-error.log warn;
 worker_processes 1;
 events {
   worker_connections 4096;
@@ -835,7 +835,7 @@ start_nginx_cache() {
   fi
   cat >"$config" <<NGINX
 pid $prefix/nginx.pid;
-error_log $prefix/logs/error.log warn;
+error_log $LOG_DIR/${name}-error.log warn;
 worker_processes ${workers};
 events {
   worker_connections 4096;
