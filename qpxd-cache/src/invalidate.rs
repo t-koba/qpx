@@ -69,24 +69,24 @@ pub async fn invalidate_primary(
 ) -> Result<()> {
     let index = load_variant_index(backend, namespace, primary).await?;
     for variant in index.variants {
-        let _ = backend.delete(namespace, variant.as_str()).await;
-        let _ = backend
+        backend.delete(namespace, variant.as_str()).await?;
+        backend
             .delete(namespace, cache_body_storage_key(variant.as_str()).as_str())
-            .await;
+            .await?;
     }
     // Vary-less responses publish no variant index, so the canonical default
     // variant is removed directly.
     let default_variant = variant_storage_key(primary, &[]);
-    let _ = backend.delete(namespace, default_variant.as_str()).await;
-    let _ = backend
+    backend.delete(namespace, default_variant.as_str()).await?;
+    backend
         .delete(
             namespace,
             cache_body_storage_key(default_variant.as_str()).as_str(),
         )
-        .await;
-    let _ = backend
+        .await?;
+    backend
         .delete(namespace, index_storage_key(primary).as_str())
-        .await;
+        .await?;
     Ok(())
 }
 

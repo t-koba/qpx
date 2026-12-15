@@ -291,7 +291,11 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
         &policy(),
         not_modified,
         *state,
-        0,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
         &backends,
     )
     .await

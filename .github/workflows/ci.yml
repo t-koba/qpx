@@ -144,6 +144,11 @@ jobs:
         run: bash ./scripts/e2e-config-samples.sh
       - name: run local-response e2e
         run: bash ./scripts/e2e-local-response.sh
+      - name: run persistent cache revalidation e2e
+        run: |
+          for scenario in small large head range no-store; do
+            python3 -B ./scripts/e2e-cache-revalidation.py "$scenario"
+          done
       - name: run real-browser origin policy e2e
         env:
           CHROMIUM_BIN: /usr/bin/google-chrome

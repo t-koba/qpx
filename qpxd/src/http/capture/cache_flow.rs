@@ -190,6 +190,7 @@ pub(crate) async fn process_upstream_response_for_cache(
         .await?;
     }
 
+    let mut revalidated = false;
     if let (Some(policy), Some(_), Some(revalidation)) =
         (cache_policy, cache_lookup_key, revalidation_state)
         && response.status() == StatusCode::NOT_MODIFIED
@@ -200,13 +201,19 @@ pub(crate) async fn process_upstream_response_for_cache(
             policy,
             response,
             *revalidation,
-            response_delay_secs,
+            cache::CacheStoreTiming {
+                response_delay_secs,
+                body_read_timeout,
+                request_collapse_guard: request_collapse_guard.take(),
+            },
             backends,
         )
         .await?;
+        revalidated = true;
     }
 
     if let (Some(policy), Some(key)) = (cache_policy, cache_lookup_key)
+        && !revalidated
         && response.status() != StatusCode::NOT_MODIFIED
     {
         response = cache::maybe_store(

@@ -322,7 +322,7 @@ pub async fn revalidate_not_modified(
     policy: &CachePolicyConfig,
     not_modified: Response<Body>,
     state: RevalidationState,
-    response_delay_secs: u64,
+    timing: CacheStoreTiming,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
     if !policy.enabled {
@@ -339,7 +339,7 @@ pub async fn revalidate_not_modified(
     let freshness = freshness_lifetime_secs(&merged_header_map, policy, now, &directives)
         .unwrap_or_else(|| policy.default_ttl_secs.unwrap_or(1));
     let vary_headers = state.envelope.vary_headers.clone();
-    let initial_age_secs = initial_age_secs(&merged_header_map, now, response_delay_secs);
+    let initial_age_secs = initial_age_secs(&merged_header_map, now, timing.response_delay_secs);
     let mut storable_response = Response::new(Body::empty());
     *storable_response.status_mut() = qpx_http::protocol::semantics::validate_http_status_class(
         StatusCode::from_u16(state.envelope.status)
@@ -347,62 +347,52 @@ pub async fn revalidate_not_modified(
         "cached response revalidation",
     )?;
     *storable_response.headers_mut() = merged_header_map.clone();
-
-    if !is_response_storable(
-        request_headers,
-        request_method,
-        None,
-        &storable_response,
-        policy,
-        Some(freshness),
-        &directives,
-    ) {
-        // The representation is no longer storable (e.g. new no-store/private). Purge it.
-        if let Some(primary) = primary_from_variant_key(state.variant_key.as_str()) {
-            let _ = invalidate_primary(backend.as_ref(), state.namespace.as_str(), primary).await;
-        } else {
-            let _ = backend
-                .delete(state.namespace.as_str(), state.variant_key.as_str())
-                .await;
-        }
-        let volatile = CachedResponseEnvelope {
-            status: state.envelope.status,
-            headers: merged_headers,
-            body: state.envelope.body,
-            body_len: state.envelope.body_len,
-            stored_at_ms: now,
-            initial_age_secs,
-            response_delay_secs,
-            freshness_lifetime_secs: freshness,
-            vary_headers: vary_headers.clone(),
-            vary_values: refreshed_vary_values(
-                request_headers,
-                &vary_headers,
-                &state.envelope.vary_values,
-            ),
-            header_map: std::sync::OnceLock::new(),
-            response_directives: std::sync::OnceLock::new(),
-            response_base_headers: Default::default(),
-            response_header_values: std::sync::OnceLock::new(),
-        };
-        return super::entry::response_from_envelope_for_request(
+    let max_body_bytes = policy.max_object_bytes.min(MAX_CACHE_OBJECT_BYTES);
+    let storable = state.envelope.body_len <= max_body_bytes as u64
+        && is_response_storable(
+            request_headers,
             request_method,
-            &parse_request_directives(request_headers),
-            &volatile,
-            now,
-            "REVALIDATED",
+            None,
+            &storable_response,
+            policy,
+            Some(freshness),
+            &directives,
         );
-    }
 
-    let sanitized = sanitize_cached_headers_for_storage(&merged_header_map, &directives);
+    // Lookup intentionally defers body I/O until the origin confirms 304.
+    // Collect with bounded memory/spooling before replacing or purging the object.
+    let source = backend
+        .get_object_stream(
+            state.namespace.as_str(),
+            cache_body_storage_key(state.variant_key.as_str()).as_str(),
+            state.envelope.body_len,
+            None,
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("cached response body disappeared during revalidation"))?;
+    let body = CachedBody::from_body_limited(
+        source.body,
+        MAX_CACHE_OBJECT_BYTES,
+        timing.body_read_timeout,
+    )
+    .await?;
+    if body.len() != state.envelope.body_len {
+        return Err(anyhow::anyhow!(
+            "cached response body length changed during revalidation"
+        ));
+    }
     let updated = CachedResponseEnvelope {
         status: state.envelope.status,
-        headers: sanitized,
-        body: state.envelope.body,
+        headers: if storable {
+            sanitize_cached_headers_for_storage(&merged_header_map, &directives)
+        } else {
+            merged_headers
+        },
+        body,
         body_len: state.envelope.body_len,
         stored_at_ms: now,
         initial_age_secs,
-        response_delay_secs,
+        response_delay_secs: timing.response_delay_secs,
         freshness_lifetime_secs: freshness,
         vary_headers: vary_headers.clone(),
         vary_values: refreshed_vary_values(
@@ -416,16 +406,43 @@ pub async fn revalidate_not_modified(
         response_header_values: std::sync::OnceLock::new(),
     };
 
-    let ttl = object_retention_ttl_secs(updated.freshness_lifetime_secs, &directives);
-    let payload = encode_cached_response_metadata(&updated)?;
-    let _ = backend
-        .put(
-            state.namespace.as_str(),
-            state.variant_key.as_str(),
-            &payload,
-            ttl,
-        )
-        .await;
+    if storable {
+        let metadata = encode_cached_response_metadata(&updated)?;
+        let expected_len = updated.body_len;
+        // Publish body and metadata through the same backend transaction. A plain
+        // metadata put cannot refresh a disk object's co-located metadata trailer.
+        backend
+            .put_response(
+                state.namespace.as_str(),
+                state.variant_key.as_str(),
+                updated.body.to_body(),
+                BodyStreamWriteOptions {
+                    max_body_bytes,
+                    body_read_timeout: timing.body_read_timeout,
+                    ttl_secs: object_retention_ttl_secs(freshness, &directives),
+                },
+                Box::new(move |body_len| {
+                    if body_len != expected_len {
+                        return Err(anyhow::anyhow!("revalidated cache body length mismatch"));
+                    }
+                    record_cache_writeback_body_stream(body_len);
+                    Ok(metadata)
+                }),
+            )
+            .await?;
+    } else if let Some(primary) = primary_from_variant_key(state.variant_key.as_str()) {
+        invalidate_primary(backend.as_ref(), state.namespace.as_str(), primary).await?;
+    } else {
+        backend
+            .delete(state.namespace.as_str(), state.variant_key.as_str())
+            .await?;
+        backend
+            .delete(
+                state.namespace.as_str(),
+                cache_body_storage_key(state.variant_key.as_str()).as_str(),
+            )
+            .await?;
+    }
 
     super::entry::response_from_envelope_for_request(
         request_method,
