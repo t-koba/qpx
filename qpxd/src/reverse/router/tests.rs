@@ -563,8 +563,107 @@ async fn tls_passthrough_failed_dial_renews_ejection() {
     origin.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let router = tls_passthrough_router(origin.local_addr().unwrap());
     let probe = tls_probe(&router);
+    let endpoint = probe.endpoint.clone();
     assert!(probe.connect(Duration::from_secs(2)).await.is_err());
-    assert!(!probe.endpoint.is_healthy(now_millis()));
+    assert!(!endpoint.is_healthy(now_millis()));
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+fn tls_passthrough_router_with_half_open(
+    addr: std::net::SocketAddr,
+    max_probes: usize,
+    successes_to_close: u32,
+) -> ReverseRouter {
+    let cfg = ReverseEdgeConfig {
+        name: "rev".to_string(),
+        listen: "127.0.0.1:0".to_string(),
+        tls: Some(qpx_core::config::ReverseTlsConfig {
+            certificates: Vec::new(),
+            client_ca: None,
+        }),
+        http3: None,
+        xdp: None,
+        enforce_sni_host_match: false,
+        sni_host_exceptions: Vec::new(),
+        policy_context: None,
+        destination_resolution: None,
+        connection_filter: Vec::new(),
+        streaming: None,
+        grpc: None,
+        sse: None,
+        routes: Vec::new(),
+        tls_passthrough_routes: vec![ReverseTlsPassthroughRouteConfig {
+            r#match: qpx_core::config::TlsPassthroughMatchConfig {
+                src_ip: Vec::new(),
+                dst_port: vec![443],
+                sni: vec!["example.com".to_string()],
+            },
+            upstreams: vec![addr.to_string()],
+            lb: "round_robin".to_string(),
+            timeout_ms: None,
+            health_check: Some(HealthCheckConfig {
+                interval_ms: 1500,
+                timeout_ms: 700,
+                fail_threshold: 1,
+                cooldown_ms: 30_000,
+                http: None,
+            }),
+            resilience: Some(ResilienceConfig {
+                half_open: Some(qpx_core::config::HalfOpenConfig {
+                    max_probes: Some(max_probes),
+                    successes_to_close: Some(successes_to_close),
+                    probe_timeout_ms: None,
+                }),
+                ..Default::default()
+            }),
+            lifecycle: None,
+            affinity: None,
+        }],
+    };
+
+    let registry = crate::http::modules::default_http_module_registry();
+    ReverseRouter::new(cfg, &[], registry.as_ref()).expect("router")
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+#[tokio::test]
+async fn tls_passthrough_second_probe_admitted_while_first_tunnel_open() {
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    // Hold accepted origins open so both tunnels stay alive for the test.
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = origin.accept().await {
+            held.push(stream);
+        }
+    });
+    let router = tls_passthrough_router_with_half_open(addr, 1, 2);
+    let initial = select_tls(&router);
+    let endpoint = initial.endpoint.clone();
+    initial.endpoint.mark_failure_at(&initial.policy.health, 1);
+    // First recovery probe: dial succeeds (streak 1/2), tunnel stays open.
+    let first = select_tls(&router);
+    assert!(first.guard.as_ref().unwrap().probe.is_some());
+    let first_stream = first.connect(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(first_stream.peer_addr().unwrap(), addr);
+    // One success (streak 1/2): still recovering, normal admission not restored.
+    assert!(select_tls(&router).guard.is_some());
+    // Probe slot is released at the dial boundary, so the second success is
+    // admitted while the first tunnel is still open.
+    let second = router
+        .select_tls_passthrough_upstream(
+            "203.0.113.10".parse::<std::net::IpAddr>().unwrap(),
+            443,
+            Some("example.com"),
+        )
+        .expect("second probe admitted while first tunnel open");
+    assert!(second.guard.as_ref().unwrap().probe.is_some());
+    let second_stream = second.connect(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(second_stream.peer_addr().unwrap(), addr);
+    assert!(endpoint.is_healthy(now_millis()));
+    assert!(select_tls(&router).guard.is_none());
+    drop(first_stream);
+    drop(second_stream);
 }
 
 #[test]

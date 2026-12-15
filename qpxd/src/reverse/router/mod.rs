@@ -202,18 +202,27 @@ pub(super) struct TlsPassthroughUpstream<'a> {
 
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 impl TlsPassthroughUpstream<'_> {
-    pub(super) async fn connect(&self, limit: Duration) -> Result<tokio::net::TcpStream> {
-        let addr = self.endpoint.origin.connect_authority(443)?;
+    pub(super) async fn connect(self, limit: Duration) -> Result<tokio::net::TcpStream> {
+        let Self {
+            endpoint,
+            policy,
+            guard,
+        } = self;
+        let addr = endpoint.origin.connect_authority(443)?;
         let dial = timeout(limit, tokio::net::TcpStream::connect(addr)).await;
         // Passthrough has no HTTP response boundary. Count the dial, not relay lifetime.
-        if let Some(probe) = self.guard.as_ref().and_then(|guard| guard.probe) {
+        if let Some(probe) = guard.as_ref().and_then(|guard| guard.probe) {
             if matches!(dial, Ok(Ok(_))) {
-                self.endpoint
-                    .mark_response_success(Some(probe), &self.policy.lifecycle);
+                endpoint.mark_response_success(Some(probe), &policy.lifecycle);
             } else {
-                self.endpoint.mark_failure(&self.policy.health);
+                endpoint.mark_failure(&policy.health);
             }
         }
+        // Release the probe slot at the dial boundary. `InflightAttemptGuard`
+        // drops here and decrements the half-open inflight count, so a held
+        // tunnel does not pin `max_probes` for its whole lifetime; the relay
+        // below continues untracked.
+        drop(guard);
         Ok(dial??)
     }
 }
