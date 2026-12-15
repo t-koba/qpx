@@ -761,7 +761,7 @@ impl UpstreamEndpoint {
 }
 
 /// Owns one in-flight attempt count on an endpoint; see
-/// [`UpstreamEndpoint::hold_inflight`].
+/// `UpstreamEndpoint::try_hold_inflight`.
 pub(super) struct InflightAttemptGuard {
     endpoint: Option<Arc<UpstreamEndpoint>>,
 }

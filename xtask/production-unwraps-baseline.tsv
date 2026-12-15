@@ -45,7 +45,6 @@ qpxd-cache/src/freshness.rs	ord	expect	1
 qpxd-cache/src/invalidate.rs	ord	expect	1
 qpxd-cache/src/key.rs	host_name	expect	1
 qpxd-cache/src/lookup_ops.rs	build_only_if_cached_miss_response	expect	1
-qpxd-cache/src/lookup_ops.rs	load_candidate_variant_keys	unwrap	1
 qpxd-cache/src/lookup_ops.rs	ord	expect	1
 qpxd-cache/src/store.rs	ord	expect	1
 qpxd-cache/src/types/cached_headers.rs	ord	expect	1
