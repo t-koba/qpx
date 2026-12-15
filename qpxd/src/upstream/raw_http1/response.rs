@@ -58,6 +58,7 @@ pub(super) async fn read_response_head_with_interim(
     stream: &mut (dyn AsyncRead + Unpin + Send),
     mut buf: BytesMut,
     request_method: &Method,
+    head_idle_timeout: tokio::time::Duration,
 ) -> Result<(Vec<InterimResponseHead>, ParsedResponseHead, BytesMut)> {
     buf.clear();
     buf.reserve(INITIAL_READ_BUF_SIZE);
@@ -70,7 +71,7 @@ pub(super) async fn read_response_head_with_interim(
                     &mut buf,
                     1,
                     MAX_HEADER_BYTES,
-                    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                    head_idle_timeout,
                     None,
                 )
                 .await?;
@@ -84,7 +85,7 @@ pub(super) async fn read_response_head_with_interim(
                         &mut buf,
                         next_min_len,
                         MAX_HEADER_BYTES,
-                        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                        head_idle_timeout,
                         None,
                     )
                     .await?;

@@ -303,6 +303,7 @@ where
                     client_tls,
                     service,
                     header_read_timeout,
+                    state.plan.limits.timeouts.idle_timeout(),
                     body_channel_capacity,
                     connection_age_limit,
                 )

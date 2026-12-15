@@ -564,11 +564,13 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     assert_eq!(loaded.runtime.max_upstream_connection_duration_ms, None);
     assert_eq!(loaded.runtime.nameserver_cache_ttl_secs, None);
     assert_eq!(loaded.runtime.connect_handshake_timeout_ms, None);
+    assert_eq!(loaded.runtime.idle_timeout_ms, None);
 
     assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, None);
     for field in [
         "nameserver_cache_ttl_secs",
         "connect_handshake_timeout_ms",
+        "idle_timeout_ms",
         "rate_limit_entry_ttl_secs",
     ] {
         write_config(&cfg, &format!("runtime:\n  {field}: 0\n{edge}")).expect("write");
@@ -582,7 +584,7 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     write_config(
         &cfg,
         &format!(
-            "runtime:\n  max_connection_duration_ms: 1\n  nameserver_cache_ttl_secs: 1\n  connect_handshake_timeout_ms: 125\n  rate_limit_entry_ttl_secs: 30\n{edge}"
+            "runtime:\n  max_connection_duration_ms: 1\n  nameserver_cache_ttl_secs: 1\n  connect_handshake_timeout_ms: 125\n  idle_timeout_ms: 125\n  rate_limit_entry_ttl_secs: 30\n{edge}"
         ),
     )
     .expect("write");
@@ -590,6 +592,7 @@ fn load_config_connection_timeouts_default_to_none_and_reject_zero() {
     assert_eq!(loaded.runtime.max_connection_duration_ms, Some(1));
     assert_eq!(loaded.runtime.nameserver_cache_ttl_secs, Some(1));
     assert_eq!(loaded.runtime.connect_handshake_timeout_ms, Some(125));
+    assert_eq!(loaded.runtime.idle_timeout_ms, Some(125));
     assert_eq!(loaded.runtime.rate_limit_entry_ttl_secs, Some(30));
 
     write_config(

@@ -442,6 +442,7 @@ pub(crate) async fn proxy_http1_request_with_interim(
     upstream_proxy: Option<&crate::upstream::pool::ResolvedUpstreamProxy>,
     direct_authority: &str,
     timeout_dur: Duration,
+    head_idle_timeout: tokio::time::Duration,
     pools: &crate::pool::PoolRegistry,
 ) -> Result<Http1ResponseWithInterim> {
     *req.version_mut() = http::Version::HTTP_11;
@@ -451,6 +452,7 @@ pub(crate) async fn proxy_http1_request_with_interim(
             req,
             upstream,
             timeout_dur,
+            head_idle_timeout,
         )
         .await;
     }
@@ -665,6 +667,7 @@ mod tests {
             None,
             authority.as_str(),
             Duration::from_millis(20),
+            Duration::from_secs(30),
             &crate::pool::PoolRegistry::new(),
         )
         .await;

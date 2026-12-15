@@ -41,7 +41,7 @@ impl tokio::io::AsyncWrite for StalledContinueWriter {
 #[tokio::test]
 async fn h1_continue_head_keeps_exact_wire_bytes() {
     let (mut reader, mut writer) = tokio::io::duplex(64);
-    response::send_continue_head(&mut writer)
+    response::send_continue_head(&mut writer, Duration::from_secs(30))
         .await
         .expect("send continue head");
     drop(writer);
@@ -56,10 +56,16 @@ async fn h1_continue_head_keeps_exact_wire_bytes() {
 
 #[tokio::test(start_paused = true)]
 async fn h1_continue_write_and_flush_use_response_write_timeout() {
+    let config = serde_yaml::from_str("edges: []\nruntime: {idle_timeout_ms: 125}").unwrap();
+    let plan = crate::runtime::RuntimeState::compile_plan(config).unwrap();
+    let idle = plan.limits.timeouts.idle_timeout();
+    assert_eq!(idle, Duration::from_millis(125));
+    let start = tokio::time::Instant::now();
     let mut writer = StalledContinueWriter { stall_write: true };
-    let error = response::send_continue_head(&mut writer)
+    let error = response::send_continue_head(&mut writer, idle)
         .await
         .expect_err("stalled interim write must time out");
+    assert_eq!(start.elapsed(), idle);
     assert!(
         error
             .to_string()
@@ -67,7 +73,7 @@ async fn h1_continue_write_and_flush_use_response_write_timeout() {
     );
 
     let mut writer = StalledContinueWriter { stall_write: false };
-    let error = response::send_continue_head(&mut writer)
+    let error = response::send_continue_head(&mut writer, idle)
         .await
         .expect_err("stalled interim flush must time out");
     assert!(
@@ -370,6 +376,7 @@ async fn tcp_owned_halves_serve_prefetched_http1_request() {
             ),
             StaticInterimService,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             16,
             None,
         )
@@ -542,6 +549,7 @@ async fn send_http1_response_with_interim_preserves_upgrade_connection_header() 
         &[],
         true,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -577,6 +585,7 @@ async fn content_length_response_does_not_repoll_completed_body() {
         &[],
         true,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -611,6 +620,7 @@ async fn static_response_recycles_header_storage() {
         &Method::GET,
         owned_static_response(StatusCode::OK, headers, Bytes::from_static(b"OK")),
         true,
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -675,6 +685,7 @@ async fn static_response_writes_one_canonical_content_length_line() {
             &Method::GET,
             owned_static_response(StatusCode::OK, headers, Bytes::from_static(&[b'x'; 42])),
             true,
+            Duration::from_secs(30),
             &mut head_buf,
         )
         .await
@@ -727,6 +738,7 @@ async fn finalized_raw_response_head_uses_direct_http1_serialization() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -820,6 +832,7 @@ async fn direct_content_length_relay_reports_upstream_underflow_after_forwarding
             &Method::GET,
             relay,
             true,
+            Duration::from_secs(30),
             &mut head_buf,
         )
         .await
@@ -895,6 +908,7 @@ async fn direct_content_length_relay_honors_configured_body_read_timeout() {
                 &Method::GET,
                 relay,
                 true,
+                Duration::from_secs(30),
                 &mut head_buf,
             ),
         )
@@ -994,6 +1008,7 @@ async fn check_raw_relay_with_interim(with_interim: bool) {
             &Method::GET,
             relay,
             true,
+            Duration::from_secs(30),
             &mut head_buf,
         )
         .await
@@ -1054,6 +1069,7 @@ async fn rejected_connect_closes_http1_connection() {
         &[],
         true,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1088,6 +1104,7 @@ async fn send_http1_head_preserves_content_length_and_removes_trailer() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1130,6 +1147,7 @@ async fn send_http1_response_sanitizes_forbidden_trailer_declarations() {
         &[],
         false,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1162,6 +1180,7 @@ async fn finalized_head_204_owner_response_omits_content_length_at_http1_egress(
         response,
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1196,6 +1215,7 @@ async fn finalized_get_205_is_zero_framed_without_content() {
         &[],
         true,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1229,6 +1249,7 @@ async fn successful_connect_205_omits_content_length_at_http1_egress() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1267,6 +1288,7 @@ async fn static_205_sanitizes_length_and_zero_frames_persistent_response() {
             Bytes::from_static(b"must not be sent"),
         ),
         true,
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1304,6 +1326,7 @@ async fn static_successful_connect_205_omits_content_length() {
         &Method::CONNECT,
         owned_static_response(StatusCode::RESET_CONTENT, headers, Bytes::new()),
         true,
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1339,6 +1362,7 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
             &Method::HEAD,
             owned_static_response(parts.status, parts.headers, Bytes::new()),
             true,
+            Duration::from_secs(30),
             &mut head_buf,
         )
         .await
@@ -1372,6 +1396,7 @@ async fn finalized_get_304_preserves_content_length_at_http1_egress() {
         response,
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1409,6 +1434,7 @@ async fn static_finalized_get_304_preserves_content_length() {
         &Method::GET,
         owned_static_response(parts.status, parts.headers, Bytes::new()),
         true,
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1443,6 +1469,7 @@ async fn send_http1_no_body_status_removes_trailer_metadata() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1479,6 +1506,7 @@ async fn send_http1_response_stops_when_response_body_limit_is_exceeded() {
         &[],
         true,
         Duration::from_secs(30),
+        Duration::from_secs(30),
         &mut head_buf,
     )
     .await
@@ -1512,6 +1540,7 @@ async fn response_data_pending_does_not_trigger_destructive_trailer_poll() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -1683,6 +1712,7 @@ async fn raw_response_via_uses_upstream_version_for_http11_downstream() {
         OwnerResponse::from_http(response),
         &[],
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -2062,6 +2092,7 @@ async fn interim_heads_keep_order_and_bytes_at_http1_egress() {
             &ordered_interim_heads(),
             false,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             &mut BytesMut::new(),
         )
         .await
@@ -2094,6 +2125,7 @@ async fn interim_egress_rejects_101_and_final_status_before_writing() {
                 &interim,
                 false,
                 Duration::from_secs(1),
+                Duration::from_secs(30),
                 &mut BytesMut::new(),
             )
             .await
@@ -2120,6 +2152,7 @@ async fn send_owned_h1_response(
         interim,
         true,
         Duration::from_secs(1),
+        Duration::from_secs(30),
         &mut BytesMut::new(),
     )
     .await
@@ -2219,6 +2252,7 @@ async fn h1_streamed_response_content_length_mismatch_preserves_error_order() {
             &[],
             true,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             &mut BytesMut::new(),
         )
         .await
@@ -2269,6 +2303,7 @@ async fn h1_owner_no_body_responses_drop_invalid_content_length() {
             &[],
             true,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             &mut BytesMut::new(),
         )
         .await
@@ -2305,6 +2340,7 @@ async fn h1_owner_invalid_length_fails_after_interim() {
         &interim,
         true,
         Duration::from_secs(1),
+        Duration::from_secs(30),
         &mut BytesMut::new(),
     )
     .await
@@ -2375,6 +2411,7 @@ async fn assert_owner_raw_head_wire(placeholder_lengths: &[&'static str]) {
         &ordered_interim_heads(),
         true,
         Duration::from_secs(1),
+        Duration::from_secs(30),
         &mut BytesMut::new(),
     )
     .await
@@ -2462,6 +2499,7 @@ async fn raw_http1_407_forwards_only_unnominated_proxy_auth() {
             &[],
             true,
             Duration::from_secs(30),
+            Duration::from_secs(30),
             &mut BytesMut::new(),
         )
         .await
@@ -2541,6 +2579,7 @@ async fn raw_http1_connection_nominated_content_length_closes_downstream() {
             OwnerResponse::from_http(response),
             &[],
             true,
+            Duration::from_secs(30),
             Duration::from_secs(30),
             &mut head_buf,
         )
@@ -2640,6 +2679,7 @@ async fn direct_raw_http1_connection_nominated_content_length_closes_downstream(
                 &method,
                 relay,
                 true,
+                Duration::from_secs(30),
                 &mut head_buf,
             )
             .await
@@ -2733,6 +2773,7 @@ async fn raw_http1_zero_length_with_chunked_transfer_encoding_uses_chunked_fallb
         response,
         &interim,
         true,
+        Duration::from_secs(30),
         Duration::from_secs(30),
         &mut head_buf,
     )
@@ -2838,6 +2879,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
             Bytes::new(),
             PlainOkService,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
                 started: std::time::Instant::now() - Duration::from_secs(60),
@@ -2881,6 +2923,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
             Bytes::new(),
             PlainOkService,
             Duration::from_secs(1),
+            Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
                 started: std::time::Instant::now(),
@@ -2937,6 +2980,7 @@ async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
             socket,
             Bytes::new(),
             PlainOkService,
+            Duration::from_secs(30),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
@@ -3009,6 +3053,7 @@ async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
             socket,
             Bytes::new(),
             CountingOkService { hits: service_hits },
+            Duration::from_secs(30),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {

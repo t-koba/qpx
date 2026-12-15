@@ -468,6 +468,7 @@ fn upstream_body_read_timeout_clamps_zero_without_changing_nonzero_values() {
         upgrade_wait_timeout_ms: 0,
         tunnel_idle_timeout_ms: 0,
         connect_handshake_timeout_ms: None,
+        idle_timeout_ms: None,
         max_connection_duration_ms: None,
         h3_read_timeout_ms: 0,
     };
@@ -494,9 +495,11 @@ fn connect_handshake_and_http_header_timeouts_use_milliseconds() {
         upgrade_wait_timeout_ms: 0,
         tunnel_idle_timeout_ms: 0,
         connect_handshake_timeout_ms: None,
+        idle_timeout_ms: None,
         max_connection_duration_ms: None,
         h3_read_timeout_ms: 0,
     };
+    assert_eq!(timeouts.idle_timeout(), std::time::Duration::from_secs(30));
     assert_eq!(
         timeouts.connect_handshake_timeout(),
         std::time::Duration::from_secs(10)

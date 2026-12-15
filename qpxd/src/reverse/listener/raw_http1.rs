@@ -56,6 +56,7 @@ pub(super) async fn serve_raw_or_fallback(
     header_read_timeout: Duration,
     age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()> {
+    let write_timeout = reverse.runtime.state().plan.limits.timeouts.idle_timeout();
     let mut read_buf = prefix
         .try_into_mut()
         .unwrap_or_else(|prefix| BytesMut::from(prefix.as_ref()));
@@ -206,6 +207,7 @@ pub(super) async fn serve_raw_or_fallback(
                                         send_http1_interim_response(
                                             &mut stream,
                                             &head,
+                                            write_timeout,
                                             &mut response_head,
                                         )
                                         .await?;
@@ -216,8 +218,13 @@ pub(super) async fn serve_raw_or_fallback(
                             // The exchange has returned, so its sender clone is gone;
                             // publish any heads that were queued alongside completion.
                             while let Ok(head) = interim_rx.try_recv() {
-                                send_http1_interim_response(&mut stream, &head, &mut response_head)
-                                    .await?;
+                                send_http1_interim_response(
+                                    &mut stream,
+                                    &head,
+                                    write_timeout,
+                                    &mut response_head,
+                                )
+                                .await?;
                             }
                             Ok(())
                         }
@@ -284,6 +291,7 @@ pub(super) async fn serve_raw_or_fallback(
                             request_method,
                             response,
                             request_keep_alive,
+                            write_timeout,
                             &mut response_head,
                         )
                         .await?;
@@ -298,6 +306,7 @@ pub(super) async fn serve_raw_or_fallback(
                             request_method,
                             response,
                             request_keep_alive,
+                            write_timeout,
                             &mut response_head,
                         )
                         .await?
@@ -309,7 +318,10 @@ pub(super) async fn serve_raw_or_fallback(
                             response,
                             &interim,
                             request_keep_alive,
-                            header_read_timeout,
+                            ResponseTimeouts {
+                                body_read: header_read_timeout,
+                                write: write_timeout,
+                            },
                             &mut response_head,
                         )
                         .await?
@@ -357,6 +369,7 @@ pub(super) async fn serve_raw_or_fallback(
                         read_buf.freeze(),
                         service,
                         header_read_timeout,
+                        write_timeout,
                         body_channel_capacity,
                         age_limit,
                     )
@@ -365,8 +378,9 @@ pub(super) async fn serve_raw_or_fallback(
                     serve_http1_tcp_with_interim_and_capacity(
                         stream,
                         read_buf.freeze(),
-                        ReverseInterimService::new(reverse, conn),
+                        ReverseInterimService::new(reverse.clone(), conn),
                         header_read_timeout,
+                        write_timeout,
                         body_channel_capacity,
                         age_limit,
                     )
@@ -504,6 +518,11 @@ fn reverse_http1_dispatch_error_response(
     )
 }
 
+struct ResponseTimeouts {
+    body_read: Duration,
+    write: Duration,
+}
+
 // Keep the Generic fallback's static decision before codec export. In particular,
 // a nonempty interim list or trailers must continue through the streaming sender.
 async fn send_generic_response(
@@ -512,7 +531,7 @@ async fn send_generic_response(
     mut response: OwnerResponse<Body>,
     interim: &[crate::upstream::raw_http1::InterimResponseHead],
     request_keep_alive: bool,
-    header_read_timeout: tokio::time::Duration,
+    timeouts: ResponseTimeouts,
     response_head: &mut BytesMut,
 ) -> Result<bool> {
     if interim.is_empty()
@@ -527,6 +546,7 @@ async fn send_generic_response(
             request_method,
             response.map_body(|_| body),
             request_keep_alive,
+            timeouts.write,
             response_head,
         )
         .await
@@ -538,7 +558,8 @@ async fn send_generic_response(
             response,
             interim,
             request_keep_alive,
-            header_read_timeout,
+            timeouts.body_read,
+            timeouts.write,
             response_head,
         )
         .await
@@ -781,7 +802,10 @@ mod tests {
                         OwnerResponse::from_http(response),
                         &[],
                         true,
-                        tokio::time::Duration::from_secs(1),
+                        ResponseTimeouts {
+                            body_read: Duration::from_secs(1),
+                            write: Duration::from_secs(1),
+                        },
                         &mut head,
                     )
                     .await
@@ -792,9 +816,16 @@ mod tests {
                         parts,
                         Bytes::from_static(b"OK"),
                     ));
-                    send_static_http1_response(&mut server, &method, response, true, &mut head)
-                        .await
-                        .unwrap()
+                    send_static_http1_response(
+                        &mut server,
+                        &method,
+                        response,
+                        true,
+                        tokio::time::Duration::from_secs(1),
+                        &mut head,
+                    )
+                    .await
+                    .unwrap()
                 };
                 server.shutdown().await.unwrap();
                 let mut wire = Vec::new();
@@ -818,7 +849,10 @@ mod tests {
             OwnerResponse::from_http(response),
             &[],
             true,
-            tokio::time::Duration::from_secs(1),
+            ResponseTimeouts {
+                body_read: Duration::from_secs(1),
+                write: Duration::from_secs(1),
+            },
             &mut BytesMut::new(),
         )
         .await
@@ -850,7 +884,10 @@ mod tests {
             OwnerResponse::from_http(response),
             &interim,
             false,
-            tokio::time::Duration::from_secs(1),
+            ResponseTimeouts {
+                body_read: Duration::from_secs(1),
+                write: Duration::from_secs(1),
+            },
             &mut BytesMut::new(),
         )
         .await

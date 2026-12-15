@@ -603,6 +603,7 @@ mod tests {
             &[],
             false,
             std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             &mut head,
             Some(&zero_copy),
         )

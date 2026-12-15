@@ -363,6 +363,7 @@ fn compile_runtime_limits(config: &RuntimeResources) -> CompiledRuntimeLimits {
             upgrade_wait_timeout_ms: runtime.upgrade_wait_timeout_ms,
             tunnel_idle_timeout_ms: runtime.tunnel_idle_timeout_ms,
             connect_handshake_timeout_ms: runtime.connect_handshake_timeout_ms,
+            idle_timeout_ms: runtime.idle_timeout_ms,
             max_connection_duration_ms: runtime.max_connection_duration_ms,
             h3_read_timeout_ms: runtime.h3_read_timeout_ms,
         },

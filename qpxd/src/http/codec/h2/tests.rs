@@ -400,7 +400,7 @@ async fn send_h2_response_strips_body_framing_for_no_body_status() {
             .contains_key(::http::header::TRANSFER_ENCODING)
     );
     assert!(!response.headers().contains_key(::http::header::TRAILER));
-    let owner = h2_response_to_owner(response).expect("convert");
+    let owner = h2_response_to_owner(H2_BODY_IDLE_TIMEOUT, response).expect("convert");
     assert_eq!(owner.status(), StatusCode::RESET_CONTENT);
     assert_eq!(owner.version(), http::Version::HTTP_2);
     assert!(

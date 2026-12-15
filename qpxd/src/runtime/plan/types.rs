@@ -57,6 +57,7 @@ pub struct TimeoutLimits {
     pub upgrade_wait_timeout_ms: u64,
     pub tunnel_idle_timeout_ms: u64,
     pub connect_handshake_timeout_ms: Option<u64>,
+    pub idle_timeout_ms: Option<u64>,
     pub max_connection_duration_ms: Option<u64>,
     pub h3_read_timeout_ms: u64,
 }
@@ -64,6 +65,10 @@ pub struct TimeoutLimits {
 impl TimeoutLimits {
     pub(crate) fn connect_handshake_timeout(&self) -> Duration {
         Duration::from_millis(self.connect_handshake_timeout_ms.unwrap_or(10_000))
+    }
+
+    pub(crate) fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms.unwrap_or(30_000))
     }
 
     pub(crate) fn upstream_body_read_timeout(&self) -> Duration {

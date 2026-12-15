@@ -195,6 +195,7 @@ async fn run_forward_acceptor(
             let (stream, preface) = stream.into_inner_with_leading_prefix(preface);
             let access_cfg = runtime.state().resources.access_log.clone();
             let limits = runtime.state().plan.limits;
+            let idle_timeout = limits.timeouts.idle_timeout();
             let body_channel_capacity = limits.body.body_channel_capacity;
             let h2_tuning = crate::http::codec::h2::H2ServerTuning::from(limits.h2);
             let age_limit = limits.timeouts.max_connection_age_limit(connection_started);
@@ -242,6 +243,7 @@ async fn run_forward_acceptor(
                     preface,
                     service,
                     header_read_timeout,
+                    idle_timeout,
                     body_channel_capacity,
                     age_limit,
                 )

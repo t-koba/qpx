@@ -425,7 +425,8 @@ pub(super) async fn handle_h2_extended_connect(
     }
     let (_, downstream_body) = req.into_head_and_body();
     if !response.status().is_success() {
-        let mut response = h2_response_to_owner(response)?;
+        let mut response =
+            h2_response_to_owner(state.plan.limits.timeouts.idle_timeout(), response)?;
         finalize_response_with_headers_in_place(
             &Method::CONNECT,
             req_version,

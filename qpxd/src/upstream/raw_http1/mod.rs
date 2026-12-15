@@ -273,6 +273,7 @@ where
 pub(crate) async fn send_http1_request_with_interim<S>(
     stream: S,
     req: Request<Body>,
+    head_idle_timeout: tokio::time::Duration,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -282,6 +283,7 @@ where
         BytesMut::with_capacity(INITIAL_READ_BUF_SIZE),
         BytesMut::with_capacity(512),
         req,
+        head_idle_timeout,
         None,
     )
     .await
@@ -297,7 +299,15 @@ pub(crate) async fn send_http1_request_with_interim_reusable<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    send_http1_request_with_interim_inner(stream, read_buf, write_buf, req, Some(recycler)).await
+    send_http1_request_with_interim_inner(
+        stream,
+        read_buf,
+        write_buf,
+        req,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        Some(recycler),
+    )
+    .await
 }
 
 pub(crate) async fn send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline<
@@ -394,6 +404,7 @@ async fn send_http1_request_with_interim_inner<S>(
     read_buf: BytesMut,
     mut write_buf: BytesMut,
     req: Request<Body>,
+    head_idle_timeout: tokio::time::Duration,
     recycler: Option<Http1ConnectionRecycler<S>>,
 ) -> Result<Http1ResponseWithInterim>
 where
@@ -401,8 +412,13 @@ where
 {
     let request_method = req.method().clone();
     request::write_http1_request(&mut stream, req, &mut write_buf).await?;
-    let (interim, final_head, buffered_body) =
-        response::read_response_head_with_interim(&mut stream, read_buf, &request_method).await?;
+    let (interim, final_head, buffered_body) = response::read_response_head_with_interim(
+        &mut stream,
+        read_buf,
+        &request_method,
+        head_idle_timeout,
+    )
+    .await?;
     let recycler = recycler.filter(|_| request_method != http::Method::CONNECT);
     let response = response::build_response(stream, final_head, buffered_body, write_buf, recycler);
     Ok(Http1ResponseWithInterim {

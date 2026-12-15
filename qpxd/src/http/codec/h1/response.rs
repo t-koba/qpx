@@ -1,4 +1,3 @@
-use super::RESPONSE_WRITE_TIMEOUT;
 use super::write::{chunk_size_header, write_vectored_all};
 use super::zero_copy::ZeroCopySocket;
 use crate::http::body::{poll_body_data_now, poll_body_trailers_now};
@@ -63,6 +62,7 @@ pub(crate) async fn send_http1_response_with_interim<W>(
     interim: &[InterimResponseHead],
     request_keep_alive: bool,
     body_read_timeout: Duration,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
 ) -> Result<bool>
 where
@@ -76,6 +76,7 @@ where
         interim,
         request_keep_alive,
         body_read_timeout,
+        write_timeout,
         head_buf,
         None,
     )
@@ -89,6 +90,7 @@ pub(crate) async fn send_static_http1_response(
     request_method: &Method,
     mut response: OwnerResponse<Bytes>,
     request_keep_alive: bool,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
 ) -> Result<bool> {
     let response_status = response.status();
@@ -175,9 +177,9 @@ pub(crate) async fn send_static_http1_response(
     qpx_http::header_pool::recycle(parts.headers);
     let body = if no_body { Bytes::new() } else { body };
     if body.is_empty() {
-        write_all_with_timeout(writer, head_buf).await?;
+        write_all_with_timeout(writer, head_buf, write_timeout).await?;
     } else {
-        write_vectored_all_with_timeout(writer, &[head_buf, &body]).await?;
+        write_vectored_all_with_timeout(writer, &[head_buf, &body], write_timeout).await?;
     }
     // TcpStream has no user-space write buffer. write_all above already pushed
     // the bytes to the kernel, so an extra flush poll only adds work to the
@@ -197,6 +199,7 @@ pub(super) async fn send_http1_response_with_interim_zero_copy<W>(
     interim: &[InterimResponseHead],
     request_keep_alive: bool,
     body_read_timeout: Duration,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
     zero_copy: Option<&ZeroCopySocket>,
 ) -> Result<bool>
@@ -205,7 +208,7 @@ where
 {
     if request_version == Version::HTTP_11 {
         for head in interim {
-            send_http1_interim_response(writer, head, head_buf).await?;
+            send_http1_interim_response(writer, head, write_timeout, head_buf).await?;
         }
     }
 
@@ -412,42 +415,53 @@ where
             ));
         }
         if chunk.is_empty() {
-            write_all_with_timeout(writer, head).await?;
+            write_all_with_timeout(writer, head, write_timeout).await?;
         } else {
-            write_vectored_all_with_timeout(writer, &[head, &chunk]).await?;
+            write_vectored_all_with_timeout(writer, &[head, &chunk], write_timeout).await?;
         }
         return Ok(keep_alive);
     }
 
     match body_kind {
-        ResponseBodyKind::Empty => write_all_with_timeout(writer, head).await?,
+        ResponseBodyKind::Empty => write_all_with_timeout(writer, head, write_timeout).await?,
         ResponseBodyKind::ContentLength(length) => {
             if let Some(region) = file_region {
-                write_all_with_timeout(writer, head).await?;
+                write_all_with_timeout(writer, head, write_timeout).await?;
                 let socket = zero_copy.ok_or_else(|| anyhow!("zero-copy socket is unavailable"))?;
-                timeout_after_pending(RESPONSE_WRITE_TIMEOUT, socket.send_file(&region))
+                timeout_after_pending(write_timeout, socket.send_file(&region))
                     .await
                     .map_err(|_| anyhow!("HTTP/1 zero-copy response write timed out"))??;
                 return Ok(keep_alive);
             }
             if let Some(err) = first_body_error.take() {
-                write_all_with_timeout(writer, head).await?;
+                write_all_with_timeout(writer, head, write_timeout).await?;
                 return Err(err);
             }
-            let remaining =
-                write_head_and_first_content_length_chunk(writer, head, first_chunk, length)
-                    .await?;
+            let remaining = write_head_and_first_content_length_chunk(
+                writer,
+                head,
+                first_chunk,
+                length,
+                write_timeout,
+            )
+            .await?;
             if remaining != 0 || !http_body::Body::is_end_stream(&body) {
-                write_content_length_response_body(writer, &mut body, remaining, body_read_timeout)
-                    .await?;
+                write_content_length_response_body(
+                    writer,
+                    &mut body,
+                    remaining,
+                    body_read_timeout,
+                    write_timeout,
+                )
+                .await?;
             }
         }
         ResponseBodyKind::Chunked => {
             if let Some(err) = first_body_error.take() {
-                write_all_with_timeout(writer, head).await?;
+                write_all_with_timeout(writer, head, write_timeout).await?;
                 return Err(err);
             }
-            write_head_and_first_chunked_chunk(writer, head, first_chunk).await?;
+            write_head_and_first_chunked_chunk(writer, head, first_chunk, write_timeout).await?;
             write_chunked_response_body(
                 writer,
                 &mut body,
@@ -455,19 +469,28 @@ where
                 first_trailers,
                 emit_trailers,
                 body_read_timeout,
+                write_timeout,
             )
             .await?;
         }
         ResponseBodyKind::CloseDelimited => {
             if let Some(err) = first_body_error.take() {
-                write_all_with_timeout(writer, head).await?;
+                write_all_with_timeout(writer, head, write_timeout).await?;
                 return Err(err);
             }
-            write_head_and_first_close_delimited_chunk(writer, head, first_chunk).await?;
-            write_close_delimited_response_body(writer, &mut body, None, body_read_timeout).await?;
+            write_head_and_first_close_delimited_chunk(writer, head, first_chunk, write_timeout)
+                .await?;
+            write_close_delimited_response_body(
+                writer,
+                &mut body,
+                None,
+                body_read_timeout,
+                write_timeout,
+            )
+            .await?;
         }
     }
-    flush_with_timeout(writer).await?;
+    flush_with_timeout(writer, write_timeout).await?;
     Ok(keep_alive)
 }
 
@@ -476,6 +499,7 @@ where
 pub(crate) async fn send_http1_interim_response<W: AsyncWrite + Unpin>(
     writer: &mut W,
     head: &InterimResponseHead,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
 ) -> Result<()> {
     if !head.status.is_informational() {
@@ -495,6 +519,7 @@ pub(crate) async fn send_http1_interim_response<W: AsyncWrite + Unpin>(
         head.status,
         &headers,
         ConnectionHeaderMode::Omit,
+        write_timeout,
     )
     .await
 }
@@ -505,11 +530,12 @@ pub(crate) async fn send_raw_http1_response_relay_with_interim(
     request_method: &Method,
     mut response: RawHttp1ResponseRelay<TcpStream>,
     request_keep_alive: bool,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
 ) -> Result<(bool, Option<ReusableRawHttp1Connection<TcpStream>>)> {
     if request_version == Version::HTTP_11 {
         for head in &response.interim {
-            send_http1_interim_response(writer, head, head_buf).await?;
+            send_http1_interim_response(writer, head, write_timeout, head_buf).await?;
         }
     }
 
@@ -554,7 +580,7 @@ pub(crate) async fn send_raw_http1_response_relay_with_interim(
 
     match body_kind {
         ResponseBodyKind::Empty => {
-            write_all_with_timeout(writer, head).await?;
+            write_all_with_timeout(writer, head, write_timeout).await?;
             recycle_direct_raw_upstream_if_clean(&mut response);
         }
         ResponseBodyKind::ContentLength(length) => {
@@ -565,6 +591,7 @@ pub(crate) async fn send_raw_http1_response_relay_with_interim(
                 &mut response,
                 length,
                 body_read_timeout,
+                write_timeout,
             )
             .await?;
         }
@@ -583,12 +610,18 @@ async fn relay_direct_content_length_response(
     response: &mut RawHttp1ResponseRelay<TcpStream>,
     length: u64,
     body_read_timeout: Duration,
+    write_timeout: Duration,
 ) -> Result<()> {
     let first_len = response.read_buf.len().min(length as usize);
     if first_len == 0 {
-        write_all_with_timeout(writer, head).await?;
+        write_all_with_timeout(writer, head, write_timeout).await?;
     } else {
-        write_vectored_all_with_timeout(writer, &[head, &response.read_buf[..first_len]]).await?;
+        write_vectored_all_with_timeout(
+            writer,
+            &[head, &response.read_buf[..first_len]],
+            write_timeout,
+        )
+        .await?;
         response.read_buf.advance(first_len);
     }
 
@@ -601,6 +634,7 @@ async fn relay_direct_content_length_response(
                 response,
                 remaining,
                 body_read_timeout,
+                write_timeout,
             )
             .await?;
         } else {
@@ -613,7 +647,7 @@ async fn relay_direct_content_length_response(
                 writer,
                 remaining,
                 body_read_timeout,
-                RESPONSE_WRITE_TIMEOUT,
+                write_timeout,
             )
             .await?;
         }
@@ -640,7 +674,7 @@ async fn relay_direct_content_length_response(
                     drain_ready_direct_relay_bytes(response, read_size - read).await?;
                 }
                 let take = response.read_buf.len().min(remaining as usize);
-                write_all_with_timeout(writer, &response.read_buf[..take]).await?;
+                write_all_with_timeout(writer, &response.read_buf[..take], write_timeout).await?;
                 response.read_buf.advance(take);
                 remaining -= take as u64;
             }
@@ -659,6 +693,7 @@ async fn relay_small_direct_content_length_response(
     response: &mut RawHttp1ResponseRelay<TcpStream>,
     mut remaining: u64,
     body_read_timeout: Duration,
+    write_timeout: Duration,
 ) -> Result<()> {
     while remaining > 0 {
         if response.read_buf.is_empty() {
@@ -678,7 +713,7 @@ async fn relay_small_direct_content_length_response(
             }
         }
         let take = response.read_buf.len().min(remaining as usize);
-        write_all_with_timeout(writer, &response.read_buf[..take]).await?;
+        write_all_with_timeout(writer, &response.read_buf[..take], write_timeout).await?;
         response.read_buf.advance(take);
         remaining -= take as u64;
     }
@@ -737,12 +772,13 @@ pub(super) async fn write_status_and_headers<W>(
     status: StatusCode,
     headers: &HeaderMap,
     connection_mode: ConnectionHeaderMode,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
     serialize_status_and_headers(head_buf, version, status, headers, connection_mode);
-    write_all_with_timeout(writer, head_buf).await?;
+    write_all_with_timeout(writer, head_buf, write_timeout).await?;
     Ok(())
 }
 
@@ -825,6 +861,7 @@ async fn write_content_length_response_body<W>(
     body: &mut Body,
     mut remaining: u64,
     body_read_timeout: Duration,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -836,7 +873,7 @@ where
             return Err(anyhow!("response body exceeded declared content-length"));
         }
         if !chunk.is_empty() {
-            write_all_with_timeout(writer, &chunk).await?;
+            write_all_with_timeout(writer, &chunk, write_timeout).await?;
         }
         remaining -= chunk_len;
     }
@@ -863,30 +900,31 @@ async fn write_chunked_response_body<W>(
     first_trailers: Option<HeaderMap>,
     emit_trailers: bool,
     body_read_timeout: Duration,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
     if let Some(chunk) = first_chunk {
-        write_chunk(writer, &chunk).await?;
+        write_chunk(writer, &chunk, write_timeout).await?;
     }
     while let Some(chunk) = read_response_body_chunk(body, body_read_timeout).await? {
-        write_chunk(writer, &chunk?).await?;
+        write_chunk(writer, &chunk?, write_timeout).await?;
     }
     let mut trailers = match first_trailers {
         Some(trailers) => Some(trailers),
         None => read_response_trailers(body, body_read_timeout).await?,
     };
-    write_all_with_timeout(writer, b"0\r\n").await?;
+    write_all_with_timeout(writer, b"0\r\n", write_timeout).await?;
     if let Some(trailers) = trailers.as_mut() {
         let _ = qpx_http::protocol::semantics::sanitize_response_trailers(trailers);
         if emit_trailers && !trailers.is_empty() {
             let mut out = Vec::with_capacity(256);
             serialize_headers(trailers, &mut out)?;
-            write_all_with_timeout(writer, &out).await?;
+            write_all_with_timeout(writer, &out, write_timeout).await?;
         }
     }
-    write_all_with_timeout(writer, b"\r\n").await?;
+    write_all_with_timeout(writer, b"\r\n", write_timeout).await?;
     Ok(())
 }
 
@@ -895,6 +933,7 @@ async fn write_close_delimited_response_body<W>(
     body: &mut Body,
     first_chunk: Option<Bytes>,
     body_read_timeout: Duration,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -902,12 +941,12 @@ where
     if let Some(chunk) = first_chunk
         && !chunk.is_empty()
     {
-        write_all_with_timeout(writer, &chunk).await?;
+        write_all_with_timeout(writer, &chunk, write_timeout).await?;
     }
     while let Some(chunk) = read_response_body_chunk(body, body_read_timeout).await? {
         let chunk = chunk?;
         if !chunk.is_empty() {
-            write_all_with_timeout(writer, &chunk).await?;
+            write_all_with_timeout(writer, &chunk, write_timeout).await?;
         }
     }
     Ok(())
@@ -932,7 +971,7 @@ async fn read_response_trailers(
         .map_err(Into::into)
 }
 
-async fn write_chunk<W>(writer: &mut W, chunk: &Bytes) -> Result<()>
+async fn write_chunk<W>(writer: &mut W, chunk: &Bytes, write_timeout: Duration) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
@@ -941,7 +980,7 @@ where
     }
     let mut header = [0_u8; 18];
     let header = chunk_size_header(chunk.len(), &mut header);
-    write_vectored_all_with_timeout(writer, &[header, chunk, b"\r\n"]).await?;
+    write_vectored_all_with_timeout(writer, &[header, chunk, b"\r\n"], write_timeout).await?;
     Ok(())
 }
 
@@ -950,12 +989,13 @@ async fn write_head_and_first_content_length_chunk<W>(
     head: &[u8],
     first_chunk: Option<Bytes>,
     length: u64,
+    write_timeout: Duration,
 ) -> Result<u64>
 where
     W: AsyncWrite + Unpin,
 {
     let Some(chunk) = first_chunk else {
-        write_all_with_timeout(writer, head).await?;
+        write_all_with_timeout(writer, head, write_timeout).await?;
         return Ok(length);
     };
     let chunk_len = chunk.len() as u64;
@@ -963,9 +1003,9 @@ where
         return Err(anyhow!("response body exceeded declared content-length"));
     }
     if chunk.is_empty() {
-        write_all_with_timeout(writer, head).await?;
+        write_all_with_timeout(writer, head, write_timeout).await?;
     } else {
-        write_vectored_all_with_timeout(writer, &[head, &chunk]).await?;
+        write_vectored_all_with_timeout(writer, &[head, &chunk], write_timeout).await?;
     }
     Ok(length - chunk_len)
 }
@@ -974,58 +1014,73 @@ async fn write_head_and_first_chunked_chunk<W>(
     writer: &mut W,
     head: &[u8],
     first_chunk: Option<Bytes>,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
     let Some(chunk) = first_chunk.filter(|chunk| !chunk.is_empty()) else {
-        write_all_with_timeout(writer, head).await?;
+        write_all_with_timeout(writer, head, write_timeout).await?;
         return Ok(());
     };
     let mut chunk_header = [0_u8; 18];
     let chunk_header = chunk_size_header(chunk.len(), &mut chunk_header);
-    write_vectored_all_with_timeout(writer, &[head, chunk_header, &chunk, b"\r\n"]).await
+    write_vectored_all_with_timeout(
+        writer,
+        &[head, chunk_header, &chunk, b"\r\n"],
+        write_timeout,
+    )
+    .await
 }
 
 async fn write_head_and_first_close_delimited_chunk<W>(
     writer: &mut W,
     head: &[u8],
     first_chunk: Option<Bytes>,
+    write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
     let Some(chunk) = first_chunk.filter(|chunk| !chunk.is_empty()) else {
-        write_all_with_timeout(writer, head).await?;
+        write_all_with_timeout(writer, head, write_timeout).await?;
         return Ok(());
     };
-    write_vectored_all_with_timeout(writer, &[head, &chunk]).await
+    write_vectored_all_with_timeout(writer, &[head, &chunk], write_timeout).await
 }
 
-pub(super) async fn send_continue_head<W>(writer: &mut W) -> Result<()>
+pub(super) async fn send_continue_head<W>(writer: &mut W, write_timeout: Duration) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    write_all_with_timeout(writer, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
-    flush_with_timeout(writer).await
+    write_all_with_timeout(writer, b"HTTP/1.1 100 Continue\r\n\r\n", write_timeout).await?;
+    flush_with_timeout(writer, write_timeout).await
 }
 
-async fn write_all_with_timeout<W>(writer: &mut W, bytes: &[u8]) -> Result<()>
+async fn write_all_with_timeout<W>(
+    writer: &mut W,
+    bytes: &[u8],
+    write_timeout: Duration,
+) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    timeout_after_pending(RESPONSE_WRITE_TIMEOUT, writer.write_all(bytes))
+    timeout_after_pending(write_timeout, writer.write_all(bytes))
         .await
         .map_err(|_| anyhow!("HTTP/1 response write timed out"))?
         .map_err(Into::into)
 }
 
-async fn write_vectored_all_with_timeout<W>(writer: &mut W, slices: &[&[u8]]) -> Result<()>
+async fn write_vectored_all_with_timeout<W>(
+    writer: &mut W,
+    slices: &[&[u8]],
+    write_timeout: Duration,
+) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
     timeout_after_pending(
-        RESPONSE_WRITE_TIMEOUT,
+        write_timeout,
         write_vectored_all(writer, slices, "failed to write HTTP/1 response"),
     )
     .await
@@ -1033,11 +1088,11 @@ where
     .map_err(Into::into)
 }
 
-async fn flush_with_timeout<W>(writer: &mut W) -> Result<()>
+async fn flush_with_timeout<W>(writer: &mut W, write_timeout: Duration) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    timeout_after_pending(RESPONSE_WRITE_TIMEOUT, writer.flush())
+    timeout_after_pending(write_timeout, writer.flush())
         .await
         .map_err(|_| anyhow!("HTTP/1 response flush timed out"))?
         .map_err(Into::into)

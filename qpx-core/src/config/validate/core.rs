@@ -226,6 +226,9 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if matches!(runtime.connect_handshake_timeout_ms, Some(0)) {
         return Err(anyhow!("runtime.connect_handshake_timeout_ms must be >= 1"));
     }
+    if matches!(runtime.idle_timeout_ms, Some(0)) {
+        return Err(anyhow!("runtime.idle_timeout_ms must be >= 1"));
+    }
     if matches!(runtime.rate_limit_entry_ttl_secs, Some(0)) {
         return Err(anyhow!("runtime.rate_limit_entry_ttl_secs must be >= 1"));
     }

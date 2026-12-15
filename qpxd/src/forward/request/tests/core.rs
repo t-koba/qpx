@@ -509,7 +509,7 @@ edges:
         let (mut writer, mut reader) = tokio::io::duplex(4096);
         crate::http::codec::h1::send_http1_response_with_interim(
             &mut writer, http::Version::HTTP_11, &Method::GET, response, &[],
-            false, Duration::from_secs(2), &mut bytes::BytesMut::new(),
+            false, Duration::from_secs(2), Duration::from_secs(30), &mut bytes::BytesMut::new(),
         ).await.unwrap();
         drop(writer);
         let mut wire = String::new();

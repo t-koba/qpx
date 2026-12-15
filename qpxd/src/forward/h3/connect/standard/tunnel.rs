@@ -268,6 +268,7 @@ pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<
             client_tls,
             service,
             header_read_timeout,
+            runtime.state().plan.limits.timeouts.idle_timeout(),
             runtime.state().plan.limits.body.body_channel_capacity,
             connection_age_limit,
         )

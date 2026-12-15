@@ -128,6 +128,7 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
     mut req: OwnerRequest<Body>,
     upstream: &ResolvedUpstreamProxy,
     timeout_dur: Duration,
+    head_idle_timeout: tokio::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let endpoint = upstream.endpoint().clone();
     set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());
@@ -153,7 +154,7 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
 
     match timeout(
         timeout_dur,
-        send_http1_request_with_interim(stream, hyper_req),
+        send_http1_request_with_interim(stream, hyper_req, head_idle_timeout),
     )
     .await
     {

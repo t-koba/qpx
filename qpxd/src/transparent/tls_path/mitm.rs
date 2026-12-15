@@ -154,6 +154,7 @@ where
         client_tls,
         service,
         header_read_timeout,
+        state.plan.limits.timeouts.idle_timeout(),
         state.plan.limits.body.body_channel_capacity,
         age_limit,
     )

@@ -1846,6 +1846,7 @@ mod tests {
             &http::Method::GET,
             response,
             true,
+            tokio::time::Duration::from_secs(30),
             &mut head_buf,
         )
         .await

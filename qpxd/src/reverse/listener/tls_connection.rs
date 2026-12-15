@@ -55,9 +55,7 @@ async fn serve_terminated_http<I, S>(
     io: I,
     service: S,
     negotiated_h2: bool,
-    header_read_timeout: Duration,
-    body_channel_capacity: usize,
-    h2_tuning: crate::http::codec::h2::H2ServerTuning,
+    reverse: &ReloadableReverse,
     age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
 ) -> Result<()>
 where
@@ -68,13 +66,15 @@ where
         + Sync
         + 'static,
 {
+    let limits = reverse.runtime.state().plan.limits;
+    let header_read_timeout = limits.timeouts.http_header_read_timeout();
     if negotiated_h2 {
         serve_h2_with_interim_and_capacity_and_tuning(
             io,
             service,
             false,
             header_read_timeout,
-            h2_tuning,
+            limits.h2.into(),
             age_limit,
         )
         .await
@@ -83,7 +83,8 @@ where
             io,
             service,
             header_read_timeout,
-            body_channel_capacity,
+            limits.timeouts.idle_timeout(),
+            reverse_body_channel_capacity(reverse),
             age_limit,
         )
         .await
@@ -320,21 +321,11 @@ async fn handle_tls_connection(
     // below rustls would only combine already-encrypted records and would not
     // avoid their per-record encryption and allocation costs.
     let tls_stream = crate::reverse::tls::AdaptiveWriteCoalescer::new(tls_stream);
-    let header_read_timeout = reverse
-        .runtime
-        .state()
-        .plan
-        .limits
-        .timeouts
-        .http_header_read_timeout();
     let conn = ReverseConnInfo::terminated(remote_addr, local_port, sni.clone(), peer_certificates)
         .with_direct_remote(direct_remote);
     let access_cfg = reverse.runtime.state().resources.access_log.clone();
     let reverse_name = reverse.name.clone();
     let service = ReverseInterimService::new(reverse.clone(), conn);
-    let h2_limits = reverse.runtime.state().plan.limits.h2;
-    let h2_tuning = crate::http::codec::h2::H2ServerTuning::from(h2_limits);
-    let body_channel_capacity = reverse_body_channel_capacity(&reverse);
     if access_log_service_required(&access_cfg) {
         serve_terminated_http(
             tls_stream,
@@ -348,23 +339,12 @@ async fn handle_tls_connection(
                 &access_cfg,
             ),
             negotiated_h2,
-            header_read_timeout,
-            body_channel_capacity,
-            h2_tuning,
+            &reverse,
             age_limit,
         )
         .await?;
     } else {
-        serve_terminated_http(
-            tls_stream,
-            service,
-            negotiated_h2,
-            header_read_timeout,
-            body_channel_capacity,
-            h2_tuning,
-            age_limit,
-        )
-        .await?;
+        serve_terminated_http(tls_stream, service, negotiated_h2, &reverse, age_limit).await?;
     }
     Ok(())
 }
@@ -408,21 +388,11 @@ async fn handle_tls_connection(
         return Ok(());
     }
     let negotiated_h2 = negotiated_alpn.as_deref() == Some(b"h2".as_slice());
-    let header_read_timeout = reverse
-        .runtime
-        .state()
-        .plan
-        .limits
-        .timeouts
-        .http_header_read_timeout();
     let conn = ReverseConnInfo::terminated(remote_addr, local_port, sni.clone(), None)
         .with_direct_remote(direct_remote);
     let access_cfg = reverse.runtime.state().resources.access_log.clone();
     let reverse_name = reverse.name.clone();
     let service = ReverseInterimService::new(reverse.clone(), conn);
-    let h2_limits = reverse.runtime.state().plan.limits.h2;
-    let h2_tuning = crate::http::codec::h2::H2ServerTuning::from(h2_limits);
-    let body_channel_capacity = reverse_body_channel_capacity(&reverse);
     if access_log_service_required(&access_cfg) {
         serve_terminated_http(
             tls_stream,
@@ -436,23 +406,12 @@ async fn handle_tls_connection(
                 &access_cfg,
             ),
             negotiated_h2,
-            header_read_timeout,
-            body_channel_capacity,
-            h2_tuning,
+            &reverse,
             age_limit,
         )
         .await?;
     } else {
-        serve_terminated_http(
-            tls_stream,
-            service,
-            negotiated_h2,
-            header_read_timeout,
-            body_channel_capacity,
-            h2_tuning,
-            age_limit,
-        )
-        .await?;
+        serve_terminated_http(tls_stream, service, negotiated_h2, &reverse, age_limit).await?;
     }
     Ok(())
 }

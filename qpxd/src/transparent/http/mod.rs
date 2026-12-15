@@ -35,6 +35,7 @@ where
     let listener_name = listener_name.to_string();
     let state = runtime.state();
     let header_read_timeout = state.plan.limits.timeouts.http_header_read_timeout();
+    let idle_timeout = state.plan.limits.timeouts.idle_timeout();
     let body_channel_capacity = state.plan.limits.body.body_channel_capacity;
     let age_limit = state
         .plan
@@ -113,6 +114,7 @@ where
             stream,
             service,
             header_read_timeout,
+            idle_timeout,
             body_channel_capacity,
             age_limit,
         )

@@ -85,6 +85,7 @@ async fn send_http1_request_with_interim_preserves_absolute_form_target() {
             .header("host", "origin.example.test")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .expect("proxy response");
@@ -129,6 +130,7 @@ async fn send_http1_request_with_interim_parses_early_hints() {
             .header("host", "origin.test")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .expect("proxy response");
@@ -192,10 +194,14 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         b"HTTP/1.1 200 OK\r\nX-Partial: segmented\r\nContent-Length: 4\r\n\r\nBODY",
     );
     let mut parsed_reader = RecordingStream::segmented(response_bytes.clone(), 11, false);
-    let (interim, parsed, remainder) =
-        read_response_head_with_interim(&mut parsed_reader, BytesMut::new(), &Method::GET)
-            .await
-            .expect("read fragmented response head");
+    let (interim, parsed, remainder) = read_response_head_with_interim(
+        &mut parsed_reader,
+        BytesMut::new(),
+        &Method::GET,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await
+    .expect("read fragmented response head");
     assert!(interim.is_empty());
     assert_eq!(parsed.status, StatusCode::OK);
     assert!(matches!(
@@ -227,11 +233,17 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
     let incomplete_head = Bytes::from(incomplete_head);
     let mut limited_reader = RecordingStream::segmented(incomplete_head.clone(), usize::MAX, false);
     let read_buf = BytesMut::with_capacity(MAX_HEADER_BYTES * 2);
-    let error =
-        match read_response_head_with_interim(&mut limited_reader, read_buf, &Method::GET).await {
-            Ok(_) => panic!("partial head at the byte cap must fail"),
-            Err(error) => error,
-        };
+    let error = match read_response_head_with_interim(
+        &mut limited_reader,
+        read_buf,
+        &Method::GET,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(_) => panic!("partial head at the byte cap must fail"),
+        Err(error) => error,
+    };
     assert!(
         error
             .to_string()
@@ -264,19 +276,29 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
 
     let partial = Bytes::from_static(b"HTTP/1.1 200 OK\r\nX-Partial:");
     let mut eof_reader = RecordingStream::segmented(partial.clone(), usize::MAX, false);
-    let error =
-        match read_response_head_with_interim(&mut eof_reader, BytesMut::new(), &Method::GET).await
-        {
-            Ok(_) => panic!("EOF after partial response head must fail"),
-            Err(error) => error,
-        };
+    let error = match read_response_head_with_interim(
+        &mut eof_reader,
+        BytesMut::new(),
+        &Method::GET,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(_) => panic!("EOF after partial response head must fail"),
+        Err(error) => error,
+    };
     assert!(error.downcast_ref::<UpstreamConnectionClosed>().is_some());
     assert_eq!(eof_reader.read_polls, 2);
 
     let mut stalled_reader = RecordingStream::segmented(partial, usize::MAX, true);
     let result = tokio::time::timeout(
         Duration::from_millis(50),
-        read_response_head_with_interim(&mut stalled_reader, BytesMut::new(), &Method::GET),
+        read_response_head_with_interim(
+            &mut stalled_reader,
+            BytesMut::new(),
+            &Method::GET,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        ),
     )
     .await;
     assert!(
@@ -440,6 +462,7 @@ async fn upstream_response_rejects_non_http_status_class() {
             .header("host", "origin.test")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await;
     let err = match result {
@@ -478,6 +501,7 @@ async fn switching_protocols_is_not_parsed_as_interim() {
             .header("upgrade", "websocket")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .expect("proxy response");
@@ -1177,7 +1201,8 @@ async fn write_http1_request_announces_chunked_request_trailers() {
         .header("host", "origin.test")
         .body(body)
         .expect("request");
-    let _ = send_http1_request_with_interim(stream, request).await;
+    let _ = send_http1_request_with_interim(stream, request, RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT)
+        .await;
     let raw = server.await.expect("server");
     let text = String::from_utf8(raw).expect("utf8");
     assert!(text.contains("trailer: x-checksum\r\n"));

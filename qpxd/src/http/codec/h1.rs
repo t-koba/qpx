@@ -31,7 +31,6 @@ pub(crate) use self::response::{
     send_raw_http1_response_relay_with_interim, send_static_http1_response,
 };
 use self::zero_copy::ZeroCopySocket;
-const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Sends a response on a plain TCP HTTP/1.1 connection, retaining the file-region
 /// fast path used by origin responses while preserving the normal framing contract.
@@ -47,6 +46,7 @@ pub(crate) async fn send_http1_response_with_interim_tcp(
     interim: &[InterimResponseHead],
     request_keep_alive: bool,
     body_read_timeout: Duration,
+    write_timeout: Duration,
     head_buf: &mut BytesMut,
 ) -> Result<bool> {
     let zero_copy = ZeroCopySocket::for_tcp(writer);
@@ -58,6 +58,7 @@ pub(crate) async fn send_http1_response_with_interim_tcp(
         interim,
         request_keep_alive,
         body_read_timeout,
+        write_timeout,
         head_buf,
         zero_copy.as_ref(),
     )
@@ -97,6 +98,7 @@ where
 
 struct ServeHttp1PartsOptions<U> {
     header_read_timeout: Duration,
+    write_timeout: Duration,
     body_channel_capacity: usize,
     zero_copy: Option<ZeroCopySocket>,
     age_limit: Option<ConnectionAgeLimit>,
@@ -116,13 +118,22 @@ where
         + Sync
         + 'static,
 {
-    serve_http1_with_interim_and_capacity(io, service, header_read_timeout, 16, None).await
+    serve_http1_with_interim_and_capacity(
+        io,
+        service,
+        header_read_timeout,
+        Duration::from_secs(30),
+        16,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn serve_http1_with_interim_and_capacity<I, S>(
     io: I,
     service: S,
     header_read_timeout: Duration,
+    write_timeout: Duration,
     body_channel_capacity: usize,
     age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()>
@@ -141,6 +152,7 @@ where
         service,
         ServeHttp1PartsOptions {
             header_read_timeout,
+            write_timeout,
             body_channel_capacity,
             zero_copy: None,
             age_limit,
@@ -157,6 +169,7 @@ pub(crate) async fn serve_http1_tcp_with_interim_and_capacity<S>(
     prefix: Bytes,
     service: S,
     header_read_timeout: Duration,
+    write_timeout: Duration,
     body_channel_capacity: usize,
     age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()>
@@ -178,6 +191,7 @@ where
         service,
         ServeHttp1PartsOptions {
             header_read_timeout,
+            write_timeout,
             body_channel_capacity,
             zero_copy,
             age_limit,
@@ -211,6 +225,7 @@ where
 {
     let ServeHttp1PartsOptions {
         header_read_timeout,
+        write_timeout,
         body_channel_capacity,
         zero_copy,
         age_limit,
@@ -267,6 +282,7 @@ where
                     status,
                     &HeaderMap::new(),
                     ConnectionHeaderMode::Close,
+                    write_timeout,
                 )
                 .await?;
                 let _ = write_half.shutdown().await;
@@ -302,6 +318,7 @@ where
                     StatusCode::BAD_REQUEST,
                     &HeaderMap::new(),
                     ConnectionHeaderMode::Close,
+                    write_timeout,
                 )
                 .await?;
                 let _ = write_half.shutdown().await;
@@ -327,6 +344,7 @@ where
                 &interim,
                 parsed.keep_alive,
                 header_read_timeout,
+                write_timeout,
                 &mut response_head_buf,
             )
             .await?;
@@ -350,7 +368,7 @@ where
 
         let body_prefix = read_buf.split();
         if parsed.send_continue {
-            response::send_continue_head(&mut write_half).await?;
+            response::send_continue_head(&mut write_half, write_timeout).await?;
         }
 
         let (body, body_read) = prepare_request_body(
@@ -378,6 +396,7 @@ where
             &interim,
             parsed.keep_alive,
             header_read_timeout,
+            write_timeout,
             &mut response_head_buf,
             zero_copy.as_ref(),
         )

@@ -757,19 +757,16 @@ impl Drop for InflightCounterGuard {
     }
 }
 
-pub(crate) fn h2_response_body(body: RecvStream) -> Body {
-    h2_response_body_with_inflight(body, InflightCounterGuard::reserve(None))
-}
-
-pub(crate) fn h2_response_body_with_inflight(
+fn h2_response_body(
     body: RecvStream,
     inflight: InflightCounterGuard,
+    idle_timeout: Duration,
 ) -> Body {
     if body.is_end_stream() {
         drop(inflight);
         return Body::empty();
     }
-    Body::wrap(H2RecvBody::response(body, inflight))
+    Body::wrap(H2RecvBody::response(body, inflight, idle_timeout))
 }
 
 pub(crate) fn own_h2_response<B>(
@@ -798,9 +795,11 @@ pub(crate) fn own_h2_response<B>(
 
 /// Import a decoded HTTP/2 response directly into the in-domain owner.
 pub(crate) fn h2_response_to_owner(
+    idle_timeout: Duration,
     response: ::http::Response<RecvStream>,
 ) -> Result<OwnerResponse<Body>> {
-    Ok(own_h2_response(response, "HTTP/2 response")?.map_body(h2_response_body))
+    Ok(own_h2_response(response, "HTTP/2 response")?
+        .map_body(|body| h2_response_body(body, InflightCounterGuard::reserve(None), idle_timeout)))
 }
 
 /// Export the decoded response to a standard HTTP carrier for codec tests.
@@ -808,7 +807,7 @@ pub(crate) fn h2_response_to_owner(
 pub(crate) fn h2_response_to_hyper(
     response: ::http::Response<RecvStream>,
 ) -> Result<Response<Body>> {
-    Ok(h2_response_to_owner(response)?.into_http_for_library())
+    Ok(h2_response_to_owner(H2_BODY_IDLE_TIMEOUT, response)?.into_http_for_library())
 }
 
 pub(crate) fn h2_response_to_owner_with_inflight(
@@ -816,7 +815,7 @@ pub(crate) fn h2_response_to_owner_with_inflight(
     inflight: InflightCounterGuard,
 ) -> Result<OwnerResponse<Body>> {
     Ok(own_h2_response(response, "HTTP/2 response")?
-        .map_body(|body| h2_response_body_with_inflight(body, inflight)))
+        .map_body(|body| h2_response_body(body, inflight, H2_BODY_IDLE_TIMEOUT)))
 }
 
 enum H2RecvBodyKind {
@@ -834,6 +833,7 @@ struct H2RecvBody {
     body: Option<RecvStream>,
     kind: H2RecvBodyKind,
     state: H2RecvBodyState,
+    idle_timeout: Duration,
     read_timer: Option<Pin<Box<Sleep>>>,
 }
 
@@ -843,12 +843,14 @@ impl H2RecvBody {
             body: Some(body),
             kind: H2RecvBodyKind::Request { seen: 0, tunnel },
             state: H2RecvBodyState::Data,
+            idle_timeout: H2_BODY_IDLE_TIMEOUT,
             read_timer: None,
         }
     }
 
-    fn response(body: RecvStream, inflight: InflightCounterGuard) -> Self {
+    fn response(body: RecvStream, inflight: InflightCounterGuard, idle_timeout: Duration) -> Self {
         Self {
+            idle_timeout,
             body: Some(body),
             kind: H2RecvBodyKind::Response {
                 _inflight: inflight,
@@ -1078,7 +1080,7 @@ fn ensure_h2_read_timer(body: &mut H2RecvBody) {
     if !matches!(body.kind, H2RecvBodyKind::Request { tunnel: true, .. })
         && body.read_timer.is_none()
     {
-        body.read_timer = Some(Box::pin(tokio::time::sleep(H2_BODY_IDLE_TIMEOUT)));
+        body.read_timer = Some(Box::pin(tokio::time::sleep(body.idle_timeout)));
     }
 }
 

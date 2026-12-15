@@ -376,6 +376,7 @@ pub(super) async fn proxy_transparent_http1(
         upstream,
         authority,
         upstream_timeout,
+        input.state.plan.limits.timeouts.idle_timeout(),
         input.state.pools.as_ref(),
     )
     .await;

@@ -206,6 +206,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
         "max_concurrent_connections",
         "nameserver_cache_ttl_secs",
         "connect_handshake_timeout_ms",
+        "idle_timeout_ms",
         "rate_limit_entry_ttl_secs",
         "max_connection_duration_ms",
         "max_upstream_connection_duration_ms",

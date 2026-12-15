@@ -271,6 +271,12 @@ cargo build -p qpxd -p qpxf
   quota or concurrency limits.
 - `runtime.nameserver_cache_ttl_secs` (minimum `1`, default `60` seconds) controls how long
   forward and reverse DNS discovery reuse the system nameserver list, not DNS answers.
+- `runtime.idle_timeout_ms` (minimum `1`, default `30000` ms) bounds each HTTP/1
+  response write or flush, each HTTP/1 response head read through an upstream
+  proxy, and waits for response body data or trailers on unsuccessful forward
+  HTTP/2 extended CONNECT requests. Other deadlines still apply. This does not
+  change direct upstream reads, raw HTTP/1 body reads, HTTP/2 request reads,
+  trailer validation or tunnel idle limits.
 - `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
   separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
   request write and each response header read. The overall tunnel setup timeout
