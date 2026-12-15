@@ -1,6 +1,5 @@
 use super::compile::{
-    ReverseDiscoveryEntry, apply_reverse_discovery_outcomes, refresh_dynamic_upstreams_with,
-    select_weighted_backend_idx,
+    ReverseDiscoveryEntry, bounded_refresh, discovery_origins, select_weighted_backend_idx,
 };
 use super::selection::{
     EndpointLifecycleState, count_candidates, endpoint_lifecycle_state, nth_candidate, scope_len,
@@ -1297,68 +1296,68 @@ fn power_of_two_preserves_draw_order_and_requires_both_ranks() {
 
 #[tokio::test(start_paused = true)]
 async fn reverse_discovery_refresh_is_bounded_by_refresh_timeout() {
-    use std::sync::{Arc as StdArc, Mutex};
+    let start = tokio::time::Instant::now();
+    let budget = Duration::from_millis(25);
+    let (stalled, later) = tokio::join!(
+        bounded_refresh(std::future::pending(), budget, None),
+        bounded_refresh(
+            async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok((Vec::new(), Duration::from_secs(5)))
+            },
+            Duration::from_secs(10),
+            None
+        ),
+    );
+    assert!(stalled.unwrap_err().to_string().contains("timed out"));
+    assert!(later.is_ok(), "each entry has its own attempt budget");
+    assert_eq!(start.elapsed(), Duration::from_millis(50));
+}
 
-    fn config(refresh_timeout_ms: u64) -> qpx_core::config::UpstreamDiscoveryConfig {
-        qpx_core::config::UpstreamDiscoveryConfig {
-            kind: Default::default(),
-            name: None,
-            port: None,
-            interval_ms: 30_000,
-            min_ttl_ms: 1_000,
-            max_ttl_ms: 30_000,
-            stale_hold_ms: 30_000,
-            refresh_timeout_ms,
-        }
-    }
+#[tokio::test(start_paused = true)]
+async fn reverse_discovery_refresh_is_bounded_by_armed_deadline() {
+    let budget = Duration::from_secs(10);
+    let remaining = Duration::from_secs(3);
+    let start = tokio::time::Instant::now();
+    let stalled = bounded_refresh(std::future::pending(), budget, Some(remaining)).await;
+    assert!(stalled.unwrap_err().to_string().contains("timed out"));
+    assert_eq!(start.elapsed(), remaining);
 
-    let calls = StdArc::new(Mutex::new(Vec::new()));
-    let entries = vec![
-        DynamicDiscovery {
-            base_upstream: Arc::<str>::from("stalled"),
-            config: config(25),
+    let start = tokio::time::Instant::now();
+    let early = bounded_refresh(
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok((vec![OriginEndpoint::direct("http://resolved")], budget))
         },
-        DynamicDiscovery {
-            base_upstream: Arc::<str>::from("later"),
-            config: config(10_000),
-        },
-    ];
-    let outcomes = refresh_dynamic_upstreams_with(&entries, |base, _config| {
-        let calls = StdArc::clone(&calls);
-        Box::pin(async move {
-            calls.lock().expect("calls lock").push(base.to_string());
-            if base == "stalled" {
-                std::future::pending::<anyhow::Result<(Vec<OriginEndpoint>, std::time::Duration)>>()
-                    .await
-            } else {
-                Ok((Vec::new(), std::time::Duration::from_secs(5)))
-            }
-        })
-    })
+        budget,
+        Some(remaining),
+    )
     .await;
-    // Per-entry semantics replaced the old fail-fast aggregate: the stalled
-    // entry times out under its own budget, and the later entry is still
-    // refreshed instead of being skipped behind the stalled one.
-    assert_eq!(outcomes.len(), 2, "one outcome per discovery entry");
-    let mut outcomes = outcomes;
-    let later = outcomes.pop().expect("later outcome");
+    assert!(early.is_ok());
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
     assert!(
-        later.is_ok(),
-        "later entry must still be refreshed behind a stalled entry"
+        bounded_refresh(std::future::ready(early), budget, Some(Duration::ZERO))
+            .await
+            .is_err()
     );
-    let err = outcomes
-        .pop()
-        .expect("stalled outcome")
-        .expect_err("stalled reverse refresh must hit its attempt budget");
-    assert!(
-        err.to_string().contains("timed out"),
-        "unexpected error: {err}"
-    );
-    assert_eq!(
-        calls.lock().expect("calls lock").as_slice(),
-        ["stalled".to_string(), "later".to_string()],
-        "later entries must run even when an earlier entry stalls"
-    );
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
+fn apply_reverse_discovery_outcomes(
+    entries: &mut [ReverseDiscoveryEntry],
+    outcomes: &[anyhow::Result<(Vec<OriginEndpoint>, Duration)>],
+    now_ms: u64,
+) -> (Vec<OriginEndpoint>, Duration) {
+    assert_eq!(entries.len(), outcomes.len());
+    for (entry, outcome) in entries.iter_mut().zip(outcomes) {
+        entry.apply(outcome, now_ms);
+    }
+    let delay = entries
+        .iter()
+        .map(|entry| entry.delay(now_ms))
+        .min()
+        .unwrap();
+    (discovery_origins(entries), delay)
 }
 
 fn reverse_discovery_config(
@@ -1420,7 +1419,7 @@ fn reverse_discovery_stale_hold_retains_withdraws_and_recovers() {
     let (flattened, delay) =
         apply_reverse_discovery_outcomes(&mut entries, &[Ok((vec![endpoint_a.clone()], ttl))], 0);
     assert_eq!(delay, ttl, "unarmed hold keeps the TTL cadence");
-    reverse_reconcile_and_store(&pool, flattened.expect("valid answer must reconcile"), 0);
+    reverse_reconcile_and_store(&pool, flattened, 0);
     assert!(reverse_targets(&pool).contains(&label_a));
 
     // Empty answers are that entry's failed refresh: last-good is retained.
@@ -1431,7 +1430,6 @@ fn reverse_discovery_stale_hold_retains_withdraws_and_recovers() {
         Duration::from_millis(10_000),
         "armed hold caps the wake at the remaining hold"
     );
-    let flattened = flattened.expect("pre-deadline failure must retain last-good");
     assert!(flattened.iter().any(|origin| origin.label() == label_a));
     reverse_reconcile_and_store(&pool, flattened, 20_000);
     assert!(reverse_targets(&pool).contains(&label_a));
@@ -1439,7 +1437,6 @@ fn reverse_discovery_stale_hold_retains_withdraws_and_recovers() {
     // Still retained just before the deadline.
     let (flattened, _) =
         apply_reverse_discovery_outcomes(&mut entries, &[Err(anyhow::anyhow!("boom"))], 29_999);
-    let flattened = flattened.expect("pre-deadline failure must retain last-good");
     assert!(flattened.iter().any(|origin| origin.label() == label_a));
     reverse_reconcile_and_store(&pool, flattened, 29_999);
     assert!(reverse_targets(&pool).contains(&label_a));
@@ -1447,7 +1444,6 @@ fn reverse_discovery_stale_hold_retains_withdraws_and_recovers() {
     // At the deadline the entry is withdrawn: the store loses its endpoints.
     let (flattened, delay) =
         apply_reverse_discovery_outcomes(&mut entries, &[Err(anyhow::anyhow!("boom"))], 30_000);
-    let flattened = flattened.expect("withdrawal still reconciles an empty set");
     assert!(flattened.is_empty());
     reverse_reconcile_and_store(&pool, flattened, 30_000);
     assert!(!reverse_targets(&pool).contains(&label_a));
@@ -1464,7 +1460,7 @@ fn reverse_discovery_stale_hold_retains_withdraws_and_recovers() {
         40_000,
     );
     assert_eq!(delay, ttl);
-    reverse_reconcile_and_store(&pool, flattened.expect("recovery must reconcile"), 40_000);
+    reverse_reconcile_and_store(&pool, flattened, 40_000);
     assert!(reverse_targets(&pool).contains(&label_a));
 }
 
@@ -1487,18 +1483,13 @@ fn reverse_discovery_zero_stale_hold_withdraws_on_first_failure() {
         &[Ok((vec![endpoint_a.clone()], ttl))],
         5_000,
     );
-    reverse_reconcile_and_store(
-        &pool,
-        flattened.expect("valid answer must reconcile"),
-        5_000,
-    );
+    reverse_reconcile_and_store(&pool, flattened, 5_000);
     assert!(reverse_targets(&pool).contains(&label_a));
 
     // Zero hold arms at the valid instant itself, so the first failure has an
     // already-expired deadline and withdraws immediately.
     let (flattened, _) =
         apply_reverse_discovery_outcomes(&mut entries, &[Err(anyhow::anyhow!("boom"))], 6_000);
-    let flattened = flattened.expect("withdrawal still reconciles an empty set");
     assert!(flattened.is_empty());
     reverse_reconcile_and_store(&pool, flattened, 6_000);
     assert!(!reverse_targets(&pool).contains(&label_a));
@@ -1506,8 +1497,6 @@ fn reverse_discovery_zero_stale_hold_withdraws_on_first_failure() {
 
 #[test]
 fn reverse_discovery_failures_before_first_valid_never_withdraw() {
-    // Unarmed hold: failures before any valid answer return `None`, so the
-    // pool keeps its seed endpoints instead of storing an empty set.
     let seed = Arc::new(UpstreamEndpoint::new("http://seed:8080".to_string()));
     let pool = UpstreamEndpointSet::new(
         Vec::new(),
@@ -1516,81 +1505,65 @@ fn reverse_discovery_failures_before_first_valid_never_withdraw() {
         EndpointLifecycleRuntime::default(),
     );
     let config = reverse_discovery_config(10_000, 30_000);
-    let mut entries = vec![reverse_entry("upstream-a", &config)];
-    let ttl = Duration::from_secs(300);
-
-    let (flattened, _) =
-        apply_reverse_discovery_outcomes(&mut entries, &[Err(anyhow::anyhow!("boom"))], 20_000);
-    assert!(flattened.is_none(), "unarmed failures must not reconcile");
-    let (flattened, _) =
-        apply_reverse_discovery_outcomes(&mut entries, &[Ok((Vec::new(), ttl))], 120_000);
-    assert!(flattened.is_none(), "unarmed failures never arm the hold");
-    let targets = reverse_targets(&pool);
-    assert_eq!(targets, vec![seed.target.clone()]);
+    let mut entries = vec![reverse_entry(&seed.target, &config)];
+    for (now, outcome) in [
+        (20_000, Err(anyhow::anyhow!("boom"))),
+        (120_000, Ok((Vec::new(), Duration::from_secs(300)))),
+    ] {
+        let (flattened, _) = apply_reverse_discovery_outcomes(&mut entries, &[outcome], now);
+        reverse_reconcile_and_store(&pool, flattened, now);
+        assert_eq!(pool.endpoints().len(), 1);
+        assert!(Arc::ptr_eq(&pool.endpoints()[0], &seed));
+    }
 }
 
 #[test]
 fn reverse_discovery_entry_expiry_keeps_static_and_healthy_entries() {
-    // Independence: entry A expires past its deadline while entry B stays
-    // valid; the combined set keeps static and B endpoints, not A's stale ones.
-    let static_endpoint = Arc::new(UpstreamEndpoint::new("http://static:8080".to_string()));
-    let pool = UpstreamEndpointSet::new(
-        vec![static_endpoint.clone()],
-        vec![static_endpoint.clone()],
-        Vec::new(),
-        EndpointLifecycleRuntime::default(),
-    );
-    let config = reverse_discovery_config(10_000, 30_000);
-    let mut entries = vec![
-        reverse_entry("upstream-a", &config),
-        reverse_entry("upstream-b", &config),
-    ];
-    let endpoint_a = OriginEndpoint::direct("http://10.0.0.1:8081");
-    let endpoint_b = OriginEndpoint::direct("http://10.0.0.2:8082");
-    let label_a = endpoint_a.label().to_string();
-    let label_b = endpoint_b.label().to_string();
-    let ttl = Duration::from_secs(300);
-
-    let (flattened, _) = apply_reverse_discovery_outcomes(
-        &mut entries,
-        &[
-            Ok((vec![endpoint_a.clone()], ttl)),
-            Ok((vec![endpoint_b.clone()], ttl)),
-        ],
-        0,
-    );
-    reverse_reconcile_and_store(&pool, flattened.expect("valid answers must reconcile"), 0);
-    let targets = reverse_targets(&pool);
-    assert!(targets.contains(&static_endpoint.target));
-    assert!(targets.contains(&label_a));
-    assert!(targets.contains(&label_b));
-
-    // A fails past its deadline while B refreshes valid: only A withdraws.
-    let (flattened, delay) = apply_reverse_discovery_outcomes(
-        &mut entries,
-        &[
-            Err(anyhow::anyhow!("boom")),
-            Ok((vec![endpoint_b.clone()], ttl)),
-        ],
-        30_000,
-    );
-    assert_eq!(
-        delay,
-        Duration::from_millis(10_000),
-        "next wake is the minimum over entries: A's failure cadence"
-    );
-    reverse_reconcile_and_store(&pool, flattened.expect("withdrawal must reconcile"), 30_000);
-    let targets = reverse_targets(&pool);
-    assert!(
-        targets.contains(&static_endpoint.target),
-        "static endpoints survive an entry's expiry"
-    );
-    assert!(
-        targets.contains(&label_b),
-        "healthy entries survive an entry's expiry"
-    );
-    assert!(
-        !targets.contains(&label_a),
-        "expired entry endpoints must be withdrawn"
-    );
+    for b_recovers in [false, true] {
+        let fixed = Arc::new(UpstreamEndpoint::new("http://static:8080".to_string()));
+        let seed_b = Arc::new(UpstreamEndpoint::new("http://seed-b:8080".to_string()));
+        let pool = UpstreamEndpointSet::new(
+            vec![fixed.clone()],
+            vec![fixed.clone(), seed_b.clone()],
+            Vec::new(),
+            EndpointLifecycleRuntime::default(),
+        );
+        let config = reverse_discovery_config(10_000, 30_000);
+        let mut entries = [
+            reverse_entry("http://seed-a:8080", &config),
+            reverse_entry(&seed_b.target, &config),
+        ];
+        let a = OriginEndpoint::direct("http://10.0.0.1:8081");
+        let b = OriginEndpoint::direct("http://10.0.0.2:8082");
+        let ttl = Duration::from_secs(300);
+        for now in [0, 10_000, 20_000, 30_000] {
+            let resolved_b = b_recovers && now >= 20_000;
+            let outcomes = [
+                if now == 0 {
+                    Ok((vec![a.clone()], ttl))
+                } else {
+                    Err(anyhow::anyhow!("A failed"))
+                },
+                if resolved_b {
+                    Ok((vec![b.clone()], ttl))
+                } else {
+                    Err(anyhow::anyhow!("B failed"))
+                },
+            ];
+            let (flattened, delay) = apply_reverse_discovery_outcomes(&mut entries, &outcomes, now);
+            assert_eq!(delay, Duration::from_secs(10));
+            reverse_reconcile_and_store(&pool, flattened, now);
+            let mut expected = vec![fixed.target.clone()];
+            if now < 30_000 {
+                expected.push(a.label().to_string());
+            }
+            if resolved_b {
+                expected.push(b.label().to_string());
+            } else {
+                expected.push(seed_b.target.clone());
+                assert!(pool.endpoints().iter().any(|e| Arc::ptr_eq(e, &seed_b)));
+            }
+            assert_eq!(reverse_targets(&pool), expected);
+        }
+    }
 }

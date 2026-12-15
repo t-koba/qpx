@@ -6,7 +6,6 @@ use qpx_core::config::{
 };
 use std::collections::HashMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use tokio::time::Duration;
@@ -143,46 +142,23 @@ fn resolve_route_upstream(
     })
 }
 
-/// Refresh every entry sequentially under its own `refresh_timeout_ms`
-/// attempt budget, collecting one outcome per entry: a stalled or failing
-/// entry records its own `Err` (or empty `Ok`, classified as a failure by the
-/// caller) instead of discarding later entries' successes.
-pub(super) async fn refresh_dynamic_upstreams(
-    discovery: &[DynamicDiscovery],
-) -> Vec<Result<(Vec<OriginEndpoint>, Duration)>> {
-    refresh_dynamic_upstreams_with(discovery, |base, config| {
-        Box::pin(discover_origin_endpoints(base, config))
-    })
-    .await
-}
+type DiscoveryOutcome = Result<(Vec<OriginEndpoint>, Duration)>;
 
-/// Per-entry refresh outcomes in discovery order, matching the forward
-/// discovery scheduler's per-attempt budget: a stalled entry times out under
-/// its own budget while later entries are still refreshed.
-pub(super) async fn refresh_dynamic_upstreams_with<'a, F>(
-    discovery: &'a [DynamicDiscovery],
-    refresh_one: F,
-) -> Vec<Result<(Vec<OriginEndpoint>, Duration)>>
-where
-    F: Fn(
-        &'a str,
-        &'a UpstreamDiscoveryConfig,
-    )
-        -> Pin<Box<dyn Future<Output = Result<(Vec<OriginEndpoint>, Duration)>> + Send + 'a>>,
-{
-    let mut outcomes = Vec::with_capacity(discovery.len());
-    for entry in discovery {
-        let budget = Duration::from_millis(entry.config.refresh_timeout_ms.max(1));
-        let outcome = tokio::time::timeout(
-            budget,
-            refresh_one(entry.base_upstream.as_ref(), &entry.config),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("upstream discovery refresh timed out after {budget:?}"))
-        .and_then(|inner| inner);
-        outcomes.push(outcome);
+pub(super) async fn bounded_refresh(
+    refresh: impl Future<Output = DiscoveryOutcome>,
+    budget: Duration,
+    remaining: Option<Duration>,
+) -> DiscoveryOutcome {
+    let limit = remaining.map_or(budget, |hold| hold.min(budget));
+    // An already due hold must withdraw even if the lookup is immediately ready.
+    if !limit.is_zero() {
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(limit) => {},
+            outcome = refresh => return outcome,
+        }
     }
-    outcomes
+    anyhow::bail!("upstream discovery refresh timed out after {limit:?}")
 }
 
 /// Per-entry reverse discovery state: the shared stale hold plus the last
@@ -206,102 +182,72 @@ impl ReverseDiscoveryEntry {
             interval_fallback,
             hold: DiscoveryStaleHold::new(),
             last_good: Vec::new(),
-            normal_delay: interval_fallback,
+            normal_delay: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn schedule<'a>(
+        &self,
+        index: usize,
+        discovery: &'a DynamicDiscovery,
+        now_ms: u64,
+    ) -> impl Future<Output = (usize, DiscoveryOutcome)> + use<'a> {
+        let deadline = self
+            .hold
+            .remaining_ms(now_ms)
+            .map(|ms| now_ms.saturating_add(ms));
+        let wake = tokio::time::sleep(self.delay(now_ms));
+        async move {
+            wake.await;
+            let remaining = deadline
+                .map(|ms| Duration::from_millis(ms.saturating_sub(crate::runtime::now_millis())));
+            let outcome = bounded_refresh(
+                discover_origin_endpoints(&discovery.base_upstream, &discovery.config),
+                Duration::from_millis(discovery.config.refresh_timeout_ms.max(1)),
+                remaining,
+            )
+            .await;
+            (index, outcome)
+        }
+    }
+
+    pub(super) fn delay(&self, now_ms: u64) -> Duration {
+        self.hold
+            .delay(self.normal_delay, now_ms, self.stale_hold_ms)
+    }
+
+    pub(super) fn apply(&mut self, outcome: &DiscoveryOutcome, now_ms: u64) {
+        match outcome {
+            Ok((resolved, next_delay)) if !resolved.is_empty() => {
+                self.hold.on_valid(now_ms);
+                self.last_good = resolved.clone();
+                self.normal_delay = *next_delay;
+                return;
+            }
+            Ok(_) => warn!(base_upstream = %self.base_upstream,
+                "reverse dynamic upstream discovery returned no endpoints"),
+            Err(err) => warn!(error = ?err, base_upstream = %self.base_upstream,
+                "reverse dynamic upstream discovery failed"),
+        }
+        self.normal_delay = self.interval_fallback;
+        if self.hold.on_failure(now_ms, self.stale_hold_ms) {
+            self.last_good.clear();
+            warn!(base_upstream = %self.base_upstream, stale_hold_ms = self.stale_hold_ms,
+                "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints");
         }
     }
 }
 
-/// Apply one refresh cycle's per-entry outcomes to the entry states and
-/// return the flattened last-good sets of non-withdrawn entries for the
-/// caller to feed through the existing reconcile path, so static endpoints
-/// and healthy entries' endpoints survive one entry's expiry. Takes a synthetic
-/// `now_ms` (the caller passes the same clock the reconcile path uses) so
-/// tests need no sleeping.
-///
-/// Returns the endpoints to reconcile and store, or `None` when no entry has
-/// ever had a valid answer and nothing was withdrawn: the pool keeps its seeds
-/// instead of storing an empty combined set (unarmed-hold semantics, mirroring
-/// forward discovery). The second element is the next wake delay: the minimum
-/// over entries of the shared hold delay, so an armed deadline wakes on time
-/// regardless of cadence or attempt budget.
-pub(super) fn apply_reverse_discovery_outcomes(
-    entries: &mut [ReverseDiscoveryEntry],
-    outcomes: &[Result<(Vec<OriginEndpoint>, Duration)>],
-    now_ms: u64,
-) -> (Option<Vec<OriginEndpoint>>, Duration) {
-    for (entry, outcome) in entries.iter_mut().zip(outcomes.iter()) {
-        // Cycle start/wake check: an armed deadline that passed while waiting
-        // withdraws this entry only, even if its refresh is still in flight.
-        if entry.hold.withdraw_if_expired(now_ms) {
-            entry.last_good.clear();
-            warn!(
-                base_upstream = %entry.base_upstream,
-                stale_hold_ms = entry.stale_hold_ms,
-                "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints"
-            );
-        }
-        match outcome {
-            Ok((resolved, next_delay)) if !resolved.is_empty() => {
-                entry.hold.on_valid(now_ms);
-                entry.last_good = resolved.clone();
-                entry.normal_delay = *next_delay;
-            }
-            Ok(_) => {
-                // Empty answers carry no replacement: mirror forward and count
-                // them as this entry's failed refresh.
-                warn!(
-                    base_upstream = %entry.base_upstream,
-                    "reverse dynamic upstream discovery returned no endpoints"
-                );
-                if entry.hold.on_failure(now_ms, entry.stale_hold_ms) {
-                    entry.last_good.clear();
-                    warn!(
-                        base_upstream = %entry.base_upstream,
-                        stale_hold_ms = entry.stale_hold_ms,
-                        "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints"
-                    );
-                }
-                entry.normal_delay = entry.interval_fallback;
-            }
-            Err(err) => {
-                warn!(
-                    error = ?err,
-                    base_upstream = %entry.base_upstream,
-                    "reverse dynamic upstream discovery failed"
-                );
-                if entry.hold.on_failure(now_ms, entry.stale_hold_ms) {
-                    entry.last_good.clear();
-                    warn!(
-                        base_upstream = %entry.base_upstream,
-                        stale_hold_ms = entry.stale_hold_ms,
-                        "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints"
-                    );
-                }
-                entry.normal_delay = entry.interval_fallback;
-            }
+pub(super) fn discovery_origins(entries: &[ReverseDiscoveryEntry]) -> Vec<OriginEndpoint> {
+    let mut origins = Vec::new();
+    for entry in entries {
+        if !entry.hold.has_valid() {
+            origins.push(OriginEndpoint::direct(entry.base_upstream.as_ref()));
+        } else if !entry.hold.is_withdrawn() {
+            origins.extend_from_slice(&entry.last_good);
         }
     }
-    let mut delay: Option<Duration> = None;
-    for entry in entries.iter() {
-        let candidate = entry
-            .hold
-            .delay(entry.normal_delay, now_ms, entry.stale_hold_ms);
-        delay = Some(match delay {
-            Some(current) => current.min(candidate),
-            None => candidate,
-        });
-    }
-    let delay = delay.unwrap_or_else(|| Duration::from_secs(30));
-    let ever_valid = entries.iter().any(|entry| entry.hold.has_valid());
-    let flattened: Vec<OriginEndpoint> = entries
-        .iter()
-        .filter(|entry| !entry.hold.is_withdrawn())
-        .flat_map(|entry| entry.last_good.iter().cloned())
-        .collect();
-    if flattened.is_empty() && !ever_valid {
-        return (None, delay);
-    }
-    (Some(flattened), delay)
+    origins
 }
 
 pub(super) fn select_weighted_backend_idx(

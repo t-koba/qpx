@@ -2,9 +2,7 @@
 use super::TlsPassthroughRoute;
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::compile::compile_upstream_pool;
-use super::compile::{
-    ReverseDiscoveryEntry, apply_reverse_discovery_outcomes, refresh_dynamic_upstreams,
-};
+use super::compile::{ReverseDiscoveryEntry, discovery_origins};
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::selection::select_upstream_inner;
 use super::selection::{
@@ -270,31 +268,28 @@ impl UpstreamEndpointSet {
                 .iter()
                 .map(|entry| ReverseDiscoveryEntry::new(entry.base_upstream.clone(), &entry.config))
                 .collect();
-            let mut delay = Duration::ZERO;
+            // One timer/attempt per entry, one writer for the combined pool. A
+            // slow lookup cannot block another entry's withdrawal or retry.
+            use futures_util::{StreamExt, stream::FuturesUnordered};
+            let mut pending = FuturesUnordered::new();
+            for (i, entry) in entries.iter().enumerate() {
+                pending.push(entry.schedule(i, &pool.discovery[i], now_millis()));
+            }
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
+                    Some((i, outcome)) = pending.next() => {
+                        let now_ms = now_millis();
+                        entries[i].apply(&outcome, now_ms);
+                        pending.push(entries[i].schedule(i, &pool.discovery[i], now_ms));
+                        let combined = pool.reconcile_dynamic_endpoints(discovery_origins(&entries));
+                        pool.endpoints.store(Arc::new(combined));
+                    }
                     res = shutdown.changed() => {
                         if res.is_err() {
                             break;
                         }
-                        continue;
                     }
                 }
-                // Sequential per-entry refresh: one entry's error or timeout is
-                // that entry's outcome and never discards other entries'
-                // successes.
-                let outcomes = refresh_dynamic_upstreams(&pool.discovery).await;
-                let now_ms = now_millis();
-                let (maybe_flattened, next_delay) =
-                    apply_reverse_discovery_outcomes(&mut entries, &outcomes, now_ms);
-                // `None` before any entry's first valid answer preserves the
-                // seed endpoints instead of storing an empty combined set.
-                if let Some(flattened) = maybe_flattened {
-                    let combined = pool.reconcile_dynamic_endpoints(flattened);
-                    pool.endpoints.store(Arc::new(combined));
-                }
-                delay = next_delay;
             }
         });
     }
