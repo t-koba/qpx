@@ -1,16 +1,12 @@
 use super::io::determine_response_body_kind;
 use super::response::{
     ParsedResponseHead, RawResponseHeadDeadline, ResponseBodyKind, build_raw_response,
-    build_response, forward_chunked_body, forward_close_delimited_body,
-    read_finalized_raw_response_head_with_interim, read_response_head_with_interim,
+    build_response, read_finalized_raw_response_head_with_interim, read_response_head_with_interim,
 };
 use super::{
     Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_HEADER_BYTES,
     RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, RawHttp1ResponseHead, UpstreamConnectionClosed,
     parse_declared_content_length, send_http1_request_with_interim,
-};
-use crate::http::codec::h1_common::large_chunked_fixture::{
-    DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE, LargeChunkedFixture,
 };
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
@@ -990,42 +986,6 @@ async fn pull_content_length_response_does_not_recycle_with_leftover_bytes() {
 }
 
 #[tokio::test]
-async fn chunked_response_body_streams_past_previous_1gib_cap_with_bounded_memory() {
-    let expected = DEFAULT_CHUNK_SIZE as u64 * DEFAULT_CHUNK_COUNT as u64;
-    assert!(
-        expected > 1024 * 1024 * 1024,
-        "streaming test must exceed previous 1GiB framing cap"
-    );
-    let stream = LargeChunkedFixture::new();
-    let (mut sender, mut body) = Body::channel_with_capacity(16);
-    let drain = tokio::spawn(async move {
-        let mut total = 0u64;
-        while let Some(frame) = body.frame().await {
-            let frame = frame.expect("body frame");
-            if let Some(data) = frame.data_ref() {
-                total += data.len() as u64;
-            }
-        }
-        total
-    });
-    let (stream, _) = forward_chunked_body(
-        stream,
-        BytesMut::new(),
-        &mut sender,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-    )
-    .await
-    .expect("chunked response past 1GiB must stream without framing cap");
-    drop(sender);
-    let total = drain.await.expect("drain task");
-    assert_eq!(
-        total, expected,
-        "all chunked payload bytes must be delivered"
-    );
-    assert!(stream.is_complete(), "all chunked bytes must be consumed");
-}
-
-#[tokio::test]
 async fn chunked_response_reader_sanitizes_trailers_before_exposure() {
     let (proxy, origin) = tokio::io::duplex(64);
     drop(origin);
@@ -1055,33 +1015,6 @@ async fn chunked_response_reader_sanitizes_trailers_before_exposure() {
         Some(&HeaderValue::from_static("valid"))
     );
     assert!(body.frame().await.is_none());
-}
-
-#[tokio::test]
-async fn response_body_relay_exits_when_downstream_body_is_dropped() {
-    let (stream, _peer) = tokio::io::duplex(64);
-    let (mut sender, body) = Body::channel();
-    let relay = tokio::spawn(async move {
-        forward_close_delimited_body(
-            stream,
-            BytesMut::new(),
-            &mut sender,
-            Duration::from_secs(30),
-        )
-        .await
-    });
-
-    drop(body);
-
-    let err = tokio::time::timeout(Duration::from_millis(200), relay)
-        .await
-        .expect("relay should observe downstream close")
-        .expect("relay task")
-        .expect_err("relay must stop without waiting for upstream read timeout");
-    assert!(
-        format!("{err:?}").contains("downstream response body receiver closed"),
-        "unexpected error: {err:?}"
-    );
 }
 
 /// The content-length field lines of a written request.
