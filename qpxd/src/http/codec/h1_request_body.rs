@@ -1,6 +1,4 @@
-use crate::http::codec::h1_common::{
-    MAX_CHUNKED_BODY_BYTES, MAX_HEADER_BYTES, parse_header_map, take_crlf_line,
-};
+use crate::http::codec::h1_common::{MAX_HEADER_BYTES, parse_header_map, take_crlf_line};
 use crate::http::codec::lazy_timeout::timeout_after_pending;
 use anyhow::{Result, anyhow};
 use bytes::{Buf, BytesMut};
@@ -85,7 +83,6 @@ where
     R: AsyncRead + Unpin,
 {
     let mut deliver = true;
-    let mut total_body_bytes = 0u64;
     loop {
         let line = read_crlf_line(&mut read_half, &mut read_buf, read_timeout).await?;
         validate_chunk_size_line(&line)?;
@@ -112,15 +109,6 @@ where
         let size_str = std::str::from_utf8(size_token)?;
         let size = usize::from_str_radix(size_str, 16)
             .map_err(|_| anyhow!("invalid chunk-size: {}", size_str))?;
-        total_body_bytes = total_body_bytes
-            .checked_add(size as u64)
-            .ok_or_else(|| anyhow!("chunked request body size overflow"))?;
-        if total_body_bytes > MAX_CHUNKED_BODY_BYTES {
-            return Err(anyhow!(
-                "chunked request body exceeds hard cap of {} bytes",
-                MAX_CHUNKED_BODY_BYTES
-            ));
-        }
         if size == 0 {
             let trailers =
                 read_trailer_headers(&mut read_half, &mut read_buf, read_timeout).await?;
@@ -392,30 +380,103 @@ mod tests {
             .expect("parsing did not return within hard timeout (spin?)")
     }
 
-    #[tokio::test]
-    async fn chunked_request_reader_rejects_oversized_chunk_before_payload_allocation() {
-        let (mut client, server) = duplex(1024);
-        client
-            .write_all(b"40000001\r\n")
-            .await
-            .expect("write chunk header");
-        drop(client);
-        let (read_half, write_half) = tokio::io::split(server);
-        drop(write_half);
-        let (sender, _body) = Body::channel();
+    const LARGE_CHUNK_SIZE: usize = 1024 * 1024;
+    const LARGE_CHUNK_COUNT: usize = 1025;
+    const LARGE_CHUNK_HEADER: &[u8] = b"100000\r\n";
+    const LARGE_CHUNK_FINAL: &[u8] = b"0\r\n\r\n";
+    const LARGE_FILL: [u8; 8192] = [b'x'; 8192];
 
-        let err = forward_chunked_request_body(
-            read_half,
-            BytesMut::new(),
-            sender,
-            Duration::from_secs(1),
-        )
-        .await
-        .expect_err("oversized chunk");
+    struct LargeChunkedReader {
+        chunks_left: usize,
+        header_pos: usize,
+        payload_remaining: usize,
+        crlf_pos: usize,
+        final_pos: usize,
+    }
+
+    impl LargeChunkedReader {
+        fn new() -> Self {
+            Self {
+                chunks_left: LARGE_CHUNK_COUNT,
+                header_pos: 0,
+                payload_remaining: LARGE_CHUNK_SIZE,
+                crlf_pos: 0,
+                final_pos: 0,
+            }
+        }
+
+        fn is_complete(&self) -> bool {
+            self.chunks_left == 0 && self.final_pos == LARGE_CHUNK_FINAL.len()
+        }
+    }
+
+    impl tokio::io::AsyncRead for LargeChunkedReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            while buf.remaining() > 0 {
+                if self.chunks_left > 0 {
+                    if self.header_pos < LARGE_CHUNK_HEADER.len() {
+                        let n = buf
+                            .remaining()
+                            .min(LARGE_CHUNK_HEADER.len() - self.header_pos);
+                        buf.put_slice(&LARGE_CHUNK_HEADER[self.header_pos..self.header_pos + n]);
+                        self.header_pos += n;
+                        continue;
+                    }
+                    if self.payload_remaining > 0 {
+                        let n = buf
+                            .remaining()
+                            .min(self.payload_remaining)
+                            .min(LARGE_FILL.len());
+                        buf.put_slice(&LARGE_FILL[..n]);
+                        self.payload_remaining -= n;
+                        continue;
+                    }
+                    if self.crlf_pos < 2 {
+                        let tail = b"\r\n";
+                        let n = buf.remaining().min(2 - self.crlf_pos);
+                        buf.put_slice(&tail[self.crlf_pos..self.crlf_pos + n]);
+                        self.crlf_pos += n;
+                        continue;
+                    }
+                    self.chunks_left -= 1;
+                    self.header_pos = 0;
+                    self.payload_remaining = LARGE_CHUNK_SIZE;
+                    self.crlf_pos = 0;
+                    continue;
+                }
+                if self.final_pos < LARGE_CHUNK_FINAL.len() {
+                    let n = buf
+                        .remaining()
+                        .min(LARGE_CHUNK_FINAL.len() - self.final_pos);
+                    buf.put_slice(&LARGE_CHUNK_FINAL[self.final_pos..self.final_pos + n]);
+                    self.final_pos += n;
+                    continue;
+                }
+                break;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_request_body_streams_past_previous_1gib_cap_with_bounded_memory() {
+        let expected = LARGE_CHUNK_SIZE as u64 * LARGE_CHUNK_COUNT as u64;
         assert!(
-            err.to_string().contains("chunked request body exceeds"),
-            "{err}"
+            expected > 1024 * 1024 * 1024,
+            "streaming test must exceed previous 1GiB framing cap"
         );
+        let reader = LargeChunkedReader::new();
+        let (sender, body) = Body::channel();
+        drop(body);
+        let (reader, _) =
+            forward_chunked_request_body(reader, BytesMut::new(), sender, Duration::from_secs(30))
+                .await
+                .expect("chunked body past 1GiB must stream without framing cap");
+        assert!(reader.is_complete(), "all chunked bytes must be consumed");
     }
 
     #[tokio::test]

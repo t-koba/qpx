@@ -1,7 +1,7 @@
 use super::response::ResponseBodyKind;
 use super::{
-    Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_CHUNKED_BODY_BYTES,
-    MAX_EMITTED_BODY_FRAME_SIZE, MAX_HEADER_BYTES, RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_EMITTED_BODY_FRAME_SIZE, MAX_HEADER_BYTES,
+    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
 };
 use crate::http::codec::h1_common::{parse_header_map, take_crlf_line};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -13,14 +13,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Duration, Sleep};
 
 enum BodyState {
-    ContentLength {
-        remaining: u64,
-    },
+    ContentLength { remaining: u64 },
     CloseDelimited,
-    Chunked {
-        state: ChunkState,
-        total_body_bytes: u64,
-    },
+    Chunked { state: ChunkState },
     Done,
 }
 
@@ -75,7 +70,6 @@ impl<S> Http1ResponseBody<S> {
             ResponseBodyKind::CloseDelimited => BodyState::CloseDelimited,
             ResponseBodyKind::Chunked => BodyState::Chunked {
                 state: ChunkState::Size,
-                total_body_bytes: 0,
             },
         };
         Self {
@@ -212,25 +206,10 @@ where
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                BodyState::Chunked {
-                    state,
-                    total_body_bytes,
-                } => match state {
+                BodyState::Chunked { state } => match state {
                     ChunkState::Size => {
                         if let Some(line) = take_crlf_line(&mut this.buf) {
                             let size = parse_chunk_size(&line)?;
-                            *total_body_bytes =
-                                total_body_bytes.checked_add(size as u64).ok_or_else(|| {
-                                    Self::body_error("chunked response body size overflow")
-                                })?;
-                            if *total_body_bytes > MAX_CHUNKED_BODY_BYTES {
-                                this.state = BodyState::Done;
-                                this.discard();
-                                return Poll::Ready(Some(Err(Self::body_error(format!(
-                                    "chunked response body exceeds hard cap of {} bytes",
-                                    MAX_CHUNKED_BODY_BYTES
-                                )))));
-                            }
                             *state = if size == 0 {
                                 ChunkState::Trailers
                             } else {
@@ -600,5 +579,151 @@ mod tests {
             Poll::Ready(())
         })
         .await;
+    }
+
+    const LARGE_CHUNK_SIZE: usize = 1024 * 1024;
+    const LARGE_CHUNK_COUNT: usize = 1025;
+    const LARGE_CHUNK_HEADER: &[u8] = b"100000\r\n";
+    const LARGE_CHUNK_FINAL: &[u8] = b"0\r\n\r\n";
+    const LARGE_FILL: [u8; 8192] = [b'x'; 8192];
+
+    struct LargeChunkedUpstream {
+        chunks_left: usize,
+        header_pos: usize,
+        payload_remaining: usize,
+        crlf_pos: usize,
+        final_pos: usize,
+    }
+
+    impl LargeChunkedUpstream {
+        fn new() -> Self {
+            Self {
+                chunks_left: LARGE_CHUNK_COUNT,
+                header_pos: 0,
+                payload_remaining: LARGE_CHUNK_SIZE,
+                crlf_pos: 0,
+                final_pos: 0,
+            }
+        }
+
+        fn poll_fill(&mut self, buf: &mut tokio::io::ReadBuf<'_>) {
+            while buf.remaining() > 0 {
+                if self.chunks_left > 0 {
+                    if self.header_pos < LARGE_CHUNK_HEADER.len() {
+                        let n = buf
+                            .remaining()
+                            .min(LARGE_CHUNK_HEADER.len() - self.header_pos);
+                        buf.put_slice(&LARGE_CHUNK_HEADER[self.header_pos..self.header_pos + n]);
+                        self.header_pos += n;
+                        continue;
+                    }
+                    if self.payload_remaining > 0 {
+                        let n = buf
+                            .remaining()
+                            .min(self.payload_remaining)
+                            .min(LARGE_FILL.len());
+                        buf.put_slice(&LARGE_FILL[..n]);
+                        self.payload_remaining -= n;
+                        continue;
+                    }
+                    if self.crlf_pos < 2 {
+                        let tail = b"\r\n";
+                        let n = buf.remaining().min(2 - self.crlf_pos);
+                        buf.put_slice(&tail[self.crlf_pos..self.crlf_pos + n]);
+                        self.crlf_pos += n;
+                        continue;
+                    }
+                    self.chunks_left -= 1;
+                    self.header_pos = 0;
+                    self.payload_remaining = LARGE_CHUNK_SIZE;
+                    self.crlf_pos = 0;
+                    continue;
+                }
+                if self.final_pos < LARGE_CHUNK_FINAL.len() {
+                    let n = buf
+                        .remaining()
+                        .min(LARGE_CHUNK_FINAL.len() - self.final_pos);
+                    buf.put_slice(&LARGE_CHUNK_FINAL[self.final_pos..self.final_pos + n]);
+                    self.final_pos += n;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+
+    impl tokio::io::AsyncRead for LargeChunkedUpstream {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            self.poll_fill(buf);
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for LargeChunkedUpstream {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<Result<usize, std::io::Error>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), std::io::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), std::io::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_body_streams_past_previous_1gib_cap_with_bounded_memory() {
+        let expected = LARGE_CHUNK_SIZE as u64 * LARGE_CHUNK_COUNT as u64;
+        assert!(
+            expected > 1024 * 1024 * 1024,
+            "streaming test must exceed previous 1GiB framing cap"
+        );
+        let mut body = Http1ResponseBody::new(
+            LargeChunkedUpstream::new(),
+            BytesMut::new(),
+            ResponseBodyKind::Chunked,
+            BytesMut::new(),
+            None,
+        );
+        let mut total = 0u64;
+        let mut frames = 0u32;
+        let mut max_frame = 0usize;
+        while let Some(frame) = body.frame().await {
+            let frame = frame.expect("chunked body past 1GiB must stream without framing cap");
+            if let Some(data) = frame.data_ref() {
+                total += data.len() as u64;
+                max_frame = max_frame.max(data.len());
+                frames += 1;
+                assert!(
+                    data.len() <= MAX_EMITTED_BODY_FRAME_SIZE,
+                    "response frames stay bounded"
+                );
+            }
+        }
+        assert_eq!(
+            total, expected,
+            "all chunked payload bytes must be delivered"
+        );
+        assert!(frames > 0, "chunked body must emit data frames");
+        assert!(
+            max_frame <= MAX_EMITTED_BODY_FRAME_SIZE,
+            "no frame exceeds the bounded emission size"
+        );
     }
 }

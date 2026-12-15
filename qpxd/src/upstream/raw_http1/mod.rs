@@ -25,7 +25,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use crate::http::codec::h1_common::{MAX_CHUNKED_BODY_BYTES, MAX_HEADER_BYTES};
+pub(crate) use crate::http::codec::h1_common::MAX_HEADER_BYTES;
 pub(crate) use request::{
     BodylessHttp1Request, classify_bodyless_http1_request, serialize_bodyless_http1_request,
 };

@@ -15,6 +15,7 @@
   H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
+- HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
 - Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
   optional peer-relative success-rate ejection. Named DNS upstreams, forward and reverse, can bound stale-answer
   retention and refresh attempts. Optional `runtime.max_connection_duration_ms` and
