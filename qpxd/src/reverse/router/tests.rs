@@ -1679,6 +1679,39 @@ fn reverse_sched_refresh(
 }
 
 #[tokio::test(start_paused = true)]
+async fn reverse_discovery_ready_changes_publish_once() {
+    let targets: Vec<_> = (1..=8).map(|i| format!("http://10.0.0.{i}:8080")).collect();
+    let pool = UpstreamEndpointSet::new(
+        vec![],
+        vec![],
+        (0..targets.len())
+            .map(|i| DynamicDiscovery {
+                base_upstream: format!("upstream-{i}").into(),
+                config: reverse_sched_config(10_000, 30_000, 5_000),
+            })
+            .collect(),
+        EndpointLifecycleRuntime::default(),
+    );
+    let answers = targets.clone();
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+    let task = tokio::spawn(run_reverse_discovery_loop(
+        pool.clone(),
+        shutdown_rx,
+        || 0,
+        move |i| {
+            std::future::ready(Ok((
+                vec![OriginEndpoint::direct(&answers[i])],
+                Duration::from_secs(10),
+            )))
+        },
+    ));
+    reverse_sched_pump().await;
+    assert_eq!(reverse_targets(&pool), targets);
+    assert_eq!(pool.publications.load(Ordering::Relaxed), 1);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn reverse_discovery_scheduler_withdraws_at_monotonic_deadline() {
     // Three entries share one pool and one published endpoint set: A fails
     // into a 30s hold, B hangs a refresh with a long attempt budget, C has a

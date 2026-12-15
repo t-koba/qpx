@@ -120,6 +120,8 @@ struct UpstreamEndpointSet {
     /// O(1)/O(draining) and never scans the full pool.
     draining: ArcSwap<Vec<Arc<UpstreamEndpoint>>>,
     drain_deadline_min_ms: AtomicU64,
+    #[cfg(test)]
+    publications: AtomicU64,
 }
 
 #[derive(Debug, Clone)]

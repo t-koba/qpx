@@ -233,6 +233,8 @@ impl UpstreamEndpointSet {
             discovery_started: AtomicBool::new(false),
             draining: ArcSwap::from_pointee(draining),
             drain_deadline_min_ms: AtomicU64::new(drain_deadline_min_ms),
+            #[cfg(test)]
+            publications: AtomicU64::new(0),
         })
     }
 
@@ -399,6 +401,8 @@ impl UpstreamEndpointSet {
     pub(super) fn publish_endpoints(&self, combined: Vec<Arc<UpstreamEndpoint>>) {
         self.refresh_drain_tracking(&combined);
         self.endpoints.store(Arc::new(combined));
+        #[cfg(test)]
+        self.publications.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -440,7 +444,7 @@ pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
     let clock = Arc::new(now);
     // One timer/attempt per entry, one writer for the combined pool. A
     // slow lookup cannot block another entry's withdrawal or retry.
-    use futures_util::{StreamExt, stream::FuturesUnordered};
+    use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
     let mut pending = FuturesUnordered::new();
     for (i, entry) in entries.iter().enumerate() {
         pending.push(entry.schedule(
@@ -453,12 +457,28 @@ pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
     }
     loop {
         tokio::select! {
-            Some((i, outcome)) = pending.next() => {
-                let now_ms = clock();
-                let membership_changed = entries[i].apply(&outcome, now_ms);
-                pending.push(
-                    entries[i].schedule(i, &pool.discovery[i], refresh_for(i), now_ms, clock.clone()),
-                );
+            Some(first) = pending.next() => {
+                // Poll only ready siblings (now_or_never uses a noop waker).
+                // Bound the burst to one round even for zero-delay retries.
+                let mut membership_changed = false;
+                let mut next = first;
+                let mut remaining = pending.len();
+                loop {
+                    let (i, outcome) = next;
+                    let now_ms = clock();
+                    membership_changed |= entries[i].apply(&outcome, now_ms);
+                    pending.push(
+                        entries[i].schedule(i, &pool.discovery[i], refresh_for(i), now_ms, clock.clone()),
+                    );
+                    if remaining == 0 {
+                        break;
+                    }
+                    remaining -= 1;
+                    let Some(Some(ready)) = pending.next().now_or_never() else {
+                        break;
+                    };
+                    next = ready;
+                }
                 // Unchanged outcomes only moved scheduling state, so skip the
                 // O(pool) flatten, reuse-map rebuild and publish. A changed
                 // outcome or an expired draining endpoint still rebuilds and
