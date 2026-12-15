@@ -1764,3 +1764,254 @@ async fn reverse_discovery_scheduler_withdraws_at_monotonic_deadline() {
 
     task.abort();
 }
+
+/// Unchanged discovery outcomes skip the flatten/reuse-map rebuild and
+/// publish; changed outcomes and deadline expiries still publish. Mirrors the
+/// `run_reverse_discovery_loop` publish gate (`apply` changed flag plus
+/// expired-drain check) with a synthetic clock, observing publication via
+/// `Arc` identity of the published pool snapshot.
+#[test]
+fn reverse_discovery_unchanged_outcomes_skip_pool_rebuild() {
+    fn apply_and_maybe_publish(
+        pool: &Arc<UpstreamEndpointSet>,
+        entries: &mut [ReverseDiscoveryEntry],
+        outcomes: Vec<anyhow::Result<(Vec<OriginEndpoint>, Duration)>>,
+        now_ms: u64,
+    ) -> bool {
+        assert_eq!(entries.len(), outcomes.len());
+        let mut membership_changed = false;
+        for (entry, outcome) in entries.iter_mut().zip(&outcomes) {
+            membership_changed |= entry.apply(outcome, now_ms);
+        }
+        if !membership_changed && !pool.has_expired_draining_at(now_ms) {
+            return false;
+        }
+        let flattened = discovery_origins(entries);
+        let combined = pool.reconcile_dynamic_endpoints_at(flattened, now_ms);
+        pool.endpoints.store(Arc::new(combined));
+        true
+    }
+
+    let fixed = Arc::new(UpstreamEndpoint::new("http://static:8080".to_string()));
+    let config = reverse_discovery_config(10_000, 30_000);
+    let pool = UpstreamEndpointSet::new(
+        vec![fixed.clone()],
+        vec![
+            Arc::new(UpstreamEndpoint::new("upstream-a".to_string())),
+            Arc::new(UpstreamEndpoint::new("upstream-b".to_string())),
+            Arc::new(UpstreamEndpoint::new("upstream-c".to_string())),
+        ],
+        vec![
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-a"),
+                config: config.clone(),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-b"),
+                config: config.clone(),
+            },
+            DynamicDiscovery {
+                base_upstream: Arc::<str>::from("upstream-c"),
+                config: config.clone(),
+            },
+        ],
+        EndpointLifecycleRuntime::default(),
+    );
+    let mut entries = vec![
+        reverse_entry("upstream-a", &config),
+        reverse_entry("upstream-b", &config),
+        reverse_entry("upstream-c", &config),
+    ];
+    let ttl = Duration::from_secs(300);
+    let endpoint_a = OriginEndpoint::direct("http://10.0.0.1:8081");
+    let endpoint_b = OriginEndpoint::direct("http://10.0.0.2:8082");
+    let endpoint_c = OriginEndpoint::direct("http://10.0.0.3:8083");
+    let label_a = endpoint_a.label().to_string();
+    let label_b = endpoint_b.label().to_string();
+    let label_c = endpoint_c.label().to_string();
+
+    // Initial valid answers publish the full pool (no drain timeout, so the
+    // never-valid seeds leave immediately).
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a.clone()], ttl)),
+            Ok((vec![endpoint_b.clone()], ttl)),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        0,
+    ));
+    assert_eq!(
+        reverse_targets(&pool),
+        vec![
+            fixed.target.clone(),
+            label_a.clone(),
+            label_b.clone(),
+            label_c.clone(),
+        ]
+    );
+
+    // One entry refreshing with the identical set (and the others failing
+    // within their unexpired holds) changes only scheduling state: no
+    // flatten, reuse-map rebuild or publish happens. Repeat many times to
+    // cover the old O(N^2) per-round cost.
+    let published = pool.endpoints();
+    for now in [10_000, 20_000, 21_000, 22_000, 23_000] {
+        let published_now = apply_and_maybe_publish(
+            &pool,
+            &mut entries,
+            vec![
+                Ok((vec![endpoint_a.clone()], ttl)),
+                Err(anyhow::anyhow!("b boom")),
+                Err(anyhow::anyhow!("c boom")),
+            ],
+            now,
+        );
+        assert!(
+            !published_now,
+            "unchanged outcome at {now} must skip publish"
+        );
+        assert!(
+            Arc::ptr_eq(&published, &pool.endpoints()),
+            "pool snapshot must stay identical across unchanged rounds"
+        );
+        assert_eq!(
+            reverse_targets(&pool),
+            vec![
+                fixed.target.clone(),
+                label_a.clone(),
+                label_b.clone(),
+                label_c.clone(),
+            ]
+        );
+    }
+
+    // A changed endpoint set still publishes promptly, reusing the
+    // untouched entries' endpoint Arcs and keeping the static endpoint.
+    let survivor_b = pool.endpoints()[2].clone();
+    let survivor_c = pool.endpoints()[3].clone();
+    let endpoint_a2 = OriginEndpoint::direct("http://10.0.0.9:8089");
+    let label_a2 = endpoint_a2.label().to_string();
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a2.clone()], ttl)),
+            Ok((vec![endpoint_b.clone()], ttl)),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        24_000,
+    ));
+    assert!(!Arc::ptr_eq(&published, &pool.endpoints()));
+    assert_eq!(
+        reverse_targets(&pool),
+        vec![
+            fixed.target.clone(),
+            label_a2.clone(),
+            label_b.clone(),
+            label_c.clone(),
+        ]
+    );
+    assert!(Arc::ptr_eq(&survivor_b, &pool.endpoints()[2]));
+    assert!(Arc::ptr_eq(&survivor_c, &pool.endpoints()[3]));
+
+    // A hold expiry withdraws its entry promptly even while the other
+    // entries refresh unchanged. B/C stay valid (identical) so their holds
+    // stay unarmed; B then fails once within its hold (no publish) and again
+    // past its deadline (publishes the withdrawal).
+    assert!(
+        !apply_and_maybe_publish(
+            &pool,
+            &mut entries,
+            vec![
+                Ok((vec![endpoint_a2.clone()], ttl)),
+                Err(anyhow::anyhow!("b boom")),
+                Ok((vec![endpoint_c.clone()], ttl)),
+            ],
+            40_000,
+        ),
+        "failure within the hold must skip publish"
+    );
+    let pre_withdraw = pool.endpoints();
+    assert!(apply_and_maybe_publish(
+        &pool,
+        &mut entries,
+        vec![
+            Ok((vec![endpoint_a2.clone()], ttl)),
+            Err(anyhow::anyhow!("b expired")),
+            Ok((vec![endpoint_c.clone()], ttl)),
+        ],
+        70_001,
+    ));
+    assert!(!Arc::ptr_eq(&pre_withdraw, &pool.endpoints()));
+    let targets = reverse_targets(&pool);
+    assert!(
+        !targets.contains(&label_b),
+        "expired hold withdraws its entry"
+    );
+    assert!(targets.contains(&fixed.target));
+    assert!(targets.contains(&label_a2));
+    assert!(targets.contains(&label_c));
+
+    // With a drain timeout, an unchanged outcome still publishes once a
+    // draining endpoint reaches its deadline, so expiry is not deferred.
+    let drain_lifecycle = EndpointLifecycleRuntime {
+        drain_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    };
+    let drain_pool = UpstreamEndpointSet::new(
+        vec![fixed.clone()],
+        Vec::new(),
+        vec![DynamicDiscovery {
+            base_upstream: Arc::<str>::from("upstream-a"),
+            config: config.clone(),
+        }],
+        drain_lifecycle,
+    );
+    let mut drain_entries = vec![reverse_entry("upstream-a", &config)];
+    assert!(apply_and_maybe_publish(
+        &drain_pool,
+        &mut drain_entries,
+        vec![Ok((vec![endpoint_a.clone()], ttl))],
+        0,
+    ));
+    assert!(drain_pool.endpoints().iter().any(|e| e.target == label_a));
+    // Swap to a new endpoint: the predecessor drains but is retained.
+    assert!(apply_and_maybe_publish(
+        &drain_pool,
+        &mut drain_entries,
+        vec![Ok((vec![endpoint_a2.clone()], ttl))],
+        1_000,
+    ));
+    assert!(drain_pool.endpoints().iter().any(|e| e.target == label_a));
+    let draining_snapshot = drain_pool.endpoints();
+    // Before the drain deadline the identical refresh skips the publish and
+    // keeps the draining endpoint.
+    assert!(
+        !apply_and_maybe_publish(
+            &drain_pool,
+            &mut drain_entries,
+            vec![Ok((vec![endpoint_a2.clone()], ttl))],
+            5_000,
+        ),
+        "unchanged outcome before the drain deadline must skip publish"
+    );
+    assert!(Arc::ptr_eq(&draining_snapshot, &drain_pool.endpoints()));
+    // Past the deadline the same unchanged outcome publishes the removal.
+    assert!(apply_and_maybe_publish(
+        &drain_pool,
+        &mut drain_entries,
+        vec![Ok((vec![endpoint_a2.clone()], ttl))],
+        11_001,
+    ));
+    assert!(!Arc::ptr_eq(&draining_snapshot, &drain_pool.endpoints()));
+    assert!(!drain_pool.endpoints().iter().any(|e| e.target == label_a));
+    assert!(drain_pool.endpoints().iter().any(|e| e.target == label_a2));
+    assert!(
+        drain_pool
+            .endpoints()
+            .iter()
+            .any(|e| e.target == fixed.target)
+    );
+}

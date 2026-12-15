@@ -226,13 +226,24 @@ impl ReverseDiscoveryEntry {
             .delay(self.normal_delay, now_ms, self.stale_hold_ms)
     }
 
-    pub(super) fn apply(&mut self, outcome: &DiscoveryOutcome, now_ms: u64) {
+    /// Applies one entry outcome, returning whether the entry's published
+    /// membership contribution changed (and the pool must be reflattened).
+    /// Successful refreshes with an identical endpoint set, failures/empties
+    /// within an unexpired hold, and failures while already withdrawn only
+    /// move scheduling state, so they return false and the caller skips
+    /// `discovery_origins`/reconcile/publish for them. Membership changes
+    /// (first valid answer, changed endpoint set, hold expiry) and recoveries
+    /// return true.
+    pub(super) fn apply(&mut self, outcome: &DiscoveryOutcome, now_ms: u64) -> bool {
         match outcome {
             Ok((resolved, next_delay)) if !resolved.is_empty() => {
+                let changed = !self.hold.has_valid()
+                    || self.hold.is_withdrawn()
+                    || self.last_good != *resolved;
                 self.hold.on_valid(now_ms);
                 self.last_good = resolved.clone();
                 self.normal_delay = *next_delay;
-                return;
+                return changed;
             }
             Ok(_) => warn!(base_upstream = %self.base_upstream,
                 "reverse dynamic upstream discovery returned no endpoints"),
@@ -244,7 +255,9 @@ impl ReverseDiscoveryEntry {
             self.last_good.clear();
             warn!(base_upstream = %self.base_upstream, stale_hold_ms = self.stale_hold_ms,
                 "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints");
+            return true;
         }
+        false
     }
 }
 

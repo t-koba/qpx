@@ -329,6 +329,23 @@ impl UpstreamEndpointSet {
         }
         combined
     }
+
+    /// Reports whether any currently published draining endpoint has reached
+    /// its drain deadline at `now_ms`. Unchanged discovery outcomes still
+    /// need a rebuild when this is true, otherwise skipping the rebuild
+    /// would keep expired draining endpoints visible past their deadline.
+    /// Cheap liveness check (atomic loads only): no flatten, reuse map, or
+    /// allocation. Returns false immediately when no drain timeout is
+    /// configured, in which case removed endpoints are never retained.
+    pub(super) fn has_expired_draining_at(&self, now_ms: u64) -> bool {
+        if self.lifecycle.drain_timeout.is_none() {
+            return false;
+        }
+        self.endpoints
+            .load()
+            .iter()
+            .any(|endpoint| endpoint.is_draining() && !endpoint.should_retain_draining(now_ms))
+    }
 }
 
 /// Reverse discovery scheduler: one timer/attempt per entry, one writer for
@@ -341,6 +358,14 @@ impl UpstreamEndpointSet {
 /// lookup future; attempt bounding (`min(refresh_timeout_ms, remaining hold)`)
 /// is unchanged. `shutdown` stops the loop; never-valid entries keep their
 /// seed endpoints and static endpoints are always preserved by reconcile.
+///
+/// Per-entry outcome handling costs only the changed entry: outcomes that do
+/// not change published membership (identical refresh, failure/empty within
+/// an unexpired hold, failure while already withdrawn) skip the flatten,
+/// reuse-map rebuild and publish entirely. Membership changes and hold
+/// expiries still publish promptly, as does an expired draining endpoint
+/// (checked without allocation), so one entry's withdrawal lands at its own
+/// deadline regardless of the others.
 pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
     pool: Arc<UpstreamEndpointSet>,
     mut shutdown: watch::Receiver<()>,
@@ -376,10 +401,18 @@ pub(super) async fn run_reverse_discovery_loop<F, Fut, N>(
         tokio::select! {
             Some((i, outcome)) = pending.next() => {
                 let now_ms = clock();
-                entries[i].apply(&outcome, now_ms);
+                let membership_changed = entries[i].apply(&outcome, now_ms);
                 pending.push(
                     entries[i].schedule(i, &pool.discovery[i], refresh_for(i), now_ms, clock.clone()),
                 );
+                // Unchanged outcomes only moved scheduling state, so skip the
+                // O(pool) flatten, reuse-map rebuild and publish. A changed
+                // outcome or an expired draining endpoint still rebuilds and
+                // publishes promptly; one entry's expiry/withdrawal lands at
+                // its own deadline regardless of the other entries.
+                if !membership_changed && !pool.has_expired_draining_at(now_millis()) {
+                    continue;
+                }
                 let combined = pool.reconcile_dynamic_endpoints(discovery_origins(&entries));
                 pool.endpoints.store(Arc::new(combined));
             }
