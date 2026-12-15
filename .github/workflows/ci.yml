@@ -353,12 +353,20 @@ jobs:
           CURL_HTTP3_BIN: ${{ runner.temp }}/curl-install/bin/curl
           NGTCP2_CLIENT_BIN: ${{ runner.temp }}/ngtcp2/examples/gtlsclient
           QUICHE_CLIENT_BIN: ${{ runner.temp }}/quiche/target/release/quiche-client
+          H3_INTEROP_ARTIFACT_DIR: ${{ runner.temp }}/h3-interop
           CHROMIUM_BIN: /usr/bin/google-chrome
         run: |
           if [ "${{ matrix.client }}" = aioquic ]; then
             export PATH="$RUNNER_TEMP/aioquic-venv/bin:$PATH"
           fi
           bash ./scripts/h3-interop/external-client.sh "${{ matrix.client }}"
+      - name: retain external H3 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: external-h3-${{ matrix.backend }}-${{ matrix.client }}
+          path: ${{ runner.temp }}/h3-interop
+          if-no-files-found: ignore
 
   perf_smoke:
     name: perf smoke
