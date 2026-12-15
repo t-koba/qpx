@@ -107,6 +107,12 @@ import socket
 import time
 from http.server import BaseHTTPRequestHandler
 
+if os.environ.get("QPX_STREAMING_COMPARE_SCHEDULER_TRACE", "0") == "1":
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(15, ctypes.c_char_p(b"qpx-stream-src"), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "Failed to name streaming source for scheduler tracing")
+
 port = int(sys.argv[1])
 stream_bytes = int(sys.argv[2])
 chunk_bytes = int(sys.argv[3])
