@@ -25,49 +25,162 @@ impl HalfOpenPolicy {
             probe_timeout_ms: cfg.and_then(|c| c.probe_timeout_ms),
         }
     }
+}
 
-    pub(crate) fn admits(self, until: u64, now: u64, inflight: usize) -> bool {
-        until == 0
-            || (now >= until
-                && inflight < self.max_probes
-                && self
-                    .probe_timeout_ms
-                    .is_none_or(|limit| now - until <= limit))
+/// None denotes a healthy admission. Only a probe in the current window
+/// can contribute to recovery, even if two ejections have the same deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Probe(u64);
+
+#[derive(Debug, Default)]
+struct Window {
+    generation: u64,
+    start: u64,
+    inflight: usize,
+    streak: u32,
+}
+
+impl Window {
+    fn restart(&mut self, start: u64) {
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            start,
+            ..Self::default()
+        };
     }
 
-    /// Ejection uses wall time, not the monotonic success-rate bucket clock.
-    /// Timeout limits admission only: an admitted probe may finish later.
-    pub(crate) fn recover(self, deadline: &AtomicU64, streak: &AtomicU32) -> bool {
-        self.recover_success(deadline, streak, false)
+    fn expired(&self, policy: HalfOpenPolicy, now: u64) -> bool {
+        policy
+            .probe_timeout_ms
+            .is_some_and(|limit| now.saturating_sub(self.start) > limit)
+    }
+}
+
+/// Keep healthy admissions lock-free. Serialize ejection, window renewal and
+/// probe accounting so a stale completion cannot mutate a newer generation.
+#[derive(Debug, Default)]
+pub(crate) struct HalfOpenState {
+    until: AtomicU64,
+    window: Mutex<Window>,
+}
+
+impl HalfOpenState {
+    fn window(&self) -> std::sync::MutexGuard<'_, Window> {
+        self.window.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Only active probes gated by `allow_probe_uneject` may end cooldown early.
-    pub(crate) fn recover_active(self, deadline: &AtomicU64, streak: &AtomicU32) -> bool {
-        self.recover_success(deadline, streak, true)
+    pub(crate) fn until(&self) -> u64 {
+        self.until.load(Ordering::Acquire)
     }
 
-    fn recover_success(self, deadline: &AtomicU64, streak: &AtomicU32, active: bool) -> bool {
-        let until = deadline.load(Ordering::Acquire);
+    pub(crate) fn eject(&self, until: u64) {
+        let mut w = self.window();
+        let until = self.until().max(until);
+        w.restart(until);
+        self.until.store(until, Ordering::Release);
+    }
+
+    pub(crate) fn reset_streak(&self) {
+        if self.until() != 0 {
+            self.window().streak = 0;
+        }
+    }
+
+    pub(crate) fn admits(&self, policy: HalfOpenPolicy, now: u64) -> bool {
+        if self.until() == 0 {
+            return true;
+        }
+        let w = self.window();
+        now >= self.until() && (w.inflight < policy.max_probes || w.expired(policy, now))
+    }
+
+    /// Renew only on actual admission. A new window starts with neither
+    /// outstanding probes nor partial successes from the expired window.
+    pub(crate) fn reserve(
+        &self,
+        policy: HalfOpenPolicy,
+        now: u64,
+        inflight: &std::sync::atomic::AtomicUsize,
+        max: Option<usize>,
+    ) -> Result<Option<Probe>, ()> {
+        let reserve = || {
+            inflight
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                    max.is_none_or(|cap| n < cap).then_some(n + 1)
+                })
+                .map_err(|_| ())
+        };
+        if self.until() == 0 {
+            reserve()?;
+            return Ok(None);
+        }
+        let mut w = self.window();
+        let until = self.until();
         if until == 0 {
+            reserve()?;
+            return Ok(None);
+        }
+        let renew = w.expired(policy, now);
+        if now < until || (!renew && w.inflight >= policy.max_probes) {
+            return Err(());
+        }
+        reserve()?;
+        if renew {
+            w.restart(now);
+        }
+        w.inflight += 1;
+        Ok(Some(Probe(w.generation)))
+    }
+
+    pub(crate) fn release(&self, probe: Option<Probe>) {
+        if let Some(Probe(generation)) = probe {
+            let mut w = self.window();
+            if generation == w.generation {
+                w.inflight -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn active_probe(&self, policy: HalfOpenPolicy, now: u64) -> Option<Probe> {
+        let mut w = self.window();
+        if self.until() == 0 {
+            return None;
+        }
+        if w.expired(policy, now) {
+            w.restart(now);
+        }
+        Some(Probe(w.generation))
+    }
+
+    /// Timeout limits admission, not completion. Only eligible active health
+    /// checks may short-circuit the cooldown.
+    pub(crate) fn recover(
+        &self,
+        policy: HalfOpenPolicy,
+        probe: Option<Probe>,
+        active: bool,
+        now: u64,
+    ) -> bool {
+        let Some(Probe(generation)) = probe else {
+            return false;
+        };
+        let mut w = self.window();
+        let until = self.until();
+        if generation != w.generation || until == 0 {
             return false;
         }
-        if until > crate::runtime::now_millis() {
+        if now < until {
             if !active {
                 return false;
             }
-        } else if self.successes_to_close > 1
-            && streak.fetch_add(1, Ordering::Relaxed) < self.successes_to_close - 1
-        {
-            return false;
+        } else {
+            w.streak += 1;
+            if w.streak < policy.successes_to_close {
+                return false;
+            }
         }
-        // A concurrent re-ejection must not be cleared by this success.
-        if deadline
-            .compare_exchange(until, 0, Ordering::AcqRel, Ordering::Relaxed)
-            .is_err()
-        {
-            return false;
-        }
-        streak.store(0, Ordering::Relaxed);
+        w.streak = 0;
+        self.until.store(0, Ordering::Release);
         true
     }
 }
@@ -923,24 +1036,60 @@ mod tests {
     #[test]
     fn half_open_passive_success_waits_for_cooldown() {
         let policy = HalfOpenPolicy {
-            successes_to_close: 3,
+            successes_to_close: 2,
             ..Default::default()
         };
-        let deadline = AtomicU64::new(u64::MAX);
-        let streak = AtomicU32::new(0);
-        assert!(!policy.recover(&deadline, &streak));
-        assert_eq!(deadline.load(Ordering::Relaxed), u64::MAX);
-        assert_eq!(streak.load(Ordering::Relaxed), 0);
+        let state = HalfOpenState::default();
+        let inflight = std::sync::atomic::AtomicUsize::new(0);
+        let reserve = |now| state.reserve(policy, now, &inflight, None).unwrap();
+        let healthy = reserve(1);
+        state.eject(100);
+        assert!(!state.recover(policy, healthy, false, 99));
+        assert!(!state.recover(policy, healthy, false, 101));
+        assert_eq!(state.window().streak, 0);
+        for i in 1..=policy.successes_to_close {
+            let probe = reserve(102);
+            assert!(state.reserve(policy, 102, &inflight, None).is_err());
+            state.release(probe);
+            assert_eq!(
+                state.recover(policy, probe, false, 103),
+                i == policy.successes_to_close
+            );
+        }
+        assert_eq!(state.until(), 0);
+        state.eject(200);
+        let active = state.active_probe(policy, 110);
+        state.eject(200);
+        assert!(!state.recover(policy, active, true, 111));
+        assert!(state.recover(policy, state.active_probe(policy, 112), true, 113));
+    }
 
-        deadline.store(1, Ordering::Relaxed);
-        assert!(!policy.recover(&deadline, &streak));
-        assert!(!policy.recover(&deadline, &streak));
-        assert!(policy.recover(&deadline, &streak));
-        assert_eq!(deadline.load(Ordering::Relaxed), 0);
-
-        deadline.store(u64::MAX, Ordering::Relaxed);
-        assert!(policy.recover_active(&deadline, &streak));
-        assert_eq!(deadline.load(Ordering::Relaxed), 0);
+    #[test]
+    fn half_open_renews_only_on_admission_and_ignores_expired_generation() {
+        let policy = HalfOpenPolicy {
+            successes_to_close: 2,
+            probe_timeout_ms: Some(10),
+            ..Default::default()
+        };
+        let state = HalfOpenState::default();
+        let inflight = std::sync::atomic::AtomicUsize::new(0);
+        let reserve = |now| state.reserve(policy, now, &inflight, None).unwrap();
+        state.eject(100);
+        let first = reserve(200);
+        state.release(first);
+        assert!(!state.recover(policy, first, false, 201));
+        let old = reserve(210);
+        assert!(state.admits(policy, 211));
+        let fresh = reserve(211);
+        state.release(old);
+        assert!(!state.admits(policy, 211));
+        assert!(!state.recover(policy, old, false, 212));
+        state.release(fresh);
+        assert!(!state.recover(policy, fresh, false, 213));
+        let last = reserve(214);
+        assert!(state.admits(policy, 222));
+        assert!(state.recover(policy, last, false, 223));
+        assert_eq!(state.until(), 0);
     }
 
     #[test]

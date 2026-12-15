@@ -383,6 +383,7 @@ pub(super) struct ReverseSuccessInput<'a> {
     pub(super) http_modules: &'a mut crate::http::modules::HttpModuleExecution,
     pub(super) audit_ctx: &'a DispatchAuditContext,
     pub(super) attempt_idx: usize,
+    pub(super) probe: Option<crate::upstream::health::Probe>,
     pub(super) selected_upstream: Option<&'a Arc<UpstreamEndpoint>>,
     pub(super) upstream_cert: Option<&'a qpx_core::tls::UpstreamCertificateInfo>,
     pub(super) interim: InterimList,

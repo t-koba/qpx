@@ -2,9 +2,9 @@ use super::ConnectionPool;
 use super::resolved::{EndpointConcurrencyPermit, ResolvedUpstreamProxy};
 use crate::runtime::now_millis;
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, HalfOpenPolicy, LATENCY_P95_DEFAULT_MIN_SAMPLES,
-    LatencyWindow, PassiveFailureCounters, PassiveFailureKind, SuccessRateCohort,
-    SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
+    AdaptiveEjection, EjectionReason, HalfOpenPolicy, HalfOpenState,
+    LATENCY_P95_DEFAULT_MIN_SAMPLES, LatencyWindow, PassiveFailureCounters, PassiveFailureKind,
+    Probe, SuccessRateCohort, SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
 };
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use crate::upstream::origin::discover_origin_endpoints;
@@ -13,7 +13,7 @@ use arc_swap::ArcSwap;
 use qpx_core::config::{ResilienceConfig, UpstreamConfig};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use tokio::time::Duration;
 use tracing::warn;
@@ -100,8 +100,7 @@ pub(super) struct DynamicDiscovery {
 #[derive(Debug)]
 pub(super) struct ManagedUpstreamEndpoint {
     pub(super) endpoint: UpstreamProxyEndpoint,
-    unhealthy_until_ms: AtomicU64,
-    probe_successes: AtomicU32,
+    pub(super) recovery: HalfOpenState,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
     success_window: SuccessRateWindow,
@@ -113,8 +112,7 @@ impl ManagedUpstreamEndpoint {
     pub(super) fn new(endpoint: UpstreamProxyEndpoint) -> Self {
         Self {
             endpoint,
-            unhealthy_until_ms: AtomicU64::new(0),
-            probe_successes: AtomicU32::new(0),
+            recovery: HalfOpenState::default(),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
             success_window: SuccessRateWindow::new(),
@@ -124,7 +122,7 @@ impl ManagedUpstreamEndpoint {
     }
 
     pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
-        self.unhealthy_until_ms.load(Ordering::Relaxed) <= now_ms
+        self.recovery.until() <= now_ms
     }
 
     /// Track inflight even without a concurrency cap for half-open recovery.
@@ -133,27 +131,9 @@ impl ManagedUpstreamEndpoint {
         now_ms: u64,
         max_concurrency: Option<usize>,
         half_open: HalfOpenPolicy,
-    ) -> bool {
-        let mut inflight = self.inflight.load(Ordering::Relaxed);
-        loop {
-            if !half_open.admits(
-                self.unhealthy_until_ms.load(Ordering::Acquire),
-                now_ms,
-                inflight,
-            ) || max_concurrency.is_some_and(|max| inflight >= max)
-            {
-                return false;
-            }
-            match self.inflight.compare_exchange_weak(
-                inflight,
-                inflight + 1,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => inflight = actual,
-            }
-        }
+    ) -> Result<Option<Probe>, ()> {
+        self.recovery
+            .reserve(half_open, now_ms, &self.inflight, max_concurrency)
     }
 
     #[cfg(test)]
@@ -168,6 +148,7 @@ impl ManagedUpstreamEndpoint {
         now_ms: u64,
     ) {
         self.mark_passive_success_at_with_cohort(
+            None,
             policy,
             None::<fn(u64, u64) -> Option<(u64, ())>>,
             None,
@@ -181,17 +162,25 @@ impl ManagedUpstreamEndpoint {
     /// state; `None` declines a pending scan without consuming it.
     pub(super) fn mark_passive_success_with_cohort<F>(
         &self,
+        probe: Option<Probe>,
         policy: Option<&PassiveHealthPolicy>,
         compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
     ) where
         F: FnOnce(u64, u64) -> Option<(u64, ())>,
     {
-        self.mark_passive_success_at_with_cohort(policy, compare, cohort, monotonic_now_ms());
+        self.mark_passive_success_at_with_cohort(
+            probe,
+            policy,
+            compare,
+            cohort,
+            monotonic_now_ms(),
+        );
     }
 
     pub(super) fn mark_passive_success_at_with_cohort<F>(
         &self,
+        probe: Option<Probe>,
         policy: Option<&PassiveHealthPolicy>,
         compare: Option<F>,
         cohort: Option<&SuccessRateCohort>,
@@ -203,10 +192,12 @@ impl ManagedUpstreamEndpoint {
         // `is_healthy` and must see this recovery. Recording and scanning
         // happen atomically below, so the order between recovery and the
         // record itself does not affect bucket contents.
-        let recovered = policy
-            .map(|p| p.half_open)
-            .unwrap_or_default()
-            .recover(&self.unhealthy_until_ms, &self.probe_successes);
+        let recovered = self.recovery.recover(
+            policy.map(|p| p.half_open).unwrap_or_default(),
+            probe,
+            false,
+            now_millis(),
+        );
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
         if recovered {
@@ -312,7 +303,7 @@ impl ManagedUpstreamEndpoint {
     ) where
         F: FnOnce(u64, u64) -> Option<(u64, ())>,
     {
-        self.probe_successes.store(0, Ordering::Relaxed);
+        self.recovery.reset_streak();
         let Some(policy) = policy else {
             return;
         };
@@ -387,8 +378,7 @@ impl ManagedUpstreamEndpoint {
         let shift = self.adaptive.next_backoff_shift();
         let scaled_ms = (duration.as_millis() as u64).saturating_mul(1u64 << shift);
         let until = now_millis().saturating_add(scaled_ms);
-        self.probe_successes.store(0, Ordering::Relaxed);
-        self.unhealthy_until_ms.fetch_max(until, Ordering::Release);
+        self.recovery.eject(until);
         self.adaptive.reset();
         super::metrics::ejection(reason.as_label());
     }
@@ -475,7 +465,7 @@ impl UpstreamProxyCluster {
         let start = self.rr_counter.fetch_add(1, Ordering::Relaxed) % endpoints.len();
         for offset in 0..endpoints.len() {
             let endpoint = endpoints[(start + offset) % endpoints.len()].clone();
-            if endpoint.try_reserve(
+            if let Ok(probe) = endpoint.try_reserve(
                 now_ms,
                 self.max_concurrency,
                 self.passive_health
@@ -490,7 +480,7 @@ impl UpstreamProxyCluster {
                     passive_health: self.passive_health.clone(),
                     success_rate_cohort: self.success_rate_cohort.clone(),
                     cluster: Some(Arc::downgrade(self)),
-                    _permit: Some(EndpointConcurrencyPermit { endpoint }),
+                    permit: Some(EndpointConcurrencyPermit { endpoint, probe }),
                 });
             }
         }
@@ -830,21 +820,30 @@ mod half_open_tests {
         let endpoint = ManagedUpstreamEndpoint::new(
             parse_upstream_proxy_endpoint("http://127.0.0.1:3128").unwrap(),
         );
-        endpoint.unhealthy_until_ms.store(100, Ordering::Relaxed);
+        endpoint.recovery.eject(100);
         let reserve = |now| endpoint.try_reserve(now, None, policy.half_open);
-        assert!(!reserve(99));
-        assert!(!reserve(111));
-        assert!(reserve(100));
-        assert!(reserve(110));
-        assert!(!reserve(110));
-        let success = || endpoint.mark_passive_success(Some(&policy));
-        success();
-        assert!(!reserve(110));
+        assert!(reserve(99).is_err());
+        // No traffic in the initial window. The next attempt opens a fresh one.
+        let first = reserve(111).unwrap();
+        let second = reserve(121).unwrap();
+        assert!(reserve(121).is_err());
+        let success = |probe| {
+            endpoint.mark_passive_success_with_cohort(
+                probe,
+                Some(&policy),
+                None::<fn(u64, u64) -> Option<(u64, ())>>,
+                None,
+            )
+        };
+        success(first);
+        assert!(reserve(121).is_err());
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
-        success();
-        assert!(!reserve(110));
-        success();
-        assert!(reserve(111));
+        success(second);
+        assert!(reserve(121).is_err());
+        endpoint.recovery.release(first);
+        endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
+        success(reserve(121).unwrap());
+        assert_eq!(reserve(122), Ok(None));
     }
 
     #[test]
@@ -852,9 +851,6 @@ mod half_open_tests {
         let endpoint = Arc::new(ManagedUpstreamEndpoint::new(
             parse_upstream_proxy_endpoint("http://127.0.0.1:3128").expect("endpoint"),
         ));
-        endpoint
-            .unhealthy_until_ms
-            .store(now_millis().saturating_sub(1).max(1), Ordering::Relaxed);
         let cluster = Arc::new(UpstreamProxyCluster {
             key: Arc::<str>::from("half-open"),
             static_endpoints: Arc::new(vec![endpoint.clone()]),
@@ -868,15 +864,21 @@ mod half_open_tests {
             rr_counter: AtomicUsize::new(0),
         });
 
+        let healthy = cluster.select().unwrap();
+        healthy.endpoint.recovery.eject(1);
+        healthy.mark_http_response(hyper::StatusCode::OK, Duration::ZERO);
+        drop(healthy);
         let first = cluster.select().expect("first half-open probe");
         assert!(
             cluster.select().is_err(),
             "a second half-open probe must wait for the first to finish"
         );
         drop(first);
-        assert!(
-            cluster.select().is_ok(),
-            "a new probe is allowed after the first finishes"
-        );
+        let next = cluster
+            .select()
+            .expect("a new probe after the first finishes");
+        next.mark_http_response(hyper::StatusCode::OK, Duration::ZERO);
+        assert_eq!(next.endpoint.recovery.until(), 0);
+        assert!(cluster.select().is_ok());
     }
 }

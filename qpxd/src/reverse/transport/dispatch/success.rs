@@ -41,6 +41,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         http_modules,
         audit_ctx,
         attempt_idx,
+        probe,
         selected_upstream,
         upstream_cert,
         interim,
@@ -111,7 +112,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         .await?
     {
         if let Some(upstream) = selected_upstream {
-            record_reverse_upstream_status(upstream, route, resp.status(), started);
+            record_reverse_upstream_status(probe, upstream, route, resp.status(), started);
         }
         let stale = crate::http::capture::stream::emit_optional_response_for_export(
             R::from_finalized_owner(stale),
@@ -125,7 +126,7 @@ pub(super) async fn handle_reverse_success<R: ReverseTerminalResponse>(
         ))));
     }
     if let Some(upstream) = selected_upstream {
-        record_reverse_upstream_status(upstream, route, resp.status(), started);
+        record_reverse_upstream_status(probe, upstream, route, resp.status(), started);
     }
     record_reverse_success_metrics(state, started);
     let resp = finalize_reverse_dispatch_response::<R>(ReverseFinalizeResponseInput {
@@ -421,6 +422,7 @@ edges:
                         http_modules: &mut modules,
                         audit_ctx: &audit,
                         attempt_idx: 0,
+                        probe: None,
                         selected_upstream: (case != "ipc").then_some(&selected),
                         upstream_cert: None,
                         interim,

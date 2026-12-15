@@ -1,6 +1,7 @@
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, HalfOpenPolicy, LatencyWindow, PassiveFailureCounters,
-    PassiveFailureKind, SuccessRateCohort, SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
+    AdaptiveEjection, EjectionReason, HalfOpenPolicy, HalfOpenState, LatencyWindow,
+    PassiveFailureCounters, PassiveFailureKind, Probe, SuccessRateCohort, SuccessRatePolicy,
+    SuccessRateWindow, monotonic_now_ms,
 };
 use qpx_core::config::{EndpointLifecycleConfig, HealthCheckConfig, HttpHealthCheckConfig};
 use std::sync::Arc;
@@ -138,8 +139,7 @@ pub(super) struct UpstreamEndpoint {
     pub(super) target: String,
     pub(super) origin: OriginEndpoint,
     failures: AtomicU32,
-    unhealthy_until_ms: AtomicU64,
-    probe_successes: AtomicU32,
+    recovery: HalfOpenState,
     pub(super) inflight: AtomicUsize,
     passive: PassiveFailureCounters,
     adaptive: AdaptiveEjection,
@@ -161,8 +161,7 @@ impl UpstreamEndpoint {
             target: origin.label().to_string(),
             origin,
             failures: AtomicU32::new(0),
-            unhealthy_until_ms: AtomicU64::new(0),
-            probe_successes: AtomicU32::new(0),
+            recovery: HalfOpenState::default(),
             inflight: AtomicUsize::new(0),
             passive: PassiveFailureCounters::new(),
             adaptive: AdaptiveEjection::new(),
@@ -176,20 +175,11 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
-        self.unhealthy_until_ms.load(Ordering::Relaxed) <= now_ms
+        self.recovery.until() <= now_ms
     }
 
-    pub(super) fn admits_probe(
-        &self,
-        policy: HalfOpenPolicy,
-        now_ms: u64,
-        inflight: usize,
-    ) -> bool {
-        policy.admits(
-            self.unhealthy_until_ms.load(Ordering::Acquire),
-            now_ms,
-            inflight,
-        )
+    pub(super) fn admits_probe(&self, policy: HalfOpenPolicy, now_ms: u64) -> bool {
+        self.recovery.admits(policy, now_ms)
     }
 
     /// Hold one in-flight attempt count, released exactly once: explicitly
@@ -203,15 +193,18 @@ impl UpstreamEndpoint {
         self: &Arc<Self>,
         policy: HalfOpenPolicy,
     ) -> Option<InflightAttemptGuard> {
-        self.inflight
-            .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
-                (!self.has_time_dependent_admission_state()
-                    || self.admits_probe(policy, now_millis(), n))
-                .then_some(n + 1)
-            })
+        let now = if self.recovery.until() == 0 {
+            0
+        } else {
+            now_millis()
+        };
+        let probe = self
+            .recovery
+            .reserve(policy, now, &self.inflight, None)
             .ok()?;
         Some(InflightAttemptGuard {
-            endpoint: Some(self.clone()),
+            endpoint: self.clone(),
+            probe,
         })
     }
 
@@ -221,7 +214,7 @@ impl UpstreamEndpoint {
         self: &Arc<Self>,
         policy: HalfOpenPolicy,
     ) -> Result<Option<InflightAttemptGuard>, ()> {
-        if self.unhealthy_until_ms.load(Ordering::Acquire) == 0 {
+        if self.recovery.until() == 0 {
             return Ok(None);
         }
         self.try_hold_inflight(policy).map(Some).ok_or(())
@@ -232,11 +225,29 @@ impl UpstreamEndpoint {
     }
 
     fn refresh_admission_state(&self) {
-        let active = self.unhealthy_until_ms.load(Ordering::Relaxed) != 0
+        let active = self.recovery.until() != 0
             || self.recovery_start_ms.load(Ordering::Relaxed) != 0
             || self.warmup_until_ms.load(Ordering::Relaxed) != 0
             || self.drain_deadline_ms.load(Ordering::Relaxed) != 0;
         self.admission_state_active.store(active, Ordering::Release);
+    }
+
+    fn allows_active_recovery(passive: Option<&PassiveHealthRuntime>) -> bool {
+        passive
+            .and_then(|p| p.success_rate)
+            .is_none_or(|p| p.allow_probe_uneject)
+    }
+
+    pub(super) fn active_probe(
+        &self,
+        lifecycle: &EndpointLifecycleRuntime,
+        passive: Option<&PassiveHealthRuntime>,
+    ) -> Option<Probe> {
+        if !Self::allows_active_recovery(passive) {
+            return None;
+        }
+        self.recovery
+            .active_probe(lifecycle.half_open, now_millis())
     }
 
     /// Active health-check probe success. Probe outcomes never feed the
@@ -247,21 +258,19 @@ impl UpstreamEndpoint {
     /// an ejected host stays out until data-plane traffic recovers it.
     pub(super) fn mark_success(
         &self,
+        probe: Option<Probe>,
         lifecycle: &EndpointLifecycleRuntime,
         passive: Option<&PassiveHealthRuntime>,
     ) {
-        let allow = passive
-            .and_then(|policy| policy.success_rate)
-            .is_none_or(|success_rate| success_rate.allow_probe_uneject);
         // Active streak always resets: a passing probe means the prober saw
         // the host alive, even while a passive ejection holds the host out.
         self.failures.store(0, Ordering::Relaxed);
-        if !allow {
+        if !Self::allows_active_recovery(passive) {
             return;
         }
-        let recovered = lifecycle
-            .half_open
-            .recover_active(&self.unhealthy_until_ms, &self.probe_successes);
+        let recovered = self
+            .recovery
+            .recover(lifecycle.half_open, probe, true, now_millis());
         self.passive.reset_all();
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -269,16 +278,17 @@ impl UpstreamEndpoint {
         }
     }
 
-    pub(super) fn mark_response_success(&self, lifecycle: &EndpointLifecycleRuntime) {
-        if self.failures.load(Ordering::Relaxed) == 0
-            && self.probe_successes.load(Ordering::Relaxed) == 0
-            && self.unhealthy_until_ms.load(Ordering::Acquire) == 0
-        {
+    pub(super) fn mark_response_success(
+        &self,
+        probe: Option<Probe>,
+        lifecycle: &EndpointLifecycleRuntime,
+    ) {
+        if self.failures.load(Ordering::Relaxed) == 0 && probe.is_none() {
             return;
         }
-        let recovered = lifecycle
-            .half_open
-            .recover(&self.unhealthy_until_ms, &self.probe_successes);
+        let recovered = self
+            .recovery
+            .recover(lifecycle.half_open, probe, false, now_millis());
         self.failures.store(0, Ordering::Relaxed);
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -291,7 +301,7 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn mark_failure_at(&self, policy: &HealthCheckRuntime, now_ms: u64) {
-        self.probe_successes.store(0, Ordering::Relaxed);
+        self.recovery.reset_streak();
         let fails = self
             .failures
             .fetch_add(1, Ordering::Relaxed)
@@ -307,29 +317,21 @@ impl UpstreamEndpoint {
         lifecycle: &EndpointLifecycleRuntime,
         passive: Option<&PassiveHealthRuntime>,
     ) {
-        self.mark_passive_success_at(lifecycle, passive, monotonic_now_ms());
-    }
-
-    #[cfg(test)]
-    pub(super) fn mark_passive_success_at(
-        &self,
-        lifecycle: &EndpointLifecycleRuntime,
-        passive: Option<&PassiveHealthRuntime>,
-        now_ms: u64,
-    ) {
-        self.mark_passive_success_at_with_cohort(lifecycle, passive, None, None, now_ms);
+        self.mark_passive_success_with_cohort(None, lifecycle, passive, None, None);
     }
 
     /// Data-plane success: records interval evidence, follows the existing
     /// recovery path, then evaluates a newly completed peer cohort once.
     pub(super) fn mark_passive_success_with_cohort(
         &self,
+        probe: Option<Probe>,
         lifecycle: &EndpointLifecycleRuntime,
         passive: Option<&PassiveHealthRuntime>,
         peers: Option<&[Arc<UpstreamEndpoint>]>,
         cohort: Option<&SuccessRateCohort>,
     ) {
         self.mark_passive_success_at_with_cohort(
+            probe,
             lifecycle,
             passive,
             peers,
@@ -340,6 +342,7 @@ impl UpstreamEndpoint {
 
     pub(super) fn mark_passive_success_at_with_cohort(
         &self,
+        probe: Option<Probe>,
         lifecycle: &EndpointLifecycleRuntime,
         passive: Option<&PassiveHealthRuntime>,
         peers: Option<&[Arc<UpstreamEndpoint>]>,
@@ -349,9 +352,9 @@ impl UpstreamEndpoint {
         // Recover before closing any cohort: the close-time scan checks
         // `is_healthy` and must see this recovery. Recording and scanning
         // happen atomically below.
-        let recovered = lifecycle
-            .half_open
-            .recover(&self.unhealthy_until_ms, &self.probe_successes);
+        let recovered = self
+            .recovery
+            .recover(lifecycle.half_open, probe, false, now_millis());
         self.passive.reset_all();
         self.adaptive.note_success_and_maybe_trim();
         if recovered {
@@ -500,7 +503,7 @@ impl UpstreamEndpoint {
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
     ) {
-        self.probe_successes.store(0, Ordering::Relaxed);
+        self.recovery.reset_streak();
         let Some(policy) = policy else {
             return;
         };
@@ -648,8 +651,7 @@ impl UpstreamEndpoint {
             None => scaled_ms,
         };
         let until = now_ms.saturating_add(scaled_ms);
-        self.probe_successes.store(0, Ordering::Relaxed);
-        self.unhealthy_until_ms.fetch_max(until, Ordering::Release);
+        self.recovery.eject(until);
         self.admission_state_active.store(true, Ordering::Release);
         self.adaptive.reset();
         super::metrics::upstream_ejection(reason.as_label());
@@ -763,22 +765,20 @@ impl UpstreamEndpoint {
 /// Owns one in-flight attempt count on an endpoint; see
 /// `UpstreamEndpoint::try_hold_inflight`.
 pub(super) struct InflightAttemptGuard {
-    endpoint: Option<Arc<UpstreamEndpoint>>,
+    endpoint: Arc<UpstreamEndpoint>,
+    pub(super) probe: Option<Probe>,
 }
 
 impl InflightAttemptGuard {
-    pub(super) fn release(mut self) {
-        if let Some(endpoint) = self.endpoint.take() {
-            endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
-        }
+    pub(super) fn release(self) -> Option<Probe> {
+        self.probe
     }
 }
 
 impl Drop for InflightAttemptGuard {
     fn drop(&mut self) {
-        if let Some(endpoint) = self.endpoint.take() {
-            endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
-        }
+        self.endpoint.recovery.release(self.probe);
+        self.endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -834,6 +834,7 @@ mod tests {
             for peer in &healthy {
                 for _ in 0..7 {
                     peer.mark_passive_success_at_with_cohort(
+                        None,
                         &lifecycle,
                         Some(&policy),
                         Some(peers.as_slice()),
@@ -844,6 +845,7 @@ mod tests {
             }
             for _ in 0..8 {
                 failing.mark_passive_success_at_with_cohort(
+                    None,
                     &lifecycle,
                     Some(&policy),
                     Some(peers.as_slice()),
@@ -869,6 +871,7 @@ mod tests {
                 let late_successes = if incomplete && index == 3 { 0 } else { 3 };
                 for _ in 0..late_successes {
                     peer.mark_passive_success_at_with_cohort(
+                        None,
                         &lifecycle,
                         Some(&policy),
                         Some(peers.as_slice()),
@@ -878,6 +881,7 @@ mod tests {
                 }
             }
             healthy[0].mark_passive_success_at_with_cohort(
+                None,
                 &lifecycle,
                 Some(&policy),
                 Some(peers.as_slice()),
@@ -950,6 +954,7 @@ mod tests {
         for peer in &healthy {
             for _ in 0..10 {
                 peer.mark_passive_success_at_with_cohort(
+                    None,
                     &lifecycle,
                     Some(&policy),
                     Some(peers.as_slice()),
@@ -960,6 +965,7 @@ mod tests {
         }
         for _ in 0..8 {
             failing.mark_passive_success_at_with_cohort(
+                None,
                 &lifecycle,
                 Some(&policy),
                 Some(peers.as_slice()),
@@ -977,6 +983,7 @@ mod tests {
             );
         }
         healthy[0].mark_passive_success_at_with_cohort(
+            None,
             &lifecycle,
             Some(&policy),
             Some(peers.as_slice()),
@@ -990,7 +997,11 @@ mod tests {
         let before = failing.success_snapshot(&policy, now);
         // Active probe success must neither feed the interval nor clear the
         // passive ejection when the knob is at its default (false).
-        failing.mark_success(&lifecycle, Some(&policy));
+        failing.mark_success(
+            failing.active_probe(&lifecycle, Some(&policy)),
+            &lifecycle,
+            Some(&policy),
+        );
         assert!(
             !failing.is_healthy(now + 1_000),
             "probe success must not uneject a success-rate ejection by default"
@@ -1001,7 +1012,15 @@ mod tests {
             "probe success must not feed interval counters"
         );
         // Data-plane recovery still unejects through the normal path.
-        failing.mark_passive_success_at(&lifecycle, Some(&policy), now + 1_001);
+        let guard = failing.try_hold_inflight(lifecycle.half_open).unwrap();
+        failing.mark_passive_success_at_with_cohort(
+            guard.release(),
+            &lifecycle,
+            Some(&policy),
+            None,
+            None,
+            now + 1_001,
+        );
         assert!(
             failing.is_healthy(now + 1_001),
             "data-plane success must still recover the host"
@@ -1045,7 +1064,11 @@ mod tests {
         };
         endpoint.mark_passive_failure(Some(&eject_policy), PassiveFailureKind::Http5xx, None);
         assert!(!endpoint.is_healthy(now_millis()));
-        endpoint.mark_success(&lifecycle, Some(&denied_policy));
+        endpoint.mark_success(
+            endpoint.active_probe(&lifecycle, Some(&denied_policy)),
+            &lifecycle,
+            Some(&denied_policy),
+        );
         assert!(
             !endpoint.is_healthy(now_millis()),
             "default must keep the ejection"
@@ -1061,7 +1084,11 @@ mod tests {
             None,
         );
         assert!(!endpoint.is_healthy(now_millis()));
-        endpoint.mark_success(&lifecycle, Some(&allowed_policy));
+        endpoint.mark_success(
+            endpoint.active_probe(&lifecycle, Some(&allowed_policy)),
+            &lifecycle,
+            Some(&allowed_policy),
+        );
         assert!(
             endpoint.is_healthy(now_millis()),
             "allow_probe_uneject=true must let probes recover"
@@ -1088,6 +1115,7 @@ mod tests {
             for peer in &healthy {
                 for _ in 0..10 {
                     peer.mark_passive_success_at_with_cohort(
+                        None,
                         &lifecycle,
                         Some(&policy),
                         Some(peers.as_slice()),
@@ -1098,6 +1126,7 @@ mod tests {
             }
             for _ in 0..9 {
                 failing.mark_passive_success_at_with_cohort(
+                    None,
                     &lifecycle,
                     Some(&policy),
                     Some(peers.as_slice()),
@@ -1116,6 +1145,7 @@ mod tests {
             }
             assert!(failing.is_healthy(now + 1), "the cohort is still open");
             healthy[0].mark_passive_success_at_with_cohort(
+                None,
                 &lifecycle,
                 Some(&policy),
                 Some(peers.as_slice()),
@@ -1164,6 +1194,7 @@ mod tests {
         for peer in &healthy {
             for _ in 0..10 {
                 peer.mark_passive_success_at_with_cohort(
+                    None,
                     &lifecycle,
                     Some(&policy),
                     Some(peers.as_slice()),
@@ -1174,6 +1205,7 @@ mod tests {
         }
         for _ in 0..8 {
             failing.mark_passive_success_at_with_cohort(
+                None,
                 &lifecycle,
                 Some(&policy),
                 Some(peers.as_slice()),
@@ -1196,6 +1228,7 @@ mod tests {
         // sampled interval zero, so the target ejects even though the
         // recording host never sampled it.
         unsampled.mark_passive_success_at_with_cohort(
+            None,
             &lifecycle,
             Some(&policy),
             Some(peers.as_slice()),
@@ -1208,6 +1241,7 @@ mod tests {
         );
         // A repeat boundary trigger must not re-scan the consumed interval.
         healthy[0].mark_passive_success_at_with_cohort(
+            None,
             &lifecycle,
             Some(&policy),
             Some(peers.as_slice()),
@@ -1294,10 +1328,7 @@ mod tests {
     }
 
     fn ejection_span_ms(endpoint: &UpstreamEndpoint) -> u64 {
-        endpoint
-            .unhealthy_until_ms
-            .load(Ordering::Relaxed)
-            .saturating_sub(now_millis())
+        endpoint.recovery.until().saturating_sub(now_millis())
     }
 
     #[test]
@@ -1327,7 +1358,7 @@ mod tests {
     fn response_success_keeps_the_clean_path_free_of_adaptive_updates() {
         let endpoint = UpstreamEndpoint::new("http://example".to_string());
 
-        endpoint.mark_response_success(&EndpointLifecycleRuntime::default());
+        endpoint.mark_response_success(None, &EndpointLifecycleRuntime::default());
 
         assert_eq!(endpoint.adaptive.successes(), 0);
         assert!(!endpoint.has_time_dependent_admission_state());
@@ -1350,18 +1381,27 @@ mod tests {
             endpoint.mark_failure(&policy);
             assert!(!endpoint.is_healthy(now_millis()));
 
-            endpoint.mark_response_success(&lifecycle);
+            endpoint.mark_response_success(None, &lifecycle);
             assert!(!endpoint.is_healthy(now_millis()));
             assert_eq!(endpoint.failures.load(Ordering::Relaxed), 0);
 
-            // Expire the cooldown without sleeping or clearing the half-open state.
-            endpoint.unhealthy_until_ms.store(1, Ordering::Release);
+            // A healthy attempt survives an ejection and its entire cooldown.
+            let endpoint = Arc::new(UpstreamEndpoint::new("http://example".to_string()));
+            let healthy = endpoint.try_hold_inflight(lifecycle.half_open).unwrap();
+            endpoint.mark_failure_at(&policy, 1);
+            let until = endpoint.recovery.until();
+            let success = || {
+                let guard = endpoint.try_hold_inflight(lifecycle.half_open).unwrap();
+                endpoint.mark_response_success(guard.release(), &lifecycle);
+            };
+            endpoint.mark_response_success(healthy.release(), &lifecycle);
+            assert_eq!(endpoint.recovery.until(), until);
             for _ in 1..required {
-                endpoint.mark_response_success(&lifecycle);
-                assert_eq!(endpoint.unhealthy_until_ms.load(Ordering::Acquire), 1);
+                success();
+                assert_eq!(endpoint.recovery.until(), until);
             }
-            endpoint.mark_response_success(&lifecycle);
-            assert_eq!(endpoint.unhealthy_until_ms.load(Ordering::Acquire), 0);
+            success();
+            assert_eq!(endpoint.recovery.until(), 0);
             assert!(endpoint.is_healthy(now_millis()));
         }
     }
@@ -1405,14 +1445,14 @@ mod tests {
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset, None);
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_eq!(
-            endpoint.unhealthy_until_ms.load(Ordering::Relaxed),
+            endpoint.recovery.until(),
             0,
             "an unconfigured reset interrupts the 5xx streak"
         );
 
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_ne!(
-            endpoint.unhealthy_until_ms.load(Ordering::Relaxed),
+            endpoint.recovery.until(),
             0,
             "two adjacent 5xx failures still eject"
         );

@@ -600,7 +600,7 @@ pub(in crate::reverse) async fn dispatch_prepared_raw_http1_request(
             return Err(anyhow!("upstream timeout"));
         }
     };
-    record_reverse_upstream_status(selected_upstream, route, proxied.status(), started);
+    record_reverse_upstream_status(None, selected_upstream, route, proxied.status(), started);
     if proxied.supports_direct_relay(route.plan.streaming.max_response_body_bytes) {
         proxied.finalize(prepared.state.plan.identity.proxy_name.as_ref());
         proxied.response_body_read_timeout =

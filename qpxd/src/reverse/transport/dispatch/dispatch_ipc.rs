@@ -175,6 +175,7 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
                     http_modules,
                     audit_ctx,
                     attempt_idx,
+                    probe: None,
                     selected_upstream: None,
                     upstream_cert: None,
                     interim: InterimList::new(),
@@ -339,13 +340,17 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
         ),
     )
     .await;
-    if let Some(guard) = inflight_guard {
-        guard.release();
-    }
+    let probe = inflight_guard.and_then(|guard| guard.release());
     match response {
         Ok(Ok(mut resp)) => {
             if let Some(upstream) = selected_upstream.as_ref() {
-                record_reverse_upstream_status(upstream, route, resp.status(), Some(started));
+                record_reverse_upstream_status(
+                    probe,
+                    upstream,
+                    route,
+                    resp.status(),
+                    Some(started),
+                );
             }
             if qpx_observability::metrics_enabled() {
                 super::super::metrics::upstream_latency(state, started.elapsed());

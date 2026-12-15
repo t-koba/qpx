@@ -328,16 +328,16 @@ fn half_open_reverse_selection_and_recovery() {
     };
     policy.lifecycle.half_open.probe_timeout_ms = Some(10);
     assert!(select(&policy, 111));
-    assert!(!select(&policy, 112));
+    assert!(select(&policy, 112));
     policy.lifecycle.half_open.probe_timeout_ms = None;
     let reserve = || endpoint.try_hold_inflight(policy.lifecycle.half_open);
-    let _first = reserve().unwrap();
+    let first = reserve().unwrap();
     assert!(select(&policy, 101));
-    let _second = reserve().unwrap();
+    let second = reserve().unwrap();
     assert!(reserve().is_none());
-    endpoint.mark_passive_success(&policy.lifecycle, None);
+    endpoint.mark_passive_success_with_cohort(first.probe, &policy.lifecycle, None, None, None);
     assert!(!select(&policy, 101));
-    endpoint.mark_passive_success(&policy.lifecycle, None);
+    endpoint.mark_passive_success_with_cohort(second.probe, &policy.lifecycle, None, None, None);
     assert!(select(&policy, 101));
 }
 
@@ -369,7 +369,9 @@ fn half_open_endpoint_requires_zero_inflight() {
     let failed_at = 1_000_000u64;
     half_open.mark_failure_at(&policy.health, failed_at);
     let now_ms = failed_at.saturating_add(policy.health.cooldown.as_millis() as u64);
-    half_open.inflight.store(1, Ordering::Relaxed);
+    let held = half_open
+        .try_hold_inflight(policy.lifecycle.half_open)
+        .unwrap();
 
     let selected = select_upstream_inner_at(
         &[healthy.clone(), half_open.clone()],
@@ -382,7 +384,7 @@ fn half_open_endpoint_requires_zero_inflight() {
     .expect("selected");
     assert_eq!(selected.target, healthy.target);
 
-    half_open.inflight.store(0, Ordering::Relaxed);
+    drop(held);
     let selected = select_upstream_inner_at(
         std::slice::from_ref(&half_open),
         &policy,
@@ -408,7 +410,7 @@ fn recovered_endpoint_enters_warmup_then_slow_start() {
     endpoint.mark_failure(&health);
     endpoint.mark_failure(&health);
     endpoint.mark_failure(&health);
-    endpoint.mark_success(&lifecycle, None);
+    endpoint.mark_success(endpoint.active_probe(&lifecycle, None), &lifecycle, None);
 
     let now_ms = now_millis();
     assert!(matches!(

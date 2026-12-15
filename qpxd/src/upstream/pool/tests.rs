@@ -263,6 +263,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
         for peer in &healthy {
             for _ in 0..7 {
                 peer.mark_passive_success_at_with_cohort(
+                    None,
                     Some(&policy),
                     Some(group_compare(&peers, &policy)),
                     Some(&cohort),
@@ -272,6 +273,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
         }
         for _ in 0..8 {
             failing.mark_passive_success_at_with_cohort(
+                None,
                 Some(&policy),
                 Some(group_compare(&peers, &policy)),
                 Some(&cohort),
@@ -296,6 +298,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
             let late_successes = if incomplete && index == 3 { 0 } else { 3 };
             for _ in 0..late_successes {
                 peer.mark_passive_success_at_with_cohort(
+                    None,
                     Some(&policy),
                     Some(group_compare(&peers, &policy)),
                     Some(&cohort),
@@ -304,6 +307,7 @@ fn completed_peer_cohort_handles_late_eligibility_and_minimum_hosts() {
             }
         }
         healthy[0].mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             Some(group_compare(&peers, &policy)),
             Some(&cohort),
@@ -384,6 +388,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     for peer in &healthy {
         for _ in 0..10 {
             peer.mark_passive_success_at_with_cohort(
+                None,
                 Some(&policy),
                 None::<CompareNone>,
                 Some(&cohort),
@@ -393,6 +398,7 @@ fn stale_selection_snapshot_does_not_consume_completed_cohort() {
     }
     for _ in 0..8 {
         failing.mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             None::<CompareNone>,
             Some(&cohort),
@@ -513,6 +519,7 @@ fn removed_forward_endpoint_late_outcome_does_not_consume_live_scan() {
     for peer in healthy.iter().chain(replacements.iter()) {
         for _ in 0..10 {
             peer.mark_passive_success_at_with_cohort(
+                None,
                 Some(&policy),
                 None::<CompareNone>,
                 Some(&cohort),
@@ -522,6 +529,7 @@ fn removed_forward_endpoint_late_outcome_does_not_consume_live_scan() {
     }
     for _ in 0..10 {
         removed.mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             None::<CompareNone>,
             Some(&cohort),
@@ -530,6 +538,7 @@ fn removed_forward_endpoint_late_outcome_does_not_consume_live_scan() {
     }
     for _ in 0..8 {
         failing.mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             None::<CompareNone>,
             Some(&cohort),
@@ -630,6 +639,7 @@ fn unsampled_peer_triggers_group_chosen_cohort_scan() {
     for peer in &healthy {
         for _ in 0..10 {
             peer.mark_passive_success_at_with_cohort(
+                None,
                 Some(&policy),
                 None::<CompareNone>,
                 Some(&cohort),
@@ -639,6 +649,7 @@ fn unsampled_peer_triggers_group_chosen_cohort_scan() {
     }
     for _ in 0..8 {
         failing.mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             None::<CompareNone>,
             Some(&cohort),
@@ -833,6 +844,7 @@ fn forward_local_failures_follow_include_flag() {
         for peer in &healthy {
             for _ in 0..10 {
                 peer.mark_passive_success_at_with_cohort(
+                    None,
                     Some(&policy),
                     Some(group_compare(&peers, &policy)),
                     Some(&cohort),
@@ -842,6 +854,7 @@ fn forward_local_failures_follow_include_flag() {
         }
         for _ in 0..9 {
             failing.mark_passive_success_at_with_cohort(
+                None,
                 Some(&policy),
                 Some(group_compare(&peers, &policy)),
                 Some(&cohort),
@@ -860,6 +873,7 @@ fn forward_local_failures_follow_include_flag() {
         }
         assert!(failing.is_healthy(now_millis()), "the cohort is still open");
         healthy[0].mark_passive_success_at_with_cohort(
+            None,
             Some(&policy),
             Some(group_compare(&peers, &policy)),
             Some(&cohort),

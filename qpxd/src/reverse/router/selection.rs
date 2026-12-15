@@ -278,7 +278,7 @@ fn eligible_state(
     now_ms: u64,
 ) -> Option<EndpointLifecycleState> {
     let inflight = endpoint.inflight.load(Ordering::Relaxed);
-    if !endpoint.admits_probe(policy.lifecycle.half_open, now_ms, inflight)
+    if !endpoint.admits_probe(policy.lifecycle.half_open, now_ms)
         || endpoint.is_draining()
         || policy
             .max_upstream_concurrency

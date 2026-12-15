@@ -432,6 +432,7 @@ impl ReverseRouter {
                         upstreams.extend(endpoints.iter().cloned());
                     }
                     for upstream in &upstreams {
+                        let probe = upstream.active_probe(&lifecycle, passive.as_ref());
                         let healthy = matches!(
                             timeout(
                                 policy.timeout,
@@ -445,7 +446,7 @@ impl ReverseRouter {
                             Ok(Ok(_))
                         );
                         if healthy {
-                            upstream.mark_success(&lifecycle, passive.as_ref());
+                            upstream.mark_success(probe, &lifecycle, passive.as_ref());
                         } else {
                             upstream.mark_failure(&policy);
                         }

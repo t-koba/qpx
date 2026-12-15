@@ -1,7 +1,7 @@
 use super::cluster::UpstreamProxyCluster;
 use super::cluster::{ManagedUpstreamEndpoint, PassiveHealthPolicy};
 use crate::runtime::now_millis;
-use crate::upstream::health::{EjectionReason, PassiveFailureKind, SuccessRateCohort};
+use crate::upstream::health::{EjectionReason, PassiveFailureKind, Probe, SuccessRateCohort};
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use anyhow::Result;
 use hyper::StatusCode;
@@ -14,11 +14,13 @@ use tokio::time::Duration;
 use url::Url;
 
 pub(super) struct EndpointConcurrencyPermit {
+    pub(super) probe: Option<Probe>,
     pub(super) endpoint: Arc<ManagedUpstreamEndpoint>,
 }
 
 impl Drop for EndpointConcurrencyPermit {
     fn drop(&mut self) {
+        self.endpoint.recovery.release(self.probe);
         self.endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -30,7 +32,7 @@ pub(crate) struct ResolvedUpstreamProxy {
     pub(super) passive_health: Option<PassiveHealthPolicy>,
     pub(super) success_rate_cohort: Arc<SuccessRateCohort>,
     pub(super) cluster: Option<Weak<UpstreamProxyCluster>>,
-    pub(super) _permit: Option<EndpointConcurrencyPermit>,
+    pub(super) permit: Option<EndpointConcurrencyPermit>,
 }
 
 impl ResolvedUpstreamProxy {
@@ -44,7 +46,7 @@ impl ResolvedUpstreamProxy {
             passive_health: None,
             success_rate_cohort: Arc::new(SuccessRateCohort::new()),
             cluster: None,
-            _permit: None,
+            permit: None,
         })
     }
 
@@ -119,6 +121,7 @@ impl ResolvedUpstreamProxy {
     pub(crate) fn mark_success(&self) {
         if self.passive_health.is_some() {
             self.endpoint.mark_passive_success_with_cohort(
+                self.permit.as_ref().and_then(|p| p.probe),
                 self.passive_health.as_ref(),
                 self.success_rate_compare(),
                 Some(&self.success_rate_cohort),
@@ -137,6 +140,7 @@ impl ResolvedUpstreamProxy {
             return;
         }
         self.endpoint.mark_passive_success_with_cohort(
+            self.permit.as_ref().and_then(|p| p.probe),
             self.passive_health.as_ref(),
             self.success_rate_compare(),
             Some(&self.success_rate_cohort),
@@ -176,6 +180,7 @@ impl ResolvedUpstreamProxy {
     pub(super) fn mark_success_at(&self, now_ms: u64) {
         if self.passive_health.is_some() {
             self.endpoint.mark_passive_success_at_with_cohort(
+                self.permit.as_ref().and_then(|p| p.probe),
                 self.passive_health.as_ref(),
                 self.success_rate_compare(),
                 Some(&self.success_rate_cohort),
@@ -198,6 +203,7 @@ impl ResolvedUpstreamProxy {
             return;
         }
         self.endpoint.mark_passive_success_at_with_cohort(
+            self.permit.as_ref().and_then(|p| p.probe),
             self.passive_health.as_ref(),
             self.success_rate_compare(),
             Some(&self.success_rate_cohort),

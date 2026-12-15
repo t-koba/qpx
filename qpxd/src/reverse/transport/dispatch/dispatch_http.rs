@@ -146,9 +146,7 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
             },
         )
         .await;
-        if let Some(guard) = inflight_guard {
-            guard.release();
-        }
+        let probe = inflight_guard.and_then(|guard| guard.release());
         match response {
             Ok(Ok((interim, resp, upstream_cert, response_receipt))) => {
                 let upstream_status = resp.status();
@@ -195,6 +193,7 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
                     http_modules,
                     audit_ctx,
                     attempt_idx,
+                    probe,
                     selected_upstream: selected_upstream.as_ref(),
                     started,
                     response_receipt,

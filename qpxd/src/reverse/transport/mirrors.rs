@@ -62,6 +62,7 @@ pub(super) fn request_seed(conn: &ReverseConnInfo, host: &str, req: &OwnerReques
 }
 
 pub(super) fn record_reverse_upstream_status(
+    probe: Option<crate::upstream::health::Probe>,
     upstream: &UpstreamEndpoint,
     route: &HttpRoute,
     status: StatusCode,
@@ -78,7 +79,7 @@ pub(super) fn record_reverse_upstream_status(
             if policy.retry_attempts > 1 {
                 policy.retry_budget.record_success();
             }
-            upstream.mark_response_success(&policy.lifecycle);
+            upstream.mark_response_success(probe, &policy.lifecycle);
         }
         return;
     };
@@ -94,7 +95,13 @@ pub(super) fn record_reverse_upstream_status(
     if policy.retry_attempts > 1 {
         policy.retry_budget.record_success();
     }
-    upstream.mark_passive_success_with_cohort(&policy.lifecycle, Some(passive), peers, cohort);
+    upstream.mark_passive_success_with_cohort(
+        probe,
+        &policy.lifecycle,
+        Some(passive),
+        peers,
+        cohort,
+    );
     if passive.latency_threshold.is_some()
         && let Some(started) = started
     {
@@ -219,9 +226,9 @@ pub(super) fn dispatch_mirrors(
                 ),
             )
             .await;
-            inflight_guard.release();
+            let probe = inflight_guard.release();
             match response {
-                Ok(Ok(_)) => upstream_for_task.mark_response_success(&lifecycle),
+                Ok(Ok(_)) => upstream_for_task.mark_response_success(probe, &lifecycle),
                 Ok(Err(_)) | Err(_) => upstream_for_task.mark_failure(&health_policy),
             }
         });
@@ -279,9 +286,9 @@ pub(super) fn dispatch_streaming_mirrors(input: StreamingMirrorDispatch<'_>) {
                 ),
             )
             .await;
-            inflight_guard.release();
+            let probe = inflight_guard.release();
             match response {
-                Ok(Ok(_)) => upstream_for_task.mark_response_success(&lifecycle),
+                Ok(Ok(_)) => upstream_for_task.mark_response_success(probe, &lifecycle),
                 Ok(Err(_)) | Err(_) => upstream_for_task.mark_failure(&health_policy),
             }
         });
