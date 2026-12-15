@@ -545,10 +545,12 @@ mod epsv_tests {
 
     #[test]
     fn epsv_ignores_trailing_reply_text() {
+        // Framed RFC 2428 tuples: outer parens plus four identical delimiters.
+        // Unframed compatibility-tolerance forms are covered separately below.
         for line in [
             "Entering Extended Passive Mode (|||6446|) ready :)",
             "Entering Extended Passive Mode (|||6446|) (session ok)",
-            "Entering Extended Passive Mode ()))6446) ready :)",
+            "Entering Extended Passive Mode ()))6446)) ready :)",
         ] {
             assert_eq!(parse_epsv_port(&reply_line(line)).unwrap(), 6446, "{line}");
         }
@@ -562,6 +564,9 @@ mod epsv_tests {
 
     #[test]
     fn epsv_accepts_delimiters_that_appear_in_port_or_are_parentheses() {
+        // Compatibility tolerance for unframed forms (curl tolerates a missing
+        // outer paren; Apache rejects); the framed paren-delimiter form is
+        // shown in the trailing-text test.
         assert_eq!(parse_epsv_port(&reply("66664466")).unwrap(), 6446);
         assert_eq!(parse_epsv_port(&reply(")))6446)")).unwrap(), 6446);
         assert_eq!(parse_epsv_port(&reply("(((6446(")).unwrap(), 6446);
