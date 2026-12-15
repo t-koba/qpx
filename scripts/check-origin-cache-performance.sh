@@ -131,8 +131,8 @@ def require_record(record, context):
         fail(f"{context} has inconsistent FD measurements")
     attempts = nonnegative_integer(record, "sample_attempts", context)
     valid_samples = nonnegative_integer(record, "valid_samples", context)
-    if attempts == 0 or valid_samples < attempts // 2 + 1 or valid_samples > attempts:
-        fail(f"{context} lacks a majority of valid samples")
+    if attempts == 0 or valid_samples != attempts:
+        fail(f"{context} did not complete every sample round")
     requests = nonnegative_integer(record, "requests", context)
     completed = nonnegative_integer(record, "complete_requests", context)
     if requests == 0 or requests != completed:

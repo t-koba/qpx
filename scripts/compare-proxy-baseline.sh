@@ -158,10 +158,8 @@ def require_valid_sample(record):
     valid_samples = nonnegative_int(record, "valid_samples")
     if sample_attempts == 0:
         fail(f"proxy comparison record for {proxy} has no sample attempts")
-    if valid_samples > sample_attempts:
-        fail(f"proxy comparison record for {proxy} has impossible valid sample count")
-    if valid_samples < sample_attempts // 2 + 1:
-        fail(f"proxy comparison record for {proxy} lacks a majority of valid samples")
+    if valid_samples != sample_attempts:
+        fail(f"proxy comparison record for {proxy} did not complete every sample round")
     if record.get("aggregation") != "conservative_median_per_metric":
         fail(f"proxy comparison record for {proxy} uses an unsupported aggregation")
     if record.get("sampling_order") != "round_robin_interleaved":

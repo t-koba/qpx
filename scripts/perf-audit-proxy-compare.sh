@@ -16,7 +16,6 @@ SAMPLE_ATTEMPTS="${QPX_PROXY_COMPARE_SAMPLE_ATTEMPTS:-3}"
 # The unique-URL cache-miss workload is far noisier per sample than the hit
 # path, so it accepts its own attempt count.
 MISS_SAMPLE_ATTEMPTS="${QPX_PROXY_COMPARE_MISS_SAMPLE_ATTEMPTS:-$SAMPLE_ATTEMPTS}"
-MIN_VALID_SAMPLES="${QPX_PROXY_COMPARE_MIN_VALID_SAMPLES:-}"
 WARMUP_COOLDOWN_SECONDS="${QPX_PROXY_COMPARE_WARMUP_COOLDOWN_SECONDS:-0.25}"
 ACCESS_LOG_DRAIN_SECONDS="${QPX_PROXY_COMPARE_ACCESS_LOG_DRAIN_SECONDS:-1.25}"
 LOG_COMPACTION_SETTLE_SECONDS="${QPX_PROXY_COMPARE_LOG_COMPACTION_SETTLE_SECONDS:-0.75}"
@@ -1591,13 +1590,13 @@ PY
     attempt=$((attempt + 1))
   done
   valid_sample_count="$(wc -l <"$samples_file" | tr -d '[:space:]')"
-  if [ "$valid_sample_count" -lt "$MIN_VALID_SAMPLES" ]; then
+  if [ "$valid_sample_count" -lt 1 ]; then
     if [ "$mode" = "forward" ]; then
       status_after="$(safe_probe_forward_status "$port" "$probe_path")"
     else
       status_after="$(safe_probe_status "$port" "$probe_path")"
     fi
-    echo "${proxy} produced ${valid_sample_count}/${SAMPLE_ATTEMPTS} valid benchmark samples; ${MIN_VALID_SAMPLES} required" >&2
+    echo "${proxy} produced ${valid_sample_count}/${SAMPLE_ATTEMPTS} valid benchmark samples; 1 required" >&2
     record_invalid_sample "$bench" "$proxy" "$body_kind" "$body_bytes" "${status_before:-200}" "$status_after" "insufficient_valid_samples"
     if [ -n "${failed_sample:-}" ]; then
       cat "$failed_sample" >&2 || true
@@ -1771,20 +1770,6 @@ if [ "$PROFILE_SECONDS" -gt 0 ] && [ ! -x /usr/bin/sample ]; then
   echo "QPX_PROXY_COMPARE_PROFILE_SECONDS requires /usr/bin/sample" >&2
   exit 1
 fi
-if [ -z "$MIN_VALID_SAMPLES" ]; then
-  MIN_VALID_SAMPLES=$((SAMPLE_ATTEMPTS / 2 + 1))
-fi
-case "$MIN_VALID_SAMPLES" in
-  ''|*[!0-9]*)
-    echo "QPX_PROXY_COMPARE_MIN_VALID_SAMPLES must be a positive integer no greater than sample attempts" >&2
-    exit 1
-    ;;
-esac
-if [ "$MIN_VALID_SAMPLES" -eq 0 ] || [ "$MIN_VALID_SAMPLES" -gt "$SAMPLE_ATTEMPTS" ]; then
-  echo "QPX_PROXY_COMPARE_MIN_VALID_SAMPLES must be a positive integer no greater than sample attempts" >&2
-  exit 1
-fi
-
 case "$MAX_READ_ERROR_RATE_PPM" in
   ''|*[!0-9]*)
     echo "QPX_PROXY_COMPARE_MAX_READ_ERROR_RATE_PPM must be an integer from 0 to 1000000" >&2
@@ -1869,10 +1854,8 @@ FINAL_OUT_JSON="$OUT_JSON"
 RAW_OUT_JSON="$TMP_DIR/interleaved-raw.jsonl"
 REQUESTED_SAMPLE_ATTEMPTS="$SAMPLE_ATTEMPTS"
 REQUESTED_MISS_SAMPLE_ATTEMPTS="$MISS_SAMPLE_ATTEMPTS"
-REQUESTED_MIN_VALID_SAMPLES="$MIN_VALID_SAMPLES"
 OUT_JSON="$RAW_OUT_JSON"
 SAMPLE_ATTEMPTS=3
-MIN_VALID_SAMPLES=1
 STOP_AFTER_FIRST_VALID_SAMPLE=true
 : >"$OUT_JSON"
 
@@ -2025,7 +2008,6 @@ done
 jq -cs \
   --argjson attempts "$REQUESTED_SAMPLE_ATTEMPTS" \
   --argjson miss_attempts "$REQUESTED_MISS_SAMPLE_ATTEMPTS" \
-  --argjson minimum "$REQUESTED_MIN_VALID_SAMPLES" \
   --argjson backend_workers "$BACKEND_WORKERS" \
   --argjson local_origin_workers "$LOCAL_ORIGIN_WORKERS" \
   --argjson cache_workers "$CACHE_WORKERS" \
@@ -2059,7 +2041,8 @@ jq -cs \
     group_by([.bench, .proxy, .body_bytes])[]
     | . as $all
     | [$all[] | select(.valid == true)] as $valid
-    | if ($valid | length) >= $minimum then
+    | (if $all[0].bench == "proxy_cache_miss_http1" then $miss_attempts else $attempts end) as $expected
+    | if ($all | length) == $expected and ($valid | length) == $expected then
         ($valid | sort_by(.requests_per_sec)) as $ordered
         | $ordered[((($ordered | length) - 1) / 2 | floor)]
         # Resource triples must stay internally consistent (growth == peak -
@@ -2145,7 +2128,6 @@ jq -cs \
   ' "$RAW_OUT_JSON" >"$FINAL_OUT_JSON"
 OUT_JSON="$FINAL_OUT_JSON"
 SAMPLE_ATTEMPTS="$REQUESTED_SAMPLE_ATTEMPTS"
-MIN_VALID_SAMPLES="$REQUESTED_MIN_VALID_SAMPLES"
 INVALID_SAMPLES="$(jq -s '[.[] | select(.valid != true)] | length' "$OUT_JSON")"
 
 if [ "$INVALID_SAMPLES" -gt 0 ]; then

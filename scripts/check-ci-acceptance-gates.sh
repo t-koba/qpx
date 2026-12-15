@@ -510,7 +510,7 @@ require scripts/perf-audit-proxy-compare.sh 'Apache initial event workers must n
 require scripts/perf-audit-proxy-compare.sh 'start_qpxd_webdav'
 require scripts/perf-audit-proxy-compare.sh 'validate_prefixed_environment'
 require scripts/perf-audit-proxy-compare.sh 'SAMPLE_ATTEMPTS="${QPX_PROXY_COMPARE_SAMPLE_ATTEMPTS:-3}"'
-require scripts/perf-audit-proxy-compare.sh 'MIN_VALID_SAMPLES="${QPX_PROXY_COMPARE_MIN_VALID_SAMPLES:-}"'
+require scripts/perf-audit-proxy-compare.sh 'if ($all | length) == $expected and ($valid | length) == $expected then'
 require scripts/perf-audit-proxy-compare.sh 'conservative_median_per_metric'
 require scripts/perf-audit-proxy-compare.sh 'def lower_median:'
 require scripts/perf-audit-proxy-compare.sh 'def upper_median:'
@@ -565,7 +565,7 @@ require scripts/perf-audit-proxy-matrix.sh 'run_group webdav "1024 1048576" "qpx
 require scripts/perf-audit-proxy-matrix.sh 'run_group cache "1024 1048576" "qpxd-cache,nginx-cache" ""'
 require scripts/perf-audit-proxy-matrix.sh 'run_group feature-rich "1024 1048576" "qpxd-feature-rich,nginx-feature-rich" ""'
 require scripts/perf-audit-proxy-matrix.sh 'isolated proxy performance matrix is incomplete or invalid'
-require scripts/compare-proxy-baseline.sh 'valid_samples < sample_attempts // 2 + 1'
+require scripts/compare-proxy-baseline.sh 'valid_samples != sample_attempts'
 require scripts/compare-proxy-baseline.sh 'record.get("aggregation") != "conservative_median_per_metric"'
 require scripts/compare-proxy-baseline.sh 'proxy-performance-objectives.json'
 require_json_number_at_least perf/proxy-performance-objectives.json defaults.min_throughput_ratio 1.25
