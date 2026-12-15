@@ -18,7 +18,6 @@ mod plan;
 mod policy_rt;
 mod reload;
 mod security_rt;
-pub mod views;
 
 pub use cache_rt::CacheRuntime;
 pub(crate) use capabilities::{BuildCapabilities, validate_build_capabilities};
@@ -41,7 +40,6 @@ pub(crate) use plan::{PlanCompiler, RuntimePlan};
 pub use policy_rt::PolicyRuntime;
 pub(crate) use reload::{ensure_hot_reload_compatible, requires_server_restart};
 pub use security_rt::SecurityRuntime;
-pub use views::{AcceptorView, CacheView, ObservabilityView};
 
 #[cfg(test)]
 use config_rt::{expand_named_sets_in_config, expand_upstream_trust_profiles_in_config};
@@ -158,10 +156,6 @@ impl Runtime {
 
     pub(crate) fn is_current_state(&self, state: &Arc<RuntimeState>) -> bool {
         Arc::ptr_eq(&self.state.load(), state)
-    }
-
-    pub fn acceptor_view(&self) -> AcceptorView {
-        RuntimeState::acceptor_view_from_arc(self.state())
     }
 
     /// Snapshot of every tracked connection-semaphore generation, oldest
@@ -308,18 +302,6 @@ impl RuntimeState {
             observability,
             pools,
         })
-    }
-
-    pub fn acceptor_view_from_arc(state: Arc<Self>) -> AcceptorView {
-        AcceptorView::from_state(state)
-    }
-
-    pub fn cache_view_from_arc(state: Arc<Self>) -> CacheView {
-        CacheView::from_state(state)
-    }
-
-    pub fn observability_view_from_arc(state: Arc<Self>) -> ObservabilityView {
-        ObservabilityView::from_state(state)
     }
 
     pub fn export_session(

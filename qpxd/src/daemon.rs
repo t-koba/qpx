@@ -1,11 +1,11 @@
 use crate::cli::{Cli, Command, MatchConfigRequest};
 use crate::startup::{
-    check_with_runtime, explain_config, init_template_yaml, match_config, print_config_schema, run,
+    check_with_runtime, explain_config, init_template_yaml, match_config, print_config_schema,
     run_with_runtime,
 };
 use anyhow::Result;
 use clap::Parser;
-use qpx_core::config::{Config as ProxyConfig, load_configs_with_sources};
+use qpx_core::config::Config as ProxyConfig;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -100,21 +100,6 @@ impl Daemon {
             config,
             self.http_module_registry.clone(),
         )
-    }
-
-    pub async fn run_loaded_config(
-        &self,
-        config_paths: Vec<PathBuf>,
-        config: ProxyConfig,
-    ) -> Result<()> {
-        // The caller supplies the active config, but not its include paths.
-        let (_, sources) = load_configs_with_sources(&config_paths)?;
-        run(
-            config_paths,
-            (config, sources),
-            self.http_module_registry.clone(),
-        )
-        .await
     }
 }
 
