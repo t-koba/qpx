@@ -29,8 +29,9 @@ const H2_ABANDONED_REQUEST_DRAIN_LIMIT: usize = 1024 * 1024;
 const H2_INITIAL_STREAM_WINDOW_SIZE: u32 = 1024 * 1024;
 const H2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
-// Restores the h2 crate default bound (v0.4.2 effective value); caller-side
-// pipeline pacing in `send_h2_data` now bounds queued-ahead memory.
+// Restores the h2 crate default bound (v0.4.2 effective value); `send_h2_data`
+// only hands off window-backed bytes, so this caps per-stream slice size
+// (fewer park/send cycles for single-stream bodies) without queueing ahead.
 const H2_MAX_SEND_BUFFER_SIZE: usize = 400 * 1024;
 const H2_UPSTREAM_RESPONSE_FRAME_SIZE: usize = H2_MAX_FRAME_SIZE as usize;
 // Fixed upstream client header-list cap; downstream server policy is independent.
@@ -52,6 +53,10 @@ pub(crate) const H2_MAX_PENDING_ACCEPT_RESET_STREAMS: usize = 20;
 pub(crate) const H2_MAX_LOCAL_ERROR_RESET_STREAMS: usize = 1024;
 pub(crate) const H2_MAX_CONCURRENT_RESET_STREAMS: usize = 50;
 const H2_DIRECT_SEND_BODY_MAX_BYTES: u64 = 16 * 1024;
+// Fair-share cap for one window-backed send slice: 16 MiB shared across the
+// active streams, clamped to 64 KiB-1 MiB per stream. This bounds each
+// `reserve_capacity` request so concurrent streams share the connection
+// window; it never authorizes sending beyond the peer window.
 const H2_SEND_PIPELINE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const H2_SEND_PIPELINE_MIN_BYTES: usize = 64 * 1024;
 const H2_SEND_PIPELINE_MAX_BYTES: usize = 1024 * 1024;
@@ -241,7 +246,7 @@ pub(crate) async fn send_h2_response_with_interim(
     let headers = head.into_http_for_codec()?.into_parts().0.headers;
     let flow_control_body =
         declared_length.is_none_or(|length| length > H2_DIRECT_SEND_BODY_MAX_BYTES);
-    let mut send_pipeline_budget = if flow_control_body {
+    let send_slice_cap = if flow_control_body {
         h2_send_pipeline_budget(active_streams)
     } else {
         0
@@ -298,7 +303,7 @@ pub(crate) async fn send_h2_response_with_interim(
             chunk,
             true,
             flow_control_body,
-            &mut send_pipeline_budget,
+            send_slice_cap,
             yield_after_initial,
         )
         .await?
@@ -358,7 +363,7 @@ pub(crate) async fn send_h2_response_with_interim(
                 chunk,
                 false,
                 flow_control_body,
-                &mut send_pipeline_budget,
+                send_slice_cap,
                 yield_after_initial,
             )
             .await?
@@ -441,7 +446,7 @@ pub(crate) async fn send_h2_response_with_interim(
                 final_chunk.unwrap_or_default(),
                 true,
                 flow_control_body,
-                &mut send_pipeline_budget,
+                send_slice_cap,
                 yield_after_initial,
             )
             .await?
@@ -455,7 +460,7 @@ pub(crate) async fn send_h2_response_with_interim(
                     chunk,
                     false,
                     flow_control_body,
-                    &mut send_pipeline_budget,
+                    send_slice_cap,
                     yield_after_initial,
                 )
                 .await?
@@ -473,7 +478,7 @@ pub(crate) async fn send_h2_response_with_interim(
             final_chunk.unwrap_or_default(),
             true,
             flow_control_body,
-            &mut send_pipeline_budget,
+            send_slice_cap,
             yield_after_initial,
         )
         .await?
@@ -538,7 +543,7 @@ async fn send_h2_data(
     mut data: Bytes,
     end_stream: bool,
     flow_control: bool,
-    send_pipeline_budget: &mut usize,
+    send_slice_cap: usize,
     yield_after_initial: bool,
 ) -> Result<bool> {
     if data.is_empty() || !flow_control {
@@ -548,32 +553,37 @@ async fn send_h2_data(
         }
         return Ok(true);
     }
-    let mut avail = send_stream.capacity();
+    // Window-backed sends only: never hand off more than the peer window
+    // (`SendStream::capacity`) reports, so `send_data` cannot buffer
+    // unboundedly into h2 `pending_send` regardless of stream count. h2 0.4.21
+    // documents `send_data` without prior capacity as implicitly requesting
+    // capacity with unbounded buffering (`share.rs`), while `capacity()` is
+    // `min(available, max_send_buffer_size) - buffered_send_data`
+    // (`streams/stream.rs`) and `poll_capacity` only resolves with nonzero
+    // assigned window (`streams/send.rs`). Reserving up to the fair-share
+    // slice cap keeps single-stream bodies in few park/send cycles (up to the
+    // 400 KiB `max_send_buffer_size`) while concurrent streams each wait for
+    // their own window share and progress at WINDOW_UPDATE rate.
     let mut first_slice = true;
     while !data.is_empty() {
-        if avail == 0 && *send_pipeline_budget == 0 {
-            send_stream.reserve_capacity(1);
-            let opened = poll_fn(|cx| send_stream.poll_capacity(cx))
+        let want = data.len().min(send_slice_cap).max(1);
+        send_stream.reserve_capacity(want);
+        let mut capacity = send_stream.capacity();
+        if capacity == 0 {
+            capacity = poll_fn(|cx| send_stream.poll_capacity(cx))
                 .await
                 .ok_or_else(|| {
                     anyhow!("HTTP/2 response stream closed while awaiting capacity")
                 })??;
-            if opened == 0 {
+            if capacity == 0 {
                 continue;
             }
-            *send_pipeline_budget =
-                (*send_pipeline_budget + opened).min(H2_SEND_PIPELINE_MAX_BYTES);
-            avail = send_stream.capacity();
-            continue;
         }
-        let slice_len = data.len().min(avail.max(*send_pipeline_budget));
+        let slice_len = data.len().min(capacity).min(send_slice_cap);
         if slice_len == 0 {
             continue;
         }
         let chunk = data.split_to(slice_len);
-        let from_avail = slice_len.min(avail);
-        avail -= from_avail;
-        *send_pipeline_budget -= slice_len - from_avail;
         let final_chunk = end_stream && data.is_empty();
         let result = send_stream.send_data(chunk, final_chunk);
         if !handle_h2_send_result(send_stream, result).await? {
