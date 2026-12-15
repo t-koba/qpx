@@ -193,6 +193,31 @@ pub(super) struct TlsPassthroughRoute {
     rr_counter: AtomicUsize,
 }
 
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+pub(super) struct TlsPassthroughUpstream<'a> {
+    endpoint: Arc<UpstreamEndpoint>,
+    policy: &'a RoutePolicy,
+    guard: Option<super::health::InflightAttemptGuard>,
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+impl TlsPassthroughUpstream<'_> {
+    pub(super) async fn connect(&self, limit: Duration) -> Result<tokio::net::TcpStream> {
+        let addr = self.endpoint.origin.connect_authority(443)?;
+        let dial = timeout(limit, tokio::net::TcpStream::connect(addr)).await;
+        // Passthrough has no HTTP response boundary. Count the dial, not relay lifetime.
+        if let Some(probe) = self.guard.as_ref().and_then(|guard| guard.probe) {
+            if matches!(dial, Ok(Ok(_))) {
+                self.endpoint
+                    .mark_response_success(Some(probe), &self.policy.lifecycle);
+            } else {
+                self.endpoint.mark_failure(&self.policy.health);
+            }
+        }
+        Ok(dial??)
+    }
+}
+
 impl ReverseRouter {
     #[cfg(test)]
     pub(super) fn new(
@@ -586,10 +611,7 @@ impl ReverseRouter {
         remote_ip: IpAddr,
         dst_port: u16,
         sni: Option<&str>,
-    ) -> Option<(
-        Arc<UpstreamEndpoint>,
-        Option<super::health::InflightAttemptGuard>,
-    )> {
+    ) -> Option<TlsPassthroughUpstream<'_>> {
         // Deterministic hashing for stable selection across connections.
         let mut tls_seed = feed_ip(fnv_offset(), remote_ip);
         tls_seed = feed(tls_seed, &dst_port.to_be_bytes());
@@ -627,10 +649,14 @@ impl ReverseRouter {
             if route.matcher.matches(&ctx) {
                 let sticky_seed = route.affinity.seed_tls_passthrough(remote_ip, sni);
                 let endpoint = route.select_upstream(tls_seed, sticky_seed)?;
-                let probe = endpoint
+                let guard = endpoint
                     .reserve_if_recovering(route.policy.lifecycle.half_open)
                     .ok()?;
-                return Some((endpoint, probe));
+                return Some(TlsPassthroughUpstream {
+                    endpoint,
+                    policy: &route.policy,
+                    guard,
+                });
             }
             None
         })

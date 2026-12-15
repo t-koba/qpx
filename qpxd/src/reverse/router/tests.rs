@@ -478,9 +478,8 @@ fn dynamic_discovery_churn_reuses_draining_endpoint_when_target_returns() {
     assert!(draining_replacement.is_draining());
 }
 
-#[test]
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
-fn tls_passthrough_prefilter_does_not_require_host_or_path() {
+fn tls_passthrough_router(addr: std::net::SocketAddr) -> ReverseRouter {
     let cfg = ReverseEdgeConfig {
         name: "rev".to_string(),
         listen: "127.0.0.1:0".to_string(),
@@ -505,10 +504,16 @@ fn tls_passthrough_prefilter_does_not_require_host_or_path() {
                 dst_port: vec![443],
                 sni: vec!["example.com".to_string()],
             },
-            upstreams: vec!["127.0.0.1:8443".to_string()],
+            upstreams: vec![addr.to_string()],
             lb: "round_robin".to_string(),
             timeout_ms: None,
-            health_check: None,
+            health_check: Some(HealthCheckConfig {
+                interval_ms: 1500,
+                timeout_ms: 700,
+                fail_threshold: 1,
+                cooldown_ms: 30_000,
+                http: None,
+            }),
             resilience: None,
             lifecycle: None,
             affinity: None,
@@ -516,16 +521,50 @@ fn tls_passthrough_prefilter_does_not_require_host_or_path() {
     };
 
     let registry = crate::http::modules::default_http_module_registry();
-    let router = ReverseRouter::new(cfg, &[], registry.as_ref()).expect("router");
-    let selected = router.select_tls_passthrough_upstream(
-        "203.0.113.10".parse().expect("ip"),
-        443,
-        Some("example.com"),
-    );
-    let selected_addr = selected
-        .as_ref()
-        .and_then(|(upstream, _)| upstream.origin.connect_authority(443).ok());
-    assert_eq!(selected_addr.as_deref(), Some("127.0.0.1:8443"));
+    ReverseRouter::new(cfg, &[], registry.as_ref()).expect("router")
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+fn select_tls(router: &ReverseRouter) -> TlsPassthroughUpstream<'_> {
+    router
+        .select_tls_passthrough_upstream(
+            "203.0.113.10".parse().expect("ip"),
+            443,
+            Some("example.com"),
+        )
+        .expect("SNI and port suffice without host or path")
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+fn tls_probe(router: &ReverseRouter) -> TlsPassthroughUpstream<'_> {
+    let initial = select_tls(router);
+    initial.endpoint.mark_failure_at(&initial.policy.health, 1);
+    let probe = select_tls(router);
+    assert!(probe.guard.as_ref().unwrap().probe.is_some());
+    probe
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+#[tokio::test]
+async fn tls_passthrough_dial_restores_normal_admission_before_relay() {
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    let router = tls_passthrough_router(addr);
+    let probe = tls_probe(&router);
+    let stream = probe.connect(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), addr);
+    assert!(select_tls(&router).guard.is_none());
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+#[tokio::test]
+async fn tls_passthrough_failed_dial_renews_ejection() {
+    let origin = tokio::net::TcpSocket::new_v4().unwrap();
+    origin.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let router = tls_passthrough_router(origin.local_addr().unwrap());
+    let probe = tls_probe(&router);
+    assert!(probe.connect(Duration::from_secs(2)).await.is_err());
+    assert!(!probe.endpoint.is_healthy(now_millis()));
 }
 
 #[test]

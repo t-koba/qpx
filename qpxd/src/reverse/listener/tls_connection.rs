@@ -207,12 +207,11 @@ async fn prepare_reverse_tls_connection(
     let stream = PrefixedIo::new(stream, Bytes::from(peek));
 
     let compiled = reverse.compiled().await;
-    if let Some((upstream, _probe)) = compiled.router.select_tls_passthrough_upstream(
+    if let Some(upstream) = compiled.router.select_tls_passthrough_upstream(
         remote_addr.ip(),
         local_port,
         sni.as_deref(),
     ) {
-        let addr = upstream.origin.connect_authority(443)?;
         let upstream_timeout = Duration::from_millis(
             reverse
                 .runtime
@@ -222,8 +221,7 @@ async fn prepare_reverse_tls_connection(
                 .timeouts
                 .upstream_http_timeout_ms,
         );
-        let upstream_stream =
-            tokio::time::timeout(upstream_timeout, TcpStream::connect(&addr)).await??;
+        let upstream_stream = upstream.connect(upstream_timeout).await?;
         let _ = upstream_stream.set_nodelay(true);
         let export = upstream_stream.peer_addr().ok().and_then(|server_addr| {
             reverse
