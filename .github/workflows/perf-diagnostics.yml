@@ -18,7 +18,7 @@ on:
       category:
         description: Diagnostic workload; does not replace required CI gates
         type: choice
-        options: [streaming, streaming-scheduler, streaming-revision, proxy-threads, proxy-phases, cache-writer-phases, cache-writeback, feature-callgrind, cache-miss-callgrind, proxy-native, feature-large-native, feature-large-io, http1-native, http2-native, http2-timeline-native, http2-phases, http2-client, streaming-native, webdav-native, webdav-revision, cache-revision, http2-revision, webdav-sockets, webdav-scheduling, origin-cache, http2, http2-connections, http2-windows, http2-io, http2-events, http2-io-timeline, http2-mtu, http2-observer, http2-quality, http2-affinity, http2-balanced-affinity, scheduler-accounting]
+        options: [streaming, streaming-scheduler, streaming-revision, proxy-threads, proxy-phases, cache-writer-phases, cache-writeback, feature-callgrind, cache-miss-callgrind, proxy-native, feature-large-native, feature-large-io, http1-native, http2-native, http2-timeline-native, http2-phases, http2-client, streaming-native, webdav-native, webdav-revision, cache-revision, http2-revision, webdav-sockets, webdav-scheduling, origin-cache, http2, http2-drain-contract, http2-connections, http2-windows, http2-io, http2-events, http2-io-timeline, http2-mtu, http2-observer, http2-quality, http2-affinity, http2-balanced-affinity, scheduler-accounting]
         default: streaming
       baseline_ref:
         description: Baseline commit for a same-runner revision comparison
@@ -104,6 +104,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
+          if [ "${{ inputs.category }}" = http2-drain-contract ]; then
+            sudo apt-get install -y build-essential cmake curl libev-dev libssl-dev libnginx-mod-stream pkg-config
+          fi
       - name: verify native CPU profiler before build
         if: inputs.category == 'proxy-native' || inputs.category == 'feature-large-native' || inputs.category == 'http1-native' || inputs.category == 'http2-native' || inputs.category == 'http2-timeline-native' || inputs.category == 'http2-client' || inputs.category == 'streaming-native' || inputs.category == 'webdav-native' || (inputs.category == 'http2-events' || inputs.category == 'http2-io-timeline')
         run: |
@@ -396,6 +399,10 @@ jobs:
               ;;
             http2-io)
               python3 scripts/perf-evaluate.py "HTTP/2 syscall wait diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-socket-io.sh
+              ;;
+            http2-drain-contract)
+              bash scripts/build-h2load-drain.sh target/perf/h2load-drain
+              PYTHONDONTWRITEBYTECODE=1 python3 scripts/perf-evaluate.py "HTTP/2 duration drain real-server contract" -- timeout --signal=TERM --kill-after=10s 3m python3 -B scripts/check-h2load-drain.py target/perf/h2load-drain/h2load target/perf/h2load-drain-contract
               ;;
             http2-connections)
               python3 scripts/perf-evaluate.py "HTTP/2 reference connection ownership" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-audit-http2-isolated.sh --connections target/perf/perf-audit-http2-compare.jsonl
