@@ -63,6 +63,7 @@ status=0
 python3 -B - "$prefix" "$status" "$name" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
 
 prefix, status, name = sys.argv[1:]
@@ -75,8 +76,11 @@ probe_pid = None
 if name == "qpx-sched-probe":
     identity = json.loads(Path(prefix + ".process.json").read_text())
     probe_pid = identity["pid"]
-    if (f"comm={name} pid={probe_pid} " not in trace
-            or f"next_pid={probe_pid} " not in trace):
+    # libtraceevent prints scheduler payloads as comm:pid, not key=value fields.
+    target = re.escape(f"{name}:{probe_pid}")
+    wake = re.search(r"sched:sched_wakeup: " + target + r" \[\d+\] CPU:\d+", trace)
+    switch_in = re.search(r"sched:sched_switch: [^\n]+ ==> " + target + r" \[\d+\]", trace)
+    if not wake or not switch_in:
         raise SystemExit("Scheduler probe did not record its real process identity")
 valid = int(status) == 0 and lost == 0 and all(counts[event] > 0
                                              for event in ("sched_switch", "sched_wakeup"))
