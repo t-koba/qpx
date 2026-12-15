@@ -254,7 +254,7 @@ async fn send_h2_response_waits_for_peer_flow_control_capacity() {
     let (response_future, _) = client.send_request(request, true).expect("send");
     let response = response_future.await.expect("response");
     // Pipelined hand-off queues the 256 KiB body (within the 1 MiB per-stream
-    // pipeline budget) without awaiting WINDOW_UPDATEs, so the sender
+    // pipeline budget) without awaiting window updates, so the sender
     // completes before the small-window peer releases capacity.
     timeout(Duration::from_secs(1), &mut completed_rx)
         .await
