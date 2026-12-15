@@ -204,19 +204,46 @@ impl LimiterInner {
         }
     }
 
-    fn prune(&mut self, now: Instant, now_nanos: u64) {
-        while let Some((_, entry)) = self.buckets.iter_mut().next_back() {
-            // Hot-cache readers and in-flight operations can spend outside the shard lock.
-            let Some(entry) = Arc::get_mut(entry) else {
-                break;
-            };
-            if now_nanos.saturating_sub(*entry.last_seen_nanos.get_mut()) < self.ttl_nanos
-                || !entry.bucket.is_full(now, now_nanos)
-            {
-                break;
-            }
-            self.buckets.pop_lru();
+    // Only on a miss. Return the oldest fresh replacement if TTL pruning makes no room.
+    fn prune(&mut self, now: Instant, now_nanos: u64) -> Option<LimiterKey> {
+        let at_capacity = self.buckets.len() == self.buckets.cap().get();
+        let cutoff = now_nanos.checked_sub(self.ttl_nanos);
+        if !at_capacity && cutoff.is_none() {
+            return None;
         }
+        let mut expired = Vec::new();
+        let mut replacement = None;
+        // Neither hot-cache activity nor outstanding debt follows shard LRU order.
+        for (key, entry) in self.buckets.iter_mut().rev() {
+            let need_victim = at_capacity && expired.is_empty() && replacement.is_none();
+            if !need_victim
+                && cutoff.is_none_or(|t| entry.last_seen_nanos.load(Ordering::Relaxed) > t)
+            {
+                continue;
+            }
+            // Recheck idleness after excluding hot-cache readers and in-flight operations.
+            let Some(entry) = Arc::get_mut(entry) else {
+                continue;
+            };
+            if !entry.bucket.is_full(now, now_nanos) {
+                continue;
+            }
+            if cutoff.is_some_and(|t| *entry.last_seen_nanos.get_mut() <= t) {
+                expired.push(key.clone());
+            } else if need_victim {
+                replacement = Some(key.clone());
+                if cutoff.is_none() {
+                    break;
+                }
+            }
+        }
+        if expired.is_empty() {
+            return replacement;
+        }
+        for key in expired {
+            self.buckets.pop(&key);
+        }
+        None
     }
 
     fn entry(
@@ -227,13 +254,13 @@ impl LimiterInner {
         capacity: f64,
         refill_per_sec: f64,
     ) -> Arc<BucketEntry> {
-        if self.buckets.contains(&key) {
-            let Some(entry) = self.buckets.get_mut(&key) else {
-                unreachable!("bucket key disappeared between contains and get_mut");
-            };
+        if let Some(entry) = self.buckets.get(&key) {
             return entry.clone();
         }
-        self.prune(now, now_nanos);
+        // Leave put's LRU eviction as a last resort when no unshared bucket is full.
+        if let Some(victim) = self.prune(now, now_nanos) {
+            self.buckets.pop(&victim);
+        }
         let entry = Arc::new(BucketEntry {
             bucket: BucketState::new(capacity, refill_per_sec, now),
             last_seen_nanos: AtomicU64::new(now_nanos),
@@ -423,6 +450,50 @@ mod atomic_tests {
                 assert_eq!(fresh.bucket.try_take(full, nanos, 1), None);
             }
         }
+    }
+
+    #[test]
+    fn insertion_preserves_oldest_debt_over_newer_full_bucket() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(1);
+        let nanos = 1_000_000_000;
+        let a = LimiterKey::Text("a".into());
+        let b = LimiterKey::Text("b".into());
+        let c = LimiterKey::Text("c".into());
+        // Exercise both idle pruning and capacity replacement before TTL.
+        for ttl in [1, 2] {
+            let mut shard = LimiterInner::new(2, Duration::from_secs(ttl));
+            shard
+                .entry(a.clone(), start, 0, 1.0, 1.0)
+                .bucket
+                .reserve_delay(start, 0, 3);
+            shard.entry(b.clone(), start, 0, 1.0, 1.0);
+            if ttl == 1 {
+                shard.prune(now, nanos);
+                assert!(!shard.buckets.contains(&b));
+            }
+            shard.entry(c.clone(), now, nanos, 1.0, 1.0);
+            assert!(!shard.buckets.contains(&b));
+            let retained = shard.entry(a.clone(), now, nanos, 1.0, 1.0);
+            assert_eq!(
+                retained.bucket.try_take(now, nanos, 1),
+                Some(Duration::from_secs(2))
+            );
+        }
+    }
+
+    #[test]
+    fn hot_lru_does_not_shield_idle_buckets() {
+        let start = Instant::now();
+        let mut shard = LimiterInner::new(2, Duration::from_secs(1));
+        let hot = shard.entry(LimiterKey::Global, start, 0, 1.0, 1.0);
+        shard.entry(LimiterKey::Text("b".into()), start, 0, 1.0, 1.0);
+        shard.prune(start + Duration::from_secs(1), 1_000_000_000);
+        assert_eq!(shard.buckets.len(), 1);
+        assert!(Arc::ptr_eq(
+            shard.buckets.peek(&LimiterKey::Global).unwrap(),
+            &hot
+        ));
     }
 
     #[test]
