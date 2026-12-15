@@ -104,7 +104,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
-          if [[ "${{ inputs.category }}" = http2-drain-contract || "${{ inputs.category }}" = http2-drain-matrix || "${{ inputs.category }}" = http2-drain-control ]]; then
+          if [[ "${{ inputs.category }}" = http2-drain-contract || "${{ inputs.category }}" = http2-drain-matrix || "${{ inputs.category }}" = http2-drain-control || "${{ inputs.category }}" = http2-revision ]]; then
             sudo apt-get install -y cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
@@ -288,14 +288,16 @@ jobs:
                 python3 scripts/perf-evaluate.py "cache same-runner revision objectives" -- bash scripts/perf-diagnose-origin-cache-revision.sh
               ;;
             http2-revision)
+              CC=gcc-14 CXX=g++-14 bash scripts/build-h2load-drain.sh target/perf/h2load-drain
+              export QPX_HTTP2_COMPARE_DRAIN_DIRECTORY="$PWD/target/perf/h2load-drain"
               case "$REVISION_ORDER" in
                 baseline-current) export QPX_PERF_REPETITION=1 ;;
                 current-baseline) export QPX_PERF_REPETITION=2 ;;
                 *) echo "unsupported HTTP/2 revision order: $REVISION_ORDER" >&2; exit 2 ;;
               esac
               failed=0
-              python3 scripts/perf-evaluate.py "HTTP/2 isolated same-runner revision comparison" -- bash scripts/perf-audit-revision-compare.sh http2 target/perf/perf-audit-http2-compare.jsonl || failed=1
-              python3 scripts/perf-evaluate.py "current isolated HTTP/2 revision objectives" -- bash scripts/check-http2-performance.sh target/perf/perf-audit-http2-compare.jsonl || failed=1
+              python3 scripts/perf-evaluate.py "HTTP/2 duration/drain same-runner revision diagnostic" -- bash scripts/perf-audit-revision-compare.sh http2-drain target/perf/perf-audit-http2-compare.jsonl || failed=1
+              python3 scripts/perf-evaluate.py "current HTTP/2 revision diagnostic quality" -- bash scripts/check-http2-performance.sh target/perf/perf-audit-http2-compare.jsonl perf/http2-performance-objectives.json diagnostic-quality target/perf/perf-audit-http2-compare.jsonl.environment.json || failed=1
               exit "$failed"
               ;;
             webdav-scheduling)

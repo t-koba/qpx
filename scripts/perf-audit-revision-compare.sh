@@ -14,7 +14,7 @@ case "$CATEGORY" in
     checker="check-origin-cache-performance.sh"
     objectives="origin-cache-performance-objectives.json"
     ;;
-  http2)
+  http2|http2-drain)
     harness="perf-audit-http2-isolated.sh"
     log_variable="QPX_HTTP2_COMPARE_LOG_DIR"
     checker="check-http2-performance.sh"
@@ -59,15 +59,23 @@ for revision in $revisions; do
     output="$ROOT_DIR/target/perf/perf-audit-baseline-${CATEGORY}-compare.jsonl"
     logs="$ROOT_DIR/target/perf/baseline-${CATEGORY}-compare-logs"
   fi
+  set -- "$output"
+  if [ "$CATEGORY" = http2-drain ]; then
+    set -- --drain "$output"
+  fi
   if ! env GITHUB_SHA="$revision_sha" QPXD_BIN="$binary" "$log_variable=$logs" \
     python3 "$ROOT_DIR/scripts/perf-evaluate.py" "$revision $CATEGORY comparison" -- \
-      bash "$ROOT_DIR/scripts/$harness" "$output"; then
+      bash "$ROOT_DIR/scripts/$harness" "$@"; then
     echo "$revision $CATEGORY comparison failed" >&2
     failed=1
   fi
   if [ "$revision" = baseline ]; then
+    set -- "$output" "$ROOT_DIR/perf/$objectives" measurement-quality
+    if [ "$CATEGORY" = http2-drain ]; then
+      set -- "$output" "$ROOT_DIR/perf/$objectives" diagnostic-quality "$output.environment.json"
+    fi
     if ! env GITHUB_SHA="$revision_sha" python3 "$ROOT_DIR/scripts/perf-evaluate.py" "baseline $CATEGORY measurement quality" -- \
-      bash "$ROOT_DIR/scripts/$checker" "$output" "$ROOT_DIR/perf/$objectives" measurement-quality; then
+      bash "$ROOT_DIR/scripts/$checker" "$@"; then
       echo "baseline $CATEGORY measurement quality failed" >&2
       failed=1
     fi

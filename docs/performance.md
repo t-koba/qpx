@@ -4002,11 +4002,12 @@ No production file permission check or supported feature is removed.
 ### Matched HTTP/2 client controls
 
 Controls [49581422263](https://github.com/t-koba/qpx/actions/runs/49581422263)
-and [49589620030](https://github.com/t-koba/qpx/actions/runs/49589620030)
+[49589620030](https://github.com/t-koba/qpx/actions/runs/49589620030),
+and [49599481467](https://github.com/t-koba/qpx/actions/runs/49599481467)
 use the same pinned nghttp2 1.71 executable, with `-N 2` in every warmup,
 calibration, and measurement. Their v2 manifests exclude earlier controls
 whose duration-only inactivity watchdog differed. Both orders passed strict
-quality checks: 144 complete windows and 53,502,171 clean requests, with raw
+quality checks: 216 complete windows and 85,733,719 clean requests, with raw
 latency quantiles, payload bytes, calibration counts, process ownership, and
 scheduler deltas independently replayed. These are diagnostic controls, not
 normal performance-goal passes or source-change adoption evidence.
@@ -4020,5 +4021,8 @@ times; it does not identify individual connections. No acceptance samples are
 trimmed. The duration/fixed median p99 ratios are 1.15455 and 1.11276 for this
 lane, and differences also occur before ramp-down. Thus matching watchdogs
 does not establish workload equivalence or explain every latency difference.
-Keep method adoption pending the third independent control and preserve all
-normal performance objectives.
+The third control gives a 2.0467 p99 ratio in this lane. Keep the methods
+distinct. The `http2-revision` diagnostic now uses pinned duration/drain for
+both source revisions, enforcing diagnostic quality and retaining manifests.
+It cannot replace ordinary acceptance: normal CI still invokes the existing
+`http2` fixed-count revision comparison and all performance objectives remain.
