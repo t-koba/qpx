@@ -147,9 +147,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: install dependencies
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y netcat-openbsd lsof curl openssl procps
+        run: bash ./scripts/ci-ubuntu-tools.sh nc:netcat-openbsd lsof curl openssl pgrep:procps
       - name: build qpxd (no warnings)
         env:
           RUSTFLAGS: "-D warnings"
@@ -233,9 +231,7 @@ jobs:
         with:
           shared-key: webdav-external-compliance
       - name: install build and runtime dependencies
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y automake autoconf libtool make gcc jq netcat-openbsd python3 python3-venv
+        run: bash ./scripts/ci-ubuntu-tools.sh automake autoconf libtoolize:libtool make gcc jq nc:netcat-openbsd python3 python3-venv
       - name: build qpxd
         env:
           RUSTFLAGS: "-D warnings"
