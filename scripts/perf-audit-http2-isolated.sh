@@ -7,8 +7,8 @@ if [ "$(uname -s)" != Linux ]; then
   exit 1
 fi
 if [ "${1:-}" != --inside ]; then
-  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ]; }; }; then
-    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events] <comparison-jsonl>" >&2
+  if [ "$#" -ne 1 ] && { [ "$#" -ne 2 ] || { [ "$1" != --native ] && [ "$1" != --phases ] && [ "$1" != --events ] && [ "$1" != --connections ]; }; }; then
+    echo "usage: perf-audit-http2-isolated.sh [--native|--phases|--events|--connections] <comparison-jsonl>" >&2
     exit 2
   fi
   exec sudo --preserve-env=QPXD_BIN,GITHUB_SHA,QPX_HTTP2_COMPARE_LOG_DIR,QPXD_REAL_BIN,QPX_NATIVE_PROFILE_DIR,QPX_NATIVE_PERF_BIN,QPX_NATIVE_WRAPPER_SOURCE,QPX_PERF_NATIVE_IO_TIMELINE,QPX_PERF_MEMORY_MAP_DIAGNOSTICS,QPX_PERF_PROCESS_IO_COUNTERS,QPX_PERF_NATIVE_FD_TARGETS,QPX_HTTP2_COMPARE_BODY_SIZES \
@@ -24,6 +24,7 @@ case "${1:-}" in
   --native) native=1; shift ;;
   --phases) native=1; phases=1; shift ;;
   --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values=100; shift ;;
+  --connections) native=1; body_sizes=1048576; stream_values=1; export QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS=1; shift ;;
 esac
 if [ "$phases" = 1 ]; then
   export RUST_LOG=warn,qpx_perf_phase=debug

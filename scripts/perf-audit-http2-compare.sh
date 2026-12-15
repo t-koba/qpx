@@ -11,6 +11,11 @@ case "$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
   0|1) ;;
   *) echo "HTTP/2 native diagnostics must be 0 or 1" >&2; exit 2 ;;
 esac
+case "${QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS:-0}:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
+  0:*) ;;
+  1:1) ;;
+  *) echo "HTTP/2 connection capture requires native diagnostics" >&2; exit 2 ;;
+esac
 case "${QPX_PERF_NATIVE_FD_TARGETS:-0}:$QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS" in
   0:*) ;;
   1:1) ;;
@@ -244,6 +249,16 @@ NGINX
   esac
 }
 
+reference_connection_log() {
+  if [ "${QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS:-0}" = 1 ]; then
+    # Buffered diagnostic records retain worker ownership without per-request writes.
+    printf '%s\n' 'log_format connection_owner escape=json '\''{"epoch_seconds":$msec,"pid":$pid,"connection":$connection,"request":$connection_requests,"seconds":$request_time,"status":$status,"bytes":$body_bytes_sent}'\'';'
+    printf 'access_log %s/%s.connections.jsonl connection_owner buffer=64k;\n' "$LOG_DIR" "$1"
+  else
+    echo 'access_log off;'
+  fi
+}
+
 start_direct_backend() {
   local prefix="$TMP_DIR/direct-backend-nginx"
   local config="$prefix/backend-nginx.conf"
@@ -256,7 +271,7 @@ events {
   worker_connections 16384;
 }
 http {
-  access_log off;
+  $(reference_connection_log direct-backend)
   sendfile on;
   keepalive_requests 10000000;
   keepalive_timeout 65;
@@ -341,7 +356,7 @@ events {
   worker_connections 16384;
 }
 http {
-  access_log off;
+  $(reference_connection_log nginx-h2)
   keepalive_requests 10000000;
   upstream qpx_benchmark_backend {
     server 127.0.0.1:${NGINX_BACKEND_PORT};
