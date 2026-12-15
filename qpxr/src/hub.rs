@@ -224,7 +224,9 @@ impl RotatingFileSink {
         self.index = self.index.saturating_add(1);
         let filename = format!(
             "capture-{}-{:06}.pcapng",
-            chrono::Utc::now().format("%Y%m%d%H%M%S"),
+            time::OffsetDateTime::now_utc().format(time::macros::format_description!(
+                "[year][month][day][hour][minute][second]"
+            ))?,
             self.index
         );
         let path = self.dir.join(filename);
@@ -389,6 +391,38 @@ fn ensure_not_symlink(path: &Path, label: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotated_capture_files_keep_timestamp_names_and_real_pcap_headers() {
+        let dir = tempfile::tempdir().expect("real capture directory");
+        let preface = Arc::new(crate::pcap::build_pcap_preface().expect("pcap preface"));
+        let mut sink = RotatingFileSink::new(dir.path().to_path_buf(), 1024, preface.clone())
+            .expect("create capture sink");
+        sink.rotate().expect("rotate real capture file");
+        drop(sink);
+        let mut names = fs::read_dir(dir.path())
+            .expect("read capture directory")
+            .map(|entry| {
+                entry
+                    .expect("capture entry")
+                    .file_name()
+                    .into_string()
+                    .expect("UTF-8 name")
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names.len(), 2);
+        for (index, name) in names.iter().enumerate() {
+            assert_eq!(name.len(), 36);
+            assert!(name.starts_with("capture-"));
+            assert!(name[8..22].bytes().all(|byte| byte.is_ascii_digit()));
+            assert!(name.ends_with(&format!("-{:06}.pcapng", index + 1)));
+            assert_eq!(
+                fs::read(dir.path().join(name)).expect("read real capture file"),
+                **preface
+            );
+        }
+    }
 
     #[test]
     fn history_age_limit_saturates_to_u64_nanos() {

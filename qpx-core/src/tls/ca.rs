@@ -1,5 +1,4 @@
 use anyhow::{Context, anyhow};
-use chrono::Datelike as _;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
 };
@@ -55,19 +54,14 @@ pub fn load_or_generate_ca(state_dir: &Path) -> Result<CaStore> {
         .distinguished_name
         .push(DnType::CommonName, "qpx Proxy CA");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let now = chrono::Utc::now();
-    let not_before = now.date_naive();
-    let not_after = (now + chrono::Duration::days(365 * 10)).date_naive();
-    params.not_before = rcgen::date_time_ymd(
-        not_before.year(),
-        not_before.month() as u8,
-        not_before.day() as u8,
-    );
-    params.not_after = rcgen::date_time_ymd(
-        not_after.year(),
-        not_after.month() as u8,
-        not_after.day() as u8,
-    );
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now.date().midnight().assume_utc();
+    params.not_after = now
+        .checked_add(time::Duration::days(365 * 10))
+        .ok_or_else(|| anyhow!("CA validity date exceeds the supported time range"))?
+        .date()
+        .midnight()
+        .assume_utc();
 
     let key_pair = KeyPair::generate()?;
     let ca_cert = params.self_signed(&key_pair)?;

@@ -3974,3 +3974,19 @@ Existing real filesystem, secure-path, Vary, cancellation, capacity and
 error-propagation tests remain. A blocked-lookup reproduction proves a local
 wait, not that bypassing the memory tier improves complete workloads. Do not
 repeat this trial, a mutex-type switch or state splitting from the same data.
+
+After the December 15 CI restart, dependency policy reports 28 new RustSec
+vulnerabilities in the previous lockfile. Update Wasmtime/WASI to 48.0.11,
+serde_json to 1.0.157, url to 2.5.9, quinn-udp to 0.5.16 and rustix to 1.1.6;
+refresh the yanked pin-project-lite patch in both applicable lockfiles.
+The [Wasmtime](https://rustsec.org/advisories/RUSTSEC-2026-0642.html),
+[JSON](https://rustsec.org/advisories/RUSTSEC-2026-0650.html),
+[URL](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) and
+[UDP](https://rustsec.org/advisories/RUSTSEC-2026-0538.html) advisories identify
+these patched ranges. [chrono has no maintained upgrade](https://rustsec.org/advisories/RUSTSEC-2026-0543.html),
+so replace its two uses with the already-present time crate. Keep UTC-midnight
+CA validity for 3650 days and the timestamped capture filename format, verified
+against generated/persisted certificates and real rotated pcap files. Remove
+two stale dependency-duplication exceptions, without adding any advisory ignore
+or disabling features. Security updates do not establish performance adoption;
+all existing performance criteria and independent-run requirements remain.
