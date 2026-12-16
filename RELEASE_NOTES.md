@@ -50,7 +50,8 @@
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.
-  Incoming Bearer/JWT validation, JWKS, introspection, DPoP, signed identity assertions,
+  The decision-service init template forwards requests the policy service allows; denials remain
+  blocked. Incoming Bearer/JWT validation, JWKS, introspection, DPoP, signed identity assertions,
   trusted-header and certificate-to-user mapping, and user-identity rules now belong in qid
   or another identity authority; legacy `security.identity_sources` and `match.identity` config
   is rejected.

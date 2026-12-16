@@ -41,6 +41,22 @@ fn init_templates_are_valid_canonical_configs() {
         fs::write(&path, init_template_yaml(template)).expect("write template config");
         let loaded = qpx_core::config::load_config(&path)
             .unwrap_or_else(|err| panic!("{template:?} template failed to load: {err:?}"));
+        if matches!(template, InitTemplate::DecisionService) {
+            let edge = loaded
+                .ingress_edges()
+                .next()
+                .expect("decision-service template ingress edge");
+            assert_eq!(
+                edge.default_action.kind,
+                qpx_core::config::ActionKind::Direct
+            );
+            assert_eq!(
+                edge.policy_context
+                    .as_ref()
+                    .and_then(|context| context.decision_service.as_deref()),
+                Some("edge-policy")
+            );
+        }
         let _runtime = RuntimeState::build(loaded)
             .unwrap_or_else(|err| panic!("{template:?} template failed runtime build: {err:?}"));
         let _ = fs::remove_file(path);

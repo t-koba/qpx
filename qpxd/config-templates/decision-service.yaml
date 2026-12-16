@@ -35,5 +35,5 @@ edges:
     policy_context:
       decision_service: edge-policy
     default_action:
-      type: block
+      type: direct
     rules: []
