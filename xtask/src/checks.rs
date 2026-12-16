@@ -2967,7 +2967,7 @@ fn ci_acceptance_violations(
         "runs-on: ubuntu-latest",
         "scripts/check-perf-runner.sh",
         "target/perf/runner.jsonl",
-        "sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk",
+        "bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk",
         "cargo build -p qpxd --release --locked",
         "scripts/perf-audit-proxy-matrix.sh \"$QPX_PROXY_COMPARE_JSON\"",
         "target/perf/perf-audit-proxy-compare.jsonl",
@@ -5289,7 +5289,7 @@ mod tests {
             runs-on: ubuntu-latest
             scripts/check-perf-runner.sh
             target/perf/runner.jsonl
-            sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk
+            bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk
             cargo build -p qpxd --release --locked
             scripts/perf-audit-proxy-matrix.sh "$QPX_PROXY_COMPARE_JSON"
             target/perf/perf-audit-proxy-compare.jsonl
