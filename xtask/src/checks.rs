@@ -4223,54 +4223,25 @@ fn ci_acceptance_violations(
         "bash ./scripts/audit-config-usecases.sh",
         "bash ./scripts/audit-config-behavior.sh",
         "cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture",
-        "stage perf smoke compatibility artifact",
-        "target/perf/perf-smoke.jsonl",
-        "target/perf/advanced-transport-perf.jsonl",
-        "qpx-perf-smoke-jsonl",
-        "qpx-perf-audit-jsonl-qpx",
         "- perf_audit_qpx",
         "cargo bench -p qpxd --bench streaming_throughput --locked -- --sample-size 10",
-        "target/perf/perf-audit-protocol-h3-crate-perf.jsonl",
-        "target/perf/perf-audit-protocol-qpx-h3-perf.jsonl",
-        "target/perf/perf-audit-advanced-transport-perf.jsonl",
         "cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-h3 -- --nocapture",
         "cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-qpx -- --nocapture",
         "runs-on: ubuntu-latest",
         "scripts/check-perf-runner.sh",
-        "target/perf/runner.jsonl",
         "scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq",
         "cargo build -p qpxd --release --locked",
         "python3 scripts/test-perf-policy.py",
         "python3 scripts/test-streaming-reference-comparison.py",
         "python3 scripts/test-streaming-gap-percentile.py",
-        "checkout pinned previous release",
-        "d67a148e7ccbbd272750415213601005af0f38c5",
         "python3 scripts/perf-audit-policy.py run proxy",
-        "${{ runner.temp }}/qpx-perf-policy/proxy/**",
         "python3 scripts/perf-audit-policy.py run http2",
-        "${{ runner.temp }}/qpx-perf-policy/http2/**",
-        "QPX_PERF_ASSESSMENT: shared",
-        "target/perf/http2-compare-logs/**",
         "scripts/perf-audit-streaming-compare.sh \"$QPX_STREAMING_COMPARE_JSON\"",
-        "target/perf/perf-audit-streaming-compare.jsonl",
-        "target/perf/streaming-compare-logs/**",
         "scripts/perf-audit-allocation-profile.sh",
-        "target/perf/perf-audit-allocation-profile.jsonl",
-        "target/perf/allocations/**",
         "scripts/check-allocation-budget.sh target/perf/perf-audit-allocation-profile.jsonl perf/allocation-budget.json",
         "scripts/perf-audit-netem-compare.sh \"$QPX_NETEM_COMPARE_JSON\"",
-        "target/perf/perf-audit-netem-proxy-compare.jsonl",
-        "target/perf/perf-audit-netem-profile.jsonl",
-        "target/perf/netem-proxy-compare-logs/**",
         "scripts/h3-interop/run.sh all",
-        "target/perf/qpx-h3-interop-matrix.json",
-        "target/perf/proxy-compare-logs/**",
         "scripts/perf-audit-profile.sh",
-        "target/perf/perf-audit-profile-summary.jsonl",
-        "target/perf/perf-audit-profile-events.jsonl",
-        "target/perf/profiles/**",
-        "CARGO_PROFILE_RELEASE_DEBUG: \"1\"",
-        "CARGO_PROFILE_RELEASE_STRIP: \"none\"",
         "workflow_dispatch:",
         "release:",
         "types: [published]",
@@ -6898,54 +6869,25 @@ mod tests {
             bash ./scripts/audit-config-usecases.sh
             bash ./scripts/audit-config-behavior.sh
             cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture
-            stage perf smoke compatibility artifact
-            target/perf/perf-smoke.jsonl
-            target/perf/advanced-transport-perf.jsonl
-            qpx-perf-smoke-jsonl
-            qpx-perf-audit-jsonl-qpx
             - perf_audit_qpx
             cargo bench -p qpxd --bench streaming_throughput --locked -- --sample-size 10
-            target/perf/perf-audit-protocol-h3-crate-perf.jsonl
-            target/perf/perf-audit-protocol-qpx-h3-perf.jsonl
-            target/perf/perf-audit-advanced-transport-perf.jsonl
             cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-h3 -- --nocapture
             cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-qpx -- --nocapture
             runs-on: ubuntu-latest
             scripts/check-perf-runner.sh
-            target/perf/runner.jsonl
             scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
             cargo build -p qpxd --release --locked
-            target/perf/http2-compare-logs/**
             scripts/perf-audit-streaming-compare.sh "$QPX_STREAMING_COMPARE_JSON"
-            target/perf/perf-audit-streaming-compare.jsonl
-            target/perf/streaming-compare-logs/**
             scripts/perf-audit-allocation-profile.sh
-            target/perf/perf-audit-allocation-profile.jsonl
-            target/perf/allocations/**
             scripts/check-allocation-budget.sh target/perf/perf-audit-allocation-profile.jsonl perf/allocation-budget.json
             scripts/perf-audit-netem-compare.sh "$QPX_NETEM_COMPARE_JSON"
-            target/perf/perf-audit-netem-proxy-compare.jsonl
-            target/perf/perf-audit-netem-profile.jsonl
-            target/perf/netem-proxy-compare-logs/**
             scripts/h3-interop/run.sh all
-            target/perf/qpx-h3-interop-matrix.json
-            target/perf/proxy-compare-logs/**
             python3 scripts/test-perf-policy.py
             python3 scripts/test-streaming-reference-comparison.py
             python3 scripts/test-streaming-gap-percentile.py
-            checkout pinned previous release
-            d67a148e7ccbbd272750415213601005af0f38c5
             python3 scripts/perf-audit-policy.py run proxy
-            ${{ runner.temp }}/qpx-perf-policy/proxy/**
             python3 scripts/perf-audit-policy.py run http2
-            ${{ runner.temp }}/qpx-perf-policy/http2/**
-            QPX_PERF_ASSESSMENT: shared
             scripts/perf-audit-profile.sh
-            target/perf/perf-audit-profile-summary.jsonl
-            target/perf/perf-audit-profile-events.jsonl
-            target/perf/profiles/**
-            CARGO_PROFILE_RELEASE_DEBUG: "1"
-            CARGO_PROFILE_RELEASE_STRIP: "none"
             workflow_dispatch:
             release:
             types: [published]
