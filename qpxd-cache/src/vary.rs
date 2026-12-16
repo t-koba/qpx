@@ -80,5 +80,5 @@ pub fn variant_storage_key(primary: &str, vary_values: &[(String, String)]) -> S
 }
 
 pub fn primary_storage_key(primary: &str) -> String {
-    ["primary:", primary].concat()
+    format!("primary:{}", primary)
 }

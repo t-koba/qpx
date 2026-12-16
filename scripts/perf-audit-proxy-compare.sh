@@ -1515,6 +1515,7 @@ PY
       } >>"$out"
     fi
     cpu_ms="$(monotonic_counter_delta "process-tree CPU milliseconds" "$cpu_before_ms" "$cpu_after_ms")"
+    printf 'qpx_proc_cpu_before_ms %s\nqpx_proc_cpu_after_ms %s\n' "$cpu_before_ms" "$cpu_after_ms" >>"$out"
     rss_kb="$(process_tree_status_kb "$resource_pid" "VmRSS")"
     if [ "$mode" = "forward" ]; then
       status_after="$(safe_probe_forward_status "$port" "$probe_path")"
