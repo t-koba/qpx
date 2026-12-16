@@ -818,4 +818,65 @@ mod tests {
         assert_eq!(find_cgi_header_terminator(b"X\n", b"\nbody"), Some((1, 2)));
         assert_eq!(find_cgi_header_terminator(b"", b"Status: 200"), None);
     }
+
+    #[cfg(unix)]
+    fn unique_shm_drain_path(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("qpxf-shm-drain-{tag}-{}-{n}", std::process::id()))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shm_drain_stops_at_byte_ceiling_with_data_remaining() {
+        let path = unique_shm_drain_path("ceiling");
+        let mut ring = ShmRingBuffer::create_or_open(&path, 64 * 1024).expect("ring");
+        let chunk = [7u8; 8];
+        for _ in 0..8 {
+            assert!(
+                ring.try_push(&chunk).expect("push"),
+                "ring must accept chunk"
+            );
+        }
+        timeout(
+            Duration::from_secs(5),
+            drain_req_ring(&path, &mut ring, Duration::from_millis(20), false, 8),
+        )
+        .await
+        .expect("drain must return");
+        // Ceiling arithmetic: the first pop drains 8 bytes (8 > 8 is false),
+        // the second pop reaches 16 > 8 and breaks, leaving 6 messages behind.
+        let mut leftover = Vec::new();
+        assert!(
+            ring.try_pop_into(&mut leftover).expect("pop"),
+            "bytes must remain after the ceiling break"
+        );
+        assert!(!leftover.is_empty());
+        assert!(!path.exists(), "reusable=false must release the SHM file");
+        let _ = ring.unlink_doorbells();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shm_drain_below_ceiling_empties_ring() {
+        let path = unique_shm_drain_path("under");
+        let mut ring = ShmRingBuffer::create_or_open(&path, 64 * 1024).expect("ring");
+        assert!(ring.try_push(b"hi").expect("push"));
+        timeout(
+            Duration::from_secs(5),
+            drain_req_ring(&path, &mut ring, Duration::from_millis(20), false, 1024),
+        )
+        .await
+        .expect("drain must return");
+        let mut leftover = Vec::new();
+        assert!(
+            !ring.try_pop_into(&mut leftover).expect("pop"),
+            "ring must be empty after draining below the ceiling"
+        );
+        assert!(!path.exists(), "reusable=false must release the SHM file");
+        let _ = ring.unlink_doorbells();
+        let _ = std::fs::remove_file(&path);
+    }
 }

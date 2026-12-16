@@ -1509,22 +1509,6 @@ fn check_qpxf_ipc_cleanup_backpressure(root: &Path) -> Result<()> {
 
 fn qpxf_ipc_cleanup_backpressure_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    let Some(drain_fn) = function_body_section(content, "async fn drain_req_ring") else {
-        violations.push("missing bounded SHM request drain".to_string());
-        return violations;
-    };
-    if !missing_needles(
-        drain_fn,
-        &[
-            "max_drain_bytes: usize",
-            "drained = drained.saturating_add(data.len())",
-            "drained > max_drain_bytes",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("SHM rejected-request drain must enforce a byte ceiling".to_string());
-    }
     if content.matches("drain_req_ring(").count() < 4 || !content.contains("max_stdin_bytes,") {
         violations.push(
             "SHM rejection/overload/startup-error drains must pass max_stdin_bytes".to_string(),
@@ -4686,7 +4670,6 @@ mod tests {
         assert_eq!(
             qpxf_ipc_cleanup_backpressure_violations(bad),
             [
-                "SHM rejected-request drain must enforce a byte ceiling",
                 "SHM rejection/overload/startup-error drains must pass max_stdin_bytes",
                 "TCP rejected-request drain must enforce max_stdin_bytes",
                 "TCP incomplete CGI headers must abort executor and stdin relay",
