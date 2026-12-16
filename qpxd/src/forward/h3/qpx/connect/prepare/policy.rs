@@ -10,8 +10,6 @@ use crate::forward::policy::{ForwardPolicyDecision, evaluate_forward_policy};
 use crate::forward::request::{http_auth_required, proxy_auth_required};
 use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response as blocked;
-#[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::policy_context::{DecisionServiceInput, DecisionServiceMode, enforce_decision_service};
 use anyhow::{Result, anyhow};
