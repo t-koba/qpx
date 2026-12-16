@@ -1,8 +1,6 @@
 use anyhow::{Result, anyhow};
 
-use crate::config::types::{
-    CertificateMatchConfig, IdentityMatchConfig, MatchConfig, RpcMatchConfig,
-};
+use crate::config::types::{CertificateMatchConfig, MatchConfig, RpcMatchConfig};
 
 use super::header::{validate_header_name, validate_non_empty_ascii};
 use super::{Validate, validate_optional};
@@ -248,31 +246,4 @@ fn parse_numeric_value(raw: &str) -> Result<u64> {
     value
         .checked_mul(scale)
         .ok_or_else(|| anyhow!("numeric value overflow"))
-}
-
-pub(crate) fn validate_identity_match_config(
-    identity: Option<&IdentityMatchConfig>,
-    context: &str,
-) -> Result<()> {
-    let Some(identity) = identity else {
-        return Ok(());
-    };
-    for (label, values) in [
-        ("user", identity.user.as_slice()),
-        ("groups", identity.groups.as_slice()),
-        ("device_id", identity.device_id.as_slice()),
-        ("posture", identity.posture.as_slice()),
-        ("tenant", identity.tenant.as_slice()),
-        ("auth_strength", identity.auth_strength.as_slice()),
-        ("idp", identity.idp.as_slice()),
-    ] {
-        for value in values {
-            if value.trim().is_empty() {
-                return Err(anyhow!(
-                    "{context} match.identity.{label} entries must not be empty"
-                ));
-            }
-        }
-    }
-    Ok(())
 }

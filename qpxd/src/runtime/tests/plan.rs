@@ -107,7 +107,6 @@ fn runtime_plan_keeps_minimal_reverse_route_empty() {
 fn runtime_plan_marks_policy_context_features() {
     let mut route = reverse_route("default");
     route.policy_context = Some(PolicyContextConfig {
-        identity_sources: vec!["trusted_headers".to_string()],
         decision_service: Some("opa".to_string()),
     });
     let mut config = base_config();
@@ -115,7 +114,6 @@ fn runtime_plan_marks_policy_context_features() {
 
     let flags = single_reverse_route_flags(config);
 
-    assert!(flags.contains(PlanFlags::IDENTITY_SOURCES));
     assert!(flags.contains(PlanFlags::DECISION_SERVICE));
 }
 

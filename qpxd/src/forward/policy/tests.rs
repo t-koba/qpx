@@ -2,10 +2,9 @@ use super::*;
 use crate::runtime::Runtime;
 use hyper::HeaderMap;
 use qpx_core::config::{
-    ActionConfig, ActionKind, Config, HttpGlobalConfig, IdentityConfig, IdentityMatchConfig,
-    IngressEdgeConfig, IngressEdgeMode, MatchConfig, MessagesConfig, RuleConfig, RuntimeConfig,
-    SecurityConfig, StreamingRequirement, TelemetryConfig, TrafficConfig,
-    UnknownLengthExactSizePolicy,
+    ActionConfig, ActionKind, Config, HttpGlobalConfig, IdentityConfig, IngressEdgeConfig,
+    IngressEdgeMode, MatchConfig, MessagesConfig, RuleConfig, RuntimeConfig, SecurityConfig,
+    StreamingRequirement, TelemetryConfig, TrafficConfig, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::Headers as OwnerHeaders;
 
@@ -40,26 +39,6 @@ async fn staged_policy_does_not_request_body_for_later_size_rule_after_header_ma
                     name: "body-dependent-nonmatch".to_string(),
                     r#match: Some(MatchConfig {
                         host: vec!["other.example".to_string()],
-                        request_size: vec![">=1".to_string()],
-                        ..Default::default()
-                    }),
-                    auth: None,
-                    action: Some(ActionConfig {
-                        kind: ActionKind::Block,
-                        upstream: None,
-                        local_response: None,
-                    }),
-                    headers: None,
-                    rate_limit: None,
-                },
-                RuleConfig {
-                    name: "body-dependent-identity-nonmatch".to_string(),
-                    r#match: Some(MatchConfig {
-                        host: vec!["example.com".to_string()],
-                        identity: Some(IdentityMatchConfig {
-                            groups: vec!["dev".to_string()],
-                            ..Default::default()
-                        }),
                         request_size: vec![">=1".to_string()],
                         ..Default::default()
                     }),
@@ -135,8 +114,6 @@ async fn staged_policy_does_not_request_body_for_later_size_rule_after_header_ma
         headers: Some(qpx_core::http_content_length::HeaderView::new(
             &context_headers,
         )),
-        user_groups: &[],
-        posture: &[],
         ..Default::default()
     };
 

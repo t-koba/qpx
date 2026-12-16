@@ -124,11 +124,7 @@ telemetry:
     include:
     - subject
     - groups
-    - device_id
-    - posture
-    - auth_strength
     - idp
-    - identity_source
     - decision_service_policy_id
     - matched_rule
     - matched_route
@@ -156,47 +152,6 @@ telemetry:
       encrypted: true
       max_chunk_bytes: 16384
 security:
-  identity_sources:
-  - name: corp-access-proxy
-    type: trusted_headers
-    from:
-      trusted_peers:
-      - 10.0.0.0/8
-    headers:
-      user: x-authenticated-user
-      groups: x-authenticated-groups
-      device_id: x-device-id
-      posture: x-device-posture
-      auth_strength: x-auth-strength
-      idp: x-idp
-    strip_from_untrusted: true
-  - name: corp-gateway-mtls
-    type: mtls_subject
-    from:
-      client_ca: "/etc/qpx/client-ca.pem"
-    map:
-      user_from_san_uri_prefix: spiffe://corp.example/user/
-      user_from_subject_cn: true
-      auth_strength: mTLS
-      idp: corp-gateway
-  - name: edge-jwt
-    type: signed_assertion
-    assertion:
-      header: x-verified-jwt
-      prefix: 'Bearer '
-      algorithms:
-      - HS256
-      issuer: https://idp.example.com
-      audience: qpx
-      secret_env: EDGE_JWT_HMAC_SECRET
-      claims:
-        user_from_sub: true
-        groups: groups
-        device_id: device_id
-        tenant: tenant
-        auth_strength: acr
-        idp: iss
-        groups_separator: ","
   destination:
     defaults:
       precedence:
@@ -379,10 +334,6 @@ edges:
       method:
       - GET
       - CONNECT
-      identity:
-        groups:
-        - dev
-        - ops
     action:
       type: inspect
     headers:
@@ -534,12 +485,12 @@ edges:
       response_headers:
         X-Cache-Purge: queued
   - type: subrequest
-    id: preflight-authz
+    id: request-metadata
     order: -20
     settings:
-      name: preflight-authz
+      name: request-metadata
       phase: request_headers
-      url: http://127.0.0.1:19091/check?path={request.path:urlquery}
+      url: http://127.0.0.1:19091/metadata?path={request.path:urlquery}
       method: POST
       timeout_ms: 250
       max_response_bytes: 65536
@@ -548,16 +499,12 @@ edges:
       allowed_hosts:
       - 127.0.0.1
       pass_headers:
-      - authorization
       - x-request-id
       request_headers:
-        X-Module: authz
-      copy_response_headers_to_request:
-      - from: x-authz-user
-        to: x-authenticated-user
+        X-Module: metadata
       copy_response_headers_to_response:
-      - from: x-authz-policy
-        to: x-policy
+      - from: x-policy
+        to: x-module-policy
       response_mode: return_on_error
   - type: response_compression
     id: forward-compress

@@ -4,10 +4,7 @@ use crate::http::body::observation::RequestObservationPlan;
 use crate::http::body::size::{is_observed_body_limit_exceeded, limit_request_body};
 use crate::http::policy::guard::CompiledHttpGuardProfile;
 use crate::http::policy::response_policy::ResponseRuleCandidates;
-use crate::policy_context::{
-    EffectivePolicyContext, IdentityRequestContext, ResolvedIdentity,
-    authentication_response_for_error, resolve_identity_for_request, sanitize_headers_for_policy,
-};
+use crate::policy_context::ResolvedIdentity;
 use anyhow::Result;
 use hyper::Method;
 use qpx_core::http_message::{Headers, Request, Response};
@@ -15,7 +12,6 @@ use qpx_core::prefilter::MatchPrefilterContext;
 use qpx_core::rules::RuleEngine;
 use qpx_http::body::Body;
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) struct DispatchRequestPrepareInput<'a> {
@@ -30,13 +26,8 @@ pub(crate) struct DispatchRequestPrepareInput<'a> {
     pub(crate) request_method: &'a Method,
     pub(crate) request_version: http::Version,
     pub(crate) proxy_name: &'a str,
-    pub(crate) state: &'a Arc<crate::runtime::RuntimeState>,
-    pub(crate) effective_policy: &'a EffectivePolicyContext,
     /// PROXY-derived source, used by callers for rules, logs and generated hops.
     pub(crate) remote_ip: IpAddr,
-    /// Physical peer; the only address trusted for header-chain and identity headers.
-    pub(crate) direct_ip: IpAddr,
-    pub(crate) request_scheme: &'a str,
 }
 
 pub(crate) struct PreparedDispatchRequest {
@@ -110,42 +101,8 @@ pub(crate) async fn prepare_dispatch_request(
         req
     };
     tracing::trace!(effective_ip = %input.remote_ip, "preparing dispatch request");
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
-        input.state,
-        input.effective_policy,
-        input.direct_ip,
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
-        input.request_scheme,
-    );
-    let identity = match resolve_identity_for_request(
-        input.state,
-        input.effective_policy,
-        input.direct_ip,
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) = authentication_response_for_error(
-                input.request_method,
-                input.request_version,
-                input.proxy_name,
-                &error,
-            ) {
-                return Ok(Err(response?));
-            }
-            return Err(error);
-        }
-    };
+    let sanitized_headers = req.headers().clone();
+    let identity = ResolvedIdentity::default();
     let request_rpc = if observation_plan.needs_rpc {
         Some(crate::http::rpc::inspect_request(&req).await)
     } else {

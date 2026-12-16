@@ -1,6 +1,7 @@
 use crate::http::dispatch::ProxyKind;
 use crate::policy_context::decision_service::*;
 use crate::policy_context::identity::ResolvedIdentity;
+use crate::runtime::auth::AuthenticatedUser;
 use hyper::HeaderMap;
 use qpx_core::config::{
     ActionConfig, ActionKind, DecisionServiceAuthorityConfig, DecisionServiceConstraintsConfig,
@@ -154,15 +155,12 @@ fn authzen_request_uses_native_subject_resource_action_context_shape() {
     let mut cfg = test_cfg();
     cfg.driver = qpx_core::config::DecisionServiceDriver::Authzen;
     cfg.request_mapping.clear();
-    let identity = ResolvedIdentity {
-        user: Some("alice".to_string()),
-        tenant: Some("tenant-a".to_string()),
+    let mut identity = ResolvedIdentity::default();
+    identity.supplement_builtin_auth(Some(&AuthenticatedUser {
+        username: "alice".to_string(),
         groups: vec!["finance".to_string()],
-        roles: vec!["reviewer".to_string()],
-        idp: Some("https://issuer.example".to_string()),
-        identity_source: Some("bearer".to_string()),
-        ..Default::default()
-    };
+        provider: "local".to_string(),
+    }));
     let input = DecisionServiceInput {
         mode: DecisionServiceMode::ReverseHttp,
         proxy_kind: ProxyKind::Reverse,
@@ -183,7 +181,9 @@ fn authzen_request_uses_native_subject_resource_action_context_shape() {
     };
 
     let request = build_remote_decision_request(&cfg, &input).unwrap();
+    assert_eq!(request["subject"]["type"], "identity");
     assert_eq!(request["subject"]["id"], "alice");
+    assert_eq!(request["subject"]["properties"]["issuer"], "local");
     assert_eq!(request["subject"]["properties"]["groups"][0], "finance");
     assert_eq!(request["resource"]["id"], "https://api.example/reports");
     assert_eq!(request["action"]["name"], "GET");

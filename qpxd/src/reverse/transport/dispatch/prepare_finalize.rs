@@ -24,7 +24,6 @@ pub(super) fn finalize_reverse_route_selection(
     cors_request: Option<&qpx_core::cors::CorsRequest>,
     host: &str,
     mut selection: ReverseRouteSelection,
-    owned_sanitized_headers: Option<qpx_core::http_message::Headers>,
     request_rpc: Option<crate::http::rpc::RpcMatchContext>,
 ) -> Result<std::result::Result<PreparedReverseRequest, (InterimList, Response<Body>)>> {
     let router = &compiled.router;
@@ -82,7 +81,6 @@ pub(super) fn finalize_reverse_route_selection(
             identity: selection
                 .selected_identity
                 .ok_or_else(|| anyhow!("identity missing for selected reverse route"))?,
-            sanitized_headers: owned_sanitized_headers,
             request_destination_cache: selection.request_destination_cache,
             max_observed_request_body_bytes: selection.max_observed_request_body_bytes,
         },

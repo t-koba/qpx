@@ -7,8 +7,7 @@ use super::rules::{
     has_cache_purge_module, validate_affinity_config, validate_cache_policy,
     validate_connection_filter_rules, validate_endpoint_lifecycle_config, validate_grpc_config,
     validate_health_check_config, validate_http_modules, validate_http_response_effects,
-    validate_identity_match_config, validate_lb_config,
-    validate_local_response_config_with_capport, validate_match_config,
+    validate_lb_config, validate_local_response_config_with_capport, validate_match_config,
     validate_policy_context_refs, validate_resilience_config, validate_sse_policy,
     validate_streaming_config, validate_xdp_config,
 };
@@ -80,10 +79,8 @@ pub(super) fn validate_reverse_edge_configs(
             .is_some();
         validate_policy_context_refs(
             reverse_edge.policy_context.as_ref(),
-            &config.security.identity_sources,
             &config.security.decisions.services,
             &format!("reverse_edge {}", reverse_edge.name),
-            reverse_has_mtls_identity,
         )?;
         validate_connection_filter_rules(
             reverse_edge.connection_filter.as_slice(),
@@ -361,10 +358,6 @@ pub(super) fn validate_reverse_edge_configs(
                 Some(&route.r#match),
                 &format!("reverse_edge {} route", reverse_edge.name),
             )?;
-            validate_identity_match_config(
-                Some(&route.r#match).and_then(|m| m.identity.as_ref()),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
             if let Some(cors) = route.http.as_ref().and_then(|http| http.cors.as_ref()) {
                 crate::cors::CorsPolicy::compile(cors).map_err(|error| {
                     anyhow!(
@@ -471,10 +464,8 @@ pub(super) fn validate_reverse_edge_configs(
             }
             validate_policy_context_refs(
                 route.policy_context.as_ref(),
-                &config.security.identity_sources,
                 &config.security.decisions.services,
                 &format!("reverse_edge {} route", reverse_edge.name),
-                reverse_has_mtls_identity,
             )?;
             let has_local = route.target.is_local_response();
             if let ReverseRouteTargetConfig::LocalResponse { response } = &route.target {
@@ -838,7 +829,6 @@ pub(super) fn validate_reverse_edge_configs(
 fn validate_cors_route_match(raw: &MatchConfig, edge_name: &str) -> Result<()> {
     let unsupported = [
         (!raw.headers.is_empty(), "headers"),
-        (raw.identity.is_some(), "identity"),
         (!raw.request_size.is_empty(), "request_size"),
         (!raw.response_status.is_empty(), "response_status"),
         (!raw.response_size.is_empty(), "response_size"),

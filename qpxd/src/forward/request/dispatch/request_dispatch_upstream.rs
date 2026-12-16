@@ -270,7 +270,6 @@ async fn apply_forward_response_policy(
             base: context.base,
             headers: Some(&response_headers),
             destination: context.destination,
-            identity: context.identity,
             response_status,
             response_size: None,
             rpc: None,

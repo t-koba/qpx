@@ -24,7 +24,6 @@ async fn forward_response_rule_matches_request_derived_rpc_fields() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -237,7 +236,6 @@ fn forward_response_rules_streaming_runtime(streaming: &str, status: u16) -> Run
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

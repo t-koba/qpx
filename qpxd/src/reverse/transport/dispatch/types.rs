@@ -9,7 +9,7 @@ use crate::reverse::transport::request_template::{ReverseReplayRecorder, Reverse
 use crate::reverse::transport::{InterimList, ReverseConnInfo};
 use crate::runtime::{self, Runtime};
 use hyper::{Method, Response, StatusCode};
-use qpx_core::http_message::{Headers, Request as OwnerRequest, Response as OwnerResponse};
+use qpx_core::http_message::{Request as OwnerRequest, Response as OwnerResponse};
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
 use qpxd_cache::CacheRequestKey;
@@ -81,7 +81,6 @@ pub(super) struct ReversePreparedRoute {
     pub(super) route_idx: usize,
     pub(super) selected_policy: EffectivePolicyContext,
     pub(super) identity: crate::policy_context::ResolvedIdentity,
-    pub(super) sanitized_headers: Option<Headers>,
     // Keyed by `destination_override_key` (identity of the route's compiled
     // override); see `prepare.rs`.
     pub(super) request_destination_cache: InlineCache<crate::destination::DestinationMetadata>,
@@ -149,7 +148,6 @@ pub(super) struct ReverseAccessInput<'a> {
     pub(super) route: &'a HttpRoute,
     pub(super) selected_policy: &'a EffectivePolicyContext,
     pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
-    pub(super) sanitized_headers: Option<&'a Headers>,
     pub(super) request_destination: &'a crate::destination::DestinationMetadata,
 }
 
@@ -166,7 +164,6 @@ pub(super) struct ReverseModuleInput<'a> {
     pub(super) base: &'a BaseRequestFields,
     pub(super) req: OwnerRequest<Body>,
     pub(super) state: &'a Arc<runtime::RuntimeState>,
-    pub(super) selected_policy: &'a EffectivePolicyContext,
     pub(super) conn: &'a ReverseConnInfo,
     pub(super) route: &'a HttpRoute,
     pub(super) reverse_name: &'a str,
@@ -239,7 +236,6 @@ pub(super) struct ReverseHttpDispatchInput<'a> {
     pub(super) request_version: http::Version,
     pub(super) request_rpc: Option<&'a crate::http::rpc::RpcMatchContext>,
     pub(super) request_destination: &'a crate::destination::DestinationMetadata,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) route_headers: Option<Arc<CompiledHeaderControl>>,
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
     pub(super) original_incremental: bool,
@@ -366,7 +362,6 @@ pub(super) struct ReverseSuccessInput<'a> {
     pub(super) request_method: &'a Method,
     pub(super) request_version: http::Version,
     pub(super) request_rpc: Option<&'a crate::http::rpc::RpcMatchContext>,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) route_headers: Option<Arc<CompiledHeaderControl>>,
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
     pub(super) request_headers_snapshot: Option<&'a OwnerRequest<()>>,

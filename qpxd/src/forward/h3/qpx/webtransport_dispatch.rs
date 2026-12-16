@@ -5,7 +5,7 @@ use super::ForwardQpxHandler;
 use super::connect_upstream::{
     OpenUpstreamQpxExtendedConnectInput, open_upstream_qpx_extended_connect_stream,
 };
-use super::response::{send_qpx_response_stream, send_qpx_static_response};
+use super::response::send_qpx_static_response;
 #[cfg(feature = "auth-basic")]
 use crate::forward::h3::connect::finalize_h3_connect_auth_response;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
@@ -18,9 +18,8 @@ use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::{blocked_response as blocked, forbidden_response as forbidden};
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
-    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
-    authentication_response_for_error, enforce_decision_service, prepare_decision_service_allow,
-    resolve_identity_for_request, sanitize_headers_for_policy,
+    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, ResolvedIdentity,
+    enforce_decision_service, prepare_decision_service_allow,
 };
 use crate::rate_limit::{RateLimitContext, TransportScope};
 use anyhow::{Result, anyhow};
@@ -42,7 +41,6 @@ pub(super) async fn handle_qpx_webtransport_connect(
 ) -> Result<()> {
     let state = handler.runtime.state();
     let proxy_name = state.plan.identity.proxy_name.to_string();
-    let max_h3_response_body_bytes = state.plan.limits.body.max_h3_response_body_bytes;
     let tunnel_idle_timeout =
         Duration::from_millis(state.plan.limits.timeouts.tunnel_idle_timeout_ms.max(1));
 
@@ -75,13 +73,7 @@ pub(super) async fn handle_qpx_webtransport_connect(
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
     let original_incremental = incremental_enabled(req_head.headers());
-    let mut sanitized_headers = headers;
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        &mut sanitized_headers,
-    )?;
+    let sanitized_headers = headers;
     let auth_uri = format!(
         "{}://{}{}",
         req_head.uri().scheme_str().unwrap_or("https"),
@@ -92,44 +84,7 @@ pub(super) async fn handle_qpx_webtransport_connect(
             .map(|pq| pq.as_str())
             .unwrap_or("/"),
     );
-    let request_context = IdentityRequestContext::new(req_head.method().as_str(), auth_uri.clone());
-    let mut identity = match resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        Some(&sanitized_headers),
-        conn.peer_certificates
-            .as_deref()
-            .map(|certs| certs.as_slice()),
-        Some(&request_context),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) = authentication_response_for_error(
-                req_head.method(),
-                http::Version::HTTP_3,
-                proxy_name.as_str(),
-                &error,
-            ) {
-                send_qpx_response_stream(
-                    &mut req_stream,
-                    response?,
-                    req_head.method(),
-                    max_h3_response_body_bytes,
-                    crate::forward::h3::h3_response_send_timeout(
-                        state.plan.limits.timeouts.h3_read_timeout_ms,
-                        None,
-                    ),
-                )
-                .await?;
-                return Ok(());
-            }
-            return Err(error);
-        }
-    };
-
+    let mut identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &crate::destination::DestinationInputs {
             host: Some(host.as_str()),
@@ -180,7 +135,6 @@ pub(super) async fn handle_qpx_webtransport_connect(
         authority: req_authority.as_str(),
         destination: &destination,
         headers: &sanitized_headers,
-        identity: &identity,
     });
 
     let (mut action, matched_rule) = match evaluate_forward_policy(

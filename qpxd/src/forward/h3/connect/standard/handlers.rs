@@ -53,7 +53,6 @@ pub(crate) async fn handle_h3_connect(
         rate_limit_profile,
         mut rate_limit_context,
         sanitized_headers,
-        identity,
     } = prepared;
     let selected_plan = state
         .plan
@@ -221,7 +220,6 @@ pub(crate) async fn handle_h3_connect(
         upstream_timeout,
         tunnel_idle_timeout,
         sanitized_headers,
-        identity,
         server,
     })
     .await

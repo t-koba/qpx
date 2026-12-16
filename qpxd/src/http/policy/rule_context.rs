@@ -1,7 +1,6 @@
 use crate::destination::DestinationMetadata;
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::http::rpc::RpcMatchContext;
-use crate::policy_context::ResolvedIdentity;
 use qpx_core::rules::RuleMatchContext;
 use qpx_core::tls::UpstreamCertificateInfo;
 use qpx_observability::access_log::RequestLogContext;
@@ -10,7 +9,6 @@ pub(crate) struct RequestRuleContextInput<'a> {
     pub(crate) base: &'a BaseRequestFields,
     pub(crate) headers: &'a qpx_core::http_message::Headers,
     pub(crate) destination: &'a DestinationMetadata,
-    pub(crate) identity: &'a ResolvedIdentity,
     pub(crate) request_size: Option<u64>,
     pub(crate) rpc: Option<&'a RpcMatchContext>,
     pub(crate) client_cert: Option<&'a UpstreamCertificateInfo>,
@@ -21,7 +19,6 @@ pub(crate) struct ResponseRuleContextInput<'a> {
     pub(crate) base: &'a BaseRequestFields,
     pub(crate) headers: Option<&'a qpx_core::http_message::Headers>,
     pub(crate) destination: &'a DestinationMetadata,
-    pub(crate) identity: &'a ResolvedIdentity,
     pub(crate) response_status: u16,
     pub(crate) response_size: Option<u64>,
     pub(crate) rpc: Option<&'a RpcMatchContext>,
@@ -36,7 +33,6 @@ pub(crate) fn build_request_rule_match_context(
         base,
         headers,
         destination,
-        identity,
         request_size,
         rpc,
         client_cert,
@@ -47,7 +43,6 @@ pub(crate) fn build_request_rule_match_context(
     ctx.owned_headers = Some(headers.request_policy_view(base.version));
     ctx.request_size = request_size;
     destination.apply_to_rule_context(&mut ctx);
-    apply_identity(&mut ctx, identity);
     apply_client_cert(&mut ctx, client_cert);
     apply_upstream_cert(&mut ctx, upstream_cert);
     if let Some(rpc) = rpc {
@@ -63,7 +58,6 @@ pub(crate) fn build_response_rule_match_context(
         base,
         headers,
         destination,
-        identity,
         response_status,
         response_size,
         rpc,
@@ -76,7 +70,6 @@ pub(crate) fn build_response_rule_match_context(
     ctx.response_status = Some(response_status);
     ctx.response_size = response_size;
     destination.apply_to_rule_context(&mut ctx);
-    apply_identity(&mut ctx, identity);
     apply_client_cert(&mut ctx, client_cert);
     apply_upstream_cert(&mut ctx, upstream_cert);
     if let Some(rpc) = rpc {
@@ -90,16 +83,6 @@ pub(crate) fn attach_destination_trace(
     destination: &DestinationMetadata,
 ) {
     log_context.destination_trace = destination.decision_trace();
-}
-
-pub(crate) fn apply_identity<'a>(ctx: &mut RuleMatchContext<'a>, identity: &'a ResolvedIdentity) {
-    ctx.user = identity.user.as_deref();
-    ctx.user_groups = &identity.groups;
-    ctx.device_id = identity.device_id.as_deref();
-    ctx.posture = &identity.posture;
-    ctx.tenant = identity.tenant.as_deref();
-    ctx.auth_strength = identity.auth_strength.as_deref();
-    ctx.idp = identity.idp.as_deref();
 }
 
 fn apply_client_cert<'a>(
@@ -194,7 +177,6 @@ mod tests {
         let present = cookie_engine(None, None);
         let name = OrdinaryHeaderName::try_from(http::header::COOKIE).unwrap();
         let destination = DestinationMetadata::default();
-        let identity = ResolvedIdentity::default();
         for version in [Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
             for fields in [
                 [b"a=1".as_slice(), b"b=2".as_slice()],
@@ -222,7 +204,7 @@ mod tests {
                     base: &base,
                     headers: req.headers(),
                     destination: &destination,
-                    identity: &identity,
+
                     request_size: None,
                     rpc: None,
                     client_cert: None,
@@ -257,28 +239,5 @@ mod tests {
                 assert_eq!(after, original);
             }
         }
-    }
-
-    #[test]
-    fn apply_identity_maps_all_seven_fields() {
-        let identity = ResolvedIdentity {
-            user: Some("alice".to_string()),
-            groups: vec!["eng".to_string(), "ops".to_string()],
-            device_id: Some("device-1".to_string()),
-            posture: vec!["healthy".to_string()],
-            tenant: Some("tenant-a".to_string()),
-            auth_strength: Some("mfa".to_string()),
-            idp: Some("example-idp".to_string()),
-            ..ResolvedIdentity::default()
-        };
-        let mut ctx = RuleMatchContext::default();
-        apply_identity(&mut ctx, &identity);
-        assert_eq!(ctx.user, Some("alice"));
-        assert_eq!(ctx.user_groups, &["eng".to_string(), "ops".to_string()]);
-        assert_eq!(ctx.device_id, Some("device-1"));
-        assert_eq!(ctx.posture, &["healthy".to_string()]);
-        assert_eq!(ctx.tenant, Some("tenant-a"));
-        assert_eq!(ctx.auth_strength, Some("mfa"));
-        assert_eq!(ctx.idp, Some("example-idp"));
     }
 }

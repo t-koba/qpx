@@ -36,7 +36,6 @@ pub(super) async fn dispatch_transparent_request(
     req: Request<Body>,
     runtime: Runtime,
     remote_addr: SocketAddr,
-    direct_remote: SocketAddr,
     original_target: Option<ConnectTarget>,
     listener_name: &str,
 ) -> Result<OwnerResponse<Body>> {
@@ -47,14 +46,7 @@ pub(super) async fn dispatch_transparent_request(
             host = tracing::field::Empty,
             method = %req.method(),
         ),
-        execute_transparent_request(
-            req,
-            runtime,
-            remote_addr,
-            direct_remote,
-            original_target,
-            listener_name,
-        ),
+        execute_transparent_request(req, runtime, remote_addr, original_target, listener_name,),
     )
 }
 
@@ -62,19 +54,11 @@ async fn execute_transparent_request(
     req: Request<Body>,
     runtime: Runtime,
     remote_addr: SocketAddr,
-    direct_remote: SocketAddr,
     original_target: Option<ConnectTarget>,
     listener_name: &str,
 ) -> Result<OwnerResponse<Body>> {
-    match prepare_transparent_request(
-        req,
-        runtime,
-        remote_addr,
-        direct_remote,
-        original_target,
-        listener_name,
-    )
-    .await?
+    match prepare_transparent_request(req, runtime, remote_addr, original_target, listener_name)
+        .await?
     {
         TransparentPrepareOutcome::Response(response) => Ok(*response),
         TransparentPrepareOutcome::Prepared(prepared) => {
@@ -87,7 +71,6 @@ async fn prepare_transparent_request(
     mut req: Request<Body>,
     runtime: Runtime,
     remote_addr: SocketAddr,
-    direct_remote: SocketAddr,
     original_target: Option<ConnectTarget>,
     listener_name: &str,
 ) -> Result<TransparentPrepareOutcome> {
@@ -157,11 +140,7 @@ async fn prepare_transparent_request(
         request_method: &base.method,
         request_version: request_version_for_observation,
         proxy_name,
-        state: &state,
-        effective_policy: &effective_policy,
         remote_ip: remote_addr.ip(),
-        direct_ip: direct_remote.ip(),
-        request_scheme: "http",
     })
     .await?
     {
@@ -278,7 +257,6 @@ async fn prepare_transparent_request(
         &base,
         &sanitized_headers,
         &destination,
-        &identity,
         request_rpc.as_ref(),
         response_engine.as_deref(),
         &response_candidates_for_request,
@@ -293,7 +271,6 @@ async fn prepare_transparent_request(
         listener_name,
         listener_cfg,
         remote_addr,
-        direct_remote,
         base,
         connect_target,
         host_for_match,

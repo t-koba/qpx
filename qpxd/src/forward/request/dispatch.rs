@@ -217,11 +217,7 @@ async fn prepare_forward_request(
         request_method: &base.method,
         request_version: request_version_for_observation,
         proxy_name,
-        state: &state,
-        effective_policy: &effective_policy,
         remote_ip: remote_addr.ip(),
-        direct_ip: direct_addr.ip(),
-        request_scheme: "http",
     })
     .await?
     {
@@ -279,7 +275,6 @@ async fn prepare_forward_request(
                 base: &base,
                 headers: &sanitized_headers,
                 destination: &destination,
-                identity: $identity,
                 request_size: observed_request_size(&req),
                 rpc: $request_rpc,
                 client_cert: None,
@@ -658,7 +653,6 @@ async fn complete_forward_request(
     let ready = match prepare_forward_dispatch(ForwardDispatchPrepareInput {
         req,
         state: state.clone(),
-        effective_policy: &effective_policy,
         remote_addr,
         direct_addr,
         proxy_name,

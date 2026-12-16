@@ -240,7 +240,7 @@ main() {
     '^[[:space:]]+max_body_bytes: 16384$'
   assert_qpxd_explain "HTTP modules compile into request and response stages" \
     "config/usecases/07-observability-debug/http-modules-advanced.yaml" "modules-forward" "" \
-    'cache_purge \(forward-cache-purge\)' 'subrequest \(request-authz\)' \
+    'cache_purge \(forward-cache-purge\)' 'subrequest \(request-metadata\)' \
     'response_compression \(forward-compress\)' 'backend: module-cache'
   assert_qpxd_explain "reverse response policy compiles with weighted target" \
     "config/usecases/03-service-publishing/reverse-affinity-response-policy.yaml" "reverse-affinity-policy" "store-api" \

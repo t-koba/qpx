@@ -49,7 +49,15 @@
 - `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response head reads and HTTP/2 extended CONNECT error body reads (default `30000` ms).
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
-- Optional local authentication is limited to Basic. Digest and LDAP providers and their configuration have been removed.
+- qpx keeps optional local Basic authentication and provider-neutral external decision services.
+  Incoming Bearer/JWT validation, JWKS, introspection, DPoP, signed identity assertions,
+  trusted-header and certificate-to-user mapping, and user-identity rules now belong in qid
+  or another identity authority; legacy `security.identity_sources` and `match.identity` config
+  is rejected.
+- qpx forwards identity-shaped request headers according to the configured header policy and
+  does not sanitize them by default. Remove or overwrite them before an origin trusts them.
+  qpxd's reverse WebDAV route does not authenticate users; use an identity-aware WebDAV
+  backend or gateway for user-specific ACLs.
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.
 - ACME failure backoff is configurable via `acme.failure_backoff_initial_secs`

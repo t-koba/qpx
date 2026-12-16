@@ -47,7 +47,6 @@ pub(super) async fn evaluate_connect_policy(
         authority: context.req_authority.as_str(),
         destination: &context.destination,
         headers: &context.sanitized_headers,
-        identity: &context.identity,
     });
     #[cfg(feature = "auth-basic")]
     let mapped_connect_tcp_auth_headers = if context.is_connect_tcp {

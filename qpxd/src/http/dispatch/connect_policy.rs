@@ -11,7 +11,6 @@ pub(crate) struct DispatchConnectRuleContextInput<'a> {
     pub(crate) alpn: Option<&'a str>,
     pub(crate) destination: &'a crate::destination::DestinationMetadata,
     pub(crate) headers: &'a qpx_core::http_message::Headers,
-    pub(crate) identity: &'a crate::policy_context::ResolvedIdentity,
 }
 
 pub(crate) fn build_dispatch_connect_rule_context<'a>(
@@ -27,7 +26,6 @@ pub(crate) fn build_dispatch_connect_rule_context<'a>(
         alpn,
         destination,
         headers,
-        identity,
     } = input;
     let mut ctx = RuleMatchContext {
         src_ip: Some(remote_ip),
@@ -44,7 +42,6 @@ pub(crate) fn build_dispatch_connect_rule_context<'a>(
         owned_headers: Some(headers.request_policy_view(http_version)),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, identity);
     destination.apply_to_rule_context(&mut ctx);
     ctx
 }

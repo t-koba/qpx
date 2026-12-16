@@ -47,12 +47,12 @@ edges:
       response_headers:
         X-Cache-Purge: modules-forward
   - type: subrequest
-    id: request-authz
+    id: request-metadata
     order: -20
     settings:
-      name: request-authz
+      name: request-metadata
       phase: request_headers
-      url: http://127.0.0.1:19091/check
+      url: http://127.0.0.1:19091/metadata
       method: POST
       timeout_ms: 250
       max_response_bytes: 65536
@@ -61,16 +61,12 @@ edges:
       allowed_hosts:
       - 127.0.0.1
       pass_headers:
-      - authorization
       - x-request-id
       request_headers:
-        X-Module: request-authz
-      copy_response_headers_to_request:
-      - from: x-authz-user
-        to: x-authenticated-user
+        X-Module: request-metadata
       copy_response_headers_to_response:
-      - from: x-authz-policy
-        to: x-policy
+      - from: x-policy
+        to: x-module-policy
       response_mode: return_on_error
   - type: response_compression
     id: forward-compress

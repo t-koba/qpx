@@ -26,7 +26,6 @@ impl CompiledMatch {
             && self.response_size.is_none()
             && self.headers_fast.is_empty()
             && self.headers_regex.is_empty()
-            && self.identity.is_none()
             && self.tls_fingerprint.is_none()
             && self.client_cert.is_none()
             && self.upstream_cert.is_none()
@@ -145,12 +144,6 @@ impl CompiledMatch {
         if !observation.ignores_headers()
             && (!fast_headers_match(&self.headers_fast, ctx.header_view())
                 || !regex_headers_match(&self.headers_regex, ctx.header_view()))
-        {
-            return false;
-        }
-
-        if let Some(identity) = &self.identity
-            && !identity.matches(ctx)
         {
             return false;
         }

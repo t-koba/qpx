@@ -1,8 +1,5 @@
 use super::*;
-use crate::config::{
-    AssertionClaimsMapConfig, IdentitySourceConfig, IdentitySourceKind, SignedAssertionConfig,
-    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
-};
+use crate::config::{UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig};
 
 #[test]
 fn upstream_tls_trust_rejects_unpaired_client_key() {
@@ -73,31 +70,4 @@ fn upstream_trust_profile_ref_rejects_unknown_name() {
         err.to_string()
             .contains("listener test tls_inspection references unknown upstream_trust_profile")
     );
-}
-
-#[test]
-fn signed_assertion_public_key_without_algorithms_is_valid() {
-    validate_identity_sources(&[IdentitySourceConfig {
-        name: "jwt".to_string(),
-        kind: IdentitySourceKind::SignedAssertion,
-        from: Default::default(),
-        headers: None,
-        map: None,
-        assertion: Some(SignedAssertionConfig {
-            header: "x-assertion".to_string(),
-            prefix: None,
-            algorithms: Vec::new(),
-            issuer: None,
-            audience: None,
-            secret_env: None,
-            public_key_env: Some("JWT_PUBLIC_KEY".to_string()),
-            claims: AssertionClaimsMapConfig {
-                user_from_sub: true,
-                ..Default::default()
-            },
-        }),
-        bearer: None,
-        strip_from_untrusted: false,
-    }])
-    .expect("public-key signed assertion should validate");
 }

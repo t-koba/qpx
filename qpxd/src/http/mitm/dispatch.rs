@@ -123,11 +123,7 @@ async fn execute_mitm_request(
         request_method: &base.method,
         request_version: request_version_for_observation,
         proxy_name,
-        state: &state,
-        effective_policy: &effective_policy,
         remote_ip: route.src_addr.ip(),
-        direct_ip: route.direct_remote.ip(),
-        request_scheme: "https",
     })
     .await?
     {
@@ -195,7 +191,7 @@ async fn execute_mitm_request(
         base: &base,
         headers: &sanitized_headers,
         destination: &destination,
-        identity: &identity,
+
         request_size: observed_request_size(&req),
         rpc: request_rpc.as_ref(),
         client_cert: None,
@@ -248,7 +244,7 @@ async fn execute_mitm_request(
             base: &base,
             headers: &sanitized_headers,
             destination: &destination,
-            identity: &identity,
+
             request_size: observed_request_size(&req),
             rpc: request_rpc.as_ref(),
             client_cert: None,
@@ -278,7 +274,7 @@ async fn execute_mitm_request(
         base: &base,
         headers: &sanitized_headers,
         destination: &destination,
-        identity: &identity,
+
         request_size: observed_request_size(&req),
         rpc: request_rpc.as_ref(),
         client_cert: None,
@@ -535,7 +531,6 @@ async fn execute_mitm_request(
         sender,
         route,
         selected_plan,
-        effective_policy,
         request_limits,
         identity,
         matched_rule,

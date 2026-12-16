@@ -1,27 +1,17 @@
 mod audit;
-mod bearer;
-mod crypto;
 mod decision_service;
 mod identity;
 mod metrics;
 mod oauth;
-mod signed_assertion;
 mod util;
 
 pub(crate) use audit::{AuditRecord, emit_audit_log};
-pub(crate) use bearer::authentication_response_for_error;
 pub(crate) use decision_service::{
     CompiledDecisionService, DecisionServiceAllow, DecisionServiceDeny, DecisionServiceEnforcement,
     DecisionServiceInput, DecisionServiceMode, enforce_decision_service, merge_header_controls,
     prepare_decision_service_allow,
 };
-#[cfg(feature = "http3")]
-pub(crate) use identity::resolve_identity_local;
-pub(crate) use identity::{
-    CompiledIdentitySource, EffectivePolicyContext, IdentityRequestContext, ResolvedIdentity,
-    resolve_identity, resolve_identity_for_request, sanitize_headers_for_policy,
-    strip_untrusted_identity_headers,
-};
+pub(crate) use identity::{EffectivePolicyContext, ResolvedIdentity};
 
 pub(crate) fn attach_log_context<R: crate::http::response_carrier::ResponseCarrier>(
     state: &crate::runtime::RuntimeState,

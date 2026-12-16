@@ -35,7 +35,7 @@ fn init_templates_are_valid_canonical_configs() {
         InitTemplate::ForwardEgress,
         InitTemplate::TransparentLinux,
         InitTemplate::IpcGateway,
-        InitTemplate::TrustedIdentityDecisionService,
+        InitTemplate::DecisionService,
     ] {
         let path = temp_config_path(template);
         fs::write(&path, init_template_yaml(template)).expect("write template config");

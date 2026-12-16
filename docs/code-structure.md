@@ -140,7 +140,7 @@ internal compatibility re-exports.
 | `upstream/` | outbound connections: `origin/` direct origins (HTTP/1, H2, pooled H3), `pool/` chained-proxy pools, `raw_http1/` |
 | `pool/` | generic pool plumbing shared by the concrete pools: `registry.rs`, `evict.rs`, `single_flight.rs` |
 | `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, legacy WebTransport relays): metrics, idle-timeout and byte-limit policies |
-| `policy_context/` | trusted identity (`identity/`), `signed_assertion/` JWS/JWT verification, `decision_service/` external authorization, audit records, crypto helpers |
+| `policy_context/` | optional Basic-derived identity context, `decision_service/` external authorization, audit records, crypto helpers |
 | `destination/` | destination intelligence: category/reputation/application classification |
 | `rate_limit/` | sharded token buckets for requests/traffic/sessions |
 | `ipc_client/` | QPX-IPC client for `target.type: ipc` routes (SHM and TCP body transfer, idle pool) |
@@ -209,7 +209,7 @@ intent behind it.
   duplicate-name count, raw `counter!`/`gauge!` macro usage, duplicate test
   helpers, and cancellable bounded decision_service response collection are all
   baseline-checked.
-- Security-critical parsers (policy-context identity, signed assertions,
+- Security-critical parsers (policy-context Basic auth,
   PROXY v2, TLS ClientHello sniff, QPACK, SHM ring, IPC meta frames, FTP
   responses) keep boundary-focused tests and fuzz targets (`fuzz/fuzz_targets/`).
 - Operational dispatch failures use typed errors (`DispatchError`) at mode

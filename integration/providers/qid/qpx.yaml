@@ -2,23 +2,6 @@ state_dir: "${QPX_STATE_DIR}"
 identity:
   proxy_name: qpx-provider-matrix
 security:
-  identity_sources:
-    - name: bearer-resource-server
-      type: bearer
-      bearer:
-        source:
-          mode: jwt
-          issuer: "https://id.example.com/realms/provider-matrix"
-          audience: qpx
-          algorithms: [ES256]
-          jwks_url: http://127.0.0.1:8443/jwks
-        claims:
-          user_from_sub: true
-          groups: groups
-          tenant: tenant
-          auth_strength: acr
-          idp: iss
-          groups_separator: ","
   decisions:
     services:
       - name: external-authzen
@@ -44,11 +27,9 @@ edges:
     listen: 127.0.0.1:18088
     default_action: { type: block }
     rules:
-      - name: allow-authenticated
+      - name: allow-policy-evaluation
         match:
           host: ["*"]
-          identity: { user: ["*"] }
         action: { type: direct }
     policy_context:
-      identity_sources: [bearer-resource-server]
       decision_service: external-authzen

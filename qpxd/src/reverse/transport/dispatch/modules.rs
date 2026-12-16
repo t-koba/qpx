@@ -1,7 +1,6 @@
 use super::{ReverseModuleDispatch, ReverseModuleInput, ReverseModuleOutcome};
 use crate::http::dispatch::{ProxyKind, prepare_http_module_local_response};
 use crate::http::protocol::l7::apply_request_header_control_in_place;
-use crate::policy_context::strip_untrusted_identity_headers;
 use crate::reverse::transport::path_rewrite::apply_path_rewrite;
 use anyhow::Result;
 
@@ -12,7 +11,6 @@ pub(super) async fn prepare_reverse_modules(
         base,
         mut req,
         state,
-        selected_policy,
         conn,
         route,
         reverse_name,
@@ -26,12 +24,7 @@ pub(super) async fn prepare_reverse_modules(
     let module_authority = base.authority().or(base.host()).or(base.sni.as_deref());
     let ingress_scheme = if conn.tls_terminated { "https" } else { "http" };
     let module_scheme = req.uri().scheme_str().unwrap_or(ingress_scheme).to_owned();
-    strip_untrusted_identity_headers(
-        state,
-        selected_policy,
-        conn.direct_remote.ip(),
-        req.headers_mut(),
-    )?;
+
     if let Some(rewrite) = route.path_rewrite.as_ref() {
         apply_path_rewrite(&mut req, rewrite);
     }
@@ -196,7 +189,6 @@ mod tests {
                         base: &base,
                         req,
                         state: &state,
-                        selected_policy: &Default::default(),
                         conn: &conn,
                         route,
                         reverse_name: "test",

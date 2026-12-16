@@ -709,6 +709,29 @@ fn canonical_schema_telemetry_matches_serde_contract() {
     assert!(!validator.is_valid(&unknown_root_field));
     assert!(serde_json::from_value::<crate::config::Config>(unknown_root_field).is_err());
 
+    let removed_identity_sources = serde_json::json!({
+        "edges": [],
+        "security": {"identity_sources": []}
+    });
+    assert!(!validator.is_valid(&removed_identity_sources));
+    assert!(serde_json::from_value::<crate::config::Config>(removed_identity_sources).is_err());
+
+    let removed_identity_match = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"},
+            "rules": [{
+                "name": "identity-rule",
+                "match": {"identity": {"user": ["alice"]}},
+                "action": {"type": "direct"}
+            }]
+        }]
+    });
+    assert!(!validator.is_valid(&removed_identity_match));
+    assert!(serde_json::from_value::<crate::config::Config>(removed_identity_match).is_err());
+
     let unknown_access_log_field = serde_json::json!({
         "edges": [],
         "telemetry": {"access_log": {"typo": true}}
@@ -751,7 +774,6 @@ fn canonical_schema_security_matches_serde_root_contract() {
         "edges": [],
         "security": {
             "auth": {},
-            "identity_sources": [],
             "decisions": {},
             "destination": {},
             "named_sets": [],
@@ -1310,156 +1332,6 @@ fn canonical_schema_otel_sample_percent_matches_loader() {
             "otel.sample_percent={value} loader agreement: {loaded:?}"
         );
     }
-}
-
-#[test]
-fn canonical_schema_identity_bearer_bounds_match_loader() {
-    // Loader (validate/security.rs): bearer.authority_timeout_ms >= 1 and
-    // the introspection cache limits >= 1 whenever a bearer source is
-    // configured; the schema previously had no identity_sources structure.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let bearer_with = |bearer: serde_json::Value| {
-        serde_json::json!({"edges": [], "security": {"identity_sources": [{
-            "name": "src", "type": "bearer", "bearer": bearer
-        }]}})
-    };
-    let jwt_bearer = |authority: serde_json::Value| {
-        let bearer = serde_json::json!({
-            "source": {"mode": "jwt", "issuer": "https://idp.example.test",
-                       "audience": "api", "public_key_env": "QPX_TEST_KEY"},
-            "claims": {"user_from_sub": true},
-            "authority_timeout_ms": authority,
-        });
-        bearer
-    };
-    for (authority, valid) in [
-        (serde_json::json!(0), false),
-        (serde_json::json!(1), true),
-        (serde_json::json!(5000), true),
-    ] {
-        let config = bearer_with(jwt_bearer(authority.clone()));
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "authority_timeout_ms={authority} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "authority_timeout_ms={authority} loader agreement: {loaded:?}"
-        );
-    }
-    // Absent authority_timeout_ms takes the 5000 default in both.
-    let bearer = serde_json::json!({
-        "source": {"mode": "jwt", "issuer": "https://idp.example.test",
-                   "audience": "api", "public_key_env": "QPX_TEST_KEY"},
-        "claims": {"user_from_sub": true},
-    });
-    assert!(bearer.get("authority_timeout_ms").is_none());
-    let config = bearer_with(bearer);
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-
-    // Introspection cache limits: 0 rejected, 1 accepted, absent accepted.
-    for (field, value, valid) in [
-        ("positive_cache_seconds", serde_json::json!(0), false),
-        ("positive_cache_seconds", serde_json::json!(1), true),
-        ("negative_cache_seconds", serde_json::json!(0), false),
-        ("negative_cache_seconds", serde_json::json!(1), true),
-    ] {
-        let mut source = serde_json::json!({
-            "mode": "introspection", "endpoint": "https://idp.example.test/i",
-            "client_id": "c", "client_secret_env": "S",
-        });
-        source[field] = value.clone();
-        let config = bearer_with(serde_json::json!({
-            "source": source, "claims": {"user_from_sub": true},
-        }));
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "introspection.{field}={value} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "introspection.{field}={value} loader agreement: {loaded:?}"
-        );
-    }
-    let config = bearer_with(serde_json::json!({
-        "source": {"mode": "introspection", "endpoint": "https://idp.example.test/i",
-                   "client_id": "c", "client_secret_env": "S"},
-        "claims": {"user_from_sub": true},
-    }));
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-}
-
-#[test]
-fn canonical_schema_identity_dpop_bounds_match_loader() {
-    // Loader bounds (validate/security.rs validate_dpop_config):
-    // max_age 1..=86400, clock_skew <= 3600 (0 allowed), replay_cache
-    // 1..=1000000, nonce 1..=512 chars. Absent dpop takes valid defaults.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let with_dpop = |dpop: serde_json::Value| {
-        serde_json::json!({"edges": [], "security": {"identity_sources": [{
-            "name": "src", "type": "bearer",
-            "bearer": {
-                "source": {"mode": "jwt", "issuer": "https://idp.example.test",
-                           "audience": "api", "public_key_env": "QPX_TEST_KEY"},
-                "claims": {"user_from_sub": true},
-                "dpop": dpop,
-            },
-        }]}})
-    };
-    let cases: &[(&str, serde_json::Value, bool)] = &[
-        ("max_age_seconds", serde_json::json!(0), false),
-        ("max_age_seconds", serde_json::json!(1), true),
-        ("max_age_seconds", serde_json::json!(86400), true),
-        ("max_age_seconds", serde_json::json!(86401), false),
-        ("clock_skew_seconds", serde_json::json!(0), true),
-        ("clock_skew_seconds", serde_json::json!(3600), true),
-        ("clock_skew_seconds", serde_json::json!(3601), false),
-        ("replay_cache_capacity", serde_json::json!(0), false),
-        ("replay_cache_capacity", serde_json::json!(1), true),
-        ("replay_cache_capacity", serde_json::json!(1000000), true),
-        ("replay_cache_capacity", serde_json::json!(1000001), false),
-        ("nonce", serde_json::json!(""), false),
-        ("nonce", serde_json::json!("n"), true),
-        ("nonce", serde_json::Value::String("n".repeat(512)), true),
-        ("nonce", serde_json::Value::String("n".repeat(513)), false),
-    ];
-    for (field, value, valid) in cases {
-        let mut dpop = serde_json::Map::new();
-        dpop.insert((*field).to_string(), (*value).clone());
-        let config = with_dpop(serde_json::Value::Object(dpop));
-        assert_eq!(
-            validator.is_valid(&config),
-            *valid,
-            "dpop.{field}={value} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            *valid,
-            "dpop.{field}={value} loader agreement: {loaded:?}"
-        );
-    }
-    // Absent dpop (defaults) is accepted by both.
-    let config = serde_json::json!({"edges": [], "security": {"identity_sources": [{
-        "name": "src", "type": "bearer",
-        "bearer": {
-            "source": {"mode": "jwt", "issuer": "https://idp.example.test",
-                       "audience": "api", "public_key_env": "QPX_TEST_KEY"},
-            "claims": {"user_from_sub": true},
-        },
-    }]}});
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
 }
 
 #[test]

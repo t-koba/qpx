@@ -25,13 +25,6 @@ fn compiled_match_method_is_case_insensitive() {
         method: Some("GET"),
         path: None,
         headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
     assert!(compiled.matches(&ctx));
@@ -82,13 +75,6 @@ fn compiled_match_path_requires_path() {
         method: None,
         path: None,
         headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
     assert!(!compiled.matches(&ctx));

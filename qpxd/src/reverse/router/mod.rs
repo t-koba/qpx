@@ -648,13 +648,6 @@ impl ReverseRouter {
             method: None,
             path: None,
             headers: None,
-            user: None,
-            user_groups: &[],
-            device_id: None,
-            posture: &[],
-            tenant: None,
-            auth_strength: None,
-            idp: None,
             ..Default::default()
         };
         let prefilter_ctx = MatchPrefilterContext {

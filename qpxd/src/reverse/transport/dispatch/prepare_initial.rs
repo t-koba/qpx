@@ -1,51 +1,29 @@
-use super::prepare_scan::{
-    ReverseRouteSelection, sanitized_headers_for_route_scan, scan_reverse_routes,
-};
-use super::{InterimList, ReverseConnInfo};
+use super::ReverseConnInfo;
+use super::prepare_scan::{ReverseRouteSelection, scan_reverse_routes};
 use crate::http::protocol::base_fields::BaseRequestFields;
-use crate::policy_context::{IdentityRequestContext, authentication_response_for_error};
 use crate::reverse::transport::ReverseRouter;
-use crate::reverse::transport::empty_interim_response;
 use anyhow::Result;
-use qpx_core::http_message::Response;
 use qpx_core::prefilter::MatchPrefilterContext;
-use qpx_http::body::Body;
 use std::sync::Arc;
 
 pub(super) struct InitialReverseScan {
     pub(super) selection: ReverseRouteSelection,
-    pub(super) owned_sanitized_headers: Option<qpx_core::http_message::Headers>,
-    pub(super) identity_request: Option<IdentityRequestContext>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "initial scan carries explicit immutable match facts for the first scan"
-)]
-pub(super) async fn initial_scan_reverse_routes(
+pub(super) fn initial_scan_reverse_routes(
     request_headers: &qpx_core::http_message::Headers,
-    request_version: http::Version,
     base: &BaseRequestFields,
     conn: &ReverseConnInfo,
     state: &Arc<crate::runtime::RuntimeState>,
     router: &ReverseRouter,
     host: &str,
     prefilter_ctx: MatchPrefilterContext<'_>,
-) -> Result<std::result::Result<InitialReverseScan, (InterimList, Response<Body>)>> {
-    let request_method = &base.method;
-    let proxy_name = state.plan.identity.proxy_name.as_ref();
+) -> Result<InitialReverseScan> {
     let mut selection =
         ReverseRouteSelection::new(state.plan.limits.body.max_observed_request_body_bytes);
-    let sanitized_route_headers = sanitized_headers_for_route_scan(request_headers, state, conn)?;
-    let identity_request = if state.security.identity_sources.sources.is_empty() {
-        None
-    } else {
-        IdentityRequestContext::from_base(base, if conn.tls_terminated { "https" } else { "http" })
-    };
-    if let Err(error) = scan_reverse_routes(
+    scan_reverse_routes(
         router,
         request_headers,
-        sanitized_route_headers.as_ref(),
         base,
         state,
         conn,
@@ -54,25 +32,7 @@ pub(super) async fn initial_scan_reverse_routes(
         None,
         None,
         false,
-        identity_request.as_ref(),
         &mut selection,
-    )
-    .await
-    {
-        if let Some(response) =
-            authentication_response_for_error(request_method, request_version, proxy_name, &error)
-        {
-            return Ok(Err(empty_interim_response(response?)));
-        }
-        return Err(error);
-    }
-    let owned_sanitized_headers = match sanitized_route_headers {
-        std::borrow::Cow::Borrowed(_) => None,
-        std::borrow::Cow::Owned(headers) => Some(headers),
-    };
-    Ok(Ok(InitialReverseScan {
-        selection,
-        owned_sanitized_headers,
-        identity_request,
-    }))
+    )?;
+    Ok(InitialReverseScan { selection })
 }

@@ -66,12 +66,11 @@ metadata, qpx continues normal `OPTIONS` routing. This lets an application own
 CORS when no qpx route policy has claimed it.
 
 A CORS route cannot use match dimensions that the preflight cannot reproduce:
-request headers, identity, body size, response status or size, TLS fingerprint,
+request headers, body size, response status or size, TLS fingerprint,
 upstream certificate, or RPC metadata. Configuration validation rejects these
 combinations instead of allowing a preflight to select a different policy from
-the actual request. Put authorization enforcement in the route policy rather
-than in an identity-dependent route selector when that route must serve browser
-CORS traffic.
+the actual request. Put authorization enforcement in a policy stage that has
+all required facts available for both preflight and the actual request.
 
 `allow_private_network` implements the legacy Private Network Access preflight
 flag and defaults to false (fail-closed). It is retained for compatibility with

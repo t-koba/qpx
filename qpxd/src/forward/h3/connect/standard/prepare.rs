@@ -14,13 +14,10 @@ use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response as blocked;
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::{
-    H3ServerRequestStream, h3_static_response_send_timeout, send_h3_response,
-    send_h3_static_response,
+    H3ServerRequestStream, h3_static_response_send_timeout, send_h3_static_response,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
-    authentication_response_for_error, enforce_decision_service, resolve_identity_for_request,
-    sanitize_headers_for_policy,
+    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::config::{ActionKind, ConnectUdpConfig};
@@ -65,7 +62,6 @@ pub(crate) async fn prepare_h3_connect_request(
     let authority_host_for_validation = target.authority_host_for_validation;
     let authority_port_for_validation = target.authority_port_for_validation;
     let auth_uri = target.auth_uri;
-    let request_scheme = req_head.uri().scheme_str().unwrap_or("https");
     macro_rules! reject_bad_request {
         ($message:expr) => {
             send_h3_static_response(
@@ -108,55 +104,8 @@ pub(crate) async fn prepare_h3_connect_request(
         .ingress_edge_execution_plan(handler.listener_name.as_ref(), None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
-    let mut sanitized_headers = headers;
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req_head.method().as_str(),
-        req_head.uri(),
-        &sanitized_headers,
-        request_scheme,
-    );
-    let mut identity = match resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        Some(&sanitized_headers),
-        conn.peer_certificates
-            .as_deref()
-            .map(|certs| certs.as_slice()),
-        request_context.as_ref(),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) = authentication_response_for_error(
-                req_head.method(),
-                http::Version::HTTP_3,
-                proxy_name,
-                &error,
-            ) {
-                send_h3_response(
-                    response?,
-                    req_head.method(),
-                    req_stream,
-                    max_h3_response_body_bytes,
-                    crate::forward::h3::h3_response_send_timeout(
-                        state.plan.limits.timeouts.h3_read_timeout_ms,
-                        None,
-                    ),
-                )
-                .await?;
-                return Ok(None);
-            }
-            return Err(error);
-        }
-    };
+    let sanitized_headers = headers;
+    let mut identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -221,7 +170,6 @@ pub(crate) async fn prepare_h3_connect_request(
         authority: req_authority.as_str(),
         destination: &destination,
         headers: &sanitized_headers,
-        identity: &identity,
     });
 
     let (mut action, matched_rule) = match crate::forward::evaluate_forward_policy(
@@ -412,6 +360,5 @@ pub(crate) async fn prepare_h3_connect_request(
         rate_limit_profile,
         rate_limit_context: request_limit_ctx,
         sanitized_headers,
-        identity,
     })))
 }

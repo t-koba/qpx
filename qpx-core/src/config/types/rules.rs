@@ -89,8 +89,6 @@ pub struct MatchConfig {
     #[serde(default)]
     pub headers: Vec<HeaderMatch>,
     #[serde(default)]
-    pub identity: Option<IdentityMatchConfig>,
-    #[serde(default)]
     pub tls_fingerprint: Option<TlsFingerprintMatchConfig>,
     #[serde(default)]
     pub client_cert: Option<CertificateMatchConfig>,
@@ -167,25 +165,6 @@ pub struct CertificateMatchConfig {
     pub san_uri: Vec<String>,
     #[serde(default)]
     pub fingerprint_sha256: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct IdentityMatchConfig {
-    #[serde(default)]
-    pub user: Vec<String>,
-    #[serde(default)]
-    pub groups: Vec<String>,
-    #[serde(default)]
-    pub device_id: Vec<String>,
-    #[serde(default)]
-    pub posture: Vec<String>,
-    #[serde(default)]
-    pub tenant: Vec<String>,
-    #[serde(default)]
-    pub auth_strength: Vec<String>,
-    #[serde(default)]
-    pub idp: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

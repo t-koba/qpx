@@ -23,7 +23,6 @@ pub(super) struct TransparentTlsPolicyInput<'a> {
     pub(super) host_for_match: Option<&'a str>,
     pub(super) sni_for_match: Option<&'a str>,
     pub(super) client_hello: Option<&'a TlsClientHelloInfo>,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) upstream_cert: Option<&'a UpstreamCertificateInfo>,
 }
 
@@ -38,7 +37,6 @@ pub(super) fn evaluate_tls_policy_decision(
         host_for_match,
         sni_for_match,
         client_hello,
-        identity,
         upstream_cert,
     } = input;
     let state = runtime.state();
@@ -95,7 +93,6 @@ pub(super) fn evaluate_tls_policy_decision(
             .and_then(|cert| cert.fingerprint_sha256.as_deref()),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, identity);
     destination.apply_to_rule_context(&mut ctx);
     let outcome = engine.evaluate_ref(&ctx);
     Ok(TransparentTlsDecision {

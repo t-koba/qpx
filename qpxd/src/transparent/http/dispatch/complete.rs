@@ -24,7 +24,6 @@ use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place, prepare_request_with_headers_in_place,
 };
 use crate::http::protocol::websocket::is_websocket_upgrade;
-use crate::policy_context::strip_untrusted_identity_headers;
 use crate::rate_limit::RateLimitContext;
 use crate::upstream::http1::proxy_http1_request_with_interim;
 use anyhow::Result;
@@ -53,7 +52,6 @@ pub(super) async fn complete_transparent_request(
     let remote_addr = context.remote_addr;
     let connect_target = mode.connect_target;
     let host_for_match = mode.host_for_match;
-    let direct_remote = mode.direct_remote;
     let effective_policy = prepared_policy.effective_policy;
     let destination = prepared_policy.destination;
     let identity = prepared_policy.identity;
@@ -209,12 +207,7 @@ pub(super) async fn complete_transparent_request(
         return Ok(response);
     }
     let original_incremental = incremental_enabled(req.headers());
-    strip_untrusted_identity_headers(
-        &state,
-        &effective_policy,
-        direct_remote.ip(),
-        req.headers_mut(),
-    )?;
+
     let websocket = is_websocket_upgrade(req.method(), req.headers())?;
     let policy_headers = policy.headers.as_deref();
     prepare_request_with_headers_in_place(&mut req, proxy_name, policy_headers, websocket);
@@ -302,7 +295,6 @@ pub(super) async fn complete_transparent_request(
             selected_plan: &selected_plan,
             base: &base,
             destination: &destination,
-            identity: &identity,
             connect_target: &connect_target,
             host_for_match: &host_for_match,
             request_method: &request_method,
@@ -342,7 +334,6 @@ pub(super) struct TransparentResponsePolicyInput<'a> {
     pub(super) selected_plan: &'a crate::runtime::ExecutionPlan,
     pub(super) base: &'a crate::http::protocol::base_fields::BaseRequestFields,
     pub(super) destination: &'a crate::destination::DestinationMetadata,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) connect_target: &'a ConnectTarget,
     pub(super) host_for_match: &'a Option<String>,
     pub(super) request_method: &'a hyper::Method,
@@ -414,7 +405,7 @@ pub(super) async fn proxy_transparent_http1(
             base: input.base,
             headers: Some(&response_headers),
             destination: input.destination,
-            identity: input.identity,
+
             response_status,
             response_size: None,
             rpc: None,

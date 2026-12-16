@@ -38,7 +38,6 @@ pub(super) struct PreparedH3Connect {
     pub(super) rate_limit_profile: Option<String>,
     pub(super) rate_limit_context: RateLimitContext,
     pub(super) sanitized_headers: qpx_core::http_message::Headers,
-    pub(super) identity: crate::policy_context::ResolvedIdentity,
 }
 
 pub(super) use super::H3ConnectAuditContext;

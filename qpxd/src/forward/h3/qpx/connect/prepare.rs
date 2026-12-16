@@ -6,14 +6,11 @@ use super::super::super::connect::tcp::{
     is_connect_tcp_protocol_token, parse_connect_tcp_target, validate_connect_tcp_scheme,
 };
 use super::super::connect_upstream::validate_qpx_connect_head;
-use super::super::response::{send_qpx_response_stream, send_qpx_static_response};
+use super::super::response::send_qpx_static_response;
 use super::ForwardQpxHandler;
 use crate::destination::DestinationInputs;
 use crate::http::protocol::incremental::incremental_enabled;
-use crate::policy_context::{
-    IdentityRequestContext, authentication_response_for_error, resolve_identity_for_request,
-    sanitize_headers_for_policy,
-};
+use crate::policy_context::ResolvedIdentity;
 use crate::rate_limit::RateLimitContext;
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
@@ -100,39 +97,7 @@ pub(super) async fn prepare_qpx_connect_request(
     let Some(validated) = validate_connect_request(&mut input).await? else {
         return Ok(None);
     };
-    let context = match build_connect_policy_context(&input, validated).await {
-        Ok(context) => context,
-        Err(error) => {
-            if let Some(response) = authentication_response_for_error(
-                input.req_head.method(),
-                http::Version::HTTP_3,
-                input
-                    .handler
-                    .runtime
-                    .state()
-                    .plan
-                    .identity
-                    .proxy_name
-                    .as_ref(),
-                &error,
-            ) {
-                let state = input.handler.runtime.state();
-                send_qpx_response_stream(
-                    input.req_stream,
-                    response?,
-                    input.req_head.method(),
-                    state.plan.limits.body.max_h3_response_body_bytes,
-                    crate::forward::h3::h3_response_send_timeout(
-                        state.plan.limits.timeouts.h3_read_timeout_ms,
-                        None,
-                    ),
-                )
-                .await?;
-                return Ok(None);
-            }
-            return Err(error);
-        }
-    };
+    let context = build_connect_policy_context(&input, validated).await?;
     let Some(evaluated) = evaluate_connect_policy(&mut input, context).await? else {
         return Ok(None);
     };
@@ -636,7 +601,6 @@ async fn build_connect_policy_context(
 ) -> Result<ConnectPolicyContext> {
     let req_head = input.req_head;
     let handler = input.handler;
-    let conn = input.conn;
     let protocol = input.protocol;
     let state = handler.runtime.state();
     let is_connect_udp = protocol == Some(&qpx_h3::Protocol::ConnectUdp);
@@ -654,29 +618,8 @@ async fn build_connect_policy_context(
         .ingress_edge_execution_plan(handler.listener_name.as_ref(), None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
-    let mut sanitized_headers = headers;
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_uri = auth_uri
-        .split_once('#')
-        .map(|(uri, _)| uri.to_string())
-        .unwrap_or_else(|| auth_uri.clone());
-    let request_context = IdentityRequestContext::new(req_head.method().as_str(), request_uri);
-    let identity = resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        conn.remote_addr.ip(),
-        Some(&sanitized_headers),
-        conn.peer_certificates
-            .as_deref()
-            .map(|certs| certs.as_slice()),
-        Some(&request_context),
-    )
-    .await?;
+    let sanitized_headers = headers;
+    let identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),

@@ -75,13 +75,10 @@ assert_all config/usecases/02-secure-egress/forward-local-auth-basic.yaml \
   "password credentials" 'password:' \
   "local Basic requirement" 'require:' \
   "local provider" '^[[:space:]]*-[[:space:]]*local'
-assert_all config/usecases/02-secure-egress/forward-trusted-identity-decision-service.yaml \
-  "trusted identity source" 'trusted_headers|trusted_header' \
-  "decision service" 'decision_service'
-assert_all config/usecases/02-secure-egress/forward-signed-assertion-policy.yaml \
-  "signed assertion source" 'signed_assertion' \
-  "subject mapping from sub" 'user_from_sub' \
-  "decision service" 'decision_service'
+assert_all config/usecases/02-secure-egress/forward-decision-service.yaml \
+  "external decision service" 'decisions:' \
+  "decision service binding" 'decision_service' \
+  "selected request facts" 'selected_headers'
 assert_all config/usecases/02-secure-egress/forward-tls-inspection-selective.yaml \
   "TLS inspection" 'tls_inspection:' \
   "inspect action" 'type:[[:space:]]*inspect' \
@@ -138,11 +135,10 @@ assert_all config/usecases/03-service-publishing/reverse-discovery-srv.yaml \
   "SRV discovery" 'srv|SRV|dns' \
   "health check" 'health_check:' \
   "resilience" 'resilience:'
-assert_all config/usecases/03-service-publishing/reverse-mtls-identity-routing.yaml \
-  "client certificate TLS" 'client_ca|client_cert' \
-  "mTLS identity source" 'mtls_subject' \
-  "SAN URI mapping" 'user_from_san_uri_prefix' \
-  "subject CN mapping" 'user_from_subject_cn'
+assert_all config/usecases/03-service-publishing/reverse-mtls-client-auth.yaml \
+  "client certificate TLS" 'client_ca' \
+  "reverse TLS certificate" 'certificates:' \
+  "reverse route" 'kind:[[:space:]]*reverse'
 assert_all config/usecases/03-service-publishing/reverse-sni-host-exceptions.yaml \
   "SNI/Host exceptions" 'sni_host_exceptions:' \
   "SNI/Host enforcement" 'enforce_sni_host_match:'

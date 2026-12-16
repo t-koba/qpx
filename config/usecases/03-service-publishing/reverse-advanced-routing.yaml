@@ -17,7 +17,7 @@ edges:
       response_set:
         X-Proxy-Handled: qpx
     # path_rewrite mechanically transforms the raw path; it is not an
-    # upstream scope boundary. Put path-based policy in match/identity rules.
+    # upstream scope boundary. Put path-based policy in supported traffic match rules.
     path_rewrite:
       strip_prefix: "/api"
       add_prefix: "/v1"

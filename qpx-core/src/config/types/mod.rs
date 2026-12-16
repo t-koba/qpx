@@ -75,25 +75,22 @@ pub use self::reverse::{
 };
 pub use self::rules::{
     ActionConfig, ActionKind, CertificateMatchConfig, DestinationDimensionMatchConfig,
-    DestinationMatchConfig, HeaderControl, HeaderMatch, IdentityMatchConfig, LocalResponseConfig,
-    MatchConfig, RegexReplace, RpcLocalResponseConfig, RpcMatchConfig, RuleAuthConfig, RuleConfig,
+    DestinationMatchConfig, HeaderControl, HeaderMatch, LocalResponseConfig, MatchConfig,
+    RegexReplace, RpcLocalResponseConfig, RpcMatchConfig, RuleAuthConfig, RuleConfig,
     TlsFingerprintMatchConfig,
 };
 pub use self::security::{
-    AssertionClaimsMapConfig, AuthConfig, BearerIdentityConfig, BearerIdentitySourceConfig,
-    DecisionServiceAuthConfig, DecisionServiceAuthorityConfig, DecisionServiceCacheConfig,
-    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceConstraintsConfig,
-    DecisionServiceContractConfig, DecisionServiceDriver,
+    AuthConfig, DecisionServiceAuthConfig, DecisionServiceAuthorityConfig,
+    DecisionServiceCacheConfig, DecisionServiceCapabilityConfig, DecisionServiceConfig,
+    DecisionServiceConstraintsConfig, DecisionServiceContractConfig, DecisionServiceDriver,
     DecisionServiceHttpMessageSignaturesConfig, DecisionServiceMappingRuleConfig,
     DecisionServiceMappingTargetDocument, DecisionServiceMtlsConfig,
     DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
     DecisionServiceRemoteSchemasConfig, DecisionServiceSchemaRefConfig,
     DecisionServiceSchemaResolutionConfig, DecisionServiceSchemasConfig,
-    DecisionServiceSignatureAlgorithm, DpopConfig, IdentitySourceConfig, IdentitySourceFromConfig,
-    IdentitySourceHeadersConfig, IdentitySourceKind, LocalUser, MtlsIdentityMapConfig,
-    NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig,
-    PolicyContextConfig, SignedAssertionConfig, UpstreamTlsTrustConfig,
-    UpstreamTlsTrustProfileConfig,
+    DecisionServiceSignatureAlgorithm, LocalUser, NamedSetConfig, NamedSetKind,
+    OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig, PolicyContextConfig,
+    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
 };
 pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
 

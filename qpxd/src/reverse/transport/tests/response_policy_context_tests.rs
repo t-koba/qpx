@@ -15,7 +15,6 @@ async fn response_rule_can_bypass_cache_without_replacing_response() {
     }]);
     let route = router.route_at(0).expect("route");
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999), 80);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let response = Response::builder()
         .status(StatusCode::OK)
@@ -32,7 +31,6 @@ async fn response_rule_can_bypass_cache_without_replacing_response() {
         destination: &destination,
         upstream_cert: None,
         request_rpc: Some(&request_rpc),
-        identity: &identity,
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
         max_observed_response_body_bytes: usize::MAX,
@@ -84,7 +82,6 @@ async fn response_rule_matches_response_headers_not_request_headers() {
     }]);
     let route = router.route_at(0).expect("route");
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999), 80);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let request = Request::from_http(
         http::Request::builder()
@@ -110,7 +107,6 @@ async fn response_rule_matches_response_headers_not_request_headers() {
         conn: &conn,
         destination: &destination,
         upstream_cert: None,
-        identity: &identity,
         request_rpc: None,
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
@@ -152,7 +148,6 @@ async fn response_rule_matches_actual_chunked_response_size() {
     }]);
     let route = router.route_at(0).expect("route");
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999), 80);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let (mut sender, body) = Body::channel();
     tokio::spawn(async move {
@@ -179,7 +174,6 @@ async fn response_rule_matches_actual_chunked_response_size() {
         destination: &destination,
         upstream_cert: None,
         request_rpc: Some(&request_rpc),
-        identity: &identity,
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
         max_observed_response_body_bytes: usize::MAX,
@@ -269,7 +263,6 @@ async fn response_rule_matches_destination_and_upstream_cert_context() {
     }]);
     let route = router.route_at(0).expect("route");
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9999), 443);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata {
         category: Some("corp".to_string()),
         ..Default::default()
@@ -293,7 +286,6 @@ async fn response_rule_matches_destination_and_upstream_cert_context() {
         destination: &destination,
         upstream_cert: Some(&upstream_cert),
         request_rpc: Some(&request_rpc),
-        identity: &identity,
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
         max_observed_response_body_bytes: usize::MAX,
@@ -344,7 +336,6 @@ async fn response_rule_matches_client_cert_context() {
         Some(StdArc::<str>::from("example.com")),
         Some(StdArc::new(vec![certified.cert.der().as_ref().to_vec()])),
     );
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let response = Response::builder()
         .status(StatusCode::OK)
@@ -360,7 +351,6 @@ async fn response_rule_matches_client_cert_context() {
         destination: &destination,
         upstream_cert: None,
         request_rpc: Some(&request_rpc),
-        identity: &identity,
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
         max_observed_response_body_bytes: usize::MAX,

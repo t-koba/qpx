@@ -51,7 +51,6 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: vec![test_decision_service_config(
                     "authz",
@@ -91,7 +90,6 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
             capture: None,
             rate_limit: None,
             policy_context: Some(PolicyContextConfig {
-                identity_sources: Vec::new(),
                 decision_service: Some("authz".to_string()),
             }),
             http: None,

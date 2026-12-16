@@ -8,7 +8,6 @@ use super::tunnel::{H3ConnectPolicyContext, prepare_h3_connect_stream, relay_h3_
 use super::tunnel::{MitmH3ConnectInput, mitm_h3_connect_stream};
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::H3ServerRequestStream;
-use crate::policy_context::ResolvedIdentity;
 #[cfg(feature = "mitm")]
 use crate::tls::TlsClientHelloInfo;
 use crate::tls::preview::preview_client_certificate_with_timeout;
@@ -40,7 +39,6 @@ pub(super) struct EstablishedH3Connect {
     pub(super) upstream_timeout: Duration,
     pub(super) tunnel_idle_timeout: Duration,
     pub(super) sanitized_headers: qpx_core::http_message::Headers,
-    pub(super) identity: ResolvedIdentity,
     pub(super) server: TunnelIo,
 }
 
@@ -62,7 +60,6 @@ pub(super) async fn finish_h3_connect(input: EstablishedH3Connect) -> Result<()>
         upstream_timeout,
         tunnel_idle_timeout,
         sanitized_headers,
-        identity,
         server,
     } = input;
     let state = handler.runtime.state();
@@ -87,7 +84,6 @@ pub(super) async fn finish_h3_connect(input: EstablishedH3Connect) -> Result<()>
             port,
             authority: authority.as_str(),
             sanitized_headers: sanitized_headers.clone(),
-            identity: &identity,
             initial_action: action,
         },
     )
@@ -131,7 +127,6 @@ pub(super) async fn finish_h3_connect(input: EstablishedH3Connect) -> Result<()>
                     authority: authority.as_str(),
                     request_version: http::Version::HTTP_3,
                     sanitized_headers: &sanitized_headers,
-                    identity: &identity,
                     client_hello,
                     upstream_cert: Some(&upstream_cert),
                 })

@@ -2,7 +2,7 @@ use super::destination::{ConnectTarget, connect_target_stream, resolve_upstream}
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
 use crate::policy_context::{
     AuditRecord, DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode,
-    emit_audit_log, enforce_decision_service, prepare_decision_service_allow, resolve_identity,
+    ResolvedIdentity, emit_audit_log, enforce_decision_service, prepare_decision_service_allow,
 };
 use crate::rate_limit::{RateLimitContext, TransportScope};
 use crate::runtime::Runtime;
@@ -52,14 +52,9 @@ impl TransparentTlsOutcome {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "accept-time instant threads alongside the fixed connection tuple; a params struct would only rename the plumbing"
-)]
 pub(super) async fn handle_tls_connection<I>(
     stream: I,
     remote_addr: SocketAddr,
-    direct_remote: SocketAddr,
     original_target: Option<ConnectTarget>,
     listener_name: &str,
     runtime: Runtime,
@@ -69,10 +64,6 @@ pub(super) async fn handle_tls_connection<I>(
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
-    // The physical peer is consumed only by the MITM branch; keep the
-    // parameter meaningful in builds that compile TLS without MITM.
-    #[cfg(not(feature = "mitm"))]
-    let _ = direct_remote;
     #[cfg(not(feature = "mitm"))]
     let _ = connection_started;
 
@@ -95,8 +86,7 @@ where
         .ingress_edge_execution_plan(listener_name, None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
-    let identity =
-        resolve_identity(&state, &effective_policy, remote_addr.ip(), None, None).await?;
+    let identity = ResolvedIdentity::default();
     let listener_trust = listener_cfg.upstream_tls_trust();
     let mut decision = evaluate_tls_policy_decision(TransparentTlsPolicyInput {
         runtime: &runtime,
@@ -106,7 +96,6 @@ where
         host_for_match: host_for_match_owned.as_deref(),
         sni_for_match,
         client_hello: client_hello.as_ref(),
-        identity: &identity,
         upstream_cert: None,
     })?;
     if client_hello.is_some()
@@ -152,7 +141,6 @@ where
                             host_for_match: host_for_match_owned.as_deref(),
                             sni_for_match,
                             client_hello: client_hello.as_ref(),
-                            identity: &identity,
                             upstream_cert: Some(&upstream_cert),
                         })?;
                     }
@@ -362,7 +350,6 @@ where
                 runtime,
                 listener_name: listener_name.to_string(),
                 remote_addr,
-                direct_remote,
                 connection_started,
                 sni: sni_host,
                 mitm,

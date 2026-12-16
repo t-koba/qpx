@@ -1,7 +1,7 @@
 use super::append_unique_strings;
 use anyhow::{Result, anyhow};
 use qpx_core::config::{
-    CertificateMatchConfig, Config, IdentityMatchConfig, MatchConfig, NamedSetKind, RuleConfig,
+    CertificateMatchConfig, Config, MatchConfig, NamedSetKind, RuleConfig,
     TlsFingerprintMatchConfig, TlsPassthroughMatchConfig,
 };
 use std::collections::HashMap;
@@ -240,9 +240,6 @@ fn expand_match_config(
         }
     }
 
-    if let Some(identity) = match_cfg.identity.as_mut() {
-        expand_identity_match(identity, registry, context)?;
-    }
     if let Some(fingerprint) = match_cfg.tls_fingerprint.as_mut() {
         expand_tls_fingerprint_match(fingerprint, registry, context)?;
     }
@@ -277,30 +274,6 @@ fn expand_tls_passthrough_match(
         ],
         &format!("{context} match.sni"),
     )?;
-    Ok(())
-}
-
-fn expand_identity_match(
-    identity: &mut IdentityMatchConfig,
-    registry: &HashMap<String, LoadedNamedSet>,
-    context: &str,
-) -> Result<()> {
-    for (label, values) in [
-        ("user", &mut identity.user),
-        ("groups", &mut identity.groups),
-        ("device_id", &mut identity.device_id),
-        ("posture", &mut identity.posture),
-        ("tenant", &mut identity.tenant),
-        ("auth_strength", &mut identity.auth_strength),
-        ("idp", &mut identity.idp),
-    ] {
-        expand_named_set_patterns(
-            values,
-            registry,
-            &[NamedSetKind::String, NamedSetKind::Regex],
-            &format!("{context} identity.{label}"),
-        )?;
-    }
     Ok(())
 }
 

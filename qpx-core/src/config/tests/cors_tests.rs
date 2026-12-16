@@ -106,7 +106,7 @@ fn load_config_rejects_cors_on_forward_edge() {
 fn load_config_rejects_cors_route_match_that_preflight_cannot_evaluate() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("cors-identity-match.yaml");
+    let cfg = dir.join("cors-header-match.yaml");
     write_config(
         &cfg,
         r#"edges:
@@ -116,8 +116,9 @@ fn load_config_rejects_cors_route_match_that_preflight_cannot_evaluate() {
   routes:
   - match:
       path: [/**]
-      identity:
-        user: [alice]
+      headers:
+      - name: x-device-state
+        value: managed
     http:
       cors:
         allowed_origins: [https://app.example]
@@ -134,6 +135,6 @@ fn load_config_rejects_cors_route_match_that_preflight_cannot_evaluate() {
     assert!(
         error
             .to_string()
-            .contains("match.identity depends on facts unavailable during preflight")
+            .contains("match.headers depends on facts unavailable during preflight")
     );
 }

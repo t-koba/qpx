@@ -158,7 +158,6 @@ pub(super) async fn dispatch_reverse_ipc_route<R: ReverseTerminalResponse>(
                     request_method,
                     request_version,
                     request_rpc,
-                    identity,
                     route_headers: route_headers.clone(),
                     cache_policy,
                     request_headers_snapshot,

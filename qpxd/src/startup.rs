@@ -383,8 +383,8 @@ pub(crate) fn init_template_yaml(template: InitTemplate) -> &'static str {
             include_str!("../config-templates/transparent-linux.yaml")
         }
         InitTemplate::IpcGateway => include_str!("../config-templates/ipc-gateway.yaml"),
-        InitTemplate::TrustedIdentityDecisionService => {
-            include_str!("../config-templates/trusted-identity-decision-service.yaml")
+        InitTemplate::DecisionService => {
+            include_str!("../config-templates/decision-service.yaml")
         }
     }
 }

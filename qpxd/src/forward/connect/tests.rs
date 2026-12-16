@@ -26,7 +26,6 @@ fn connect_config() -> Config {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -115,7 +114,6 @@ fn connect_tls_fingerprint_requirement_uses_the_compiled_forward_plan() {
 async fn connect_client_hello_policy_can_upgrade_tunnel_to_inspect() {
     let runtime = connect_runtime();
     let sanitized_headers = Headers::new();
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let client_hello = TlsClientHelloInfo {
         sni: Some("example.com".to_string()),
         alpn: Some("h2".to_string()),
@@ -132,7 +130,6 @@ async fn connect_client_hello_policy_can_upgrade_tunnel_to_inspect() {
         authority: "example.com:443",
         request_version: http::Version::HTTP_11,
         sanitized_headers: &sanitized_headers,
-        identity: &identity,
         client_hello: &client_hello,
         upstream_cert: None,
     })
@@ -183,7 +180,6 @@ async fn connect_client_hello_policy_uses_protocol_cookie_view() {
     headers.append(name.clone(), first);
     headers.append(name.clone(), HeaderValue::from_static("b=2"));
     let before = headers.clone();
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let client_hello = TlsClientHelloInfo {
         sni: Some("example.com".into()),
         alpn: Some("h2".into()),
@@ -204,7 +200,6 @@ async fn connect_client_hello_policy_uses_protocol_cookie_view() {
             authority: "example.com:443",
             request_version: version,
             sanitized_headers: &headers,
-            identity: &identity,
             client_hello: &client_hello,
             upstream_cert: None,
         })
@@ -239,7 +234,6 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -303,7 +297,6 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
     })
     .expect("runtime");
     let sanitized_headers = Headers::new();
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let client_hello = TlsClientHelloInfo {
         sni: Some("example.com".to_string()),
         alpn: Some("h2".to_string()),
@@ -325,7 +318,6 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
         authority: "example.com:443",
         request_version: http::Version::HTTP_11,
         sanitized_headers: &sanitized_headers,
-        identity: &identity,
         client_hello: &client_hello,
         upstream_cert: Some(&upstream_cert),
     })
@@ -514,8 +506,8 @@ async fn h2_extended_connect_upload_stalls_without_upstream_window() {
 #[tokio::test]
 async fn shared_connect_decision_service_preserves_allow_and_deny_behavior() {
     let runtime = connect_runtime();
-    let state = runtime.state();
     let identity = crate::policy_context::ResolvedIdentity::default();
+    let state = runtime.state();
     let remote_ip = SocketAddr::from(([127, 0, 0, 1], 12345)).ip();
     let request_limit_ctx = RateLimitContext::from_identity(remote_ip, &identity, None, None);
     let mut request_limits = crate::rate_limit::AppliedRateLimits::default();
@@ -1133,109 +1125,5 @@ async fn classic_h2_connect_reset_and_idle_timeout_release_upstream() {
         })
         .await
         .expect("reset or tunnel idle timeout must release the TCP tunnel");
-    }
-}
-
-#[tokio::test]
-async fn connect_identity_trust_uses_direct_peer_not_proxy_asserted_source() {
-    let config: Config = serde_yaml::from_str(
-        r#"
-security:
-  identity_sources:
-  - name: headers
-    type: trusted_headers
-    from:
-      trusted_peers: [10.0.0.0/8]
-    headers:
-      user: x-user
-    strip_from_untrusted: true
-edges:
-  - kind: forward
-    name: forward
-    listen: 127.0.0.1:0
-    policy_context:
-      identity_sources: [headers]
-    default_action: { type: block }
-    rules:
-      - name: trusted-user
-        match:
-          identity:
-            user: [alice]
-        action:
-          type: respond
-          local_response: { status: 204, body: "" }
-"#,
-    )
-    .expect("config");
-    let runtime = Runtime::new(config).expect("runtime");
-
-    for (extended, version) in [
-        (false, http::Version::HTTP_11),
-        (true, http::Version::HTTP_2),
-    ] {
-        // The asserted PROXY source is trusted, but the physical peer is not.
-        let mut request = http::Request::builder()
-            .method(Method::CONNECT)
-            .version(version)
-            .uri(if extended {
-                "http://example.com:443/"
-            } else {
-                "example.com:443"
-            })
-            .header("x-user", "alice")
-            .body(Body::empty())
-            .expect("request");
-        if extended {
-            request
-                .extensions_mut()
-                .insert(H2Protocol::from_static("test"));
-        }
-        let response = handle_connect(
-            OwnerRequest::from_http(request),
-            runtime.clone(),
-            "forward",
-            "10.0.0.8:12345".parse().expect("effective"),
-            "203.0.113.9:54321".parse().expect("direct"),
-        )
-        .await
-        .expect("response");
-        assert_eq!(
-            response.status(),
-            StatusCode::FORBIDDEN,
-            "extended={extended}"
-        );
-
-        // A trusted physical peer resolves the identity, even though the
-        // effective source is outside the trusted set.
-        let mut request = http::Request::builder()
-            .method(Method::CONNECT)
-            .version(version)
-            .uri(if extended {
-                "http://example.com:443/"
-            } else {
-                "example.com:443"
-            })
-            .header("x-user", "alice")
-            .body(Body::empty())
-            .expect("request");
-        if extended {
-            request
-                .extensions_mut()
-                .insert(H2Protocol::from_static("test"));
-        }
-        let response = handle_connect(
-            OwnerRequest::from_http(request),
-            runtime.clone(),
-            "forward",
-            "192.0.2.100:12345".parse().expect("effective"),
-            "10.0.0.8:54321".parse().expect("direct"),
-        )
-        .await
-        .expect("response");
-        assert_eq!(
-            response.status(),
-            StatusCode::NO_CONTENT,
-            "extended={extended}"
-        );
     }
 }

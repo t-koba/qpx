@@ -1,6 +1,5 @@
 use crate::destination::{DestinationInputs, DestinationMetadata};
 use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_request_fields};
-use crate::policy_context::sanitize_headers_for_policy;
 use crate::reverse::ReloadableReverse;
 use crate::runtime::ResolvedStreamingLimits;
 use qpx_core::http_message::Request;
@@ -70,44 +69,19 @@ pub(super) fn request_streaming_limits_for_head(
         .peer_certificates
         .and_then(|certs| certs.first())
         .map(|cert| extract_upstream_certificate_info(Some(cert.as_slice())));
-    let mut fallback_to_edge = false;
+    let fallback_to_edge = false;
     let mut selected_limits = None;
     let mut selected_timeout = None;
     let _ = router.try_for_each_candidate_route(prefilter_ctx, |_, route| {
         let resolution_override = route.plan.destination_resolution.as_ref();
-        let effective_policy = route.plan.policy_context.clone();
-        let mut sanitized_headers = req_head.headers().clone();
-        if sanitize_headers_for_policy(
-            &state,
-            &effective_policy,
-            peer.remote_addr.ip(),
-            &mut sanitized_headers,
-        )
-        .is_err()
-        {
-            fallback_to_edge = true;
-            return Ok::<bool, ()>(true);
-        }
-        let identity = match crate::policy_context::resolve_identity_local(
-            &state,
-            &effective_policy,
-            peer.remote_addr.ip(),
-            Some(&sanitized_headers),
-            peer.peer_certificates,
-        ) {
-            Ok(identity) => identity,
-            Err(_) => {
-                fallback_to_edge = true;
-                return Ok(true);
-            }
-        };
+        let request_headers = req_head.headers().clone();
         let destination = classify_reverse_h3_destination(&state, &peer, host, resolution_override);
         let ctx = crate::http::policy::rule_context::build_request_rule_match_context(
             crate::http::policy::rule_context::RequestRuleContextInput {
                 base: &base,
-                headers: &sanitized_headers,
+                headers: &request_headers,
                 destination: &destination,
-                identity: &identity,
+
                 request_size: None,
                 rpc: None,
                 client_cert: client_cert.as_ref(),
@@ -122,7 +96,7 @@ pub(super) fn request_streaming_limits_for_head(
                 let current = deferred_limits.unwrap_or(edge.streaming);
                 deferred_limits = Some(current.request_side_fail_closed(route.plan.streaming));
             }
-            return Ok(false);
+            return Ok::<bool, ()>(false);
         }
         if route.matches(&ctx) {
             selected_limits = Some(
@@ -131,9 +105,9 @@ pub(super) fn request_streaming_limits_for_head(
                     .unwrap_or(route.plan.streaming),
             );
             selected_timeout = Some(route.policy.timeout);
-            return Ok(true);
+            return Ok::<bool, ()>(true);
         }
-        Ok(false)
+        Ok::<bool, ()>(false)
     });
     if fallback_to_edge {
         return (edge.streaming, default_request_timeout);

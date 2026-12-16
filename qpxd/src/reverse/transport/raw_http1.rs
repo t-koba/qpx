@@ -269,7 +269,7 @@ pub(in crate::reverse) fn prepare_raw_http1_request<'a>(
         return Some(prepared);
     }
     let (state, compiled) = cache.routing_snapshot(reverse)?;
-    if state.destination_trace_enabled() || !state.security.identity_sources.sources.is_empty() {
+    if state.destination_trace_enabled() {
         return None;
     }
     if request_has_body_or_expect(request.headers) || request_has_upgrade(request.headers) {

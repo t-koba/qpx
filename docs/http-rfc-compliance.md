@@ -34,17 +34,17 @@ or enabled in a release build.
 - `transport-library-with-contract`: a transport dependency supplies the wire
   implementation and qpx owns configuration, limits, and interoperability tests.
 
-External product names are not part of the production domain model. Provider
-integration is expressed through AuthZEN, OAuth, JWT/JWKS, introspection, mTLS,
-HTTP message signatures, or explicit schema mapping. Identity, login, session,
-token issuance, MFA, and revocation authority are outside qpx.
+External product names are not part of the production domain model. Policy
+integration is expressed through AuthZEN, explicit schema mapping, and configured
+service authentication. qpx does not validate incoming user tokens; identity,
+login, session, MFA, and revocation authority are outside qpx.
 
 ## Product-role applicability
 
 | qpx role | Owned conformance scope | Explicitly outside the role |
 |---|---|---|
 | Forward proxy / PEP | request routing, policy enforcement, CONNECT, cache, forwarding metadata, protocol translation | identity and policy authority |
-| Reverse proxy / resource server | TLS termination, Bearer validation, external authorization enforcement, cache, upstream selection, response policy | token issuance, login, session, MFA, revocation authority |
+| Reverse proxy / edge | TLS termination and client-certificate verification, external decision enforcement, cache, upstream selection, response policy | user-token validation, token issuance, login, session, MFA, revocation authority |
 | Origin server in qpxd | local responses, static and WebDAV resources, API metadata, HSTS, Problem Details | general identity-provider services |
 | Transparent proxy / MITM | applicable HTTP semantics after protocol identification or authorized TLS inspection | semantics unavailable without inspection |
 | Dynamic execution in qpxf | CGI, FastCGI, SCGI, and WASM execution with explicit verified-context opt-in | routing authority, WebDAV semantics, IdP/PDP integration |
@@ -68,8 +68,8 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Early data | 8470 | not-enabled | ingress keeps `max_early_data_size = 0`; TCP TLS does not bridge accepted early bytes into HTTP, H3 waits for handshake, and no request-level `Early-Data`/425 policy exists |
 | Fields and metadata | 6265, 6266, 7239, 7240, 7838, 8288, 8594, 8942, 9209, 9440, 9651, 9745, 9842 | complete | cookies, disposition, forwarding, preferences, links, Client Hints, client certificates, proxy metadata, structured fields, dictionary compression |
 | Cache extensions | 5861, 8246, 9211, 9213, 9875 | complete / opt-in | stale controls, immutable, Cache-Status, targeted controls, origin-scoped Cache Groups |
-| Authentication and integrity | 6750, 6797, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, optional local Basic, signatures, digests, optimistic-data safety |
-| Provider-neutral security interfaces | 6749, 7517, 7519, 7662, 8705 | external-authority | client credentials, JWK/JWKS, JWT, introspection, mTLS client authentication |
+| Authentication and integrity | 6797, 7617, 9421, 9530, 9931 | complete / external-authority | HSTS, optional local Basic, message signatures, digest fields, optimistic-data safety |
+| Decision-service client security | 6749, 7519, 8705 | external-authority | qpx client credentials, optional signed client assertions, and TLS client authentication for configured external services |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
 | QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | native / transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; both HTTP/3 backends use initial Priority urgency for admission. `http3-backend-h3` prefers non-incremental requests within the same urgency and has no starvation bound; `http3-backend-qpx` ignores `i`, makes a waiting urgency eligible after 8 bypasses, and serves it within 15 admissions including up to 7 competing urgency buckets. The qpx backend classifies stream types before request-decode admission and routes associated WebTransport bidi streams directly to their session. Only the qpx backend offers opt-in active response scheduling (see RFC 9218 below); DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
 | MASQUE and tunnels | 9297, 9298, 9484 | complete / backend-scoped | HTTP Datagrams and Capsule fallback plus CONNECT-UDP on both HTTP/3 backends; CONNECT-IP only on `http3-backend-qpx` |
@@ -163,8 +163,6 @@ aborts the chunked request without its terminating chunk.
 | 9211 | native | each qpx cache appends its own named Cache-Status member | cache RFC scenarios |
 | 9213 | native / CDN opt-in | `Qpx-Cache-Control` takes precedence over `Cache-Control` / `Expires`. The generic cache ignores and forwards `CDN-Cache-Control`; explicit CDN mode targets it after `Qpx-Cache-Control`. | `qpxd-cache` directive and lookup policy tests |
 | 7617 | native | optional local Basic authentication | authentication contract tests |
-| 6750 | external-authority | resource-server JWT/JWKS or RFC 7662 introspection; qpx never issues tokens | bearer identity tests and real-provider integration lane |
-| 9449 | native / external-authority | DPoP proof signature, htm/htu/iat/jti/ath/nonce, cnf.jkt binding, and bounded atomic replay protection; the authorization server remains the token issuer | `dpop::tests`, bearer runtime tests, and HTTP transport contract tests |
 | 6797 | native | reverse TLS origin HSTS policy | `hsts::tests` and response module tests |
 | 9421 | native | generic HTTP message signing/verification and external-service request signing | decision-service signature tests |
 | 9530 | native | Content-Digest/Repr-Digest parse, generation, verification, and cache association across bodyless, range, and revalidated responses | `digest_fields::tests`, body-spool, cache replay, and revalidation tests |
@@ -192,25 +190,24 @@ cache uses exact URI matching only.
 
 [nvs-draft]: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-no-vary-search-11
 
-### Provider-neutral resource-server and PEP dependencies
+### Provider-neutral decision-service client
 
-| RFC | Classification | qpx responsibility | External responsibility | Evidence |
-|---|---|---|---|---|
-| 6749 | external-authority | client-credentials client, authenticated token endpoint use, bounded token cache, fail-closed errors | authorization server and token issuance | external-service credential tests and real-provider matrix |
-| 7517 | external-authority | strict configured/static JWK and remote JWKS consumption, key selection, refresh bounds | key publication and rotation authority | bearer JWKS tests and real-provider matrix |
-| 7519 | external-authority | signature, issuer, audience, algorithm, time, and required-claim validation | JWT issuance and claim authority | bearer JWT tests and real-provider matrix |
-| 7662 | external-authority | authenticated introspection, `active=true`, bounded positive/negative cache | introspection endpoint and revocation authority | introspection tests and real-provider matrix |
-| 8705 | external-authority | TLS client authentication for token and decision-service endpoints | certificate enrollment and authorization-server policy | TLS credential validation and provider integration lanes |
+qpx supports configured OAuth2 client-credentials authentication for external
+decision-service calls. It can authenticate the decision-service connection
+using OAuth client-credentials methods, including `private_key_jwt` client
+assertions when configured, TLS, or mTLS. These credentials authenticate qpx
+to the token or decision-service endpoint; they do not validate the proxy
+caller's user credential.
 
-Claim mapping into `VerifiedIdentityContext` is explicit and provider-neutral.
-Raw bearer tokens, authorization fields, cookies, assertions, and request bodies
-are excluded from PDP input, logs, audit records, and QPX-IPC metadata.
+Incoming Bearer/JWT verification, JWKS discovery, token introspection, and DPoP
+resource-server checks are not implemented by qpx. An identity authority such
+as qid owns those mechanisms. qpx excludes incoming `Authorization`,
+`Proxy-Authorization`, and `Cookie` values from external decision-service
+signals, logs, audit records, and QPX-IPC metadata.
 
-External authorization supports only provider-neutral `authzen` and
+External authorization supports the provider-neutral `authzen` and
 `schema_mapped_http` drivers. Effects are mapped to `QpxEnforceableEffectV1`,
-validated as one atomic set against declared capabilities and local allowlists,
-and fail closed. Resource-server credentials, external-service credentials,
-mTLS, and RFC 9421 transport protection are separate configuration concerns.
+validated against declared capabilities and local allowlists, and fail closed.
 
 ## HTTP/2, HTTP/3, QUIC, tunnels, and WebSocket
 
@@ -257,16 +254,20 @@ configured CIDR is rejected.
 | 4918 | native | resources, properties, locks, atomic COPY/MOVE, bounded multistatus | qpx-webdav unit and DAV integration lane |
 | 5323 | native | bounded basicsearch | qpx-webdav search tests and DAV integration lane |
 | 3253 | native | version resource, checkout/checkin/update/merge state | qpx-webdav version tests |
-| 3744 | native | ACE evaluation and protected properties using verified identity context | qpx-webdav ACL tests |
+| 3744 | native | qpx-webdav ACL evaluation over a caller-supplied verified context; the library does not authenticate users | qpx-webdav ACL tests |
 | 4791 | native | calendar collection/query/free-busy and iCalendar validation | qpx-webdav CalDAV tests and CalDAV integration lane |
 | 5689 | native | Extended MKCOL | qpx-webdav tests |
 | 5842 | native | BIND/UNBIND/REBIND and cycle rejection | qpx-webdav binding tests |
 
 `qpx-webdav` is an origin service embedded by qpxd. qpxf is only the dynamic
 execution substrate for CGI, FastCGI, SCGI, and WASM. Neither component knows an
-IdP or PDP product name. Verified identity metadata and authorization-decision
-metadata are separate QPX-IPC values and are forwarded to a handler only by
-explicit opt-in.
+IdP or PDP product name. qpx-webdav consumes a verified request context supplied
+by its caller but does not authenticate users. qpxd does not derive that context
+from incoming identity headers or other identity providers; its reverse
+WebDAV route does not authenticate a user. Deployments needing user-specific
+WebDAV ACLs must use an identity-aware WebDAV backend or gateway. Verified
+identity and authorization-decision metadata remain separate QPX-IPC values;
+qpxd forwards available metadata to a handler only by explicit opt-in.
 
 The filesystem store pins the configured root directory at open and resolves
 resources through acquired parent-directory capabilities, one component at a

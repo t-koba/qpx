@@ -88,13 +88,6 @@ http:
     modules:
     - type: response_compression
 security:
-  identity_sources:
-  - name: headers-a
-    type: trusted_headers
-    from:
-      trusted_peers: [127.0.0.1/32]
-    headers:
-      user: x-user
   decisions:
     services:
     - name: authz-a
@@ -125,13 +118,6 @@ http:
     modules:
     - type: response_compression
 security:
-  identity_sources:
-  - name: headers-b
-    type: trusted_headers
-    from:
-      trusted_peers: [127.0.0.1/32]
-    headers:
-      user: x-user
   decisions:
     services:
     - name: authz-b
@@ -152,7 +138,6 @@ traffic:
     assert_eq!(loaded.upstreams.len(), 2);
     assert_eq!(loaded.caches.len(), 2);
     assert_eq!(loaded.http.module_chains.len(), 2);
-    assert_eq!(loaded.security.identity_sources.len(), 2);
     assert_eq!(loaded.security.decisions.services.len(), 2);
     assert_eq!(loaded.traffic.rate_limit_profiles.len(), 2);
 

@@ -10,9 +10,7 @@ use std::sync::Arc;
 
 use super::destination::CompiledDestinationMatch;
 use super::headers::build_header_matchers;
-use super::identity::{
-    CompiledCertificateMatch, CompiledIdentityMatch, CompiledTlsFingerprintMatch,
-};
+use super::identity::{CompiledCertificateMatch, CompiledTlsFingerprintMatch};
 use super::numeric::compile_numeric_matchers;
 use super::rpc::CompiledRpcMatch;
 use super::{CompiledMatch, Result};
@@ -41,11 +39,6 @@ impl CompiledMatch {
         let response_status = compile_numeric_matchers(&config.response_status)?;
         let response_size = compile_numeric_matchers(&config.response_size)?;
         let (headers_fast, headers_regex) = build_header_matchers(&config.headers, interner)?;
-        let identity = config
-            .identity
-            .as_ref()
-            .map(|identity| CompiledIdentityMatch::compile(identity, interner))
-            .transpose()?;
         let tls_fingerprint = config
             .tls_fingerprint
             .as_ref()
@@ -87,7 +80,6 @@ impl CompiledMatch {
                 response_size,
                 headers_fast,
                 headers_regex,
-                identity,
                 tls_fingerprint,
                 client_cert,
                 upstream_cert,
@@ -132,7 +124,6 @@ impl CompiledMatch {
                 response_size: None,
                 headers_fast: Vec::new(),
                 headers_regex: Vec::new(),
-                identity: None,
                 tls_fingerprint: None,
                 client_cert: None,
                 upstream_cert: None,

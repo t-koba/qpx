@@ -5,12 +5,10 @@ transparent proxy modes with HTTP/1.1, HTTP/2, HTTP/3, TLS inspection, caching,
 policy enforcement, observability, PCAPNG capture, and a separate function
 executor for CGI / WASM / FastCGI / SCGI workloads.
 
-qpx is a traffic-processing edge, protocol gateway, observability edge, and
-policy enforcement point, not a primary enterprise authentication authority. In
-production, identity should normally arrive from an external IdP, mTLS gateway,
-signed assertion, or `decision_service`; qpx enforces policy from that trusted
-context. Optional built-in Basic authentication serves small deployments that do not
-need a separate identity authority.
+qpx is a traffic-processing edge and policy enforcement point, not an identity
+or user-policy authority. qid owns user identity, sessions, tokens, and user-level
+policy decisions. qpx retains optional local Basic authentication for small
+standalone deployments and can call a provider-neutral external decision service.
 
 qpx uses bounded, backpressure-aware body streams for HTTP/3 request and response relay. Streaming-aware policies cover gRPC, gRPC-Web, Connect, and SSE without requiring qpx to become an application authentication authority. Buffering modules must opt in explicitly and can be rejected by route-level streaming requirements.
 
@@ -41,9 +39,10 @@ qpx runs continuous performance regression tests. These CI results are used to d
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
 - **Transparent proxy**: Linux `SO_ORIGINAL_DST` plus metadata fallback
   routing, with optional TLS MITM inspection.
-- **Policy inputs**: trusted headers, mTLS subject mapping, signed JWS/JWT
-  assertions, external authorization, named sets/external feeds, destination
-  intelligence, and advanced HTTP/TLS/certificate/RPC matchers.
+- **Policy inputs**: traffic and protocol facts, provider-neutral external
+  authorization, named sets/external feeds, destination intelligence, and
+  HTTP/TLS/certificate/RPC matchers. qpx does not validate incoming Bearer/JWT
+  credentials, trust identity headers, or map certificate subjects to users.
 - **Streaming-aware HTTP policy**: bounded body streams, explicit buffering
   opt-in, gRPC / gRPC-Web / Connect observation, SSE low-latency defaults, and
   `qpxd explain` visibility into buffering cost.
@@ -184,7 +183,7 @@ cargo build --release -p qpxd --no-default-features
 
 - `run --config <file>...`
 - `check --config <file>...`
-- `init <reverse-basic|forward-egress|transparent-linux|ipc-gateway|trusted-identity-decision-service>`
+- `init <reverse-basic|forward-egress|transparent-linux|ipc-gateway|decision-service>`
 - `schema --format <json|yaml>`
 - `explain --config <file>... [--format <text|json>] [--edge <name>] [--route <name>]`
 - `match --config <file>... --edge <name> [--src-ip <ip>] [--dst-port <port>] [--sni <name>] [--tls] [--host <name>] [--method <method>] [--path <path>]`
@@ -207,7 +206,7 @@ The schema is edge-oriented:
 
 - `runtime`: process and protocol limits
 - `telemetry`: logs, metrics, OpenTelemetry, ACME, capture exporter
-- `security`: auth, identity sources, named sets, destination intelligence,
+- `security`: Basic auth, TLS trust, named sets, destination intelligence,
   trust profiles, and external authorization decisions
 - `http`: reusable HTTP policy, guard profiles, and module chains
 - `traffic`: reusable rate-limit profiles
@@ -398,7 +397,7 @@ smoke tests, multi-platform builds, and end-to-end reload/upgrade paths.
 - [`docs/local-response-and-routing.md`](docs/local-response-and-routing.md):
   local responses, routing, and RFC 10088 PvD publication
 - [`docs/cors.md`](docs/cors.md): reverse-route CORS and preflight handling
-- [`docs/browser-origin-security.md`](docs/browser-origin-security.md): Fetch Metadata, browser response policy, Reporting API, secure cookies, RFC 9440, DPoP, and experimental RateLimit fields
+- [`docs/browser-origin-security.md`](docs/browser-origin-security.md): Fetch Metadata, browser response policy, Reporting API, secure cookies, RFC 9440, and experimental RateLimit fields
 - [`docs/enterprise-edge-scope.md`](docs/enterprise-edge-scope.md): enterprise
   cloud-edge positioning
 - [`docs/http-rfc-compliance.md`](docs/http-rfc-compliance.md): comprehensive HTTP RFC compliance matrix

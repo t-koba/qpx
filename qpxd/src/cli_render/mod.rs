@@ -595,11 +595,6 @@ fn append_plan_flag_entries(output: &mut String, flags: runtime::PlanFlags) {
     append_flag(output, "auth", flags.contains(runtime::PlanFlags::AUTH));
     append_flag(
         output,
-        "identity_sources",
-        flags.contains(runtime::PlanFlags::IDENTITY_SOURCES),
-    );
-    append_flag(
-        output,
         "decision_service",
         flags.contains(runtime::PlanFlags::DECISION_SERVICE),
     );
@@ -663,7 +658,6 @@ fn append_plan_flag_entries(output: &mut String, flags: runtime::PlanFlags) {
 fn flag_names(flags: runtime::PlanFlags) -> Vec<&'static str> {
     [
         ("auth", runtime::PlanFlags::AUTH),
-        ("identity_sources", runtime::PlanFlags::IDENTITY_SOURCES),
         ("decision_service", runtime::PlanFlags::DECISION_SERVICE),
         ("destination_intel", runtime::PlanFlags::DESTINATION_INTEL),
         ("http_guard", runtime::PlanFlags::HTTP_GUARD),

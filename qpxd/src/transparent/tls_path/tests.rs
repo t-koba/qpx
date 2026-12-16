@@ -25,7 +25,6 @@ fn tls_runtime(rules: Vec<RuleConfig>) -> Runtime {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -122,7 +121,6 @@ fn upstream_cert_match_can_force_block_before_mitm() {
         host_for_match: Some("example.com"),
         sni_for_match: Some("example.com"),
         client_hello: Some(&client_hello),
-        identity: &identity,
         upstream_cert: Some(&upstream_cert),
     })
     .expect("decision");

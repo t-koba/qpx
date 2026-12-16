@@ -63,13 +63,11 @@ fn prepare_single_reverse_route_request(
 
     if !route.matches_every_request() {
         let destination = crate::destination::DestinationMetadata::default();
-        let identity = crate::policy_context::ResolvedIdentity::default();
         let ctx = crate::http::policy::rule_context::build_request_rule_match_context(
             crate::http::policy::rule_context::RequestRuleContextInput {
                 base,
                 headers: req.headers(),
                 destination: &destination,
-                identity: &identity,
                 request_size: None,
                 rpc: None,
                 client_cert: conn.peer_certificate_info.as_deref(),
@@ -104,14 +102,13 @@ pub(super) fn try_prepare_single_http_reverse_request(
     cors_request: Option<&qpx_core::cors::CorsRequest>,
 ) -> Result<SingleHttpPrepare> {
     let router = &compiled.router;
-    if state.destination_trace_enabled() || !state.security.identity_sources.sources.is_empty() {
+    if state.destination_trace_enabled() {
         return Ok(SingleHttpPrepare::Miss(Box::new(req)));
     }
     let Some(route) = router.single_http_route() else {
         return Ok(SingleHttpPrepare::Miss(Box::new(req)));
     };
-    if !route.plan.policy_context.identity_sources.is_empty()
-        || route.response_rules.is_some()
+    if route.response_rules.is_some()
         || route.requires_destination_context()
         || route.requires_request_size()
         || route.requires_request_body_observation()
@@ -131,7 +128,6 @@ pub(super) fn try_prepare_single_http_reverse_request(
             base,
             headers: req.headers(),
             destination: &destination,
-            identity: &identity,
             request_size: None,
             rpc: None,
             client_cert: conn.peer_certificate_info.as_deref(),
@@ -166,7 +162,6 @@ pub(super) fn try_prepare_single_http_reverse_request(
                 route_idx: 0,
                 selected_policy,
                 identity,
-                sanitized_headers: None,
                 request_destination_cache,
                 max_observed_request_body_bytes,
             },

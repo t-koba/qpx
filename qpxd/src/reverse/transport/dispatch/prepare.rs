@@ -97,25 +97,15 @@ pub(super) async fn prepare_reverse_request(
     }
     let host = base.host().unwrap_or_default();
     let prefilter_ctx = reverse_prefilter_context(base, conn, host);
-    let InitialReverseScan {
-        mut selection,
-        owned_sanitized_headers,
-        identity_request,
-    } = match initial_scan_reverse_routes(
+    let InitialReverseScan { mut selection } = initial_scan_reverse_routes(
         req.headers(),
-        req.version(),
         base,
         conn,
         &state,
         router,
         host,
         prefilter_ctx.clone(),
-    )
-    .await?
-    {
-        Ok(initial) => initial,
-        Err(response) => return Ok(Err(response)),
-    };
+    )?;
     // An earlier candidate can still require observation after a later route was selected.
     if selection.observation_plan.refuses_incremental(&req) {
         let response = incremental_refused_response(
@@ -135,9 +125,7 @@ pub(super) async fn prepare_reverse_request(
         &compiled,
         host,
         prefilter_ctx,
-        identity_request.as_ref(),
         &mut selection,
-        &owned_sanitized_headers,
     )
     .await?
     {
@@ -155,7 +143,6 @@ pub(super) async fn prepare_reverse_request(
         cors_request,
         host,
         selection,
-        owned_sanitized_headers,
         request_rpc,
     )
 }

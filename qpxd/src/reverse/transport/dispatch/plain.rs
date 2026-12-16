@@ -31,7 +31,6 @@ pub(in crate::reverse::transport) async fn try_dispatch_unconditional_plain_reve
     if state.destination_trace_enabled()
         || qpx_observability::metrics_enabled()
         || qpx_observability::request_spans_enabled()
-        || !state.security.identity_sources.sources.is_empty()
         || req.method() == http::Method::CONNECT
         || !matches!(
             request_version,

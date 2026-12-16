@@ -25,9 +25,8 @@ use origin::validate_origins;
 use reverse::validate_reverse_edge_configs;
 use security::{
     validate_auth_config, validate_decision_service_configs,
-    validate_destination_resolution_config, validate_http_guard_profiles,
-    validate_identity_sources, validate_named_sets, validate_rate_limit_profiles,
-    validate_upstream_trust_profiles,
+    validate_destination_resolution_config, validate_http_guard_profiles, validate_named_sets,
+    validate_rate_limit_profiles, validate_upstream_trust_profiles,
 };
 use upstreams::{validate_cache_backends, validate_upstream_configs};
 
@@ -66,7 +65,6 @@ pub(super) fn validate_config(config: &Config) -> Result<()> {
     validate_auth_config(&config.security.auth)?;
     validate_destination_resolution_config(&config.security.destination)?;
     validate_named_sets(&config.security.named_sets)?;
-    validate_identity_sources(&config.security.identity_sources)?;
     let upstream_trust_profiles =
         validate_upstream_trust_profiles(&config.security.upstream_trust_profiles)?;
     validate_decision_service_configs(

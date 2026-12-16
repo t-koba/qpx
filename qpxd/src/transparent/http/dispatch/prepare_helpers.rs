@@ -16,16 +16,11 @@ use qpx_core::http_message::Request;
 use qpx_http::body::Body;
 use std::net::SocketAddr;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "transparent response observation passes already-derived request facts explicitly"
-)]
 pub(super) fn response_request_observation(
     req: &Request<Body>,
     base: &crate::http::protocol::base_fields::BaseRequestFields,
     sanitized_headers: &qpx_core::http_message::Headers,
     destination: &crate::destination::DestinationMetadata,
-    identity: &crate::policy_context::ResolvedIdentity,
     request_rpc: Option<&crate::http::rpc::RpcMatchContext>,
     response_engine: Option<&crate::http::policy::response_policy::HttpResponseRuleEngine>,
     candidates: &ResponseRuleCandidates,
@@ -34,7 +29,6 @@ pub(super) fn response_request_observation(
         base,
         headers: sanitized_headers,
         destination,
-        identity,
         request_size: observed_request_size(req),
         rpc: request_rpc,
         client_cert: None,

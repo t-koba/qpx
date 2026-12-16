@@ -3,7 +3,6 @@ use crate::http::policy::rule_context::{
     RequestRuleContextInput, build_request_rule_match_context,
 };
 use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_request_fields};
-use crate::policy_context::sanitize_headers_for_policy;
 use crate::runtime::{ResolvedStreamingLimits, Runtime};
 use qpx_core::http_message::Request;
 use std::net::SocketAddr;
@@ -59,28 +58,7 @@ pub(super) fn request_streaming_limits_for_head(
         else {
             continue;
         };
-        let effective_policy = compiled_rule.plan.policy_context.clone();
-        let mut sanitized_headers = req_head.headers().clone();
-        if sanitize_headers_for_policy(
-            &state,
-            &effective_policy,
-            remote_addr.ip(),
-            &mut sanitized_headers,
-        )
-        .is_err()
-        {
-            return fallback;
-        }
-        let identity = match crate::policy_context::resolve_identity_local(
-            &state,
-            &effective_policy,
-            remote_addr.ip(),
-            Some(&sanitized_headers),
-            None,
-        ) {
-            Ok(identity) => identity,
-            Err(_) => return fallback,
-        };
+        let request_headers = req_head.headers().clone();
         let destination = classify_forward_h3_destination(
             &state,
             &base,
@@ -88,9 +66,8 @@ pub(super) fn request_streaming_limits_for_head(
         );
         let ctx = build_request_rule_match_context(RequestRuleContextInput {
             base: &base,
-            headers: &sanitized_headers,
+            headers: &request_headers,
             destination: &destination,
-            identity: &identity,
             request_size: None,
             rpc: None,
             client_cert: None,

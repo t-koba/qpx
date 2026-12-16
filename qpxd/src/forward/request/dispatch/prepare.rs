@@ -17,7 +17,6 @@ use crate::http::protocol::l7::{
     consume_request_hop_headers, prepare_request_with_headers_in_place,
 };
 use crate::http::protocol::websocket::is_websocket_upgrade;
-use crate::policy_context::strip_untrusted_identity_headers;
 use tokio::time::Duration;
 
 pub(super) async fn prepare_forward_dispatch(
@@ -26,7 +25,6 @@ pub(super) async fn prepare_forward_dispatch(
     let ForwardDispatchPrepareInput {
         mut req,
         state,
-        effective_policy,
         remote_addr,
         direct_addr,
         proxy_name,
@@ -44,12 +42,7 @@ pub(super) async fn prepare_forward_dispatch(
         audit,
     } = input;
     let original_incremental = incremental_enabled(req.headers());
-    strip_untrusted_identity_headers(
-        &state,
-        effective_policy,
-        direct_addr.ip(),
-        req.headers_mut(),
-    )?;
+
     let forwarded_scheme = req.uri().scheme_str().unwrap_or("http").to_string();
     let http_authority = forward_authority(host, None);
     consume_request_hop_headers(&mut req);

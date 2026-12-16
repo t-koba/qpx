@@ -1,4 +1,4 @@
-use crate::policy_context::{CompiledDecisionService, CompiledIdentitySource};
+use crate::policy_context::CompiledDecisionService;
 use crate::runtime::auth::Authenticator;
 use anyhow::Result;
 use qpx_core::config::UpstreamTlsTrustConfig;
@@ -16,7 +16,6 @@ use super::RuntimeResources;
 #[derive(Clone)]
 pub struct SecurityRuntime {
     pub auth: AuthRuntime,
-    pub identity_sources: IdentitySourceRuntime,
     pub decisions: DecisionRuntime,
     pub destination: DestinationPolicyRuntime,
 }
@@ -32,11 +31,6 @@ impl Deref for AuthRuntime {
     fn deref(&self) -> &Self::Target {
         &self.authenticator
     }
-}
-
-#[derive(Clone)]
-pub struct IdentitySourceRuntime {
-    pub(crate) sources: HashMap<String, Arc<CompiledIdentitySource>>,
 }
 
 #[derive(Clone)]
@@ -60,18 +54,6 @@ pub struct TlsSecurityRuntime {
 
 impl SecurityRuntime {
     pub(super) fn build(config: &RuntimeResources) -> Result<Self> {
-        let identity_sources = config
-            .operational
-            .security
-            .identity_sources
-            .iter()
-            .map(|source| {
-                Ok((
-                    source.name.clone(),
-                    Arc::new(CompiledIdentitySource::from_config(source)?),
-                ))
-            })
-            .collect::<Result<HashMap<_, _>>>()?;
         let decision_service_trust_profiles = decision_service_trust_profiles(config);
         let services = config
             .operational
@@ -147,9 +129,6 @@ impl SecurityRuntime {
 
         Ok(Self {
             auth,
-            identity_sources: IdentitySourceRuntime {
-                sources: identity_sources,
-            },
             decisions: DecisionRuntime { services },
             destination: DestinationPolicyRuntime { tls },
         })

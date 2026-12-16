@@ -2,8 +2,8 @@ use anyhow::{Result, anyhow};
 use std::collections::HashSet;
 
 use crate::config::types::{
-    ActionKind, CachePolicyConfig, DecisionServiceConfig, IdentitySourceConfig, IdentitySourceKind,
-    MatchConfig, PolicyContextConfig, RuleConfig,
+    ActionKind, CachePolicyConfig, DecisionServiceConfig, MatchConfig, PolicyContextConfig,
+    RuleConfig,
 };
 
 mod action;
@@ -19,9 +19,7 @@ pub(super) use action::{
 };
 pub(super) use header::{validate_header_control, validate_header_name};
 pub(super) use http_modules::{has_cache_purge_module, validate_http_modules};
-pub(super) use match_config::{
-    validate_identity_match_config, validate_match_config, validate_pattern_list,
-};
+pub(super) use match_config::{validate_match_config, validate_pattern_list};
 pub(super) use rate_limit::validate_rate_limit_config;
 pub(super) use resilience::{
     validate_affinity_config, validate_endpoint_lifecycle_config, validate_grpc_config,
@@ -114,9 +112,6 @@ fn validate_connection_filter_match(match_cfg: &MatchConfig, context: &str) -> R
     if !match_cfg.headers.is_empty() {
         return Err(anyhow!("{context} must not match headers"));
     }
-    if match_cfg.identity.is_some() {
-        return Err(anyhow!("{context} must not match identity"));
-    }
     if match_cfg.client_cert.is_some() {
         return Err(anyhow!("{context} must not match client_cert"));
     }
@@ -140,37 +135,12 @@ pub(crate) fn validate_lb_config(lb: &str, context: &str) -> Result<()> {
 }
 pub(crate) fn validate_policy_context_refs(
     policy: Option<&PolicyContextConfig>,
-    identity_sources: &[IdentitySourceConfig],
     decision_service: &[DecisionServiceConfig],
     context: &str,
-    allow_mtls_identity: bool,
 ) -> Result<()> {
     let Some(policy) = policy else {
         return Ok(());
     };
-    for source_name in &policy.identity_sources {
-        let source_name = source_name.trim();
-        if source_name.is_empty() {
-            return Err(anyhow!(
-                "{context} policy_context.identity_sources entries must not be empty"
-            ));
-        }
-        let source = identity_sources
-            .iter()
-            .find(|source| source.name == source_name)
-            .ok_or_else(|| {
-                anyhow!(
-                    "{context} policy_context references unknown identity source: {}",
-                    source_name
-                )
-            })?;
-        if matches!(source.kind, IdentitySourceKind::MtlsSubject) && !allow_mtls_identity {
-            return Err(anyhow!(
-                "{context} policy_context references mtls_subject identity source {}, but this scope has no verified client-certificate context",
-                source_name
-            ));
-        }
-    }
     if let Some(decision_service_name) = policy.decision_service.as_deref() {
         if decision_service_name.trim().is_empty() {
             return Err(anyhow!(

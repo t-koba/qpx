@@ -3,16 +3,9 @@ telemetry:
   system_log:
     level: info
 security:
-  identity_sources:
-    - name: trusted-headers
-      type: trusted_headers
-      from:
-        trusted_peers: [127.0.0.1/32]
-      headers:
-        user: x-auth-user
   decisions:
     services:
-      - name: edge-authz
+      - name: edge-policy
         endpoint: http://127.0.0.1:8181/authorize
         contract:
           driver: schema_mapped_http
@@ -21,10 +14,6 @@ security:
         pep_signal:
           selected_headers: [user-agent]
         request_mapping:
-          - target_document: decision_request
-            target: /subject/id
-            source: $.pep_signal.identity.user
-            optional: true
           - target_document: decision_request
             target: /action/name
             source: $.pep_signal.request.method
@@ -44,8 +33,7 @@ edges:
     name: egress
     listen: 127.0.0.1:18080
     policy_context:
-      identity_sources: [trusted-headers]
-      decision_service: edge-authz
+      decision_service: edge-policy
     default_action:
-      type: direct
+      type: block
     rules: []

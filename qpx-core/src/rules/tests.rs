@@ -46,13 +46,6 @@ fn evaluates_first_match_in_order() {
         method: None,
         path: None,
         headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
 
@@ -97,13 +90,6 @@ fn prefilter_keeps_first_match_semantics_with_exact_host() {
         method: Some("GET"),
         path: Some("/"),
         headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
     let exact = engine.evaluate_ref(&exact_ctx);
@@ -155,13 +141,6 @@ fn prefilter_handles_cidr_lookup_from_radix() {
         method: None,
         path: None,
         headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
     let out = engine.evaluate_ref(&v4_ctx);
@@ -207,13 +186,6 @@ fn regex_headers_stay_on_slow_path() {
         method: Some("GET"),
         path: Some("/"),
         headers: Some(HeaderView::new(&headers)),
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
         ..Default::default()
     };
 

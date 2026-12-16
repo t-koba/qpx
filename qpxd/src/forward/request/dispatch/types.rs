@@ -81,7 +81,6 @@ pub(super) struct ForwardPolicyResponseInput<'a> {
 pub(super) struct ForwardDispatchPrepareInput<'a> {
     pub(super) req: Request<Body>,
     pub(super) state: Arc<crate::runtime::RuntimeState>,
-    pub(super) effective_policy: &'a crate::policy_context::EffectivePolicyContext,
     pub(super) remote_addr: std::net::SocketAddr,
     pub(super) direct_addr: std::net::SocketAddr,
     pub(super) proxy_name: &'a str,

@@ -42,7 +42,6 @@ pub(super) struct H3ConnectPolicyContext<'a> {
     pub(super) port: u16,
     pub(super) authority: &'a str,
     pub(super) sanitized_headers: qpx_core::http_message::Headers,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
     pub(super) initial_action: ActionConfig,
 }
 
@@ -116,7 +115,6 @@ pub(super) async fn prepare_h3_connect_stream(
                 authority: ctx.authority,
                 request_version: http::Version::HTTP_3,
                 sanitized_headers: &ctx.sanitized_headers,
-                identity: ctx.identity,
                 client_hello,
                 upstream_cert: None,
             })
@@ -226,7 +224,6 @@ pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<
                 let route = MitmRouteContext {
                     listener_name: listener_name.as_ref(),
                     src_addr: remote_addr,
-                    direct_remote: remote_addr,
                     dst_port: port,
                     host: connect_host.as_str(),
                     sni: connect_host.as_str(),

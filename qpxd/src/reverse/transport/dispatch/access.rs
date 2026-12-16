@@ -30,7 +30,6 @@ pub(super) async fn enforce_reverse_access_control(
         route,
         selected_policy,
         identity,
-        sanitized_headers,
         request_destination,
     } = input;
     if selected_policy.decision_service.is_none() {
@@ -146,7 +145,7 @@ pub(super) async fn enforce_reverse_access_control(
             matched_rule: None,
             matched_route: route.name.as_deref(),
             action: None,
-            headers: Some(sanitized_headers.unwrap_or_else(|| req.headers())),
+            headers: Some(req.headers()),
             identity,
         },
     )

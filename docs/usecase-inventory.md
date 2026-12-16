@@ -19,12 +19,11 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 
 - `forward-upstream-chain.yaml`: chained upstream proxying.
 - `forward-local-auth-basic.yaml`: optional standalone local Basic authentication.
-- `forward-trusted-identity-decision-service.yaml`: trusted identity ingestion plus decision service authorization.
-- `forward-signed-assertion-policy.yaml`: signed assertion identity plus decision service authorization.
+- `forward-decision-service.yaml`: provider-neutral external policy decision callout.
 - `forward-tls-inspection-selective.yaml`: selective inspect/tunnel/block.
 - `forward-adblock-privacy.yaml`: ad/tracker filtering.
 - `forward-firewall-style-policy.yaml`: multi-condition firewall-style rules.
-- `forward-authenticated-upstream.yaml`: identity-aware upstream chaining.
+- `forward-authenticated-upstream.yaml`: Basic-authenticated upstream chaining.
 - `forward-rate-limit-profiles.yaml`: transport-aware shaping profiles and inline rule shaping.
 - `forward-destination-intelligence-and-trust.yaml`: destination intelligence plus upstream trust.
 
@@ -38,7 +37,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `reverse-affinity-response-policy.yaml`: affinity, cache, mirroring, and response-stage local fallback.
 - `reverse-cert-and-size-aware-policy.yaml`: downstream client cert and response/upstream-cert aware policy.
 - `reverse-discovery-srv.yaml`: SRV discovery with active/passive health.
-- `reverse-mtls-identity-routing.yaml`: downstream mTLS identity extraction and identity-aware routing.
+- `reverse-mtls-client-auth.yaml`: downstream TLS client-certificate verification without qpx identity mapping.
 - `reverse-sni-host-exceptions.yaml`: explicit Host/SNI exception allowlist.
 - `reverse-tls-termination.yaml`: HTTPS termination to HTTP upstreams.
 - `reverse-tls-termination-native-pkcs12.yaml`: `tls-native` PKCS#12 termination.

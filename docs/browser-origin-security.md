@@ -78,7 +78,7 @@ them:
     response: {status: 204}
 ```
 
-The collector intercepts the selected route after identity and access policy
+The collector intercepts the selected route after route and access policy
 enforcement. It accepts `application/reports+json`, validates a bounded array
 of report objects, returns 204 with `Cache-Control: no-store`, writes structured
 report type and URL events, and increments
@@ -110,51 +110,6 @@ With `reject_inbound: true`, an attempted injection returns 400. Only the DER
 certificates authenticated on the current TLS connection are serialized as
 Structured Fields; chain order is preserved and the end-entity certificate
 cannot be duplicated in the chain.
-
-## DPoP resource server
-
-DPoP is configured on a bearer identity source:
-
-```yaml
-bearer:
-  source:
-    mode: jwt
-    issuer: https://issuer.example
-    audience: https://api.example
-    jwks_url: https://issuer.example/.well-known/jwks.json
-  dpop:
-    required: true
-    max_age_seconds: 300
-    clock_skew_seconds: 5
-    replay_cache_capacity: 8192
-    algorithms: [ES256, ES384, RS256, RS384, RS512, EdDSA]
-```
-
-Bearer JWT verification supports an explicit `algorithms` allow-list of `RS256`,
-`RS384`, `RS512`, `ES256`, `ES384`, and `EdDSA` (Ed25519). The bearer JWT source
-above omits `algorithms`, so its unchanged default is **`RS256`, `ES256` only**;
-EdDSA must be explicitly enabled. Ed25519 JWKS keys use `kty: OKP`,
-`crv: Ed25519`, and a 32-byte base64url `x`. A missing JWK `alg` or `EdDSA`
-is accepted for these keys. An RSA JWK without `alg` can be used with any
-locally allowed `RS256`, `RS384`, or `RS512`; an explicit JWK `alg` restricts
-it to that algorithm.
-
-DPoP separately supports exactly six proof algorithms: `ES256`, `ES384`,
-`RS256`, `RS384`, `RS512`, and `EdDSA` (Ed25519). The DPoP `algorithms` list
-shown is the unchanged default; omitting it selects the same six. `ES512`
-and `PS256`/`PS384`/`PS512` are not supported. Unknown or disallowed algorithms
-fail closed.
-
-When required, the request must use `Authorization: DPoP ...` and exactly one
-DPoP proof field. qpx verifies the proof signature and public JWK, normalized
-HTTP method and target URI, proof age and identifier, access-token hash,
-`cnf.jkt` binding, optional configured nonce, and an atomic bounded replay
-cache. Crypto or replay-store failure is fail-closed. Token issuance and key
-registration remain authorization-server responsibilities. Invalid tokens and
-proofs return HTTP 401 with an appropriate `WWW-Authenticate` challenge. A
-nonce failure uses `error="use_dpop_nonce"` together with the `DPoP-Nonce`
-response field; replay and other proof failures use
-`error="invalid_dpop_proof"`.
 
 ## Experimental RateLimit fields
 

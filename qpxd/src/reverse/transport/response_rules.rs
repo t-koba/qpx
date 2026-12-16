@@ -17,7 +17,6 @@ use crate::http::policy::rule_context::{
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::http::protocol::l7::finalize_response_for_request;
 use crate::http::rpc::RpcMatchContext;
-use crate::policy_context::ResolvedIdentity;
 use anyhow::Result;
 use hyper::{Method, StatusCode, Version};
 use qpx_core::http_message::Response as OwnerResponse;
@@ -45,7 +44,6 @@ pub(super) struct ResponseRuleInput<'a> {
     pub(super) conn: &'a ReverseConnInfo,
     pub(super) destination: &'a DestinationMetadata,
     pub(super) upstream_cert: Option<&'a UpstreamCertificateInfo>,
-    pub(super) identity: &'a ResolvedIdentity,
     pub(super) request_rpc: Option<&'a RpcMatchContext>,
     pub(super) route_headers: Option<Arc<CompiledHeaderControl>>,
     pub(super) response: qpx_core::http_message::Response<Body>,
@@ -75,7 +73,6 @@ fn response_policy_parts<'a>(
     conn: &'a ReverseConnInfo,
     destination: &'a DestinationMetadata,
     upstream_cert: Option<&'a UpstreamCertificateInfo>,
-    identity: &'a ResolvedIdentity,
     response_status: u16,
 ) -> ResponsePolicyParts<'a> {
     let engine = route.response_rules.as_deref();
@@ -95,7 +92,6 @@ fn response_policy_parts<'a>(
         base,
         headers: None,
         destination,
-        identity,
         response_status,
         response_size: None,
         rpc: None,
@@ -119,7 +115,6 @@ pub(super) async fn apply_response_rules(
         conn,
         destination,
         upstream_cert,
-        identity,
         request_rpc,
         route_headers,
         response,
@@ -148,7 +143,6 @@ pub(super) async fn apply_response_rules(
         conn,
         destination,
         upstream_cert,
-        identity,
         response_status,
     );
     let decision = apply_listener_response_policy(
@@ -186,7 +180,6 @@ pub(super) async fn apply_dispatch_response_rules(
         conn,
         destination,
         upstream_cert,
-        identity,
         request_rpc,
         route_headers,
         response,
@@ -215,7 +208,6 @@ pub(super) async fn apply_dispatch_response_rules(
         conn,
         destination,
         upstream_cert,
-        identity,
         response_status,
     );
     apply_dispatch_response_policy(DispatchResponsePolicyInput {

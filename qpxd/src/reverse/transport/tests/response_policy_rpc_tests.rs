@@ -31,7 +31,6 @@ async fn response_rule_can_force_local_response_and_merge_headers() {
     }]);
     let route = router.route_at(0).expect("route");
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345), 443);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let response = Response::builder()
         .status(StatusCode::BAD_GATEWAY)
@@ -46,7 +45,6 @@ async fn response_rule_can_force_local_response_and_merge_headers() {
         conn: &conn,
         destination: &destination,
         upstream_cert: None,
-        identity: &identity,
         request_rpc: Some(&request_rpc),
         route_headers: Some(compile_headers("x-base", "route")),
         response: qpx_core::http_message::Response::from_http(response),
@@ -113,7 +111,6 @@ async fn response_rule_matches_request_derived_rpc_fields() {
     });
     assert!(candidates.requires_request_rpc_context);
     let conn = ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345), 443);
-    let identity = crate::policy_context::ResolvedIdentity::default();
     let destination = DestinationMetadata::default();
     let response = Response::builder()
         .status(StatusCode::OK)
@@ -133,7 +130,6 @@ async fn response_rule_matches_request_derived_rpc_fields() {
         conn: &conn,
         destination: &destination,
         upstream_cert: None,
-        identity: &identity,
         request_rpc: Some(&request_rpc),
         route_headers: None,
         response: qpx_core::http_message::Response::from_http(response),
@@ -277,7 +273,6 @@ async fn assert_reverse_response_rule_matches_streaming(
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

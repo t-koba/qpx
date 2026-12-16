@@ -16,7 +16,6 @@ pub(super) struct H3ConnectRuleContextInput<'a> {
     pub(super) authority: &'a str,
     pub(super) destination: &'a crate::destination::DestinationMetadata,
     pub(super) headers: &'a qpx_core::http_message::Headers,
-    pub(super) identity: &'a crate::policy_context::ResolvedIdentity,
 }
 
 /// The rule context for an HTTP/3 CONNECT request.
@@ -36,7 +35,6 @@ pub(super) fn build_h3_connect_rule_context<'a>(
         authority,
         destination,
         headers,
-        identity,
     } = input;
     build_dispatch_connect_rule_context(DispatchConnectRuleContextInput {
         remote_ip,
@@ -48,7 +46,6 @@ pub(super) fn build_h3_connect_rule_context<'a>(
         alpn: Some("h3"),
         destination,
         headers,
-        identity,
     })
 }
 

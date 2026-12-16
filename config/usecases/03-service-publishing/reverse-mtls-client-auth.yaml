@@ -1,0 +1,22 @@
+identity:
+  proxy_name: qpx-mtls-client-auth-example
+edges:
+- kind: reverse
+  name: partner-api
+  listen: 0.0.0.0:19445
+  tls:
+    client_ca: "${QPX_TLS_CLIENT_CA:-/etc/qpx/client-ca.pem}"
+    certificates:
+    - sni: partner-api.example.com
+      cert: "${QPX_TLS_CERT:-/etc/qpx/certs/partner-api.example.com.crt}"
+      key: "${QPX_TLS_KEY:-/etc/qpx/certs/partner-api.example.com.key}"
+  routes:
+  - name: partner-ingress
+    match:
+      host: [partner-api.example.com]
+    timeout_ms: 15000
+    target:
+      type: upstream
+      upstreams:
+      - http://10.60.0.10:8080
+      - http://10.60.0.11:8080

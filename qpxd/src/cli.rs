@@ -75,7 +75,7 @@ pub(crate) enum InitTemplate {
     ForwardEgress,
     TransparentLinux,
     IpcGateway,
-    TrustedIdentityDecisionService,
+    DecisionService,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

@@ -5,11 +5,7 @@ use crate::http::dispatch::request_body_too_large_response;
 use crate::http::policy::guard::request_body_observation_limit;
 use crate::http::policy::response_policy::response_request_obs;
 use crate::http::protocol::base_fields::BaseRequestFields;
-use crate::policy_context::authentication_response_for_error;
-use crate::policy_context::{
-    EffectivePolicyContext, IdentityRequestContext, resolve_identity_for_request,
-    sanitize_headers_for_policy,
-};
+use crate::policy_context::{EffectivePolicyContext, ResolvedIdentity};
 use crate::reverse::transport::destination::classify_reverse_destination;
 use crate::reverse::transport::{
     InterimList, ReverseConnInfo, ReverseRouter, empty_interim_response,
@@ -29,9 +25,6 @@ pub(super) struct ReverseRouteSelection {
     // override (stable for the request lifetime); avoids cloning and hashing
     // the override config on every request.
     pub(super) request_destination_cache: InlineCache<crate::destination::DestinationMetadata>,
-    // Keyed by the address of the route's compiled policy context. The compiled
-    // router is immutable for the request lifetime, so the address is stable.
-    pub(super) identity_cache: InlineCache<crate::policy_context::ResolvedIdentity>,
     pub(super) observation_plan: RequestObservationPlan,
     pub(super) max_observed_request_body_bytes: usize,
     pub(super) collect_observation_from_remaining: bool,
@@ -41,7 +34,7 @@ pub(super) struct ReverseRouteSelection {
     /// not a later CORS-enabled route's.
     pub(super) first_match_idx: Option<usize>,
     /// Whether a route before any CORS match depends on facts the preflight
-    /// cannot know (identity, request body). Ownership is unresolved, so the
+    /// cannot know (request body). Ownership is unresolved, so the
     /// edge preflight must fall back instead of granting a later permission.
     pub(super) preflight_owner_ambiguous: bool,
 }
@@ -53,7 +46,6 @@ impl ReverseRouteSelection {
             selected_policy: EffectivePolicyContext::default(),
             selected_identity: None,
             request_destination_cache: InlineCache::new(),
-            identity_cache: InlineCache::new(),
             observation_plan: RequestObservationPlan::default(),
             max_observed_request_body_bytes,
             collect_observation_from_remaining: false,
@@ -82,10 +74,9 @@ pub(super) fn reverse_prefilter_context<'a>(
     clippy::too_many_arguments,
     reason = "route scan receives explicit immutable match facts instead of a broad mutable context"
 )]
-pub(super) async fn scan_reverse_routes(
+pub(super) fn scan_reverse_routes(
     router: &ReverseRouter,
     request_headers: &qpx_core::http_message::Headers,
-    sanitized_headers: &qpx_core::http_message::Headers,
     base: &BaseRequestFields,
     state: &Arc<crate::runtime::RuntimeState>,
     conn: &ReverseConnInfo,
@@ -94,57 +85,14 @@ pub(super) async fn scan_reverse_routes(
     request_size: Option<u64>,
     request_rpc: Option<&crate::http::rpc::RpcMatchContext>,
     cors_only: bool,
-    identity_request: Option<&IdentityRequestContext>,
     selection: &mut ReverseRouteSelection,
 ) -> Result<()> {
     let empty_destination = crate::destination::DestinationMetadata::default();
-    if !state.security.identity_sources.sources.is_empty() {
-        let mut unresolved_policies = InlineCache::new();
-        router.try_for_each_candidate_route(prefilter_ctx.clone(), |_idx, route| {
-            if cors_only {
-                return Ok::<bool, anyhow::Error>(false);
-            }
-            let policy = &route.plan.policy_context;
-            let key = policy_context_cache_key(policy);
-            if !policy.identity_sources.is_empty()
-                && !selection.identity_cache.contains(key)
-                && !unresolved_policies.contains(key)
-            {
-                unresolved_policies.push(key, policy.clone());
-            }
-            Ok::<bool, anyhow::Error>(false)
-        })?;
-        for (policy_key, policy) in unresolved_policies {
-            let identity = resolve_identity_for_request(
-                state,
-                &policy,
-                conn.direct_remote.ip(),
-                Some(sanitized_headers),
-                conn.peer_certificates
-                    .as_deref()
-                    .map(|certs| certs.as_slice()),
-                identity_request,
-            )
-            .await?;
-            selection.identity_cache.push(policy_key, identity);
-        }
-    }
     router.try_for_each_candidate_route(prefilter_ctx.clone(), |idx, route| {
         let has_cors = route.plan.cors.is_some();
         let resolution_override = route.plan.destination_resolution.as_ref();
         let effective_policy = &route.plan.policy_context;
-        let policy_key = policy_context_cache_key(effective_policy);
-        let identity = if cors_only {
-            crate::policy_context::ResolvedIdentity::default()
-        } else {
-            match selection.identity_cache.get(policy_key) {
-                Some(identity) => identity.clone(),
-                None if effective_policy.identity_sources.is_empty() => {
-                    crate::policy_context::ResolvedIdentity::default()
-                }
-                None => return Err(anyhow!("identity cache was not populated for route policy")),
-            }
-        };
+        let identity = ResolvedIdentity::default();
         let request_destination = if route.requires_destination_context() {
             let override_key = super::destination_override_key(resolution_override);
             if !selection.request_destination_cache.contains(override_key) {
@@ -164,9 +112,8 @@ pub(super) async fn scan_reverse_routes(
         let ctx = crate::http::policy::rule_context::build_request_rule_match_context(
             crate::http::policy::rule_context::RequestRuleContextInput {
                 base,
-                headers: sanitized_headers,
+                headers: request_headers,
                 destination: request_destination,
-                identity: &identity,
                 request_size,
                 rpc: request_rpc,
                 client_cert: conn.peer_certificate_info.as_deref(),
@@ -177,14 +124,11 @@ pub(super) async fn scan_reverse_routes(
             let matched = route.matches(&ctx);
             // Ordinary route precedence: the edge preflight must authorize the
             // route the actual request would select. Record the first route
-            // matching on preflight-known facts; an earlier identity- or
-            // body-dependent route leaves ownership unresolved.
+            // matching on preflight-known facts; an earlier body-dependent route leaves ownership unresolved.
             if selection.first_match_idx.is_none() && !selection.preflight_owner_ambiguous {
                 if matched {
                     selection.first_match_idx = Some(idx);
-                } else if !effective_policy.identity_sources.is_empty()
-                    || route.requires_request_body_observation()
-                    || route.requires_request_size()
+                } else if route.requires_request_body_observation() || route.requires_request_size()
                 {
                     selection.preflight_owner_ambiguous = true;
                 }
@@ -256,28 +200,6 @@ pub(super) async fn scan_reverse_routes(
     Ok(())
 }
 
-pub(super) fn sanitized_headers_for_route_scan<'a>(
-    headers: &'a qpx_core::http_message::Headers,
-    state: &crate::runtime::RuntimeState,
-    conn: &ReverseConnInfo,
-) -> Result<std::borrow::Cow<'a, qpx_core::http_message::Headers>> {
-    if state.security.identity_sources.sources.is_empty() {
-        return Ok(std::borrow::Cow::Borrowed(headers));
-    }
-    let mut sanitized = headers.clone();
-    sanitize_headers_for_policy(
-        state,
-        &EffectivePolicyContext::default(),
-        conn.direct_remote.ip(),
-        &mut sanitized,
-    )?;
-    Ok(std::borrow::Cow::Owned(sanitized))
-}
-
-fn policy_context_cache_key(policy: &EffectivePolicyContext) -> usize {
-    policy as *const EffectivePolicyContext as usize
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "observed-body rescan carries explicit immutable match facts for the second scan"
@@ -290,9 +212,7 @@ pub(super) async fn observe_body_and_rescan_reverse_routes(
     compiled: &Arc<crate::reverse::CompiledReverse>,
     host: &str,
     prefilter_ctx: MatchPrefilterContext<'_>,
-    identity_request: Option<&IdentityRequestContext>,
     selection: &mut ReverseRouteSelection,
-    owned_sanitized_headers: &Option<qpx_core::http_message::Headers>,
 ) -> Result<
     std::result::Result<
         (
@@ -334,13 +254,10 @@ pub(super) async fn observe_body_and_rescan_reverse_routes(
     } else {
         None
     };
-    if selection.route_idx.is_none()
-        && let Err(error) = scan_reverse_routes(
+    if selection.route_idx.is_none() {
+        scan_reverse_routes(
             &compiled.router,
             req.headers(),
-            owned_sanitized_headers
-                .as_ref()
-                .unwrap_or_else(|| req.headers()),
             base,
             state,
             conn,
@@ -349,17 +266,8 @@ pub(super) async fn observe_body_and_rescan_reverse_routes(
             observed_request_size(&req),
             request_rpc.as_ref(),
             false,
-            identity_request,
             selection,
-        )
-        .await
-    {
-        if let Some(response) =
-            authentication_response_for_error(request_method, request_version, proxy_name, &error)
-        {
-            return Ok(Err(empty_interim_response(response?)));
-        }
-        return Err(error);
+        )?;
     }
     Ok(Ok((req, request_rpc)))
 }
@@ -377,7 +285,6 @@ mod tests {
                 selected_policy,
                 selected_identity,
                 request_destination_cache,
-                identity_cache,
                 observation_plan,
                 max_observed_request_body_bytes,
                 collect_observation_from_remaining,
@@ -385,11 +292,9 @@ mod tests {
                 preflight_owner_ambiguous,
             } = ReverseRouteSelection::new(limit);
             assert!(route_idx.is_none());
-            assert!(selected_policy.identity_sources.is_empty());
             assert!(selected_policy.decision_service.is_none());
             assert!(selected_identity.is_none());
             assert_eq!(request_destination_cache.into_iter().count(), 0);
-            assert_eq!(identity_cache.into_iter().count(), 0);
             assert!(observation_plan.is_empty());
             assert!(!observation_plan.needs_size);
             assert!(!observation_plan.needs_body);

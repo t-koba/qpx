@@ -193,7 +193,7 @@ jobs:
 
   provider_neutral_matrix:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
-    name: provider-neutral matrix (qid, Keycloak, Cerbos)
+    name: provider-neutral matrix (qid, Cerbos)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

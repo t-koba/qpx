@@ -1,488 +1,104 @@
-# Enterprise Edge Scope
-
-Positioning guide for `qpx` as an enterprise cloud edge.
-
-This document defines what `qpx` should own, what it should integrate with, and what it should deliberately avoid becoming.
-
-## 1. Product position
-
-`qpx` is a traffic-processing edge and policy enforcement point.
-
-Its core responsibilities are:
-
-- secure egress (`forward` / `transparent`)
-- service publishing (`reverse`)
-- inline protocol handling (HTTP/1.1, HTTP/2, HTTP/3, CONNECT, CONNECT-UDP / MASQUE)
-- TLS termination / passthrough / selective inspection
-- traffic shaping, routing, header transformation, local responses
-- observability, auditing, and capture export
-
-`qpx` is not intended to be an identity product, an IdP, or a full SASE control plane.
-
-Canonical boundary:
-
-- `qpx` does policy enforcement, protocol gatewaying, trusted identity context
-  validation/use, observability, authorization delegation, and local/lab auth.
-- `qpx` does not become the enterprise IdP, primary session authority, user
-  lifecycle manager, or account recovery system.
-
-## 2. Architectural role
-
-Use `qpx` as a:
-
-- data plane
-- policy enforcement point (PEP)
-- protocol gateway
-- observability / forensics edge
-
-Do not use `qpx` as a:
-
-- primary authentication authority
-- session and token minting system
-- user lifecycle management system
-- central SaaS governance control plane
-- device posture collection platform
-- SD-WAN controller
-
-The preferred deployment model is:
-
-1. An external identity or policy system authenticates the subject.
-2. That external system produces trusted identity or authorization context.
-3. `qpx` receives that context only across a trusted boundary.
-4. `qpx` enforces network and HTTP-layer policy on the resulting traffic.
-5. `qpx` emits audit and telemetry with the identity context attached.
-
-## 3. Capability map
-
-### Strong fit
-
-- SWG-style secure egress
-- reverse proxy / service edge
-- transparent interception on Linux
-- TLS inspection and policy enforcement
-- header and path transformation
-- rate limiting
-- upstream chaining
-- load balancing, retry, and health checks
-- observability, metrics, OTLP, audit log, and traffic capture
-
-### Partial fit
-
-- inline CASB-style SaaS traffic control at HTTP metadata level
-- app-aware policy by host, SNI, path, method, headers, and external identity context
-- authenticated service publishing when identity is asserted by an external system
-
-### Weak fit or explicit non-goal
-
-- API CASB against SaaS provider APIs
-- shadow IT discovery from SaaS admin APIs
-- DLP classification engines and file/content scanning suites
-- browser isolation
-- malware sandboxing
-- device posture collection
-- full ZTNA broker functionality
-- central multi-tenant control plane
-- administrator UI / RBAC platform
-
-## 4. Identity stance
-
-The identity stance is intentionally narrow.
-
-`qpx` may keep simple built-in authentication only for:
-
-- tests
-- local development
-- isolated lab deployments
-- small operational setups with low integration overhead
-
-The optional local `Basic` provider remains a convenience for small deployments, not the strategic center of the product. qpx does not provide Digest or LDAP authentication.
-
-The strategic center should be external identity integration.
-
-## 5. Identity principles
-
-### Principle 1: Externalize authentication
-
-Primary authentication should be handled by systems such as:
-
-- IdP-aware access proxy
-- enterprise auth gateway
-- service mesh ingress
-- mutual TLS gateway
-- VPN / ZTNA broker
-- API gateway with identity verification
-
-### Principle 2: Keep `qpx` as the PEP
-
-`qpx` should execute decisions such as:
-
-- allow
-- block
-- inspect
-- tunnel
-- proxy to a specific upstream
-- return a local policy response
-- attach audit annotations
-
-It should avoid becoming the source of truth for:
-
-- users
-- passwords
-- sessions
-- browser login flows
-- OAuth refresh state
-- SAML assertions
-- SCIM lifecycle state
-
-### Principle 3: Accept identity only from trusted boundaries
-
-Identity context should be accepted only when at least one trust mechanism is present:
-
-- trusted proxy peer CIDR
-- mutual TLS peer verification
-- dedicated loopback or private network hop
-- signed identity assertion that `qpx` can validate locally
-
-All matching identity headers from untrusted clients must be stripped before policy evaluation or forwarding.
-
-### Principle 4: Audit the decision, not the login flow
-
-`qpx` should log:
-
-- who the upstream trusted system says the subject is
-- what policy matched
-- what action was taken
-- which listener / route / upstream handled the request
-
-It should not own login UX or account lifecycle.
-
-## 6. Recommended feature boundary
-
-### Keep and strengthen
-
-- forward / reverse / transparent proxying
-- TLS terminate / passthrough / inspection
-- matchers on `src_ip`, `dst_port`, `host`, `sni`, `method`, `path`, `headers`
-- local response and header control
-- capture, access log, audit log, metrics, tracing
-- upstream health and routing behavior
-- trust-boundary features such as trusted peers and mTLS
-
-### Keep minimal
-
-- optional local Basic authentication for small deployments
-
-Directory and advanced identity providers belong outside qpx.
-
-### Implemented and continue to strengthen
-
-- trusted external identity ingestion through configured trusted headers, mTLS subject mapping, and verified signed assertions
-- provider-neutral external authorization through the supported `authzen` and `schema_mapped_http` drivers, with explicitly declared effects
-- audit enrichment with configured trusted identity, policy tags, decision-service policy IDs, and matched rule/route metadata
-- rule matching on trusted derived identity fields: user, groups, device ID, posture, tenant, authentication strength, and identity provider
-
-These are identity inputs and enforcement capabilities, not identity or policy authority: qpx does not issue tokens, manage sessions, or become the source of truth for users or policy.
-
-### Avoid
-
-- full OIDC login flow implementation
-- SAML SP implementation
-- browser session management
-- refresh token storage
-- SCIM server
-- in-product user/group directory
-- admin RBAC subsystem
-
-## 7. Policy model
-
-The policy model should separate:
-
-- traffic facts
-- trusted identity context
-- decision inputs from external policy
-- local enforcement actions
-
-Conceptually:
-
-```text
-request metadata
-  + transport metadata
-  + trusted identity context
-  + optional decision service result
-  -> qpx rule engine
-  -> enforcement action
-  -> audit / telemetry
-```
-
-### 7.1 Traffic facts
-
-Already a strong fit for `qpx`:
-
-- source IP
-- destination port
-- host
-- SNI
-- method
-- path
-- headers
-- protocol version
-- listener / route name
-
-### 7.2 Trusted identity context
-
-This should be additive and externally sourced:
-
-- user identifier
-- groups
-- device identifier
-- device posture labels
-- tenant or workspace label
-- authentication strength label
-- source identity provider label
-
-`qpx` should treat this as assertion input, not as locally managed identity state.
-
-### 7.3 External authorization decision
-
-Optionally, a request can be evaluated by an external policy service before final enforcement.
-
-The external decision should be constrained to a small result surface:
-
-- `allow`
-- `deny`
-- `challenge` as a proxy-local response surface, not as `qpx`-owned login UX
-- `local_response`
-- `inject_headers`
-- `override_upstream`
-- `timeout_override_ms`
-- `cache_bypass` on HTTP paths
-- `mirror_upstreams` on reverse HTTP paths
-- `rate_limit_profile`
-- `force_inspect` / `force_tunnel` on eligible CONNECT and transparent TLS paths
-- `policy_tags`
-
-This keeps the data plane simple and avoids turning `qpx` into an application auth framework.
-If `capability.effects` is omitted, `qpx` treats the service as allow-only; every other effect must be explicitly listed.
-
-## 8. Implemented configuration model
-
-This section reflects the current configuration shape implemented in the repo.
-
-### 8.1 Minimal built-in auth
-
-Keep built-in auth explicit and visibly secondary:
+# qpx edge scope
+
+qpx is a fast HTTP proxy and server that handles traffic at the edge. It owns
+HTTP protocol processing, routing, TLS, caching, shaping, and enforcement. Its
+sister product qid owns user identity, sessions, tokens, user-level policy
+decisions, and their audit records.
+
+## Product boundary
+
+qpx is a data plane and policy enforcement point. It handles forward, reverse,
+and transparent proxying; HTTP/1.1, HTTP/2, and HTTP/3; CONNECT and related
+tunnels; TLS termination, passthrough, and inspection; routing, caching, header
+control, rate limits, and traffic audit/telemetry.
+
+qpx does not become an identity provider, user directory, session authority, or
+user-policy authority. In particular, it does not validate incoming Bearer/JWT
+credentials, perform introspection or DPoP validation, verify signed identity
+assertions, trust identity headers, map client-certificate subjects to users,
+or match local rules on user identity. Those responsibilities belong in qid or
+another identity-aware gateway.
+
+Optional local Basic authentication remains available for small standalone
+deployments and tests. It is disabled unless qpxd is built with `auth-basic`.
+qpx can also verify downstream TLS client certificates as part of TLS; it does
+not turn their subject into a qpx user identity.
+
+## Policy enforcement
+
+qpx's local rule engine evaluates traffic and protocol facts such as source IP,
+destination, host, SNI, method, path, headers, protocol version, request and
+response sizes, certificate facts, and RPC metadata. It enforces actions such
+as allow, block, inspect, tunnel, proxy, or a local response.
+
+An edge or route can call an external decision service using the `authzen` or
+`schema_mapped_http` driver. qpx sends the configured PEP signal and executes the
+service's supported result; the service-to-service authentication configured
+under `security.decisions.services[].auth` is qpx's client authentication, not
+validation of the requesting user's credentials. The PEP signal includes
+traffic facts, explicitly selected non-sensitive request headers, and optional
+Basic-derived user/group data. Incoming `Authorization`, `Proxy-Authorization`,
+and `Cookie` values are excluded from that signal. Selected headers remain
+caller-supplied facts; qpx does not infer a verified user from them or from
+identity-shaped request headers.
+
+If user authentication is required, place qid or another identity-aware
+gateway at that boundary and let it own the authentication and user-level
+decision. qpx does not classify or strip identity-shaped request headers by
+default; ordinary headers follow the configured request-header policy. If an
+origin expects an identity assertion, remove or overwrite client-supplied values
+at a trusted boundary and restrict direct origin access. qpx does not
+authenticate or mint replacement identity headers.
+
+## TLS client certificates
+
+qpx can require client certificates on a TLS listener using `tls.client_ca`,
+and can match supported certificate facts where the rule context exposes them.
+This is TLS-level verification and traffic enforcement, not certificate-to-user
+mapping. Use qid or another identity authority when a certificate must resolve
+to a user, group, tenant, or application role.
+
+## Minimal configuration examples
+
+Optional local Basic authentication:
 
 ```yaml
 security:
   auth:
     users:
-      - username: alice
+      - username: operator
         password: change-me
 ```
 
-This is acceptable for tests and small deployments, but should not be the preferred path in examples aimed at enterprise operation.
-
-### 8.2 Trusted identity ingestion
-
-Use a separate config area for externally asserted identity:
-
-```yaml
-security:
-  identity_sources:
-    - name: corp-access-proxy
-      type: trusted_headers
-      from:
-        trusted_peers: ["10.0.0.0/8"]
-      headers:
-        user: "x-authenticated-user"
-        groups: "x-authenticated-groups"
-        device_id: "x-device-id"
-        posture: "x-device-posture"
-      strip_from_untrusted: true
-
-    - name: partner-mtls
-      type: mtls_subject
-      from:
-        client_ca: "/etc/qpx/client-ca.pem"
-      map:
-        user_from_san_uri_prefix: "spiffe://corp.example/user/"
-        user_from_subject_cn: true
-
-    - name: edge-jwt
-      type: signed_assertion
-      assertion:
-        header: "x-verified-jwt"
-        secret_env: EDGE_JWT_HMAC_SECRET
-        claims:
-          user_from_sub: true
-          groups: "groups"
-          groups_separator: ","
-```
-
-This makes the trust boundary explicit and prevents overloading `auth:` with unrelated concerns.
-
-### 8.3 Decision service hook
-
-Use an optional schema-mapped decision hook:
+Provider-neutral external policy decision:
 
 ```yaml
 security:
   decisions:
     services:
-      - name: central-policy
-        endpoint: "https://policy.example.com/check"
-        timeout_ms: 300
-        max_response_bytes: 1048576
+      - name: edge-policy
+        endpoint: "http://127.0.0.1:8181/authorize"
         contract:
           driver: schema_mapped_http
-          profile_id: acme.policy.v1
-          contract_id: central-policy-v1
+          profile_id: qpx.generic.v1
           schemas: {}
-        capability:
-          effects: ["allow"]
         pep_signal:
-          selected_headers: ["user-agent", "content-type"]
-        request_mapping:
-          - target_document: decision_request
-            target: /subject/user
-            source: $.pep_signal.identity.user
-            optional: true
-          - target_document: decision_request
-            target: /resource/host
-            source: $.pep_signal.request.host
-            optional: true
-          - target_document: decision_request
-            target: /action/method
-            source: $.pep_signal.request.method
-            optional: true
+          selected_headers: ["user-agent"]
         response_mapping:
           - target_document: enforceable_effect
             target: /decision
             source: $.decision_response.decision
-          - target_document: enforceable_effect
-            target: /policy_id
-            source: $.decision_response.policy_id
-            optional: true
-```
 
-Per-edge or per-route use:
-
-```yaml
 edges:
   - kind: forward
     name: egress
-    listen: "0.0.0.0:8080"
+    listen: "127.0.0.1:8080"
     default_action: { type: block }
     policy_context:
-      identity_sources: ["corp-access-proxy"]
-      decision_service: central-policy
-
-  - kind: reverse
-    name: apps
-    listen: "0.0.0.0:443"
-    policy_context:
-      identity_sources: ["partner-mtls"]
-    routes:
-      - name: finance
-        match:
-          host: ["finance.example.com"]
-        policy_context:
-          decision_service: central-policy
-        target:
-          type: upstream
-          upstreams: ["http://10.0.0.20:8080"]
+      decision_service: edge-policy
 ```
 
-### 8.4 Rule matching with trusted identity context
-
-Extend matching carefully:
-
-```yaml
-edges:
-  - kind: forward
-    name: finance-egress
-    listen: "0.0.0.0:8080"
-    default_action: { type: block }
-    rules:
-      - name: inspect-finance
-        match:
-          host: ["*.finance.example.com"]
-          identity:
-            groups: ["finance", "security"]
-            posture: ["managed", "compliant"]
-        action: { type: inspect }
-```
-
-Important constraint:
-
-- `identity.*` fields match only trusted derived context, never raw client-supplied headers.
-
-Advanced public matchers also cover:
-
-- `http_version`, `tls_version`, and `tls_fingerprint`
-- `request_size` and `response_size`
-- destination `*_source` / `*_confidence`
-- `upstream_cert`, and on reverse TLS-terminated requests, `client_cert`
-
-### 8.5 Audit enrichment
-
-Allow explicit propagation of decision context:
-
-```yaml
-telemetry:
-  audit_log:
-    include:
-      - subject
-      - groups
-      - device_id
-      - posture
-      - idp
-      - decision_service_policy_id
-      - matched_rule
-```
-
-## 9. Example deployment patterns
-
-### Pattern A: SWG behind a corporate identity-aware proxy
-
-- upstream enterprise access proxy authenticates the user
-- `qpx` trusts identity headers only from that proxy network
-- `qpx` performs egress routing, inspection, and auditing
-
-### Pattern B: Reverse edge behind mTLS service gateway
-
-- upstream gateway authenticates workload or user
-- `qpx` extracts workload or subject identity from client cert context
-- `qpx` applies routing, header policy, canary, and audit tagging
-
-### Pattern C: Small standalone deployment
-
-- `qpx` can use optional local Basic authentication
-- this is acceptable for small environments
-- this is not the preferred enterprise reference architecture
-
-## 10. Documentation guidance
-
-Future docs and examples should follow these rules:
-
-- enterprise examples should prefer external identity integration over built-in auth
-- built-in auth examples should be labeled as test, local-development, or small-deployment oriented
-- reverse publishing examples should emphasize mTLS and trusted upstream identity handoff where relevant
-- new auth-related features should be rejected if they move `qpx` toward full identity ownership without strong data-plane justification
-
-## 11. Short decision summary
-
-`qpx` should aim to be:
-
-- an enterprise cloud edge
-- a policy enforcement point
-- a protocol-aware data plane
-- an observability and forensics edge
-
-`qpx` should not aim to be:
-
-- an IdP
-- a full ZTNA broker
-- a SaaS governance platform
-- a user/session management stack
-- a general-purpose authentication product
+The decision-service interface is generic: qpx does not implement provider-
+specific token validation or user-directory integration. The canonical schema
+and current examples are documented in [`config/README.md`](../config/README.md)
+and [`config/usecases/`](../config/usecases/).

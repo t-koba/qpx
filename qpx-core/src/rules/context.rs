@@ -111,13 +111,6 @@ pub struct RuleMatchContext<'a> {
     /// Owner-backed headers, preferred over the transitional raw view.
     /// Content-Length predicate results are unchanged; trace actual is redacted.
     pub owned_headers: Option<OwnedHeaderView<'a>>,
-    pub user: Option<&'a str>,
-    pub user_groups: &'a [String],
-    pub device_id: Option<&'a str>,
-    pub posture: &'a [String],
-    pub tenant: Option<&'a str>,
-    pub auth_strength: Option<&'a str>,
-    pub idp: Option<&'a str>,
 }
 
 impl<'a> RuleMatchContext<'a> {

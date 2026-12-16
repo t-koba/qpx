@@ -104,7 +104,7 @@ fn build_transparent_rule_context<'a>(input: &TransparentPolicyInput<'a>) -> Rul
         base: input.base,
         headers: input.sanitized_headers,
         destination: input.destination,
-        identity: input.identity,
+
         request_size: observed_request_size(input.req),
         rpc: input.request_rpc,
         client_cert: None,

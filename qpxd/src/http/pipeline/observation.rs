@@ -113,8 +113,6 @@ mod tests {
         headers.insert("x-mode", HeaderValue::from_static("fast"));
         let ctx = RuleMatchContext {
             headers: Some(qpx_core::http_content_length::HeaderView::new(&headers)),
-            user_groups: &[],
-            posture: &[],
             ..Default::default()
         };
         assert!(staged_request_observation_requirements(&engine, &ctx).is_none());
@@ -132,8 +130,6 @@ mod tests {
         )]);
         let ctx = RuleMatchContext {
             method: Some("GET"),
-            user_groups: &[],
-            posture: &[],
             ..Default::default()
         };
         let requirements =
@@ -170,8 +166,6 @@ mod tests {
         let ctx = RuleMatchContext {
             method: Some("GET"),
             rpc_method: Some("Lookup"),
-            user_groups: &[],
-            posture: &[],
             ..Default::default()
         };
         let requirements =
@@ -193,8 +187,6 @@ mod tests {
         )]);
         let ctx = RuleMatchContext {
             host: Some("example.com"),
-            user_groups: &[],
-            posture: &[],
             ..Default::default()
         };
         assert!(staged_request_observation_requirements(&engine, &ctx).is_none());

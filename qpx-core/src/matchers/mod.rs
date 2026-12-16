@@ -18,7 +18,7 @@ use crate::prefilter::TextPatternMatcher;
 use cidr::IpCidr;
 use destination::CompiledDestinationMatch;
 use headers::{HeaderMatcherFast, HeaderMatcherRegex};
-use identity::{CompiledCertificateMatch, CompiledIdentityMatch, CompiledTlsFingerprintMatch};
+use identity::{CompiledCertificateMatch, CompiledTlsFingerprintMatch};
 use numeric::CompiledNumericMatcher;
 use rpc::CompiledRpcMatch;
 use std::collections::HashSet;
@@ -54,7 +54,6 @@ pub struct CompiledMatch {
     response_size: Option<CompiledNumericMatcher>,
     headers_fast: Vec<HeaderMatcherFast>,
     headers_regex: Vec<HeaderMatcherRegex>,
-    identity: Option<CompiledIdentityMatch>,
     tls_fingerprint: Option<CompiledTlsFingerprintMatch>,
     client_cert: Option<CompiledCertificateMatch>,
     upstream_cert: Option<CompiledCertificateMatch>,

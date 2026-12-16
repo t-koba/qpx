@@ -88,7 +88,6 @@ pub(super) async fn handle_new_udp_session(ctx: NewUdpSessionContext<'_>) -> Res
         &state,
         engine,
         listener_name,
-        &effective_policy,
         client_addr,
         original_target,
         packet,

@@ -144,7 +144,6 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     };
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
-        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,
@@ -183,7 +182,6 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     }
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
-        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,
@@ -217,7 +215,6 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     }
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
-        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,
@@ -398,9 +395,8 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
             ReversePreparedRoute {
                 route_idx,
                 selected_policy,
-                identity,
-                sanitized_headers,
                 request_destination_cache,
+                identity,
                 max_observed_request_body_bytes,
             },
         observation: crate::http::pipeline::types::RequestObservation { request_rpc, .. },
@@ -486,7 +482,6 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
         route,
         selected_policy: &selected_policy,
         identity: &identity,
-        sanitized_headers: sanitized_headers.as_ref(),
         request_destination,
     })
     .await?
@@ -555,7 +550,6 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
         base: &base,
         req,
         state: &state,
-        selected_policy: &selected_policy,
         conn,
         route,
         reverse_name: reverse.name.as_ref(),
@@ -689,8 +683,8 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
     {
         let response = dispatch_reverse_webdav(ReverseWebDavDispatch {
             req,
-            service: webdav.clone(),
             identity,
+            service: webdav.clone(),
             request_method,
             request_version,
             proxy_name,
@@ -831,7 +825,6 @@ async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
         request_version,
         request_rpc,
         request_destination,
-        identity,
         route_headers,
         cache_policy,
         request_headers_snapshot: request_headers_snapshot.as_ref(),

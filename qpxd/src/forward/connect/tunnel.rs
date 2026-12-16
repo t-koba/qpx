@@ -44,7 +44,6 @@ use tracing::warn;
 
 pub(super) struct TunnelConnectContext {
     pub remote_addr: SocketAddr,
-    pub direct_addr: SocketAddr,
     /// Outer downstream age limit for MITM inner re-serves. Opaque tunnel,
     /// direct and proxy relays ignore it and stay exempt.
     pub connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
@@ -54,7 +53,6 @@ pub(super) struct TunnelConnectContext {
     pub authority: String,
     pub request_version: http::Version,
     pub sanitized_headers: Headers,
-    pub identity: crate::policy_context::ResolvedIdentity,
     pub initial_action: ActionConfig,
     pub matched_rule: Option<String>,
     pub verify_upstream: bool,
@@ -177,7 +175,6 @@ where
     .await?;
     let TunnelConnectContext {
         remote_addr,
-        direct_addr,
         connection_age_limit,
         listener_name,
         host,
@@ -185,7 +182,6 @@ where
         authority: _,
         request_version: _,
         sanitized_headers: _,
-        identity: _,
         initial_action: _,
         matched_rule,
         verify_upstream,
@@ -193,7 +189,7 @@ where
         throttle,
     } = ctx;
     #[cfg(not(feature = "mitm"))]
-    let _ = (&host, port, direct_addr, &connection_age_limit);
+    let _ = (&host, port, &connection_age_limit);
 
     match action.kind {
         ActionKind::Block | ActionKind::Respond => Ok(()),
@@ -259,7 +255,6 @@ where
                         let route = MitmRouteContext {
                             listener_name: listener_name.as_str(),
                             src_addr: remote_addr,
-                            direct_remote: direct_addr,
                             dst_port: port,
                             host: connect_host.as_str(),
                             sni: connect_host.as_str(),
@@ -381,7 +376,6 @@ async fn prepare_connect_upstream_after_preview(
                     authority: ctx.authority.as_str(),
                     request_version: ctx.request_version,
                     sanitized_headers: &ctx.sanitized_headers,
-                    identity: &ctx.identity,
                     client_hello,
                     upstream_cert: Some(&upstream_cert),
                 })
@@ -448,7 +442,6 @@ where
                 authority: ctx.authority.as_str(),
                 request_version: ctx.request_version,
                 sanitized_headers: &ctx.sanitized_headers,
-                identity: &ctx.identity,
                 client_hello,
                 upstream_cert: None,
             })

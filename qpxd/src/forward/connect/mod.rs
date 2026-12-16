@@ -17,9 +17,7 @@ use crate::http::protocol::l7::{
     finalize_response_for_request, finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
-    authentication_response_for_error, enforce_decision_service, resolve_identity_for_request,
-    sanitize_headers_for_policy,
+    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
 };
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use crate::runtime::Runtime;
@@ -109,39 +107,8 @@ pub(super) async fn handle_connect(
         .ok_or_else(|| anyhow!("invalid connect authority"))?;
     let audit_host = host.clone();
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
-        "https",
-    );
-    let mut identity = match resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                authentication_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
-    };
+    let sanitized_headers = req.headers().clone();
+    let mut identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -164,7 +131,6 @@ pub(super) async fn handle_connect(
         alpn: None,
         destination: &destination,
         headers: &sanitized_headers,
-        identity: &identity,
     });
     #[cfg(feature = "auth-basic")]
     macro_rules! pre_access_response {
@@ -424,7 +390,6 @@ pub(super) async fn handle_connect(
                 let listener_name_owned = listener_name.to_string();
                 let authority_for_task = authority.clone();
                 let sanitized_headers_for_task = sanitized_headers.clone();
-                let identity_for_task = identity.clone();
                 let action_for_task = action.clone();
                 let matched_rule_for_task = matched_rule.as_ref().map(|rule| rule.to_string());
                 let mut response = established_connect_response!();
@@ -436,7 +401,6 @@ pub(super) async fn handle_connect(
                         runtime_for_mitm,
                         TunnelConnectContext {
                             remote_addr,
-                            direct_addr,
                             connection_age_limit,
                             listener_name: listener_name_owned,
                             host,
@@ -444,7 +408,6 @@ pub(super) async fn handle_connect(
                             authority: authority_for_task,
                             request_version: req_version,
                             sanitized_headers: sanitized_headers_for_task,
-                            identity: identity_for_task,
                             initial_action: action_for_task,
                             matched_rule: matched_rule_for_task,
                             verify_upstream: verify,
@@ -499,7 +462,6 @@ pub(super) async fn handle_connect(
             let listener_name_owned = listener_name.to_string();
             let authority_for_task = authority.clone();
             let sanitized_headers_for_task = sanitized_headers.clone();
-            let identity_for_task = identity.clone();
             let action_for_task = action.clone();
             let matched_rule_for_task = matched_rule.as_ref().map(|rule| rule.to_string());
             let connection_age_limit = req
@@ -515,7 +477,6 @@ pub(super) async fn handle_connect(
                     runtime_for_tunnel,
                     TunnelConnectContext {
                         remote_addr,
-                        direct_addr,
                         // Only the MITM inner re-serve consumes this; opaque
                         // CONNECT tunnels ignore it and stay exempt.
                         connection_age_limit,
@@ -525,7 +486,6 @@ pub(super) async fn handle_connect(
                         authority: authority_for_task,
                         request_version: req_version,
                         sanitized_headers: sanitized_headers_for_task,
-                        identity: identity_for_task,
                         initial_action: action_for_task,
                         matched_rule: matched_rule_for_task,
                         verify_upstream: false,

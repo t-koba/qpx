@@ -8,10 +8,10 @@ use super::observability::validate_capture_policy;
 use super::rules::{
     has_cache_purge_module, validate_action_config, validate_cache_policy,
     validate_connection_filter_rules, validate_grpc_config, validate_header_control,
-    validate_http_modules, validate_http_response_effects, validate_identity_match_config,
-    validate_match_config, validate_policy_context_refs,
-    validate_proxy_tunnel_upstream_requirement, validate_rate_limit_config, validate_sse_policy,
-    validate_streaming_config, validate_xdp_config,
+    validate_http_modules, validate_http_response_effects, validate_match_config,
+    validate_policy_context_refs, validate_proxy_tunnel_upstream_requirement,
+    validate_rate_limit_config, validate_sse_policy, validate_streaming_config,
+    validate_xdp_config,
 };
 use super::security::{
     validate_destination_resolution_override, validate_http_guard_profile_ref,
@@ -48,10 +48,8 @@ pub(super) fn validate_ingress_edge_configs(
         validate_sse_policy(edge.sse.as_ref(), &format!("edge {}", edge.name))?;
         validate_policy_context_refs(
             edge.policy_context.as_ref(),
-            &config.security.identity_sources,
             &config.security.decisions.services,
             &format!("edge {}", edge.name),
-            false,
         )?;
         validate_destination_resolution_override(
             edge.destination_resolution.as_ref(),
@@ -117,10 +115,6 @@ pub(super) fn validate_ingress_edge_configs(
             }
             validate_match_config(
                 rule.r#match.as_ref(),
-                &format!("edge {} rule {}", edge.name, rule.name),
-            )?;
-            validate_identity_match_config(
-                rule.r#match.as_ref().and_then(|m| m.identity.as_ref()),
                 &format!("edge {} rule {}", edge.name, rule.name),
             )?;
             validate_rate_limit_config(

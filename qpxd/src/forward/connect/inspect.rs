@@ -20,7 +20,6 @@ pub(in crate::forward) struct ConnectPolicyInput<'a> {
     pub authority: &'a str,
     pub request_version: http::Version,
     pub sanitized_headers: &'a Headers,
-    pub identity: &'a crate::policy_context::ResolvedIdentity,
     pub client_hello: &'a TlsClientHelloInfo,
     pub upstream_cert: Option<&'a UpstreamCertificateInfo>,
 }
@@ -102,7 +101,6 @@ pub(in crate::forward) async fn decide_connect_action_from_tls_metadata(
             .and_then(|cert| cert.fingerprint_sha256.as_deref()),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, input.identity);
     destination.apply_to_rule_context(&mut ctx);
     match evaluate_forward_policy(
         input.runtime,

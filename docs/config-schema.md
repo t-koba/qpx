@@ -13,8 +13,8 @@ validate a concrete config file.
 
 - `runtime`: process/runtime protocol limits.
 - `telemetry`: logging, metrics, OpenTelemetry, ACME, and capture exporter.
-- `security`: built-in auth, identity sources, named sets, destination
-  intelligence, upstream trust profiles, and decision service contracts.
+- `security`: optional local Basic auth, named sets, destination intelligence,
+  upstream trust profiles, and external decision-service contracts.
 - `http`: reusable HTTP policy, guard profiles, and module chains.
 - `traffic`: reusable `rate_limit_profiles`.
 - `caches`: cache backend definitions.
@@ -27,7 +27,7 @@ Reverse-route `path_rewrite` (`strip_prefix`, `add_prefix`, `regex`) is a
 mechanical transformation of the raw request path, not an authorization or
 upstream scope boundary. qpx matches routes and rewrites the same opaque path
 representation; it does not decode percent escapes or resolve dot segments.
-Enforce path-based access with `match` and identity rules, which see that same
+Enforce path-based access with `match` rules over supported traffic facts, which see that same
 raw path, and rely on the upstream to interpret the path it receives.
 
 Browser-facing reverse routes can own CORS under

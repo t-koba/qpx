@@ -21,11 +21,7 @@ telemetry:
     include:
     - subject
     - groups
-    - device_id
-    - posture
-    - auth_strength
     - idp
-    - identity_source
     - policy_tags
     - decision_service_policy_id
     - matched_rule

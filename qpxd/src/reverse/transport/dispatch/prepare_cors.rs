@@ -8,7 +8,7 @@ use qpx_core::http_message::Response;
 use qpx_http::body::Body;
 use std::sync::Arc;
 
-pub(super) async fn prepare_cors_preflight(
+pub(super) fn prepare_cors_preflight(
     request_headers: qpx_core::http_message::Headers,
     request_version: http::Version,
     base: &BaseRequestFields,
@@ -29,7 +29,6 @@ pub(super) async fn prepare_cors_preflight(
     scan_reverse_routes(
         router,
         &request_headers,
-        &request_headers,
         &route_base,
         state,
         conn,
@@ -38,10 +37,8 @@ pub(super) async fn prepare_cors_preflight(
         None,
         None,
         true,
-        None,
         &mut selection,
-    )
-    .await?;
+    )?;
     let Some(route_idx) = selection.route_idx else {
         return Ok(None);
     };

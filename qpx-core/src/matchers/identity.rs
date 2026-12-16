@@ -1,19 +1,8 @@
-use crate::config::{CertificateMatchConfig, IdentityMatchConfig, TlsFingerprintMatchConfig};
+use crate::config::{CertificateMatchConfig, TlsFingerprintMatchConfig};
 use crate::prefilter::{StringInterner, TextPatternMatcher, compile_text_patterns};
 use crate::rules::RuleMatchContext;
 
 use super::Result;
-
-#[derive(Debug, Clone)]
-pub(super) struct CompiledIdentityMatch {
-    user: Option<TextPatternMatcher>,
-    groups: Option<TextPatternMatcher>,
-    device_id: Option<TextPatternMatcher>,
-    posture: Option<TextPatternMatcher>,
-    tenant: Option<TextPatternMatcher>,
-    auth_strength: Option<TextPatternMatcher>,
-    idp: Option<TextPatternMatcher>,
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct CompiledTlsFingerprintMatch {
@@ -29,33 +18,6 @@ pub(super) struct CompiledCertificateMatch {
     san_dns: Option<TextPatternMatcher>,
     san_uri: Option<TextPatternMatcher>,
     fingerprint_sha256: Option<TextPatternMatcher>,
-}
-
-impl CompiledIdentityMatch {
-    pub(super) fn compile(
-        config: &IdentityMatchConfig,
-        interner: &mut StringInterner,
-    ) -> Result<Self> {
-        Ok(Self {
-            user: compile_identity_patterns(&config.user, interner)?,
-            groups: compile_identity_patterns(&config.groups, interner)?,
-            device_id: compile_identity_patterns(&config.device_id, interner)?,
-            posture: compile_identity_patterns(&config.posture, interner)?,
-            tenant: compile_identity_patterns(&config.tenant, interner)?,
-            auth_strength: compile_identity_patterns(&config.auth_strength, interner)?,
-            idp: compile_identity_patterns(&config.idp, interner)?,
-        })
-    }
-
-    pub(super) fn matches(&self, ctx: &RuleMatchContext<'_>) -> bool {
-        match_optional_identity(&self.user, ctx.user)
-            && match_any_identity(&self.groups, ctx.user_groups)
-            && match_optional_identity(&self.device_id, ctx.device_id)
-            && match_any_identity(&self.posture, ctx.posture)
-            && match_optional_identity(&self.tenant, ctx.tenant)
-            && match_optional_identity(&self.auth_strength, ctx.auth_strength)
-            && match_optional_identity(&self.idp, ctx.idp)
-    }
 }
 
 impl CompiledTlsFingerprintMatch {
@@ -138,12 +100,4 @@ fn compile_identity_patterns(
 ) -> Result<Option<TextPatternMatcher>> {
     let (matcher, _) = compile_text_patterns(items, false, false, interner)?;
     Ok(matcher)
-}
-
-fn match_optional_identity(matcher: &Option<TextPatternMatcher>, value: Option<&str>) -> bool {
-    match_optional_text(matcher, value)
-}
-
-fn match_any_identity(matcher: &Option<TextPatternMatcher>, values: &[String]) -> bool {
-    match_any_text(matcher, values)
 }

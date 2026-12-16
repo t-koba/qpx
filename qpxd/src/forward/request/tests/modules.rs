@@ -24,7 +24,6 @@ async fn forward_http_module_compresses_responses() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -142,7 +141,6 @@ async fn forward_http_module_subrequest_can_short_circuit() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -315,7 +313,6 @@ async fn forward_custom_http_module_registry_adds_response_header() {
             },
             security: qpx_core::config::SecurityConfig {
                 auth: AuthConfig::default(),
-                identity_sources: Vec::new(),
                 decisions: qpx_core::config::DecisionConfig {
                     services: Vec::new(),
                 },

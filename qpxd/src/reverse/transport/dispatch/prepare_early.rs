@@ -34,8 +34,7 @@ pub(super) async fn check_early_reverse_prepare(
             state,
             &compiled.router,
             cors_request,
-        )
-        .await?
+        )?
     {
         return Ok(EarlyReversePrepare::Settled(Box::new(Err(response))));
     }

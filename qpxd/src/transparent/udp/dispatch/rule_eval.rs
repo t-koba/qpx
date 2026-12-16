@@ -1,5 +1,5 @@
 use crate::destination::DestinationInputs;
-use crate::policy_context::{EffectivePolicyContext, ResolvedIdentity};
+use crate::policy_context::ResolvedIdentity;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use crate::runtime::{PlanFlags, RuntimeState};
 use crate::transparent::destination::ConnectTarget;
@@ -21,15 +21,10 @@ pub(super) struct UdpRuleEvaluation<'a> {
     pub(super) request_limits: AppliedRateLimits,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "UDP rule evaluation keeps packet, destination, and policy inputs explicit"
-)]
 pub(super) fn prepare_udp_rule_evaluation<'a>(
     state: &RuntimeState,
     engine: &'a RuleEngine,
     listener_name: &str,
-    effective_policy: &EffectivePolicyContext,
     client_addr: SocketAddr,
     original_target: Option<SocketAddr>,
     packet: &[u8],
@@ -64,13 +59,7 @@ pub(super) fn prepare_udp_rule_evaluation<'a>(
     };
     let authority = connect_target.authority();
     let scheme = if is_quic { "quic" } else { "udp" };
-    let identity = crate::policy_context::resolve_identity_local(
-        state,
-        effective_policy,
-        client_addr.ip(),
-        None,
-        None,
-    )?;
+    let identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: host_for_match_owned.as_deref(),
@@ -119,7 +108,6 @@ pub(super) fn prepare_udp_rule_evaluation<'a>(
         request_size: Some(packet.len() as u64),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, &identity);
     destination.apply_to_rule_context(&mut ctx);
     let outcome = engine.evaluate_ref(&ctx);
     let request_limit_ctx =

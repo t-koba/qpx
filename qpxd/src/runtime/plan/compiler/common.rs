@@ -200,9 +200,6 @@ fn execution_plan_for_common(
         plan.flags.insert(PlanFlags::CAPTURE_ENCRYPTED);
         plan.capture.encrypted = true;
     }
-    if !plan.policy_context.identity_sources.is_empty() {
-        plan.flags.insert(PlanFlags::IDENTITY_SOURCES);
-    }
     if plan.policy_context.decision_service.is_some() {
         plan.flags.insert(PlanFlags::DECISION_SERVICE);
     }

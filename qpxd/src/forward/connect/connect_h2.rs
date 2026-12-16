@@ -31,9 +31,7 @@ use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
-    authentication_response_for_error, enforce_decision_service, resolve_identity_for_request,
-    sanitize_headers_for_policy,
+    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
 };
 use crate::rate_limit::RateLimitContext;
 use crate::runtime::Runtime;
@@ -98,39 +96,8 @@ pub(super) async fn handle_h2_extended_connect(
         parse_authority_host_port(authority.as_str(), default_port_for_scheme(&scheme))
             .ok_or_else(|| anyhow!("invalid extended CONNECT authority"))?;
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
-        scheme.as_str(),
-    );
-    let mut identity = match resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                authentication_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
-    };
+    let sanitized_headers = req.headers().clone();
+    let mut identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -164,7 +131,6 @@ pub(super) async fn handle_h2_extended_connect(
         owned_headers: Some(sanitized_headers.request_policy_view(req_version)),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, &identity);
     destination.apply_to_rule_context(&mut ctx);
     #[cfg(feature = "auth-basic")]
     macro_rules! pre_access_response {
@@ -469,7 +435,7 @@ async fn handle_h2_connect_tcp(
     runtime: Runtime,
     listener_name: &str,
     remote_addr: SocketAddr,
-    direct_addr: SocketAddr,
+    _direct_addr: SocketAddr,
 ) -> Result<OwnerResponse<Body>> {
     let state = runtime.state();
     let proxy_name = state.plan.identity.proxy_name.as_ref();
@@ -566,45 +532,13 @@ async fn handle_h2_connect_tcp(
     let effective_policy = base_plan.policy_context.clone();
 
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    // CONNECT-TCP authenticates with ordinary `Authorization` (401), never
-    // `Proxy-Authorization` (407).
+    let sanitized_headers = req.headers().clone();
+    // Basic authentication remains handled by the proxy's configured authenticator.
     #[cfg(feature = "auth-basic")]
     let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
     #[cfg(not(feature = "auth-basic"))]
     let auth_headers = sanitized_headers.clone();
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
-        scheme.as_str(),
-    );
-    let mut identity = match resolve_identity_for_request(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
-    )
-    .await
-    {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                authentication_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
-    };
+    let mut identity = ResolvedIdentity::default();
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(target_host.as_str()),
@@ -638,7 +572,6 @@ async fn handle_h2_connect_tcp(
         owned_headers: Some(sanitized_headers.request_policy_view(req_version)),
         ..Default::default()
     };
-    crate::http::policy::rule_context::apply_identity(&mut ctx, &identity);
     destination.apply_to_rule_context(&mut ctx);
     #[cfg(feature = "auth-basic")]
     macro_rules! tcp_access_response {
