@@ -127,12 +127,6 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
         assert!(validator.is_valid(&config), "schema rejected {config}");
         assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
     }
-}
-
-#[test]
-fn canonical_schema_runtime_rejects_malformed_known_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
     for runtime in [
         serde_json::json!({"worker_threads": "auto"}),
         serde_json::json!({"max_concurrent_connections": null}),
