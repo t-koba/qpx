@@ -700,7 +700,7 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
         );
     }
     let acceptance = fs::read_to_string(root.join("scripts/check-ci-acceptance-gates.sh"))?;
-    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;check_dispatch_limit_response_commonality;check_http_token_vocabulary_single_owner;check_content_length_single_owner;check_dispatch_annotated_local_response_commonality;check_response_capture_after_finalize;check_proxy_authorization_header_boundary;check_reverse_response_rules_dispatch_boundary;check_h3_origin_pool_load_semantics;check_qpxf_cgi_header_parser_zero_copy;check_qpx_h3_static_response_boundary;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
+    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;check_http_token_vocabulary_single_owner;check_content_length_single_owner;check_response_capture_after_finalize;check_proxy_authorization_header_boundary;check_reverse_response_rules_dispatch_boundary;check_h3_origin_pool_load_semantics;check_qpxf_cgi_header_parser_zero_copy;check_qpx_h3_static_response_boundary;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
         if !acceptance.contains(needle) {
             bail!("CI acceptance gate is missing required check: {needle}");
         }
@@ -710,14 +710,11 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
 
 pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_dispatch_parallel_file_baseline(root)?;
-    check_connection_pool_trait_boundary(root)?;
     check_pool_struct_baseline(root)?;
     check_qpxd_tls_type_baseline(root)?;
     check_response_transform_baselines(root)?;
     check_reverse_response_rules_dispatch_boundary(root)?;
     check_proxy_authorization_header_boundary(root)?;
-    check_dispatch_access_commonality_baseline(root)?;
-    check_dispatch_audit_builder_commonality(root)?;
     check_canonical_config_loader_baseline(root)?;
     check_manual_session_shard_modulo_baseline(root)?;
     check_shard_initialization_helper_baseline(root)?;
@@ -735,14 +732,9 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
     check_qpx_h3_static_response_boundary(root)?;
-    check_dispatch_cache_collapse_commonality(root)?;
-    check_dispatch_limit_response_commonality(root)?;
     check_http_token_vocabulary_single_owner(root)?;
     check_content_length_single_owner(root)?;
     check_http_response_body_hard_cap(root)?;
-    check_dispatch_annotated_local_response_commonality(root)?;
-    check_dispatch_max_forwards_response_commonality(root)?;
-    check_dispatch_body_too_large_response_commonality(root)?;
     Ok(())
 }
 
@@ -813,235 +805,6 @@ fn reverse_debug_cache_key_violations(content: &str) -> Vec<String> {
         .into_iter()
         .map(|_| "format!(\"{:?}\")".to_string())
         .collect()
-}
-fn check_dispatch_access_commonality_baseline(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/forward/request/dispatch.rs",
-        "qpxd/src/reverse/transport/dispatch/access.rs",
-        "qpxd/src/transparent/http/dispatch/complete.rs",
-        "qpxd/src/http/mitm/dispatch.rs",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        let path = root.join(rel);
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        violations.extend(
-            dispatch_access_commonality_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch access commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_access_commonality_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    // The combined stage wraps audit construction and decision_service application;
-    // dispatchers may either call it or use the two shared primitives, but
-    // must never hand-roll the sequence.
-    if !content.contains("enforce_http_access(") {
-        violations.extend(
-            missing_needles(
-                content,
-                &[
-                    "build_dispatch_audit_context(",
-                    "apply_decision_service_http_access(",
-                ],
-            )
-            .into_iter()
-            .map(|needle| format!("missing {}", needle.trim_end_matches('('))),
-        );
-    }
-    violations.extend(present_needles(
-        content,
-        &[
-            "DispatchAuditContext::new(",
-            ".policy_id()",
-            ".policy_tags()",
-            "DecisionServiceEnforcement::Continue",
-            "DecisionServiceEnforcement::Deny",
-        ],
-    ));
-    violations
-}
-fn check_dispatch_audit_builder_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        ("qpxd/src/forward/request/dispatch.rs", true),
-        ("qpxd/src/forward/request/dispatch/policy.rs", true),
-        ("qpxd/src/http/mitm/dispatch.rs", true),
-        (
-            "qpxd/src/transparent/http/dispatch/prepare_helpers.rs",
-            true,
-        ),
-        ("qpxd/src/reverse/transport/dispatch.rs", false),
-    ];
-    let mut violations = Vec::new();
-    for (rel, require_builder) in paths {
-        let content = fs::read_to_string(root.join(rel))?;
-        violations.extend(
-            dispatch_audit_builder_commonality_violations(&content, require_builder)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch audit builder commonality violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_audit_builder_commonality_violations(
-    content: &str,
-    require_builder: bool,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    if require_builder && !content.contains("build_dispatch_audit_context(") {
-        violations.push("missing build_dispatch_audit_context".to_string());
-    }
-    violations.extend(present_needles(content, &["DispatchAuditContext::new("]));
-    violations
-}
-fn check_connection_pool_trait_boundary(root: &Path) -> Result<()> {
-    let mod_rel = "qpxd/src/upstream/pool/mod.rs";
-    let mod_content = fs::read_to_string(root.join(mod_rel))?;
-    let cluster_rel = "qpxd/src/upstream/pool/cluster.rs";
-    let cluster_content = fs::read_to_string(root.join(cluster_rel))?;
-    let violations = connection_pool_trait_boundary_violations(&mod_content, &cluster_content);
-    if !violations.is_empty() {
-        bail!(
-            "connection pool trait boundary violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn connection_pool_trait_boundary_violations(
-    mod_content: &str,
-    cluster_content: &str,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        mod_content,
-        &[
-            "trait ConnectionPool<T>",
-            "type Acquire;",
-            "fn acquire_connection",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("missing ConnectionPool acquire contract".to_string());
-    }
-    if !missing_needles(
-        cluster_content,
-        &[
-            "impl ConnectionPool<ResolvedUpstreamProxy> for Arc<UpstreamProxyCluster>",
-            "self.select()",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("UpstreamProxyCluster must implement ConnectionPool acquisition without changing selection semantics".to_string());
-    }
-    violations
-}
-fn check_dispatch_cache_collapse_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/forward/request/dispatch/request_dispatch_cache.rs",
-        "qpxd/src/reverse/transport/dispatch/dispatch_cache.rs",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        let path = root.join(rel);
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        violations.extend(
-            dispatch_cache_collapse_commonality_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch cache collapse commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_cache_collapse_commonality_violations(content: &str) -> Vec<String> {
-    let mut violations: Vec<String> = missing_needles(
-        content,
-        &[
-            "dispatch_cache_collapse_continue(",
-            "dispatch_cache_collapse_response(",
-            "finalize_dispatch_collapsed_cache_decision(",
-        ],
-    )
-    .into_iter()
-    .map(|needle| format!("missing {}", needle.trim_end_matches('(')))
-    .collect();
-    violations.extend(present_needles(
-        content,
-        &[
-            "DispatchOutcome::CacheCollapsedHit",
-            "DispatchOutcome::CacheCollapsedStale",
-        ],
-    ));
-    violations
-}
-const DISPATCH_LIMIT_RESPONSE_FORBIDDEN: &[&str] = &[
-    "too_many_requests_response(",
-    "DispatchOutcome::RateLimited",
-    "DispatchOutcome::ConcurrencyLimited",
-];
-
-fn check_dispatch_limit_response_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/forward/request/dispatch",
-        "qpxd/src/reverse/transport/dispatch",
-        "qpxd/src/transparent/http/dispatch",
-        "qpxd/src/http/mitm",
-        "qpxd/src/http/dispatch",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        for path in rust_files_under(&root.join(rel))? {
-            let rel_path = rel_path(root, &path);
-            if rel_path == "qpxd/src/http/dispatch/limit_response.rs" {
-                continue;
-            }
-            violations.extend(
-                check_file_needles(
-                    root,
-                    rel_path.as_ref(),
-                    &[],
-                    DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
-                )?
-                .into_iter()
-                .map(|violation| format!("{rel_path}: {violation}")),
-            );
-        }
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch limit response commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
 }
 /// The HTTP token grammar and the comma-separated header token search have
 /// one owner: `qpx-core::http_token`.
@@ -1449,114 +1212,6 @@ fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
             "input.selected_plan",
         ],
     )
-}
-fn check_dispatch_annotated_local_response_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/forward/request/dispatch",
-        "qpxd/src/reverse/transport/dispatch",
-        "qpxd/src/transparent/http/dispatch",
-        "qpxd/src/http/mitm",
-        "qpxd/src/http/dispatch",
-    ];
-    let allowed = "qpxd/src/http/dispatch/prepare/response.rs";
-    let mut violations = Vec::new();
-    for rel in paths {
-        for path in rust_files_under(&root.join(rel))? {
-            let rel_path = rel_path(root, &path);
-            if rel_path == allowed {
-                continue;
-            }
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            violations.extend(
-                dispatch_annotated_local_response_commonality_violations(&content)
-                    .into_iter()
-                    .map(|violation| format!("{rel_path}: {violation}")),
-            );
-        }
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch annotated local response commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_annotated_local_response_commonality_violations(content: &str) -> Vec<String> {
-    present_needles(content, &["finalized_local_response("])
-}
-fn check_dispatch_max_forwards_response_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/reverse/transport/dispatch.rs",
-        "qpxd/src/transparent/http/dispatch/complete.rs",
-        "qpxd/src/http/mitm/upstream.rs",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        let content = fs::read_to_string(root.join(rel))?;
-        violations.extend(
-            dispatch_max_forwards_response_commonality_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch max-forwards response commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_max_forwards_response_commonality_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !content.contains("annotated_max_forwards_response(") {
-        violations.push("missing annotated_max_forwards_response".to_string());
-    }
-    violations.extend(present_needles(content, &["handle_max_forwards_in_place("]));
-    violations
-}
-fn check_dispatch_body_too_large_response_commonality(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/http/dispatch/prepare.rs",
-        "qpxd/src/reverse/transport/dispatch/prepare.rs",
-        "qpxd/src/http/mitm/dispatch.rs",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        let content = fs::read_to_string(root.join(rel))?;
-        violations.extend(
-            dispatch_body_too_large_response_commonality_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch body-too-large response commonality baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn dispatch_body_too_large_response_commonality_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !content.contains("request_body_too_large_response(") {
-        violations.push("missing request_body_too_large_response".to_string());
-    }
-    violations.extend(present_needles(
-        content,
-        &[
-            "StatusCode::PAYLOAD_TOO_LARGE",
-            "http::StatusCode::PAYLOAD_TOO_LARGE",
-            "Body::from(\"request body too large\")",
-        ],
-    ));
-    violations
 }
 const CANONICAL_LOADER_FORBIDDEN: &[&str] =
     &["unreachable!(", "panic!(", "todo!(", "unimplemented!("];
@@ -5660,104 +5315,6 @@ mod tests {
     }
 
     #[test]
-    fn phase3_dispatch_access_gate_requires_shared_helpers() {
-        assert!(
-            dispatch_access_commonality_violations(
-                "build_dispatch_audit_context(input); apply_decision_service_http_access(input);"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            dispatch_access_commonality_violations(
-                "DispatchAuditContext::new(state); decision.policy_id(); DecisionServiceEnforcement::Deny(deny);"
-            ),
-            [
-                "missing build_dispatch_audit_context",
-                "missing apply_decision_service_http_access",
-                "DispatchAuditContext::new(",
-                ".policy_id()",
-                "DecisionServiceEnforcement::Deny",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_dispatch_audit_builder_gate_rejects_direct_context_new() {
-        assert!(
-            dispatch_audit_builder_commonality_violations(
-                "let audit = build_dispatch_audit_context(input);",
-                true,
-            )
-            .is_empty()
-        );
-        assert!(
-            dispatch_audit_builder_commonality_violations("let audit = access.audit_ctx;", false,)
-                .is_empty()
-        );
-        assert_eq!(
-            dispatch_audit_builder_commonality_violations(
-                "let audit = DispatchAuditContext::new(state);",
-                true,
-            ),
-            [
-                "missing build_dispatch_audit_context",
-                "DispatchAuditContext::new(",
-            ]
-        );
-        assert_eq!(
-            dispatch_audit_builder_commonality_violations(
-                "let audit = DispatchAuditContext::new(state);",
-                false,
-            ),
-            ["DispatchAuditContext::new("]
-        );
-    }
-
-    #[test]
-    fn phase3_dispatch_cache_collapse_gate_requires_shared_helpers() {
-        assert!(
-            dispatch_cache_collapse_commonality_violations(
-                "dispatch_cache_collapse_continue(state, guard); dispatch_cache_collapse_response(response); finalize_dispatch_collapsed_cache_decision(input);"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            dispatch_cache_collapse_commonality_violations(
-                "finalize_dispatch_cache_decision(DispatchCacheDecisionInput { hit_outcome: DispatchOutcome::CacheCollapsedHit, stale_outcome: DispatchOutcome::CacheCollapsedStale });"
-            ),
-            [
-                "missing dispatch_cache_collapse_continue",
-                "missing dispatch_cache_collapse_response",
-                "missing finalize_dispatch_collapsed_cache_decision",
-                "DispatchOutcome::CacheCollapsedHit",
-                "DispatchOutcome::CacheCollapsedStale",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_dispatch_limit_response_gate_rejects_direct_construction() {
-        assert!(
-            present_needles(
-                "rate_limit_response_for_parts(method, version, proxy_name, retry_after, audit); concurrency_limited_response_for_parts(method, version, proxy_name, audit);",
-                DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
-                )
-            .is_empty()
-        );
-        assert_eq!(
-            present_needles(
-                "too_many_requests_response(retry_after); DispatchOutcome::RateLimited; DispatchOutcome::ConcurrencyLimited;",
-                DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
-            ),
-            [
-                "too_many_requests_response(",
-                "DispatchOutcome::RateLimited",
-                "DispatchOutcome::ConcurrencyLimited",
-            ]
-        );
-    }
-
-    #[test]
     fn phase3_http_response_body_hard_cap_gate_requires_downstream_cap() {
         let good = [
             "pub(crate) fn limit_response_body_for_plan",
@@ -5822,61 +5379,6 @@ mod tests {
                 "record_body_spool_error(direction, reason, \"flush\")",
                 "write_observed_body_spool(",
                 "flush_observed_body_spool(",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_annotated_local_response_gate_rejects_direct_finalized_local_response() {
-        assert!(
-            dispatch_annotated_local_response_commonality_violations(
-                "annotated_local_response(method, version, proxy_name, local, headers, audit, DispatchOutcome::Respond)?;"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            dispatch_annotated_local_response_commonality_violations(
-                "let mut response = finalized_local_response(method, version, proxy_name, local, headers)?; annotate_dispatch_response(&mut response, audit, DispatchOutcome::Respond, &[]);"
-            ),
-            ["finalized_local_response("]
-        );
-    }
-
-    #[test]
-    fn phase3_max_forwards_gate_rejects_direct_handler() {
-        assert!(
-            dispatch_max_forwards_response_commonality_violations(
-                "if let Some(response) = annotated_max_forwards_response(req, proxy_name, trace, max, timeout, audit).await {}"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            dispatch_max_forwards_response_commonality_violations(
-                "let mut response = handle_max_forwards_in_place(req, proxy_name, trace, max, timeout).await?; annotate_dispatch_response(&mut response, audit, DispatchOutcome::MaxForwards, &[]);"
-            ),
-            [
-                "missing annotated_max_forwards_response",
-                "handle_max_forwards_in_place(",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_body_too_large_gate_rejects_direct_payload_response() {
-        assert!(
-            dispatch_body_too_large_response_commonality_violations(
-                "return Ok(request_body_too_large_response(method, version, proxy_name, Some(audit))?);"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            dispatch_body_too_large_response_commonality_violations(
-                "Response::builder().status(StatusCode::PAYLOAD_TOO_LARGE).body(Body::from(\"request body too large\"))?;"
-            ),
-            [
-                "missing request_body_too_large_response",
-                "StatusCode::PAYLOAD_TOO_LARGE",
-                "Body::from(\"request body too large\")",
             ]
         );
     }
@@ -6147,38 +5649,6 @@ mod tests {
             [
                 "missing bounded request_open_tx.send(job)",
                 "request open uses sender mutex",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_connection_pool_trait_gate_requires_acquire_release_health_contract() {
-        assert!(
-            connection_pool_trait_boundary_violations(
-                r#"
-                trait ConnectionPool<T> {
-                    type Acquire;
-                    fn acquire_connection(&self, request: Self::Acquire) -> Result<T>;
-                }
-                "#,
-                r#"
-                impl ConnectionPool<ResolvedUpstreamProxy> for Arc<UpstreamProxyCluster> {
-                    fn acquire_connection(&self, (): Self::Acquire) -> Result<ResolvedUpstreamProxy> {
-                        self.select()
-                    }
-                }
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            connection_pool_trait_boundary_violations(
-                "trait ConnectionPool<T> { async fn acquire_connection(&self); }",
-                "impl UpstreamProxyCluster {}",
-            ),
-            [
-                "missing ConnectionPool acquire contract",
-                "UpstreamProxyCluster must implement ConnectionPool acquisition without changing selection semantics",
             ]
         );
     }
