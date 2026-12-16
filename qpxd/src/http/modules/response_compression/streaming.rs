@@ -566,4 +566,87 @@ mod tests {
             Some(&HeaderValue::from_static("kept"))
         );
     }
+
+    #[tokio::test]
+    async fn compression_worker_result_drops_without_blocking_when_full() {
+        let (result_tx, mut result_rx) = mpsc::channel(1);
+        assert!(send_compression_worker_result(
+            &result_tx,
+            CompressionJobResult::Chunks(vec![Bytes::from_static(b"first")]),
+        ));
+        let blocked_tx = result_tx.clone();
+        let blocked = tokio::task::spawn_blocking(move || {
+            send_compression_worker_result(
+                &blocked_tx,
+                CompressionJobResult::Chunks(vec![Bytes::from_static(b"second")]),
+            )
+        });
+        let completed = timeout(Duration::from_secs(1), blocked)
+            .await
+            .expect("worker result send must not block when the channel is full");
+        assert!(
+            !completed.expect("blocking task joins"),
+            "worker result send must drop when the channel is full"
+        );
+        match result_rx.recv().await.expect("first result") {
+            CompressionJobResult::Chunks(chunks) => {
+                assert_eq!(chunks, vec![Bytes::from_static(b"first")]);
+            }
+            CompressionJobResult::Finish { .. } | CompressionJobResult::Error(_) => {
+                panic!("unexpected result variant")
+            }
+        }
+    }
+
+    #[test]
+    fn compression_worker_result_drops_when_receiver_closed() {
+        let (result_tx, result_rx) = mpsc::channel(1);
+        drop(result_rx);
+        assert!(!send_compression_worker_result(
+            &result_tx,
+            CompressionJobResult::Chunks(Vec::new()),
+        ));
+    }
+
+    #[tokio::test]
+    async fn compression_result_channel_is_bounded_to_pipeline_depth() {
+        let config = ResponseCompressionModuleConfig {
+            min_body_bytes: 1,
+            max_body_bytes: 1024,
+            content_types: Vec::new(),
+            force_compress_event_stream: false,
+            gzip: true,
+            brotli: false,
+            zstd: false,
+            gzip_level: 1,
+            brotli_level: 1,
+            zstd_level: 1,
+            worker_count: 1,
+            low_latency_flush: false,
+            dictionary: None,
+        };
+        let pool = Arc::new(CompressionPool::new(1));
+        let session = CompressionSession::start(ContentEncoding::Gzip, &config, Arc::clone(&pool))
+            .await
+            .expect("start session");
+        let mut accepted = 0;
+        for _ in 0..COMPRESSION_PIPELINE_DEPTH + 8 {
+            if session
+                .result_tx
+                .try_send(CompressionJobResult::Chunks(Vec::new()))
+                .is_ok()
+            {
+                accepted += 1;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(
+            COMPRESSION_PIPELINE_DEPTH, 4,
+            "pipeline depth pins result-channel capacity"
+        );
+        assert_eq!(accepted, 4);
+        drop(session);
+        drop(pool);
+    }
 }
