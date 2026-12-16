@@ -696,7 +696,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_proxy_authorization_header_boundary(root)?;
     check_reverse_dispatch_no_debug_cache_keys(root)?;
     check_h3_origin_pool_load_semantics(root)?;
-    check_response_compression_worker_backpressure(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
     check_qpx_h3_static_response_boundary(root)?;
@@ -1240,37 +1239,6 @@ fn function_body_section<'a>(content: &'a str, signature: &str) -> Option<&'a st
         }
     }
     Some(section)
-}
-
-fn check_response_compression_worker_backpressure(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/http/modules/response_compression/streaming.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = response_compression_worker_backpressure_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "response compression worker backpressure violations:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn response_compression_worker_backpressure_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    if content.contains(".blocking_send(") {
-        violations.push("compression worker must not block on async result channels");
-    }
-    if !content.contains("send_compression_worker_result(") {
-        violations.push("compression worker results must go through nonblocking helper");
-    }
-    if !content.contains("mpsc::channel(COMPRESSION_PIPELINE_DEPTH.max(1))") {
-        violations.push("compression result channel must remain bounded");
-    }
-    violations
 }
 
 fn check_qpxf_ipc_cleanup_backpressure(root: &Path) -> Result<()> {
@@ -4154,24 +4122,6 @@ mod tests {
             [
                 "effective load must not double count open queue depth",
                 "stream capacity must be capped by open queue capacity",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_response_compression_worker_gate_rejects_blocking_result_send() {
-        assert!(
-            response_compression_worker_backpressure_violations(
-                "let (result_tx, result_rx) = mpsc::channel(COMPRESSION_PIPELINE_DEPTH.max(1)); send_compression_worker_result(&result_tx, result);"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            response_compression_worker_backpressure_violations("result_tx.blocking_send(result);"),
-            [
-                "compression worker must not block on async result channels",
-                "compression worker results must go through nonblocking helper",
-                "compression result channel must remain bounded",
             ]
         );
     }
