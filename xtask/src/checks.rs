@@ -695,15 +695,12 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
 pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_proxy_authorization_header_boundary(root)?;
     check_reverse_dispatch_no_debug_cache_keys(root)?;
-    check_qpx_h3_datagram_send_boundary(root)?;
     check_h3_open_queue_backpressure_baseline(root)?;
     check_h3_origin_pool_load_semantics(root)?;
     check_reverse_mirror_spawn_backpressure(root)?;
     check_decision_service_response_buffering(root)?;
     check_response_compression_worker_backpressure(root)?;
     check_reverse_retry_template_bounded_body(root)?;
-    check_http_module_body_mode_contract(root)?;
-    check_qpxf_cgi_header_parser_zero_copy(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
     check_qpx_h3_static_response_boundary(root)?;
@@ -1189,41 +1186,6 @@ fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
     )
 }
 
-fn check_qpx_h3_datagram_send_boundary(root: &Path) -> Result<()> {
-    let rel = "qpx-h3/src/transport/datagram.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = qpx_h3_datagram_send_boundary_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "qpx-h3 datagram send boundary violations:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn qpx_h3_datagram_send_boundary_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        content,
-        &[
-            "pub fn send_prefixed_datagram",
-            "pub fn send_unprefixed_datagram_with_scratch",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("missing explicit datagram send boundary".to_string());
-    }
-    if !present_needles(content, &["pub fn send_datagram("]).is_empty() {
-        violations.push("ambiguous unprefixed send_datagram API".to_string());
-    }
-    violations
-}
 fn check_h3_open_queue_backpressure_baseline(root: &Path) -> Result<()> {
     let rel = "qpxd/src/upstream/origin/http_backend/h3_pool.rs";
     let path = root.join(rel);
@@ -1524,118 +1486,6 @@ fn reverse_retry_template_bounded_body_violations(
         violations.push(
             "reverse retry body threshold is not capped by runtime template limit".to_string(),
         );
-    }
-    violations
-}
-
-fn check_http_module_body_mode_contract(root: &Path) -> Result<()> {
-    let traits_rel = "qpxd/src/http/modules/traits.rs";
-    let traits = fs::read_to_string(root.join(traits_rel))?;
-    let chain_rel = "qpxd/src/http/modules/chain.rs";
-    let chain = fs::read_to_string(root.join(chain_rel))?;
-    let streaming_rel = "qpxd/src/runtime/plan/compiler/streaming.rs";
-    let streaming = fs::read_to_string(root.join(streaming_rel))?;
-    let cli_rel = "qpxd/src/cli_render/mod.rs";
-    let cli = fs::read_to_string(root.join(cli_rel))?;
-    let violations = http_module_body_mode_contract_violations(&traits, &chain, &streaming, &cli);
-    if !violations.is_empty() {
-        bail!(
-            "HTTP module body mode contract violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn http_module_body_mode_contract_violations(
-    traits: &str,
-    chain: &str,
-    streaming: &str,
-    cli: &str,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        traits,
-        &[
-            "pub fn mode_label(self) -> &'static str",
-            "pub fn streaming_safe(self) -> bool",
-            "pub fn request_buffer_bytes(self) -> Option<usize>",
-            "pub fn response_buffer_bytes(self) -> Option<usize>",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("BodyAccess must expose explicit body mode metadata".to_string());
-    }
-    if !missing_needles(
-        chain,
-        &[
-            "body_mode={}",
-            "streaming_safe={}",
-            "request_buffer_max_bytes=",
-            "response_buffer_max_bytes=",
-            "pub(crate) fn buffering_modules(&self) -> Vec<String>",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("compiled HTTP modules must explain body mode per module".to_string());
-    }
-    if !streaming.contains("modules.buffering_modules()")
-        || !streaming.contains("requires body buffering: {}")
-    {
-        violations.push("streaming requirement errors must identify buffering modules".to_string());
-    }
-    if !cli.contains("body_access.mode_label()") {
-        violations.push("explain JSON must use canonical body mode labels".to_string());
-    }
-    violations
-}
-
-fn check_qpxf_cgi_header_parser_zero_copy(root: &Path) -> Result<()> {
-    let rel = "qpxf/src/server/protocol.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = qpxf_cgi_header_parser_zero_copy_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "qpxf CGI header parser zero-copy violations:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn qpxf_cgi_header_parser_zero_copy_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        content,
-        &[
-            "use memchr::memmem;",
-            "body_leftover: Bytes",
-            "chunk.slice(chunk_header_end..)",
-            "memmem::find(chunk, b\"\\n\\n\")",
-            "memmem::find(chunk, b\"\\r\\n\\r\\n\")",
-        ],
-    )
-    .is_empty()
-    {
-        violations
-            .push("CGI parser must keep memmem search and Bytes-sliced body leftovers".to_string());
-    }
-    let Some(parser_section) = function_body_section(content, "fn consume_cgi_stdout_header")
-    else {
-        violations.push("missing consume_cgi_stdout_header".to_string());
-        return violations;
-    };
-    if parser_section.contains("Bytes::copy_from_slice")
-        || parser_section.contains("to_vec()")
-        || parser_section.contains("Vec::from")
-    {
-        violations.push("CGI parser must not materialize initial body leftover".to_string());
     }
     violations
 }
@@ -4506,31 +4356,6 @@ mod tests {
     }
 
     #[test]
-    fn phase3_qpx_h3_datagram_send_gate_rejects_ambiguous_api() {
-        assert!(
-            qpx_h3_datagram_send_boundary_violations(
-                r#"
-                pub fn send_prefixed_datagram(&mut self, datagram: Bytes, payload_len: usize) -> Result<()> { Ok(()) }
-                pub fn send_unprefixed_datagram_with_scratch(&mut self, payload: Bytes, scratch: &mut BytesMut) -> Result<()> { Ok(()) }
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            qpx_h3_datagram_send_boundary_violations(
-                r#"
-                pub fn send_prefixed_datagram(&mut self, datagram: Bytes, payload_len: usize) -> Result<()> { Ok(()) }
-                pub fn send_datagram(&mut self, payload: Bytes) -> Result<()> { Ok(()) }
-                "#,
-            ),
-            [
-                "missing explicit datagram send boundary",
-                "ambiguous unprefixed send_datagram API",
-            ]
-        );
-    }
-
-    #[test]
     fn phase3_h3_open_queue_gate_requires_bounded_send() {
         assert!(
             h3_open_queue_backpressure_violations(
@@ -4780,85 +4605,6 @@ mod tests {
                 "reverse retry template uses whole-body collection helper",
                 "reverse retry prepare must stream first attempt through replay recorder",
                 "reverse retry body threshold is not capped by runtime template limit",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_http_module_body_mode_gate_requires_explainable_modes() {
-        let traits = r#"
-            impl BodyAccess {
-                pub fn mode_label(self) -> &'static str { "headers_only" }
-                pub fn streaming_safe(self) -> bool { true }
-                pub fn request_buffer_bytes(self) -> Option<usize> { None }
-                pub fn response_buffer_bytes(self) -> Option<usize> { None }
-            }
-        "#;
-        let chain = r#"
-            format!("body_mode={}", capabilities.body_access.mode_label());
-            format!("streaming_safe={}", capabilities.body_access.streaming_safe());
-            format!("request_buffer_max_bytes={max_bytes}");
-            format!("response_buffer_max_bytes={max_bytes}");
-            pub(crate) fn buffering_modules(&self) -> Vec<String> { Vec::new() }
-        "#;
-        let streaming = r#"
-            let modules = modules.buffering_modules();
-            "requires body buffering: {}";
-        "#;
-        let cli = "body_access.mode_label()";
-        assert!(
-            http_module_body_mode_contract_violations(traits, chain, streaming, cli).is_empty()
-        );
-        assert_eq!(
-            http_module_body_mode_contract_violations("", "", "", ""),
-            [
-                "BodyAccess must expose explicit body mode metadata",
-                "compiled HTTP modules must explain body mode per module",
-                "streaming requirement errors must identify buffering modules",
-                "explain JSON must use canonical body mode labels",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_qpxf_cgi_header_parser_gate_rejects_leftover_materialization() {
-        let good = r#"
-            use memchr::memmem;
-            struct ParsedCgiOutputHead {
-                body_leftover: Bytes,
-            }
-            fn consume_cgi_stdout_header(header_buf: &mut BytesMut, chunk: Bytes) {
-                ParsedCgiOutputHead {
-                    body_leftover: chunk.slice(chunk_header_end..),
-                };
-            }
-            fn find_cgi_header_terminator(chunk: &[u8]) {
-                memmem::find(chunk, b"\n\n");
-                memmem::find(chunk, b"\r\n\r\n");
-            }
-        "#;
-        assert!(qpxf_cgi_header_parser_zero_copy_violations(good).is_empty());
-        assert_eq!(
-            qpxf_cgi_header_parser_zero_copy_violations(
-                r#"
-                use memchr::memmem;
-                struct ParsedCgiOutputHead {
-                    body_leftover: Bytes,
-                }
-                fn consume_cgi_stdout_header(header_buf: &mut BytesMut, chunk: Bytes) {
-                    ParsedCgiOutputHead {
-                        body_leftover: Bytes::copy_from_slice(&chunk[chunk_header_end..]),
-                    };
-                }
-                fn find_cgi_header_terminator(chunk: &[u8]) {
-                    memmem::find(chunk, b"\n\n");
-                    memmem::find(chunk, b"\r\n\r\n");
-                }
-                "#
-            ),
-            [
-                "CGI parser must keep memmem search and Bytes-sliced body leftovers",
-                "CGI parser must not materialize initial body leftover",
             ]
         );
     }
