@@ -695,7 +695,6 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
 pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_proxy_authorization_header_boundary(root)?;
     check_reverse_dispatch_no_debug_cache_keys(root)?;
-    check_h3_origin_pool_load_semantics(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
     check_qpx_h3_static_response_boundary(root)?;
@@ -1179,46 +1178,6 @@ fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
             "input.selected_plan",
         ],
     )
-}
-
-fn check_h3_origin_pool_load_semantics(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/upstream/origin/http_backend/h3_pool/pool.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = h3_origin_pool_load_semantics_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "H3 origin pool load semantics violations:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn h3_origin_pool_load_semantics_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    let Some(load_fn) = function_body_section(content, "fn h3_connection_effective_load") else {
-        return vec!["missing h3_connection_effective_load"];
-    };
-    if !load_fn.contains("conn.inflight_streams.load(Ordering::Relaxed)") {
-        violations.push("effective load must use reserved inflight streams");
-    }
-    if load_fn.contains("open_queue_depth") {
-        violations.push("effective load must not double count open queue depth");
-    }
-    let Some(capacity_fn) =
-        function_body_section(content, "fn h3_connection_stream_capacity_for_limits")
-    else {
-        violations.push("missing h3_connection_stream_capacity_for_limits");
-        return violations;
-    };
-    if !capacity_fn.contains("max_inflight_streams_per_connection.min(open_queue_capacity)") {
-        violations.push("stream capacity must be capped by open queue capacity");
-    }
-    violations
 }
 
 fn function_body_section<'a>(content: &'a str, signature: &str) -> Option<&'a str> {
@@ -4086,42 +4045,6 @@ mod tests {
             [
                 ".insert(::http::header::PROXY_AUTHORIZATION",
                 ".remove(http::header::PROXY_AUTHORIZATION",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_h3_pool_load_gate_rejects_open_queue_double_counting() {
-        let good = r#"
-            fn h3_connection_effective_load(conn: &H3PooledConnection) -> usize {
-                conn.inflight_streams.load(Ordering::Relaxed)
-            }
-            fn h3_connection_stream_capacity_for_limits(
-                max_inflight_streams_per_connection: usize,
-                open_queue_capacity: usize,
-            ) -> usize {
-                max_inflight_streams_per_connection.min(open_queue_capacity)
-            }
-        "#;
-        assert!(h3_origin_pool_load_semantics_violations(good).is_empty());
-
-        let bad = r#"
-            fn h3_connection_effective_load(conn: &H3PooledConnection) -> usize {
-                conn.inflight_streams.load(Ordering::Relaxed)
-                    + conn.open_queue_depth.load(Ordering::Relaxed)
-            }
-            fn h3_connection_stream_capacity_for_limits(
-                max_inflight_streams_per_connection: usize,
-                open_queue_capacity: usize,
-            ) -> usize {
-                max_inflight_streams_per_connection
-            }
-        "#;
-        assert_eq!(
-            h3_origin_pool_load_semantics_violations(bad),
-            [
-                "effective load must not double count open queue depth",
-                "stream capacity must be capped by open queue capacity",
             ]
         );
     }

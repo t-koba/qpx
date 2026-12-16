@@ -299,10 +299,7 @@ fn evict_h3_origin_pool_if_full(
 #[cfg(test)]
 mod tests {
     use super::{H3OriginEntry, H3PooledConnection, OriginKey};
-    use super::{
-        h3_connection_expired, h3_connection_stream_capacity_for_limits,
-        prune_expired_h3_connections,
-    };
+    use super::{h3_connection_expired, prune_expired_h3_connections};
     use qpx_core::tls::UpstreamCertificateInfo;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -396,26 +393,39 @@ mod tests {
         );
     }
 
-    #[test]
-    fn h3_origin_stream_capacity_is_capped_by_open_queue_capacity() {
-        assert_eq!(h3_connection_stream_capacity_for_limits(512, 256), 256);
-        assert_eq!(h3_connection_stream_capacity_for_limits(128, 256), 128);
-    }
+    #[tokio::test]
+    async fn h3_origin_checkout_uses_inflight_load_and_open_queue_capacity() {
+        let conn = dummy_h3_connection(Instant::now());
+        conn.open_queue_depth
+            .store(127, std::sync::atomic::Ordering::Relaxed);
+        conn.inflight_streams
+            .store(63, std::sync::atomic::Ordering::Relaxed);
+        let mut entry = H3OriginEntry {
+            connections: vec![conn.clone()],
+            cursor: 0,
+        };
 
-    #[test]
-    fn h3_origin_stream_capacity_does_not_add_queue_depth_twice() {
-        let reserved_streams = 127;
-        let capacity = h3_connection_stream_capacity_for_limits(128, 128);
+        assert!(Arc::ptr_eq(
+            &entry
+                .next_available(64)
+                .expect("reserved-stream limit still has one slot"),
+            &conn
+        ));
+        conn.inflight_streams
+            .store(64, std::sync::atomic::Ordering::Relaxed);
+        assert!(entry.next_available(64).is_none());
 
-        assert!(reserved_streams < capacity);
-        assert_eq!(capacity - reserved_streams, 1);
-    }
-
-    #[test]
-    fn h3_origin_saturated_wait_uses_effective_stream_capacity() {
-        let wait_threshold = h3_connection_stream_capacity_for_limits(512, 128);
-
-        assert_eq!(wait_threshold, 128);
+        conn.inflight_streams
+            .store(127, std::sync::atomic::Ordering::Relaxed);
+        assert!(Arc::ptr_eq(
+            &entry
+                .next_available(512)
+                .expect("open-queue limit still has one slot"),
+            &conn
+        ));
+        conn.inflight_streams
+            .store(128, std::sync::atomic::Ordering::Relaxed);
+        assert!(entry.next_available(512).is_none());
     }
 
     // Needs a runtime: dummy connections bind a real quinn UDP endpoint.
