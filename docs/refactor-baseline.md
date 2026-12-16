@@ -1,11 +1,10 @@
 # Refactor Baseline
 
-This document records the mechanical gates used by `plan-p3.md`. The authoritative current numbers are produced by `cargo xtask structure` and `cargo xtask budget`; this file explains how to refresh and interpret them.
+This document records the mechanical gates used by `plan-p3.md`. The authoritative current checks are produced by `cargo xtask structure`; this file explains how to refresh and interpret them.
 
 ## Current Gate Set
 
 - `cargo xtask structure`
-  - advisory whole-workspace total LOC baselines from `xtask/src/budget.rs` (`TOTAL_LOC_BUDGETS`)
   - `qpx-core` TLS dependency baseline
   - response finalization entrypoint checks
   - unsafe block documentation checks for production source files
@@ -25,8 +24,6 @@ This document records the mechanical gates used by `plan-p3.md`. The authoritati
 - `bash ./scripts/check-public-api.sh`
   - public API fingerprints for `qpx-core`, `qpx-auth`, `qpx-h3`, `qpx-acme`, and `qpx-observability`
   - the CI `public-api` job installs `cargo-public-api` and runs this script
-- `cargo xtask budget`
-  - advisory workspace total LOC baselines for production Rust, test Rust, and Markdown docs, useful as a regression signal but not a hard pass/fail criterion
 - `bash ./scripts/check-ci-acceptance-gates.sh`
   - CI acceptance-gate presence checks for MSRV, fmt, workspace build/test, clippy, docs, coverage, public API, unused-dependency scan, dependency audits/policy, e2e/config audits, perf smoke, advanced transport perf, nightly Criterion bench, ASAN test coverage, fuzz target coverage, and CodeQL jobs
   - `qpx-acme`, `qpx-auth`, `qpx-h3`, `qpx-observability`, and `qpx-wasm` keep `#![warn(missing_docs)]` enabled under the doc gate
@@ -39,20 +36,14 @@ Run:
 
 ```sh
 cargo xtask structure
-cargo xtask budget
 bash ./scripts/check-ci-acceptance-gates.sh
 ```
 
-LOC budgets are advisory trend signals: drift is a notice, not a failure. `TOTAL_LOC_BUDGETS` in `xtask/src/budget.rs` is the single whole-workspace authority for production Rust, test Rust, and Markdown docs; `cargo xtask budget` measures these totals, including xtask. Its sole classifier uses parsed Rust `cfg` predicates: `cfg(test)` and `cfg(all(test, ...))` are test-only, while `cfg(any(feature, ..., test))` and `cfg(not(test))` remain production. To keep the pre-existing combined Rust total unchanged, it explicitly omits the same 609 counted marker lines the prior splitter omitted (`#[cfg(test)]` attributes and `mod tests {` openings); all other counted lines are assigned exactly once, and the owner asserts production plus test equals its counted total. The counting-rule correction moved the accepted 233,287 baseline to 228,786 (−4,501); the separately measured rule changes were +358 deref assignments, −3,315 block-comment continuations, and −1,649 blank/comment-only lines, not an additive decomposition. At classifier commit `e5132783`, the classifier and tests added a measured net 188 Rust LOC, yielding production 145,857, test 83,117, and docs 3,669. A later refresh set the baselines to the then-measured tree: production 146,599, test 92,045 (combined 238,644), and docs 3,712. The Content-Length analyzer then grew and was removed in favor of a small syntactic backstop: whole-workspace production LOC rose to 157,688 before removal and fell to 154,786 after it, a measured 2,902-line ratchet from the pre-removal tree. Because that baseline was recorded before the growth spurt, it no longer described the tree, so the baselines were re-measured to the current tree: production 154,820, test 90,387 (combined 245,207), and docs 3,885. These current advisory baselines describe the measured tree; they do not change any gate or make line counts a cap. Do not contort code, remove useful behavior, or split modules to meet a line count. Prefer clear ownership, lower duplication, better tests, and measurable hot-path improvements; function length is not separately gated.
-
-The authoritative whole-workspace totals remain the machine-checked
-`TOTAL_LOC_BUDGETS` constants in `xtask/src/budget.rs`; `cargo xtask budget`
-prints measured values against them. The values above explain this measurement,
-not a second authority; update them with future ratchets to keep the rationale current.
+Line counts are not gates. Do not contort code, remove useful behavior, or split modules to meet a line count. Prefer clear ownership, lower duplication, better tests, and measurable hot-path improvements; function length is not separately gated.
 
 ## Phase Notes
 
-- Phase 0: gate scaffolding exists through `xtask`, CI structure workflow, and advisory LOC baselines.
+- Phase 0: gate scaffolding exists through `xtask` and the CI structure workflow.
 - Phase 1: production panic/unwrap and unsafe documentation gates are represented by `xtask`, workspace lints, and clippy/doc jobs. `cargo xtask structure` also verifies the workspace lint posture: rust-version 1.97, `dead_code`/`unused`/`unsafe_op_in_unsafe_fn = "deny"`, and `clippy::undocumented_unsafe_blocks = "deny"`. Public `anyhow::Result` library boundaries are now capped at 0 by `xtask`; new library public APIs must use crate-specific or otherwise explicit result types.
 - Phase 1: `qpx-auth`, `qpx-h3`, `qpx-wasm`, and `qpxc` are explicitly `#![forbid(unsafe_code)]`; `cargo xtask structure` keeps those markers present. Crates that still require audited `unsafe` remain covered by the documented unsafe gate.
 - Phase 1: `qpx-h3` exposes a crate-specific `H3Error` enum rather than aliasing `anyhow::Error`; `cargo xtask structure` rejects public library aliases or re-exports back to `anyhow::Error` or `anyhow::Result`, and rejects public functions, inherent methods, trait methods, trait associated type defaults, public struct fields, and non-error enum variants that expose `anyhow::Result` or `anyhow::Error`, including items inside inline public modules.
@@ -65,7 +56,7 @@ not a second authority; update them with future ratchets to keep the rationale c
 - Phase 2: dependency policy skip entries are bounded by `DENY_SKIP_ENTRY_MAX` in `xtask/src/checks.rs`; every skip must carry a reason, `[bans] multiple-versions` and wildcard bans must stay at `deny`, `skip-tree` must stay empty, and unknown registry/git sources must stay denied. Dependency cleanup should ratchet this baseline downward.
 - Phase 2: raw metrics macro calls outside metrics facade files are capped at 0 by `cargo xtask structure`; new metric emitters must go through subsystem metrics facades rather than raw macro calls in hot-path code. The check parses Rust syntax and catches direct or qualified `counter!`, `gauge!`, and `histogram!` calls.
 - Phase 2: duplicated test helper definitions are capped at 0 by `cargo xtask structure`; shared helper definitions are allowed once, but reintroducing per-test copies fails the gate. The check scans every workspace crate's `tests/` tree plus `src/` test contexts (`#[cfg(test)]` inline modules/functions and test-named files), parses Rust syntax, and covers private, public, crate-public, synchronous, and async helper function definitions.
-- Phase 3: dispatch, pool, TLS, and response/header transformations should only be considered complete when the relevant `xtask` duplication checks improve and any LOC movement has a quality-based explanation. `cargo xtask structure` now enforces baselines for parallel dispatch file families, connection-pool struct families, qpxd-owned TLS types, direct header mutation bypasses, and direct response-policy engine uses so consolidation can ratchet actual duplication and bypasses downward. Forward/reverse commonality and non-goals are recorded in `docs/refactor-fwd-rev.md`, qpxd crate-split criteria are recorded in `docs/refactor-crate-boundaries.md`, and `cargo xtask structure` rejects dropping those explicit boundaries and high-risk non-goals.
+- Phase 3: dispatch, pool, TLS, and response/header transformations should only be considered complete when the relevant `xtask` duplication checks improve with a quality-based explanation. `cargo xtask structure` now enforces baselines for parallel dispatch file families, connection-pool struct families, qpxd-owned TLS types, direct header mutation bypasses, and direct response-policy engine uses so consolidation can ratchet actual duplication and bypasses downward. Forward/reverse commonality and non-goals are recorded in `docs/refactor-fwd-rev.md`, qpxd crate-split criteria are recorded in `docs/refactor-crate-boundaries.md`, and `cargo xtask structure` rejects dropping those explicit boundaries and high-risk non-goals.
 - Phase 3: forward, reverse, transparent, and MITM dispatch access paths must keep shared audit/decision_service helpers. Forward request guard/policy audit, MITM guard/decision_service audit, and transparent guard audit also use `build_dispatch_audit_context` instead of reconstructing log context and `DispatchAuditContext` by hand. MITM decision_service continue/deny handling now uses `apply_decision_service_http_access`, matching the HTTP dispatch paths instead of branching by `DecisionServiceEnforcement` locally. Reverse dispatch carries the context built by access control instead of rebuilding it from log-context fragments. `cargo xtask structure` rejects direct `DispatchAuditContext::new`, direct decision_service policy extraction, and direct `DecisionServiceEnforcement` branching in those access files, and rejects direct audit context construction in the representative forward/reverse/transparent/MITM dispatch paths.
 - Phase 3: forward/reverse cache collapse paths must keep using shared `dispatch_cache_collapse_continue`, `dispatch_cache_collapse_response`, and `finalize_dispatch_collapsed_cache_decision` helpers. `cargo xtask structure` rejects reintroducing direct collapsed hit/stale outcome selection in those paths.
 - Phase 3: rate/concurrency-limit local responses stay centralized in `rate_limit_response_for_parts` and `concurrency_limited_response_for_parts`. `cargo xtask structure` rejects direct `too_many_requests_response` construction and direct `RateLimited` / `ConcurrencyLimited` annotation in forward/reverse/transparent/MITM dispatch implementations outside the shared helper.
@@ -93,4 +84,4 @@ not a second authority; update them with future ratchets to keep the rationale c
 - Phase 3: qpxr capture history age and save rotation arithmetic is saturating/checked at the boundary; unit tests cover extremely large history durations and `u64` rotation-size overflow.
 - Phase 3: reverse decision_service shared-client entrypoints were reduced to direct request functions; compatibility-style singleton client facades should not be reintroduced.
 - Phase 3: config canonical deserialization now has a qpxd sample/usecase load guard before any C7 boilerplate reduction. The acceptance gate keeps `sample_qpxd_configs_load`, deterministic sample env expansion, schema-version enforcement, and the canonical-loader panic-macro ban present so future cleanup cannot silently drop real sample coverage or reintroduce dummy/unreachable conversion paths.
-- Phase 4: `cargo xtask structure` validates that CI still contains the required acceptance surface: fmt/check/build/test/doc/clippy matrix, coverage threshold, public API snapshots, audit/deny, e2e/config audits, perf smoke/bench, ASAN, fuzz smoke, CodeQL, and structure/budget workflow steps. This keeps the final plan-p3 acceptance model from drifting into documentation-only intent.
+- Phase 4: `cargo xtask structure` validates that CI still contains the required acceptance surface: fmt/check/build/test/doc/clippy matrix, coverage threshold, public API snapshots, audit/deny, e2e/config audits, perf smoke/bench, ASAN, fuzz smoke, CodeQL, and structure workflow steps. This keeps the final plan-p3 acceptance model from drifting into documentation-only intent.

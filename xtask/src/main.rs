@@ -21,14 +21,8 @@ use files::workspace_root;
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("structure") => run_structure(),
-        Some("budget") => run_budget(),
-        _ => bail!("usage: cargo xtask <structure|budget>"),
+        _ => bail!("usage: cargo xtask <structure>"),
     }
-}
-
-fn run_budget() -> Result<()> {
-    println!("budget advisory checks completed");
-    Ok(())
 }
 
 fn run_structure() -> Result<()> {

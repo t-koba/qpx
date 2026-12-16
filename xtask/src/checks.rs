@@ -4326,13 +4326,10 @@ fn ci_acceptance_violations(
     for required in [
         "bash ./scripts/check-ci-acceptance-gates.sh",
         "cargo xtask structure",
-        "cargo xtask budget",
     ] {
         if !structure.contains(required) {
-            violations.push(
-                "structure.yml must run acceptance, structure, and budget gates together"
-                    .to_string(),
-            );
+            violations
+                .push("structure.yml must run acceptance and structure gates together".to_string());
             break;
         }
     }
@@ -6975,7 +6972,7 @@ mod tests {
             streaming_requirement_config_validator
         "#;
         let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
-        let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure\ncargo xtask budget";
+        let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure";
         let release =
             normalize_workflow_line_endings(include_str!("../../.github/workflows/release.yml"));
         let preflight = normalize_workflow_line_endings(include_str!(
@@ -7079,7 +7076,7 @@ mod tests {
                 "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
                 "security-qa.yml missing ASAN or fuzz smoke coverage",
                 "codeql.yml missing CodeQL init/analyze",
-                "structure.yml must run acceptance, structure, and budget gates together",
+                "structure.yml must run acceptance and structure gates together",
                 "release.yml must have a shared tag gate, matrix build, native archive smokes, and publisher",
                 "about.toml missing MIT-0 license allowance",
                 "public API script missing library crate snapshot check",

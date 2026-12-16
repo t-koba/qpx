@@ -2,7 +2,7 @@
 
 Source-level guide to the qpx workspace. Directory granularity is intentional:
 `cargo xtask structure` is the machine-checked source of truth for structural
-gates, and `cargo xtask budget` reports the whole-workspace size baselines.
+gates.
 
 Production `unwrap()`/`expect()` debt is ratcheted by
 `xtask/production-unwraps-baseline.tsv`: the file records the existing
@@ -196,10 +196,7 @@ internal compatibility re-exports.
 `cargo xtask structure` is the enforcement gate; the rules below are the
 intent behind it.
 
-- Whole-workspace size is tracked by `TOTAL_LOC_BUDGETS` in `xtask/src/budget.rs`
-  (production Rust, test Rust, Markdown docs) and reported by `cargo xtask budget`
-  as advisory trend signals. New large modules must be visible in review, but code
-  is not split solely to satisfy a line count.
+- New large modules must be visible in review, but code is not split solely to satisfy a line count.
 - Production proxy code must not use `panic!`, `todo!`, `unimplemented!`, or
   unchecked `unwrap()`/`expect()` on request paths; `unsafe` blocks require
   `// SAFETY:` comments (denied via workspace lints).
@@ -218,5 +215,3 @@ intent behind it.
   responses) keep boundary-focused tests and fuzz targets (`fuzz/fuzz_targets/`).
 - Operational dispatch failures use typed errors (`DispatchError`) at mode
   boundaries instead of stringly-typed routing.
-
-Run `cargo xtask budget` for workspace size baselines.
