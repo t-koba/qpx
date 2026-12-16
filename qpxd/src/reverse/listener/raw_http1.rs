@@ -31,6 +31,12 @@ use tracing::warn;
 const COMMON_HTTP1_REQUEST_HEADERS: usize = 32;
 const MAX_HTTP1_REQUEST_HEADERS: usize = 128;
 
+pub(super) fn reserve_request_read_capacity(buffer: &mut BytesMut) {
+    // Reclaim consumed header storage before a small spare tail fragments
+    // an already queued request into multiple socket reads.
+    buffer.reserve(2 * 1024);
+}
+
 enum FastParse<'a> {
     Prepared {
         consumed: usize,
@@ -73,6 +79,7 @@ pub(super) async fn serve_raw_or_fallback(
 
     loop {
         if read_buf.is_empty() {
+            reserve_request_read_capacity(&mut read_buf);
             // Preserve both the validated upstream connection and its active permit when
             // the next keep-alive request is already queued. Release only before actually
             // waiting on an idle downstream connection so admission capacity is never held
@@ -296,6 +303,7 @@ pub(super) async fn serve_raw_or_fallback(
                 }
             }
             FastParse::Partial if read_buf.len() < MAX_HEADER_BYTES => {
+                reserve_request_read_capacity(&mut read_buf);
                 let read = pending_timeout
                     .timeout_after_pending(header_read_timeout, stream.read_buf(&mut read_buf))
                     .await

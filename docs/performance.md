@@ -4132,3 +4132,14 @@ Original perf data remains authoritative. Redundant multi-gigabyte raw text
 is replaced by streamed lost-record and original-sample counts; decoded counts
 must match exactly. This bounds storage without discarding binary evidence or
 relaxing loss checks. Instrumented results remain excluded from normal goals.
+
+The retained syscall counts show about three receives per cache-miss request,
+including repeat 17..18-byte reads before the remaining client header. A real
+TCP reproduction confirms that consuming 126 bytes from a 144-byte BytesMut
+leaves an 18-byte spare tail: a fully queued next request requires two reads.
+Reserving capacity before reading reclaims the allocation and reads that same
+queued request once. The raw HTTP/1 listener now reserves a 2 KiB read floor
+before empty-buffer and partial-header reads. The real TCP regression covers
+repeated reuse; listener and persistent-cache tests retain protocol behavior.
+This is a profile-backed candidate, pending independent revision comparisons;
+it is not a claim that the normal performance objectives have passed.
