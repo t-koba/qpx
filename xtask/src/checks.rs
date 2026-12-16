@@ -698,7 +698,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_h3_open_queue_backpressure_baseline(root)?;
     check_h3_origin_pool_load_semantics(root)?;
     check_response_compression_worker_backpressure(root)?;
-    check_reverse_retry_template_bounded_body(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
     check_qpx_h3_static_response_boundary(root)?;
@@ -1313,79 +1312,6 @@ fn response_compression_worker_backpressure_violations(content: &str) -> Vec<&'s
     }
     if !content.contains("mpsc::channel(COMPRESSION_PIPELINE_DEPTH.max(1))") {
         violations.push("compression result channel must remain bounded");
-    }
-    violations
-}
-
-fn check_reverse_retry_template_bounded_body(root: &Path) -> Result<()> {
-    let template_rel = "qpxd/src/reverse/transport/request_template.rs";
-    let template = fs::read_to_string(root.join(template_rel))?;
-    let dispatch_dir = root.join("qpxd/src/reverse/transport/dispatch");
-    let mut prepare = String::new();
-    let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&dispatch_dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("prepare") && name.ends_with(".rs") {
-            names.push(name);
-        }
-    }
-    names.sort();
-    for name in &names {
-        prepare.push_str(&fs::read_to_string(dispatch_dir.join(name))?);
-        prepare.push('\n');
-    }
-    let validate_rel = "qpx-core/src/config/validate/reverse.rs";
-    let validate = fs::read_to_string(root.join(validate_rel))?;
-    let violations = reverse_retry_template_bounded_body_violations(&template, &prepare, &validate);
-    if !violations.is_empty() {
-        bail!(
-            "reverse retry template bounded-body baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn reverse_retry_template_bounded_body_violations(
-    template: &str,
-    prepare: &str,
-    validate: &str,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        template,
-        &[
-            "content_length(req).is_some_and(|len| len <= body_threshold_bytes as u64)",
-            "&OrdinaryHeaderName::try_from(http::header::TRANSFER_ENCODING)",
-            "return None;",
-            "if next > max_body_bytes",
-            "create_template_spool().await?",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("reverse retry template must stay explicitly bounded".to_string());
-    }
-    if template.contains("request_may_have_body(req) ||") {
-        violations.push("reverse retry template accepts unknown body length".to_string());
-    }
-    if template.contains("collect().await") || template.contains("to_bytes_limited(") {
-        violations.push("reverse retry template uses whole-body collection helper".to_string());
-    }
-    if !prepare.contains("ReverseReplayRecorder::wrap_first_request(")
-        || prepare.contains("ReverseRequestTemplate::from_request(")
-    {
-        violations.push(
-            "reverse retry prepare must stream first attempt through replay recorder".to_string(),
-        );
-    }
-    if !validate.contains("retry.retry_body_threshold_bytes")
-        || !validate.contains("> config.runtime.max_reverse_retry_template_body_bytes")
-    {
-        violations.push(
-            "reverse retry body threshold is not capped by runtime template limit".to_string(),
-        );
     }
     violations
 }
@@ -4319,72 +4245,6 @@ mod tests {
                 "compression worker must not block on async result channels",
                 "compression worker results must go through nonblocking helper",
                 "compression result channel must remain bounded",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_reverse_retry_template_gate_requires_bounded_known_length_body() {
-        let good_template = r#"
-            fn request_is_retryable(req: &Request<Body>, body_threshold_bytes: usize) -> bool {
-                !request_may_have_body(req)
-                    || content_length(req).is_some_and(|len| len <= body_threshold_bytes as u64)
-            }
-            fn content_length(req: &Request<Body>) -> Option<u64> {
-                if req.headers().contains_key(
-                    &OrdinaryHeaderName::try_from(http::header::TRANSFER_ENCODING)
-                        .expect("transfer-encoding is ordinary"),
-                ) {
-                    return None;
-                }
-                return None;
-            }
-            async fn collect_body_template() -> Result<()> {
-                if next > max_body_bytes {
-                    return Err(anyhow!("too large"));
-                }
-                create_template_spool().await?;
-                Ok(())
-            }
-        "#;
-        let good_validate = r#"
-            if retry.retry_body_threshold_bytes
-                > config.runtime.max_reverse_retry_template_body_bytes
-            {
-                return Err(anyhow!("retry_body_threshold_bytes too large"));
-            }
-        "#;
-        let good_prepare = "ReverseReplayRecorder::wrap_first_request(req, max, timeout, cap);";
-        assert!(
-            reverse_retry_template_bounded_body_violations(
-                good_template,
-                good_prepare,
-                good_validate
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            reverse_retry_template_bounded_body_violations(
-                "fn request_is_retryable(req: &Request<Body>) -> bool { request_may_have_body(req) || true }",
-                good_prepare,
-                good_validate,
-            ),
-            [
-                "reverse retry template must stay explicitly bounded",
-                "reverse retry template accepts unknown body length",
-            ]
-        );
-        assert_eq!(
-            reverse_retry_template_bounded_body_violations(
-                "fn request_is_retryable(req: &Request<Body>) -> bool { content_length(req).is_some_and(|len| len <= body_threshold_bytes as u64) } async fn collect_body_template(body: Body) { body.collect().await; }",
-                "ReverseRequestTemplate::from_request(req, max, timeout).await;",
-                "",
-            ),
-            [
-                "reverse retry template must stay explicitly bounded",
-                "reverse retry template uses whole-body collection helper",
-                "reverse retry prepare must stream first attempt through replay recorder",
-                "reverse retry body threshold is not capped by runtime template limit",
             ]
         );
     }

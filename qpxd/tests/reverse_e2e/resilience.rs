@@ -73,15 +73,62 @@ edges:
     Ok(())
 }
 
+async fn start_recording_text_backend(
+    response_text: &'static str,
+) -> Result<(SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Vec<Bytes>>>)> {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let bodies: Arc<Mutex<Vec<Bytes>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind recording backend")?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let response_text = response_text.to_string();
+    let hits_service = hits.clone();
+    let bodies_service = bodies.clone();
+    let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+        let hits = hits_service.clone();
+        let bodies = bodies_service.clone();
+        let response_text = response_text.clone();
+        async move {
+            hits.fetch_add(1, Ordering::Relaxed);
+            let body = collect_body(req.into_body())
+                .await
+                .expect("record backend request body");
+            bodies.lock().await.push(body);
+            Ok::<_, Infallible>(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .body(full_body(response_text))
+                    .unwrap(),
+            )
+        }
+    });
+    spawn_http1_service(listener, service).await;
+    Ok((addr, hits, bodies))
+}
+
+async fn wait_for_bodies(bodies: &Arc<Mutex<Vec<Bytes>>>, expected: usize) -> Result<()> {
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if bodies.lock().await.len() >= expected {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(anyhow::anyhow!(
+        "bodies did not reach {expected}, current={}",
+        bodies.lock().await.len()
+    ))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reverse_route_retries_and_mirrors() -> Result<()> {
     let dir = temp_dir("qpxd-reverse-route-e2e")?;
     let cfg = dir.join("reverse-route.yaml");
-    let (live_addr, live_hits) = start_text_backend("LIVE", vec![]).await?;
+    let (live_addr, live_hits, live_bodies) = start_recording_text_backend("LIVE").await?;
     // A literal destination port 0 cannot identify a listener: binding port 0
     // asks the OS to choose an ephemeral port. Connecting here fails fast with
     // connection-refused without a picked-then-released port reuse race.
-    let (mirror_addr, mirror_hits) = start_text_backend("MIRROR", vec![]).await?;
+    let (mirror_addr, mirror_hits, mirror_bodies) = start_recording_text_backend("MIRROR").await?;
 
     let (port, mut qpxd) =
         spawn_qpxd_on_random_port(&cfg, dir.join("reverse-route.log"), |port| {
@@ -112,6 +159,8 @@ edges:
       retry:
         attempts: 2
         backoff_ms: 10
+        retry_body_replay: true
+        retry_body_threshold_bytes: 1024
     timeout_ms: 1000
     mirrors:
     - percent: 100
@@ -130,10 +179,10 @@ edges:
     let response = client
         .request(
             Request::builder()
-                .method("GET")
+                .method("PUT")
                 .uri(uri)
                 .header("host", "reverse.local")
-                .body(empty_body())?,
+                .body(full_body(Bytes::from_static(b"mirror-body")))?,
         )
         .await
         .with_context(|| {
@@ -143,11 +192,17 @@ edges:
                 qpxd.log_tail(),
             )
         })?;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK, "{}", qpxd.log_tail());
     let body = collect_body(response.into_body()).await?;
     assert_eq!(&body[..], b"LIVE");
     assert_eq!(live_hits.load(Ordering::Relaxed), 1);
     wait_for_counter(&mirror_hits, 1).await?;
+    wait_for_bodies(&live_bodies, 1).await?;
+    wait_for_bodies(&mirror_bodies, 1).await?;
+    assert_eq!(live_bodies.lock().await.len(), 1);
+    assert_eq!(mirror_bodies.lock().await.len(), 1);
+    assert_eq!(&live_bodies.lock().await[0][..], b"mirror-body");
+    assert_eq!(&mirror_bodies.lock().await[0][..], b"mirror-body");
     Ok(())
 }
 

@@ -21,6 +21,7 @@ pub(super) struct ReverseRequestTemplate {
     version: http::Version,
     headers: Headers,
     body: ReverseRequestTemplateBody,
+    trailers: Option<http::HeaderMap>,
 }
 
 #[derive(Clone)]
@@ -64,6 +65,7 @@ impl ReverseRequestTemplate {
             uri: req.uri().clone(),
             version: req.version(),
             headers: req.headers().clone(),
+            trailers: None,
             body: ReverseRequestTemplateBody::Memory {
                 chunks: Arc::from([]),
             },
@@ -77,14 +79,14 @@ impl ReverseRequestTemplate {
         body_read_timeout: Duration,
     ) -> Result<Self> {
         let (head, body) = req.into_head_and_body();
-        let body = collect_body_template(body, max_body_bytes, body_read_timeout).await?;
-        Ok(Self {
-            method: head.method().clone(),
-            uri: head.uri().clone(),
-            version: head.version(),
-            headers: head.headers().clone(),
+        stream_and_record_body(
             body,
-        })
+            ReverseRequestHeadTemplate::from_head(&head),
+            max_body_bytes,
+            body_read_timeout,
+            None,
+        )
+        .await
     }
 
     pub(super) fn body_len(&self) -> usize {
@@ -97,7 +99,7 @@ impl ReverseRequestTemplate {
     }
 
     pub(super) fn build(&self) -> Result<OwnerRequest<Body>> {
-        let mut req = OwnerRequest::new(self.body.build());
+        let mut req = OwnerRequest::new(self.body.build(self.trailers.clone()));
         *req.method_mut() = self.method.clone();
         *req.uri_mut() = self.uri.clone();
         *req.version_mut() = self.version;
@@ -123,7 +125,7 @@ impl ReverseReplayRecorder {
                 head_template,
                 max_body_bytes,
                 body_read_timeout,
-                &mut sender,
+                Some(&mut sender),
             )
             .await;
             if result.is_err() {
@@ -167,10 +169,12 @@ impl ReverseReplayRecorder {
 }
 
 impl ReverseRequestTemplateBody {
-    fn build(&self) -> Body {
+    fn build(&self, trailers: Option<http::HeaderMap>) -> Body {
         match self {
-            Self::Memory { chunks } => Body::replay_chunks(chunks.iter().cloned().collect(), None),
-            Self::File { file, .. } => file.body(),
+            Self::Memory { chunks } => {
+                Body::replay_chunks(chunks.iter().cloned().collect(), trailers)
+            }
+            Self::File { file, .. } => file.body(trailers),
         }
     }
 }
@@ -243,7 +247,7 @@ async fn stream_and_record_body(
     head: ReverseRequestHeadTemplate,
     max_body_bytes: usize,
     body_read_timeout: Duration,
-    sender: &mut qpx_http::body::Sender,
+    mut sender: Option<&mut qpx_http::body::Sender>,
 ) -> Result<ReverseRequestTemplate> {
     let mut recorder = TemplateBodyRecorder::new(max_body_bytes);
     while let Some(frame) = timeout(body_read_timeout, body.data())
@@ -252,19 +256,19 @@ async fn stream_and_record_body(
     {
         let chunk = frame?;
         recorder.record_chunk(&chunk).await?;
-        sender
-            .send_data(chunk)
-            .await
-            .map_err(|err| anyhow!("reverse first-attempt body relay failed: {err}"))?;
+        // The first upstream can fail before the client finishes uploading.
+        // Stop relaying on disconnect, but keep recording for retries and mirrors.
+        if let Some(relay) = &mut sender
+            && relay.send_data(chunk).await.is_err()
+        {
+            sender = None;
+        }
     }
-    if let Some(trailers) = timeout(body_read_timeout, body.trailers())
+    let trailers = timeout(body_read_timeout, body.trailers())
         .await
-        .map_err(|_| anyhow!("reverse request trailers read timed out"))??
-    {
-        sender
-            .send_trailers(trailers)
-            .await
-            .map_err(|err| anyhow!("reverse first-attempt trailer relay failed: {err}"))?;
+        .map_err(|_| anyhow!("reverse request trailers read timed out"))??;
+    if let (Some(relay), Some(trailers)) = (sender, &trailers) {
+        let _ = relay.send_trailers(trailers.clone()).await;
     }
     let body = recorder.finish().await?;
     Ok(ReverseRequestTemplate {
@@ -273,11 +277,12 @@ async fn stream_and_record_body(
         version: head.version,
         headers: head.headers,
         body,
+        trailers,
     })
 }
 
 impl SpooledTemplateFile {
-    fn body(self: &Arc<Self>) -> Body {
+    fn body(self: &Arc<Self>, trailers: Option<http::HeaderMap>) -> Body {
         let (mut sender, body) = Body::channel_with_capacity(16);
         // This reader is detached and outlives the borrow of `self`. Keep the
         // owning guard with it so the spool file is not unlinked before the
@@ -294,6 +299,9 @@ impl SpooledTemplateFile {
                     buf.reserve(RETRY_TEMPLATE_FILE_CHUNK_BYTES);
                     let read = file.read_buf(&mut buf).await?;
                     if read == 0 {
+                        if let Some(trailers) = trailers {
+                            let _ = sender.send_trailers(trailers).await;
+                        }
                         return Ok::<_, anyhow::Error>(());
                     }
                     if sender.send_data(buf.split().freeze()).await.is_err() {
@@ -404,58 +412,6 @@ fn content_length(req: &OwnerRequest<Body>) -> Option<u64> {
         return None;
     }
     req.headers().declared_content_length().ok().flatten()
-}
-
-#[cfg(test)]
-async fn collect_body_template(
-    mut body: Body,
-    max_body_bytes: usize,
-    body_read_timeout: Duration,
-) -> Result<ReverseRequestTemplateBody> {
-    let mut chunks = Vec::new();
-    let mut file: Option<SpoolFile<TokioFile>> = None;
-    let mut seen = 0usize;
-    while let Some(frame) = timeout(body_read_timeout, body.data())
-        .await
-        .map_err(|_| anyhow!("reverse request body read timed out"))?
-    {
-        let chunk = frame?;
-        let next = seen
-            .checked_add(chunk.len())
-            .ok_or_else(|| anyhow!("reverse request body length overflow"))?;
-        if next > max_body_bytes {
-            return Err(anyhow!(
-                "reverse retry template body exceeds limit: {} bytes",
-                max_body_bytes
-            ));
-        }
-        seen = next;
-        if file.is_none() && seen <= RETRY_TEMPLATE_MEMORY_BYTES {
-            chunks.push(chunk);
-            continue;
-        }
-        if file.is_none() {
-            let mut spool = create_template_spool().await?;
-            for existing in chunks.drain(..) {
-                spool.handle_mut().write_all(existing.as_ref()).await?;
-            }
-            file = Some(spool);
-        }
-        if let Some(spool) = file.as_mut() {
-            spool.handle_mut().write_all(chunk.as_ref()).await?;
-        }
-    }
-    if let Some(mut spool) = file {
-        spool.handle_mut().flush().await?;
-        spool.close();
-        return Ok(ReverseRequestTemplateBody::File {
-            file: Arc::new(SpooledTemplateFile { guard: spool }),
-            len: seen,
-        });
-    }
-    Ok(ReverseRequestTemplateBody::Memory {
-        chunks: Arc::from(chunks),
-    })
 }
 
 async fn create_template_spool() -> Result<SpoolFile<TokioFile>> {
@@ -627,12 +583,17 @@ mod tests {
     #[cfg(unix)]
     async fn reverse_request_template_spools_large_body_outside_memory() {
         let payload = vec![b'x'; RETRY_TEMPLATE_MEMORY_BYTES + 1];
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert(
+            "x-test-trailer",
+            http::HeaderValue::from_static("preserved"),
+        );
         let req = OwnerRequest::from_http(
             http::Request::builder()
                 .method(http::Method::PUT)
                 .uri("http://example.test/upload")
                 .header(CONTENT_LENGTH, payload.len().to_string())
-                .body(Body::from(payload.clone()))
+                .body(Body::replay(Bytes::from(payload.clone()), Some(trailers)))
                 .expect("request"),
         );
 
@@ -647,11 +608,20 @@ mod tests {
         assert!(path.exists());
 
         for _ in 0..2 {
-            let req = template.build().expect("build");
-            let body = qpx_http::body::to_bytes(req.into_head_and_body().1)
-                .await
-                .expect("read body");
-            assert_eq!(body.as_ref(), payload.as_slice());
+            let mut body = template.build().expect("build").into_head_and_body().1;
+            let mut replayed = BytesMut::new();
+            while let Some(chunk) = body.data().await {
+                replayed.extend_from_slice(&chunk.expect("read body chunk"));
+            }
+            assert_eq!(replayed.as_ref(), payload.as_slice());
+            assert_eq!(
+                body.trailers()
+                    .await
+                    .expect("read trailers")
+                    .expect("request trailers")
+                    .get("x-test-trailer"),
+                Some(&http::HeaderValue::from_static("preserved"))
+            );
         }
 
         drop(template);
@@ -735,6 +705,43 @@ mod tests {
         assert!(
             !path.exists(),
             "spool file leaked after dropping the replay receiver"
+        );
+    }
+
+    #[tokio::test]
+    async fn reverse_replay_recorder_survives_dropped_first_attempt() {
+        let (mut source, body) = Body::channel();
+        let (first_req, recorder) = ReverseReplayRecorder::wrap_first_request(
+            OwnerRequest::new(body),
+            1024,
+            Duration::from_secs(1),
+            1,
+        );
+        drop(first_req);
+        let payload = Bytes::from_static(b"mirror-body");
+        source.send_data(payload.clone()).await.unwrap();
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert(
+            "x-test-trailer",
+            http::HeaderValue::from_static("preserved"),
+        );
+        source.send_trailers(trailers).await.unwrap();
+
+        let template = timeout(Duration::from_secs(1), recorder.template())
+            .await
+            .expect("recorder stalled")
+            .expect("recorded template");
+        let (_, mut replay) = template.build().unwrap().into_head_and_body();
+        assert_eq!(replay.data().await.unwrap().unwrap(), payload);
+        assert!(replay.data().await.is_none());
+        assert_eq!(
+            replay
+                .trailers()
+                .await
+                .unwrap()
+                .unwrap()
+                .get("x-test-trailer"),
+            Some(&http::HeaderValue::from_static("preserved"))
         );
     }
 

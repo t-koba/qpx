@@ -17,7 +17,9 @@
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
 - Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
-  optional peer-relative success-rate ejection. Named DNS upstreams, forward and reverse, can bound stale-answer
+  optional peer-relative success-rate ejection. Bounded retry-body replay now completes recording if the
+  first upstream disconnects during upload, preserving request bodies and trailers for retries and mirrors.
+  Named DNS upstreams, forward and reverse, can bound stale-answer
   retention and refresh attempts. Optional `runtime.max_connection_duration_ms` and
   `runtime.max_upstream_connection_duration_ms` independently limit downstream session age and
   pooled origin lifetime; active requests and streams finish before closure or rotation.
