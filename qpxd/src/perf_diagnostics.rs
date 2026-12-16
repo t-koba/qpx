@@ -79,9 +79,9 @@ impl PhaseTimer {
         Self::begin_sampled(phase, sampled)
     }
 
-    pub(crate) fn begin_native_h2_connection() -> Self {
+    pub(crate) fn begin_native_connection(phase: &'static str) -> Self {
         Self::begin_sampled(
-            "h2_connection_poll",
+            phase,
             *TCP_TIMELINE_ENABLED
                 && tracing::enabled!(target: "qpx_perf_phase", tracing::Level::DEBUG),
         )
@@ -107,7 +107,10 @@ impl PhaseTimer {
                     #[cfg(target_os = "linux")]
                     request_started_monotonic_ns: 0,
                     poll_cpu: (cfg!(target_os = "linux")
-                        && matches!(phase, "h2_connection_poll" | "file_body_send"))
+                        && matches!(
+                            phase,
+                            "h1_connection_poll" | "h2_connection_poll" | "file_body_send"
+                        ))
                     .then(PollCpu::default),
                 })
             }),
@@ -310,7 +313,7 @@ impl Drop for PhaseTimer {
             let completed_thread = std::thread::current().id();
             tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
                 elapsed_ns = started.at.elapsed().as_nanos() as u64,
-                sample_interval = if self.phase == "h2_connection_poll" { 1 } else { SAMPLE_INTERVAL },
+                sample_interval = if matches!(self.phase, "h1_connection_poll" | "h2_connection_poll") { 1 } else { SAMPLE_INTERVAL },
                 started_thread = ?started.thread,
                 migrated = started.thread != completed_thread,
                 polls = started.polls, pending_polls = started.pending_polls,
@@ -384,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn sampled_future_forwards_real_tcp_readiness() {
-        for phase in ["h2_connection_poll", "file_body_send"] {
+        for phase in ["h1_connection_poll", "h2_connection_poll", "file_body_send"] {
             assert_sampled_future_forwards_real_tcp_readiness(phase).await;
         }
     }

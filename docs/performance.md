@@ -4049,3 +4049,15 @@ repeatable. Restore the original materialization path and remove the extra
 ownership branch. Retain repeated-header, shared-head immutability, unfinished
 head, and incomplete-header tests against that path. This rejection is not
 completion of the outstanding performance goals.
+
+HTTP/1 native run `49751287672` at `65ad6b8` retains 30 valid real workload
+windows, six CPU reports and two owned second-round callchains without lost
+samples. The 1 MiB window has 674 samples, including 621 kernel leaves and
+403 stacks with splice ancestry; these are not syscall or copied-byte counts.
+Its connection work runs on one observed server thread. CPU sampling cannot
+establish the longest active connection poll or separate CPU from preemption.
+Reuse the existing connection-future observer for raw HTTP/1, with per-poll
+thread CPU validation in the existing `http1-native` diagnostic. The same
+real TCP readiness test covers HTTP/1, HTTP/2 and file transfer observers.
+Missing poll CPU evidence fails the diagnostic. Ordinary runs keep this
+observer disabled; instrumented results cannot satisfy performance acceptance.

@@ -95,7 +95,8 @@ where
         + Sync
         + 'static,
 {
-    let mut phase = crate::perf_diagnostics::PhaseTimer::begin_native_h2_connection();
+    let mut phase =
+        crate::perf_diagnostics::PhaseTimer::begin_native_connection("h2_connection_poll");
     phase
         .observe_future(serve_h2_connection_inner(
             io,
