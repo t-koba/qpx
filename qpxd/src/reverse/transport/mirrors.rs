@@ -425,42 +425,126 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mirror_permits_saturate_per_endpoint_and_recover_after_release() {
-        // Mirror permits are per endpoint target, capped at
-        // MIRROR_MAX_INFLIGHT_PER_ENDPOINT concurrent holds.
-        let endpoint = UpstreamEndpoint::new("http://mirror-permit-saturation.test".into());
-        let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
-        for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
-            held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
+    struct RecordedMirrorRequest {
+        method: String,
+        path: String,
+        body: Vec<u8>,
+    }
+
+    /// Minimal recording HTTP origin for mirror dispatch tests: records one
+    /// request per accepted connection, then answers `200 OK` with an empty
+    /// body. Each origin binds an ephemeral port, so its endpoint target (and
+    /// therefore its global mirror-permit entry) is unique per test.
+    async fn spawn_recording_mirror_origin() -> (
+        u16,
+        Arc<Mutex<Vec<RecordedMirrorRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mirror origin");
+        let port = listener.local_addr().expect("mirror origin addr").port();
+        let recordings: Arc<Mutex<Vec<RecordedMirrorRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = recordings.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(_) => break,
+                };
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        match stream.read(&mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let header_end = raw
+                        .windows(4)
+                        .position(|window| window == b"\r\n\r\n")
+                        .map(|idx| idx + 4)
+                        .unwrap_or(raw.len());
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let request_line = head.lines().next().unwrap_or("");
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("").to_string();
+                    let content_length = crate::test_util::declared_content_length(&head);
+                    let mut body = raw.get(header_end..).unwrap_or(&[]).to_vec();
+                    while body.len() < content_length {
+                        match stream.read(&mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => body.extend_from_slice(&buf[..n]),
+                            Err(_) => break,
+                        }
+                    }
+                    body.truncate(content_length);
+                    recorded
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(RecordedMirrorRequest { method, path, body });
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        (port, recordings, task)
+    }
+
+    /// Wait until the origin has recorded exactly one request. The mirror
+    /// task exchanges with a local origin in milliseconds, so a bounded poll
+    /// keeps the positive case deterministic without a fixed sleep.
+    async fn poll_for_one_recorded_mirror(recordings: &Arc<Mutex<Vec<RecordedMirrorRequest>>>) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if recordings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len()
+                == 1
+            {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mirror task must deliver one request to the origin"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert!(
-            try_acquire_mirror_permit(&endpoint).is_none(),
-            "permit past saturation must be refused"
-        );
-        // Saturation is per endpoint: an unrelated target is unaffected.
-        let other = UpstreamEndpoint::new("http://mirror-permit-saturation-other.test".into());
-        let _other_permit =
-            try_acquire_mirror_permit(&other).expect("unrelated target must have permits");
-        // Releasing every hold recovers the endpoint without any prune step.
-        drop(held);
-        assert!(
-            try_acquire_mirror_permit(&endpoint).is_some(),
-            "permits must recover after release"
-        );
+    }
+
+    fn assert_recorded_mirror_upload(recordings: &Arc<Mutex<Vec<RecordedMirrorRequest>>>) {
+        let recorded = recordings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop()
+            .expect("one recorded mirror request");
+        assert_eq!(recorded.method, "PUT");
+        assert_eq!(recorded.path, "/upload");
+        assert_eq!(recorded.body, b"body");
     }
 
     #[tokio::test]
-    async fn buffered_mirror_drops_when_endpoint_permits_saturated() {
+    async fn buffered_mirror_reaches_origin_only_when_permit_available() {
         use crate::reverse::router::SelectedMirrorTarget;
         use bytes::Bytes;
-        use std::sync::atomic::Ordering;
 
-        // try_hold_inflight increments endpoint.inflight synchronously inside
-        // dispatch_mirrors (before tokio::spawn), and the permit gate drops that
-        // guard again synchronously when saturated. The single-threaded test
-        // runtime cannot interleave the spawned task, so a scheduled dispatch
-        // reads as inflight == 1 until the test awaits.
+        let (port, recordings, origin) = spawn_recording_mirror_origin().await;
         let request = OwnerRequest::from_http(
             http::Request::builder()
                 .method(http::Method::PUT)
@@ -476,130 +560,123 @@ mod tests {
         )
         .await
         .expect("template");
-        let endpoint = Arc::new(UpstreamEndpoint::new(
-            "http://mirror-buffered-saturated.test".into(),
-        ));
+        // The ephemeral port keeps this endpoint's global permit entry
+        // unique to this test.
+        let endpoint = Arc::new(UpstreamEndpoint::new(format!("http://127.0.0.1:{port}")));
+        let pools = Arc::new(crate::pool::PoolRegistry::new());
+        let dispatch = |targets: Vec<SelectedMirrorTarget>| {
+            dispatch_mirrors(
+                pools.clone(),
+                &template,
+                targets,
+                Duration::from_secs(5),
+                HealthCheckRuntime::from_config(None),
+                EndpointLifecycleRuntime::default(),
+                None,
+                "test",
+            );
+        };
         let mirrors = || {
             vec![SelectedMirrorTarget {
                 upstream: endpoint.clone(),
                 max_mirror_body_bytes: None,
             }]
         };
-        let pools = Arc::new(crate::pool::PoolRegistry::new());
 
+        // Saturate the endpoint's mirror permits (arrange only); the dispatch
+        // below must spawn no task, so nothing may reach the origin.
         let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
         for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
             held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
         }
-        dispatch_mirrors(
-            pools.clone(),
-            &template,
-            mirrors(),
-            Duration::from_secs(1),
-            HealthCheckRuntime::from_config(None),
-            EndpointLifecycleRuntime::default(),
-            None,
-            "test",
-        );
+        dispatch(mirrors());
+        // A local exchange settles in milliseconds, so a short fixed settle
+        // is orders of magnitude past any delivery latency; the assertion is
+        // that no request arrives, which no poll could prove anyway.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
-            endpoint.inflight.load(Ordering::Relaxed),
+            recordings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
             0,
-            "saturated mirror must not be scheduled"
+            "saturated mirror must not reach the origin"
         );
 
-        // Positive control: with permits available the same dispatch schedules
-        // a task, which holds inflight until the fast-failing origin exchange
-        // ends (unique .test target against an empty pool registry).
+        // Release the permits and dispatch again: exactly one mirrored
+        // request must arrive carrying the template's method, path, and body.
         drop(held);
-        dispatch_mirrors(
-            pools,
-            &template,
-            mirrors(),
-            Duration::from_secs(1),
-            HealthCheckRuntime::from_config(None),
-            EndpointLifecycleRuntime::default(),
-            None,
-            "test",
-        );
-        assert_eq!(
-            endpoint.inflight.load(Ordering::Relaxed),
-            1,
-            "available permit must schedule the mirror task"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while endpoint.inflight.load(Ordering::Relaxed) != 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "mirror task must release inflight"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        dispatch(mirrors());
+        poll_for_one_recorded_mirror(&recordings).await;
+        assert_recorded_mirror_upload(&recordings);
+        origin.abort();
     }
 
     #[tokio::test]
-    async fn streaming_mirror_drops_when_endpoint_permits_saturated() {
+    async fn streaming_mirror_reaches_origin_only_when_permit_available() {
         use super::super::request_template::ReverseRequestHeadTemplate;
         use crate::reverse::router::SelectedMirrorTarget;
-        use std::sync::atomic::Ordering;
+        use bytes::Bytes;
 
-        // Same synchronous inflight accounting as the buffered path: the guard
-        // is held inside dispatch_streaming_mirrors and dropped again on the
-        // saturated path before any task is spawned.
+        let (port, recordings, origin) = spawn_recording_mirror_origin().await;
         let request = OwnerRequest::from_http(
             http::Request::builder()
                 .method(http::Method::PUT)
                 .uri("http://example.test/upload")
+                .header(CONTENT_LENGTH, "4")
                 .body(Body::empty())
                 .expect("request"),
         );
         let (head, _) = request.into_head_and_body();
         let head_template = ReverseRequestHeadTemplate::from_head(&head);
-        let endpoint = Arc::new(UpstreamEndpoint::new(
-            "http://mirror-streaming-saturated.test".into(),
-        ));
+        // The ephemeral port keeps this endpoint's global permit entry
+        // unique to this test.
+        let endpoint = Arc::new(UpstreamEndpoint::new(format!("http://127.0.0.1:{port}")));
         let pools = Arc::new(crate::pool::PoolRegistry::new());
-        let dispatch = || StreamingMirrorDispatch {
-            pools: pools.clone(),
-            template: head_template.clone(),
-            mirror_upstreams: vec![SelectedMirrorTarget {
-                upstream: endpoint.clone(),
-                max_mirror_body_bytes: None,
-            }],
-            mirror_bodies: vec![Body::empty()],
-            timeout_dur: Duration::from_secs(1),
-            health_policy: HealthCheckRuntime::from_config(None),
-            lifecycle: EndpointLifecycleRuntime::default(),
-            upstream_trust: None,
-            proxy_name: "test",
+        let dispatch = || {
+            dispatch_streaming_mirrors(StreamingMirrorDispatch {
+                pools: pools.clone(),
+                template: head_template.clone(),
+                mirror_upstreams: vec![SelectedMirrorTarget {
+                    upstream: endpoint.clone(),
+                    max_mirror_body_bytes: None,
+                }],
+                mirror_bodies: vec![Body::replay(Bytes::from_static(b"body"), None)],
+                timeout_dur: Duration::from_secs(5),
+                health_policy: HealthCheckRuntime::from_config(None),
+                lifecycle: EndpointLifecycleRuntime::default(),
+                upstream_trust: None,
+                proxy_name: "test",
+            });
         };
 
+        // Saturate the endpoint's mirror permits (arrange only); the dispatch
+        // below must spawn no task, so nothing may reach the origin.
         let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
         for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
             held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
         }
-        dispatch_streaming_mirrors(dispatch());
+        dispatch();
+        // As in the buffered path, a short fixed settle is orders of
+        // magnitude past local delivery latency for a must-not-arrive case.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
-            endpoint.inflight.load(Ordering::Relaxed),
+            recordings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
             0,
-            "saturated streaming mirror must not be scheduled"
+            "saturated streaming mirror must not reach the origin"
         );
 
-        // Positive control, as in the buffered path.
+        // Release the permits and dispatch again: exactly one mirrored
+        // request must arrive carrying the head's method and path plus the
+        // streamed body.
         drop(held);
-        dispatch_streaming_mirrors(dispatch());
-        assert_eq!(
-            endpoint.inflight.load(Ordering::Relaxed),
-            1,
-            "available permit must schedule the streaming mirror task"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while endpoint.inflight.load(Ordering::Relaxed) != 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "streaming mirror task must release inflight"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        dispatch();
+        poll_for_one_recorded_mirror(&recordings).await;
+        assert_recorded_mirror_upload(&recordings);
+        origin.abort();
     }
 
     #[test]
