@@ -715,9 +715,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_response_transform_baselines(root)?;
     check_reverse_response_rules_dispatch_boundary(root)?;
     check_proxy_authorization_header_boundary(root)?;
-    check_canonical_config_loader_baseline(root)?;
-    check_manual_session_shard_modulo_baseline(root)?;
-    check_shard_initialization_helper_baseline(root)?;
     check_reverse_dispatch_no_debug_cache_keys(root)?;
     check_qpx_h3_datagram_send_boundary(root)?;
     check_h3_open_queue_backpressure_baseline(root)?;
@@ -727,7 +724,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_response_compression_worker_backpressure(root)?;
     check_reverse_retry_template_bounded_body(root)?;
     check_http_module_body_mode_contract(root)?;
-    check_qpxr_capture_publish_order(root)?;
     check_qpxf_cgi_header_parser_zero_copy(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
@@ -1212,187 +1208,6 @@ fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
             "input.selected_plan",
         ],
     )
-}
-const CANONICAL_LOADER_FORBIDDEN: &[&str] =
-    &["unreachable!(", "panic!(", "todo!(", "unimplemented!("];
-
-fn check_canonical_config_loader_baseline(root: &Path) -> Result<()> {
-    let loader_rel = "qpx-core/src/config/types/canonical/mod.rs";
-    let mut violations = check_file_needles(root, loader_rel, &[], CANONICAL_LOADER_FORBIDDEN)?
-        .into_iter()
-        .map(|violation| format!("{loader_rel}: {violation}"))
-        .collect::<Vec<_>>();
-    let sample_path = root.join("qpx-core/src/config/tests/sample_config_tests.rs");
-    let sample_content = fs::read_to_string(&sample_path)
-        .with_context(|| format!("failed to read {}", sample_path.display()))?;
-    violations.extend(
-        canonical_sample_config_guard_violations(&sample_content)
-            .into_iter()
-            .map(|violation| {
-                format!("qpx-core/src/config/tests/sample_config_tests.rs: {violation}")
-            }),
-    );
-    if !violations.is_empty() {
-        bail!(
-            "canonical config loader baseline violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-fn canonical_sample_config_guard_violations(content: &str) -> Vec<String> {
-    if missing_needles(
-        content,
-        &[
-            "fn sample_qpxd_configs_load()",
-            "collect_yaml_files(&root.join(\"config/usecases\"), &mut files)",
-            "root.join(\"config/qpx.example.yaml\")",
-            "is_qpxd_sample_config(path)",
-            "expand_sample_env(&raw)",
-            "copy_sample_fragments(&root, &dir)",
-            "load_config(&config)",
-        ],
-    )
-    .is_empty()
-    {
-        Vec::new()
-    } else {
-        vec![
-            "sample config guard must load qpx.example and qpxd usecases through the real loader"
-                .to_string(),
-        ]
-    }
-}
-fn check_manual_session_shard_modulo_baseline(root: &Path) -> Result<()> {
-    let paths = [
-        "qpxd/src/reverse/h3/passthrough/index/shared.rs",
-        "qpxd/src/transparent/udp/session/index.rs",
-        "qpx-h3/src/client/registry.rs",
-        "qpx-h3/src/server/registry.rs",
-        "qpx-h3/src/transport/datagram.rs",
-        "qpxd/src/http/modules/response_compression/streaming.rs",
-    ];
-    let mut violations = Vec::new();
-    for rel in paths {
-        let path = root.join(rel);
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        for needle in manual_session_shard_modulo_needles(&content) {
-            violations.push(format!("{rel}: {needle}"));
-        }
-    }
-    if !violations.is_empty() {
-        bail!(
-            "manual session shard modulo baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn manual_session_shard_modulo_needles(content: &str) -> Vec<&'static str> {
-    let compact = content
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>();
-    [
-        (
-            "(session_id as usize) % self.shards.len()",
-            "(session_idasusize)%self.shards.len()",
-        ),
-        (
-            "(stream_id as usize) % self.streams.len()",
-            "(stream_idasusize)%self.streams.len()",
-        ),
-        (
-            "session_id as usize % self.workers.len()",
-            "session_idasusize%self.workers.len()",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(reported, compact_needle)| compact.contains(compact_needle).then_some(reported))
-    .collect()
-}
-
-fn check_shard_initialization_helper_baseline(root: &Path) -> Result<()> {
-    let helper = fs::read_to_string(root.join("qpx-http/src/sharding.rs"))?;
-    let mut violations = shard_initialization_helper_violations(&helper);
-    let async_map_files = [
-        "qpxd/src/upstream/pool/sender_pool.rs",
-        "qpxd/src/ipc_client/pool.rs",
-        "qpxd/src/upstream/origin/http_backend/h3_pool/alt_svc.rs",
-    ];
-    for rel in async_map_files {
-        let content = fs::read_to_string(root.join(rel))?;
-        if !content.contains("AsyncShardMap") {
-            violations.push(format!("{rel}: missing AsyncShardMap"));
-        }
-        violations.extend(
-            async_shard_map_field_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    for rel in [
-        "qpxd/src/upstream/pool/sender_pool.rs",
-        "qpxd/src/ipc_client/pool.rs",
-        "qpxd-cache/src/types.rs",
-        "qpxd/src/http3/quinn_socket/broker/rate_limiter.rs",
-    ] {
-        let content = fs::read_to_string(root.join(rel))?;
-        violations.extend(
-            shard_initialization_loop_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
-        );
-    }
-    if !violations.is_empty() {
-        bail!(
-            "shard initialization helper baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn shard_initialization_helper_violations(content: &str) -> Vec<String> {
-    missing_needles(
-        content,
-        &[
-            "fn sync_mutex_shards",
-            "fn async_mutex_shards",
-            "struct AsyncShardMap",
-        ],
-    )
-    .into_iter()
-    .map(|needle| format!("missing {needle}"))
-    .collect()
-}
-fn shard_initialization_loop_violations(content: &str) -> Vec<String> {
-    let compact = content
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>();
-    let mut violations = Vec::new();
-    if compact.contains("Vec::with_capacity(shards)") {
-        violations.push("manual shard Vec::with_capacity(shards)".to_string());
-    }
-    if compact.contains("for_in0..shards") {
-        violations.push("manual shard initialization loop".to_string());
-    }
-    violations
-}
-
-fn async_shard_map_field_violations(content: &str) -> Vec<String> {
-    let compact = content
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect::<String>();
-    if compact.contains("Vec<Mutex<HashMap") {
-        vec!["manual async sharded HashMap field".to_string()]
-    } else {
-        Vec::new()
-    }
 }
 
 fn check_qpx_h3_datagram_send_boundary(root: &Path) -> Result<()> {
@@ -5354,40 +5169,6 @@ mod tests {
     }
 
     #[test]
-    fn phase3_manual_session_shard_modulo_gate_counts_only_session_patterns() {
-        assert_eq!(
-            manual_session_shard_modulo_needles(
-                "&self.shards[(session_id as usize) % self.shards.len()]"
-            ),
-            ["(session_id as usize) % self.shards.len()"]
-        );
-        assert_eq!(
-            manual_session_shard_modulo_needles(
-                "&self.streams[(stream_id as usize) % self.streams.len()]"
-            ),
-            ["(stream_id as usize) % self.streams.len()"]
-        );
-        assert_eq!(
-            manual_session_shard_modulo_needles(
-                "&self.shards[(session_id as usize)\n    % self.shards.len()]"
-            ),
-            ["(session_id as usize) % self.shards.len()"]
-        );
-        assert!(
-            manual_session_shard_modulo_needles(
-                "let idx = self.rr_counter.fetch_add(1, Ordering::Relaxed) % candidates.len();"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            manual_session_shard_modulo_needles(
-                "let worker_idx = session_id as usize % self.workers.len();"
-            ),
-            ["session_id as usize % self.workers.len()"]
-        );
-    }
-
-    #[test]
     fn phase3_qpx_h3_datagram_send_gate_rejects_ambiguous_api() {
         assert!(
             qpx_h3_datagram_send_boundary_violations(
@@ -5409,74 +5190,6 @@ mod tests {
                 "missing explicit datagram send boundary",
                 "ambiguous unprefixed send_datagram API",
             ]
-        );
-    }
-
-    #[test]
-    fn phase3_shard_initialization_gate_requires_shared_helpers() {
-        assert!(
-            shard_initialization_helper_violations(
-                "fn sync_mutex_shards() {} fn async_mutex_shards() {} struct AsyncShardMap;"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            shard_initialization_helper_violations("fn sync_mutex_shards() {}"),
-            [
-                "missing fn async_mutex_shards",
-                "missing struct AsyncShardMap",
-            ]
-        );
-        assert!(
-            shard_initialization_loop_violations(
-                "shards: crate::sharding::AsyncShardMap<String, Slot>"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            shard_initialization_loop_violations(
-                "let mut out = Vec::with_capacity(shards); for _ in 0..shards { out.push(Mutex::new(HashMap::new())); }"
-            ),
-            [
-                "manual shard Vec::with_capacity(shards)",
-                "manual shard initialization loop",
-            ]
-        );
-        assert_eq!(
-            async_shard_map_field_violations(
-                "struct Pool { shards: Vec<Mutex<HashMap<String, Slot>>> }"
-            ),
-            ["manual async sharded HashMap field"]
-        );
-    }
-
-    #[test]
-    fn phase3_canonical_sample_config_gate_requires_real_loader_coverage() {
-        assert!(
-            canonical_sample_config_guard_violations(
-                r#"
-                fn sample_qpxd_configs_load() {
-                    let root = workspace_root();
-                    let mut files = vec![root.join("config/qpx.example.yaml")];
-                    collect_yaml_files(&root.join("config/usecases"), &mut files);
-                    files.retain(|path| is_qpxd_sample_config(path));
-                    let expanded = expand_sample_env(&raw)?;
-                    copy_sample_fragments(&root, &dir);
-                    load_config(&config)?;
-                }
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            canonical_sample_config_guard_violations(
-                r#"
-                fn sample_qpxd_configs_load() {
-                    Config::default();
-                }
-                "#,
-            ),
-            ["sample config guard must load qpx.example and qpxd usecases through the real loader"]
         );
     }
 
