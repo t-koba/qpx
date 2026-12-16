@@ -46,7 +46,6 @@ use self::validation::{
     validate_decision_service_local_response, validate_decision_service_upstream_value,
 };
 
-#[derive(Debug)]
 pub(crate) struct CompiledDecisionService {
     name: String,
     driver: DecisionServiceDriver,

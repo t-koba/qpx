@@ -702,10 +702,11 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
 }
 
 pub(crate) fn check_secret_zeroize_boundaries(root: &Path) -> Result<()> {
-    let util = fs::read_to_string(root.join("qpxd/src/policy_context/util.rs"))?;
+    let signature =
+        fs::read_to_string(root.join("qpxd/src/policy_context/decision_service/signature.rs"))?;
     let local = fs::read_to_string(root.join("qpx-auth/src/auth/local.rs"))?;
     let cargo = fs::read_to_string(root.join("Cargo.toml"))?;
-    let violations = secret_zeroize_boundary_violations(&util, &local, &cargo);
+    let violations = secret_zeroize_boundary_violations(&signature, &local, &cargo);
     if !violations.is_empty() {
         bail!(
             "secret zeroize boundary violations:\n{}",
@@ -716,17 +717,24 @@ pub(crate) fn check_secret_zeroize_boundaries(root: &Path) -> Result<()> {
 }
 
 fn secret_zeroize_boundary_violations(
-    policy_util: &str,
+    decision_signature: &str,
     auth_local: &str,
     cargo_toml: &str,
 ) -> Vec<String> {
     let mut violations = missing_needles(cargo_toml, &["zeroize = \"1\""]);
     violations.extend(missing_needles(
-        policy_util,
+        decision_signature,
         &[
             "use zeroize::Zeroizing;",
+            "type ProtectedKey = Zeroizing<Vec<u8>>;",
+            "secret: ProtectedKey",
+            "pkcs8: ProtectedKey",
             "let secret = Zeroizing::new(",
-            "Arc::<[u8]>::from(secret.as_slice())",
+            ".into_bytes()",
+            "let encoded_key = Zeroizing::new(",
+            "decode(encoded_key.as_bytes())",
+            "let pkcs8 = Zeroizing::new(",
+            "Ok(pkcs8)",
         ],
     ));
     violations.extend(missing_needles(
@@ -4633,12 +4641,19 @@ mod tests {
     }
 
     #[test]
-    fn secret_zeroize_gate_requires_hmac_and_local_password_digest_zeroization() {
-        let util = r#"
+    fn secret_zeroize_gate_requires_signing_keys_and_local_password_digest_zeroization() {
+        let signature = r#"
             use zeroize::Zeroizing;
+            type ProtectedKey = Zeroizing<Vec<u8>>;
+            enum CompiledSignature {
+                HmacSha256 { secret: ProtectedKey },
+                Ed25519 { pkcs8: ProtectedKey },
+            }
             fn load() {
                 let secret = Zeroizing::new(std::env::var("K").unwrap().into_bytes());
-                let _ = Arc::<[u8]>::from(secret.as_slice());
+                let encoded_key = Zeroizing::new(std::env::var("P").unwrap());
+                let pkcs8 = Zeroizing::new(BASE64.decode(encoded_key.as_bytes()).unwrap());
+                let _ = Ok(pkcs8);
             }
         "#;
         let local = r#"
@@ -4649,15 +4664,22 @@ mod tests {
             }
         "#;
         let cargo = r#"zeroize = "1""#;
-        assert!(secret_zeroize_boundary_violations(util, local, cargo).is_empty());
+        assert!(secret_zeroize_boundary_violations(signature, local, cargo).is_empty());
 
         assert_eq!(
             secret_zeroize_boundary_violations("", "", ""),
             [
                 "zeroize = \"1\"",
                 "use zeroize::Zeroizing;",
+                "type ProtectedKey = Zeroizing<Vec<u8>>;",
+                "secret: ProtectedKey",
+                "pkcs8: ProtectedKey",
                 "let secret = Zeroizing::new(",
-                "Arc::<[u8]>::from(secret.as_slice())",
+                ".into_bytes()",
+                "let encoded_key = Zeroizing::new(",
+                "decode(encoded_key.as_bytes())",
+                "let pkcs8 = Zeroizing::new(",
+                "Ok(pkcs8)",
                 "use zeroize::Zeroize;",
                 "struct LocalPasswordDigest",
                 "impl Drop for LocalPasswordDigest",

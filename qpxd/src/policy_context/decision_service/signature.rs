@@ -9,13 +9,27 @@ use ring::signature::{
     ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, RSA_PSS_SHA256, RsaKeyPair,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
-#[derive(Debug, Clone)]
+type ProtectedKey = Zeroizing<Vec<u8>>;
+
 pub(super) enum CompiledSignature {
-    HmacSha256 { key_id: String, secret: Vec<u8> },
-    Ed25519 { key_id: String, pkcs8: Vec<u8> },
-    EcdsaP256Sha256 { key_id: String, pkcs8: Vec<u8> },
-    RsaPssSha256 { key_id: String, pkcs8: Vec<u8> },
+    HmacSha256 {
+        key_id: String,
+        secret: ProtectedKey,
+    },
+    Ed25519 {
+        key_id: String,
+        pkcs8: ProtectedKey,
+    },
+    EcdsaP256Sha256 {
+        key_id: String,
+        pkcs8: ProtectedKey,
+    },
+    RsaPssSha256 {
+        key_id: String,
+        pkcs8: ProtectedKey,
+    },
 }
 
 pub(super) fn compile_signature(
@@ -32,11 +46,14 @@ pub(super) fn compile_signature(
                     config.name
                 )
             })?;
-            Ok(Some(CompiledSignature::HmacSha256 {
-                key_id: signature.key_id.clone(),
-                secret: std::env::var(env)
+            let secret = Zeroizing::new(
+                std::env::var(env)
                     .with_context(|| format!("failed to read signature secret env {env}"))?
                     .into_bytes(),
+            );
+            Ok(Some(CompiledSignature::HmacSha256 {
+                key_id: signature.key_id.clone(),
+                secret,
             }))
         }
         DecisionServiceSignatureAlgorithm::Ed25519 => {
@@ -48,25 +65,16 @@ pub(super) fn compile_signature(
             })?;
             Ok(Some(CompiledSignature::Ed25519 {
                 key_id: signature.key_id.clone(),
-                pkcs8: BASE64
-                    .decode(std::env::var(env).with_context(|| {
-                        format!("failed to read signature private key env {env}")
-                    })?)
-                    .with_context(|| {
-                        format!(
-                            "decision_service {} ed25519 key must be base64 PKCS#8",
-                            config.name
-                        )
-                    })?,
+                pkcs8: load_private_key(config, env, "ed25519")?,
             }))
         }
         DecisionServiceSignatureAlgorithm::EcdsaP256Sha256 => {
-            compile_private_key(config, signature, |key_id, pkcs8| {
+            compile_private_key(config, signature, "ECDSA P-256", |key_id, pkcs8| {
                 CompiledSignature::EcdsaP256Sha256 { key_id, pkcs8 }
             })
         }
         DecisionServiceSignatureAlgorithm::RsaPssSha256 => {
-            compile_private_key(config, signature, |key_id, pkcs8| {
+            compile_private_key(config, signature, "RSA-PSS", |key_id, pkcs8| {
                 CompiledSignature::RsaPssSha256 { key_id, pkcs8 }
             })
         }
@@ -76,7 +84,8 @@ pub(super) fn compile_signature(
 fn compile_private_key(
     config: &DecisionServiceConfig,
     signature: &qpx_core::config::DecisionServiceHttpMessageSignaturesConfig,
-    build: impl FnOnce(String, Vec<u8>) -> CompiledSignature,
+    algorithm: &str,
+    build: impl FnOnce(String, ProtectedKey) -> CompiledSignature,
 ) -> Result<Option<CompiledSignature>> {
     let env = signature.private_key_env.as_deref().ok_or_else(|| {
         anyhow!(
@@ -84,18 +93,26 @@ fn compile_private_key(
             config.name
         )
     })?;
-    let pkcs8 = BASE64
-        .decode(
-            std::env::var(env)
-                .with_context(|| format!("failed to read signature private key env {env}"))?,
-        )
-        .with_context(|| {
-            format!(
-                "decision_service {} signing key must be base64 PKCS#8",
-                config.name
-            )
-        })?;
+    let pkcs8 = load_private_key(config, env, algorithm)?;
     Ok(Some(build(signature.key_id.clone(), pkcs8)))
+}
+
+fn load_private_key(
+    config: &DecisionServiceConfig,
+    env: &str,
+    algorithm: &str,
+) -> Result<ProtectedKey> {
+    let encoded_key = Zeroizing::new(
+        std::env::var(env)
+            .with_context(|| format!("failed to read signature private key env {env}"))?,
+    );
+    let pkcs8 = Zeroizing::new(BASE64.decode(encoded_key.as_bytes()).with_context(|| {
+        format!(
+            "decision_service {} {algorithm} key must be base64 PKCS#8",
+            config.name
+        )
+    })?);
+    Ok(pkcs8)
 }
 
 pub(super) fn apply_http_message_signature(
@@ -149,18 +166,19 @@ fn build_signature_fields(
     );
     let signature_bytes = match signature {
         CompiledSignature::HmacSha256 { secret, .. } => {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_slice());
             hmac::sign(&key, base.as_bytes()).as_ref().to_vec()
         }
         CompiledSignature::Ed25519 { pkcs8, .. } => {
-            let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8)
+            let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_slice())
                 .map_err(|_| anyhow!("failed to parse ed25519 PKCS#8 signing key"))?;
             key_pair.sign(base.as_bytes()).as_ref().to_vec()
         }
         CompiledSignature::EcdsaP256Sha256 { pkcs8, .. } => {
             let rng = SystemRandom::new();
-            let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &rng)
-                .map_err(|_| anyhow!("failed to parse ECDSA P-256 PKCS#8 signing key"))?;
+            let key_pair =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_slice(), &rng)
+                    .map_err(|_| anyhow!("failed to parse ECDSA P-256 PKCS#8 signing key"))?;
             key_pair
                 .sign(&rng, base.as_bytes())
                 .map_err(|_| anyhow!("failed to sign with ECDSA P-256"))?
@@ -169,7 +187,7 @@ fn build_signature_fields(
         }
         CompiledSignature::RsaPssSha256 { pkcs8, .. } => {
             let rng = SystemRandom::new();
-            let key_pair = RsaKeyPair::from_pkcs8(pkcs8)
+            let key_pair = RsaKeyPair::from_pkcs8(pkcs8.as_slice())
                 .map_err(|_| anyhow!("failed to parse RSA PKCS#8 signing key"))?;
             let mut output = vec![0; key_pair.public().modulus_len()];
             key_pair
@@ -203,7 +221,7 @@ mod tests {
     fn rfc9421_hmac_signature_uses_standard_algorithm_and_signature_params() {
         let signature = CompiledSignature::HmacSha256 {
             key_id: "pdp-client-key".to_string(),
-            secret: b"test-secret".to_vec(),
+            secret: Zeroizing::new(b"test-secret".to_vec()),
         };
         let endpoint = url::Url::parse("https://pdp.example/decision?tenant=corp").unwrap();
         let (digest, input, signature_value) =
