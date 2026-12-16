@@ -1120,7 +1120,11 @@ impl DiskCacheBackend {
         };
         let tmp_path = temp_path(parent);
         let streamed: std::result::Result<(u64, u64), anyhow::Error> = async {
-            let mut file = TokioFile::from_std(create_secure_new_file(&tmp_path)?);
+            let mut file = TokioFile::from_std(
+                qpx_core::secure_file::open_secure_new_file(&tmp_path).with_context(|| {
+                    format!("failed to create disk cache file {}", tmp_path.display())
+                })?,
+            );
             let body_offset = write_header_async(&mut file, &header).await?;
             while let Some(chunk) = source.data().await {
                 file.write_all(chunk?.as_ref()).await?;
@@ -2013,7 +2017,8 @@ fn write_cached_object_sync(
     };
     let tmp_path = temp_path(parent);
     let result = (|| {
-        let mut file = create_secure_new_file(&tmp_path)?;
+        let mut file = qpx_core::secure_file::open_secure_new_file(&tmp_path)
+            .with_context(|| format!("failed to create disk cache file {}", tmp_path.display()))?;
         let body_offset = write_header(&mut file, &header)?;
         file.write_all(value.as_ref())?;
         if let Some(meta) = metadata.as_ref() {
@@ -2058,26 +2063,6 @@ fn temp_path(parent: &Path) -> PathBuf {
         std::process::id(),
         now_ms()
     ))
-}
-
-fn create_secure_new_file(path: &Path) -> Result<File> {
-    reject_symlink(path)?;
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true).read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(path)
-        .with_context(|| format!("failed to create disk cache file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(file)
 }
 
 fn ensure_private_dir(path: &Path) -> Result<()> {
