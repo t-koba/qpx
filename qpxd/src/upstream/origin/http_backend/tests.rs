@@ -1,4 +1,28 @@
 use super::*;
+
+async fn proxy_https_with_options(
+    pools: &crate::pool::PoolRegistry,
+    req: OwnerRequest<Body>,
+    origin: &OriginEndpoint,
+    proxy_name: &str,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    verify_upstream_cert: bool,
+    timeout: std::time::Duration,
+) -> Result<Http1ResponseWithInterim> {
+    super::proxy_https_with_options_with_response_body_timeout(
+        pools,
+        req,
+        origin,
+        proxy_name,
+        trust,
+        verify_upstream_cert,
+        HttpOriginOptions {
+            timeout,
+            ..HttpOriginOptions::default()
+        },
+    )
+    .await
+}
 use qpx_core::http_message::Request as OwnerRequest;
 
 use bytes::Bytes;

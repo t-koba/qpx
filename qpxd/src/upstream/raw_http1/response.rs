@@ -13,6 +13,7 @@ use qpx_http::body::Body;
 use std::cell::RefCell;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ResponseBodyKind {
@@ -333,12 +334,13 @@ fn finish_parsed_response_head(
     Ok((consumed, version, status, headers, body_kind))
 }
 
-pub(super) fn build_response<S>(
+pub(super) fn build_response_with_timeout<S>(
     stream: S,
     mut head: ParsedResponseHead,
     mut prefix: BytesMut,
     write_buf: BytesMut,
     recycler: Option<Http1ConnectionRecycler<S>>,
+    response_body_read_timeout: Duration,
 ) -> Response<Body>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -372,13 +374,17 @@ where
             }
             Body::from(bytes)
         }
-        kind => Body::wrap(super::body::Http1ResponseBody::new(
-            stream,
-            prefix,
-            kind,
-            write_buf,
-            recycler.filter(|_| response_body_allows_reuse(kind) && upstream_reusable),
-        )),
+        kind => {
+            let mut body = super::body::Http1ResponseBody::new(
+                stream,
+                prefix,
+                kind,
+                write_buf,
+                recycler.filter(|_| response_body_allows_reuse(kind) && upstream_reusable),
+            );
+            body.set_read_timeout(response_body_read_timeout);
+            Body::wrap(body)
+        }
     }
     .mark_read_timeout_enforced()
     .mark_trailers_sanitized();
@@ -399,15 +405,45 @@ pub(super) fn build_raw_response<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    build_raw_response_with_timeout(
+        stream,
+        head,
+        prefix,
+        write_buf,
+        recycler,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+}
+
+pub(super) fn build_raw_response_with_timeout<S>(
+    stream: S,
+    head: Arc<RawHttp1ResponseHead>,
+    prefix: BytesMut,
+    write_buf: BytesMut,
+    recycler: Option<Http1ConnectionRecycler<S>>,
+    response_body_read_timeout: Duration,
+) -> Response<Body>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     build_raw_response_inner(
         stream,
         head,
         prefix,
         write_buf,
         recycler,
-        None,
-        super::MAX_EMITTED_BODY_FRAME_SIZE,
+        RawResponseBuildOptions {
+            materialized_headers: None,
+            max_body_frame_size: super::MAX_EMITTED_BODY_FRAME_SIZE,
+            response_body_read_timeout,
+        },
     )
+}
+
+pub(super) struct RawResponseBuildOptions {
+    pub(super) materialized_headers: Option<HeaderMap>,
+    pub(super) max_body_frame_size: usize,
+    pub(super) response_body_read_timeout: Duration,
 }
 
 pub(super) fn build_raw_response_inner<S>(
@@ -416,12 +452,16 @@ pub(super) fn build_raw_response_inner<S>(
     mut prefix: BytesMut,
     write_buf: BytesMut,
     recycler: Option<Http1ConnectionRecycler<S>>,
-    materialized_headers: Option<HeaderMap>,
-    max_body_frame_size: usize,
+    options: RawResponseBuildOptions,
 ) -> Response<Body>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let RawResponseBuildOptions {
+        materialized_headers,
+        max_body_frame_size,
+        response_body_read_timeout,
+    } = options;
     let body_kind = match head.framing() {
         RawHttp1BodyFraming::Empty => ResponseBodyKind::Empty,
         RawHttp1BodyFraming::ContentLength(length) => ResponseBodyKind::ContentLength(length),
@@ -444,14 +484,18 @@ where
             }
             Body::from(bytes)
         }
-        kind => Body::wrap(super::body::Http1ResponseBody::new_with_max_frame_size(
-            stream,
-            prefix,
-            kind,
-            write_buf,
-            recycler.filter(|_| response_body_allows_reuse(kind) && upstream_reusable),
-            max_body_frame_size,
-        )),
+        kind => {
+            let mut body = super::body::Http1ResponseBody::new_with_max_frame_size(
+                stream,
+                prefix,
+                kind,
+                write_buf,
+                recycler.filter(|_| response_body_allows_reuse(kind) && upstream_reusable),
+                max_body_frame_size,
+            );
+            body.set_read_timeout(response_body_read_timeout);
+            Body::wrap(body)
+        }
     }
     .mark_read_timeout_enforced()
     .mark_trailers_sanitized();

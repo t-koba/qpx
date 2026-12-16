@@ -1,7 +1,8 @@
 use super::io::determine_response_body_kind;
 use super::response::{
     ParsedResponseHead, RawResponseHeadDeadline, ResponseBodyKind, build_raw_response,
-    build_response, read_finalized_raw_response_head_with_interim, read_response_head_with_interim,
+    build_response_with_timeout, read_finalized_raw_response_head_with_interim,
+    read_response_head_with_interim,
 };
 use super::{
     Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_HEADER_BYTES,
@@ -23,6 +24,26 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 
+fn build_response<S>(
+    stream: S,
+    head: ParsedResponseHead,
+    prefix: BytesMut,
+    write_buf: BytesMut,
+    recycler: Option<Http1ConnectionRecycler<S>>,
+) -> hyper::Response<Body>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    build_response_with_timeout(
+        stream,
+        head,
+        prefix,
+        write_buf,
+        recycler,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+}
+
 #[tokio::test]
 async fn streaming_connect_closes_origin_hop_and_never_recycles_rejection() {
     let (stream, mut peer) = tokio::io::duplex(4096);
@@ -36,12 +57,13 @@ async fn streaming_connect_closes_origin_hop_and_never_recycles_rejection() {
         .body(Body::from("early data"))
         .unwrap();
     let recycler = Http1ConnectionRecycler::new(|_, _, _| panic!("recycled CONNECT hop"));
-    let response = super::send_http1_request_with_interim_reusable(
+    let response = super::send_http1_request_with_interim_reusable_with_response_body_timeout(
         stream,
         BytesMut::new(),
         BytesMut::new(),
         request,
         recycler,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .unwrap();
@@ -1405,12 +1427,13 @@ async fn assert_short_request_body_never_recycles(make_body: impl FnOnce() -> Bo
 
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        super::send_http1_request_with_interim_reusable(
+        super::send_http1_request_with_interim_reusable_with_response_body_timeout(
             stream,
             BytesMut::new(),
             BytesMut::new(),
             request,
             recycler,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )
     .await
@@ -1487,12 +1510,13 @@ async fn complete_request_body_still_recycles_upstream_connection() {
 
     let mut response = tokio::time::timeout(
         Duration::from_secs(2),
-        super::send_http1_request_with_interim_reusable(
+        super::send_http1_request_with_interim_reusable_with_response_body_timeout(
             stream,
             BytesMut::new(),
             BytesMut::new(),
             request,
             recycler,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )
     .await
@@ -1529,5 +1553,44 @@ async fn idle_connection_probe_sees_eof_without_coop_budget() {
     assert!(
         super::idle_connection_closed_or_dirty(&mut idle).await,
         "a closed peer must not be reused just because the cooperative budget is exhausted"
+    );
+}
+
+#[tokio::test]
+async fn raw_relay_generic_conversion_honors_configured_body_read_timeout() {
+    // The reverse generic path converts the relay with the route's streaming
+    // timeout; an idle upstream body must fail fast instead of stalling on the
+    // 30-second default.
+    let headers = [httparse::Header {
+        name: "Content-Length",
+        value: b"4",
+    }];
+    let mut raw =
+        RawHttp1ResponseHead::from_parsed(&headers, &Method::GET, StatusCode::OK, Version::HTTP_11)
+            .expect("raw head");
+    raw.finalize("qpx");
+    // Hold the peer open without body bytes so the read stalls instead of EOF.
+    let (_peer, proxy) = tokio::io::duplex(64);
+    let relay = super::RawHttp1ResponseRelay {
+        interim: Vec::new(),
+        raw: Arc::new(raw),
+        response_body_read_timeout: Duration::from_millis(50),
+        stream: Some(proxy),
+        read_buf: BytesMut::new(),
+        write_buf: BytesMut::new(),
+        recycler: None,
+        active_permit: None,
+    };
+    let converted = relay.into_http_response().expect("convert relay");
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        to_bytes(converted.response.into_head_and_body().1),
+    )
+    .await
+    .expect("body read must finish")
+    .expect_err("idle upstream body must time out");
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected body error: {err}"
     );
 }

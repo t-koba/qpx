@@ -5,7 +5,8 @@ use super::pool::{
 };
 use crate::http::dispatcher::attach_interim_response_heads;
 use crate::upstream::raw_http1::{
-    Http1ConnectionRecycler, Http1ResponseWithInterim, send_http1_request_with_interim_reusable,
+    Http1ConnectionRecycler, Http1ResponseWithInterim,
+    send_http1_request_with_interim_reusable_with_response_body_timeout,
 };
 use anyhow::{Result, anyhow};
 use hyper::header::{HOST, HeaderValue};
@@ -82,10 +83,25 @@ pub(super) async fn send_tls_http1_with_recycle(
     entry: TlsHttp1OriginConnection,
     req: OwnerRequest<Body>,
 ) -> Result<Http1ResponseWithInterim> {
+    send_tls_http1_with_recycle_with_response_body_timeout(
+        slot,
+        entry,
+        req,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await
+}
+
+pub(super) async fn send_tls_http1_with_recycle_with_response_body_timeout(
+    slot: Arc<HttpsOriginSlot>,
+    entry: TlsHttp1OriginConnection,
+    req: OwnerRequest<Body>,
+    response_body_read_timeout: std::time::Duration,
+) -> Result<Http1ResponseWithInterim> {
     let upstream_cert = entry.upstream_cert.clone();
     let birth = entry.birth;
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;
-    let mut proxied = send_http1_request_with_interim_reusable(
+    let mut proxied = send_http1_request_with_interim_reusable_with_response_body_timeout(
         entry.stream,
         entry.read_buf,
         entry.write_buf,
@@ -103,6 +119,7 @@ pub(super) async fn send_tls_http1_with_recycle(
                 });
             }
         }),
+        response_body_read_timeout,
     )
     .await?;
     proxied.upstream_cert = Some(entry.upstream_cert);

@@ -141,6 +141,9 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
             route,
             HttpOriginOptions {
                 timeout: route_timeout,
+                response_body_read_timeout: std::time::Duration::from_millis(
+                    route.plan.streaming.body_read_timeout_ms,
+                ),
                 connection_pool,
                 cache_started,
             },

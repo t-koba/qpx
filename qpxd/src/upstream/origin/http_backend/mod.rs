@@ -18,10 +18,11 @@ use crate::http::dispatcher::attach_interim_response_heads;
 use crate::http::protocol::l7::prepare_request_for_fixed_authority_in_place;
 use crate::upstream::raw_http1::{
     BodylessHttp1Request, Http1ConnectionRecycler, Http1ResponseWithInterim,
-    RawHttp1ResponseContext, RawHttp1ResponseRelay, ReusableRawHttp1Connection,
-    UpstreamConnectionClosed, classify_bodyless_http1_request, idle_connection_closed_or_dirty,
-    retain_active_permit, send_http1_request_with_interim_reusable,
+    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, RawHttp1ResponseContext, RawHttp1ResponseRelay,
+    ReusableRawHttp1Connection, UpstreamConnectionClosed, classify_bodyless_http1_request,
+    idle_connection_closed_or_dirty, retain_active_permit,
     send_http1_request_with_interim_reusable_raw_response,
+    send_http1_request_with_interim_reusable_with_response_body_timeout,
     send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline,
     send_serialized_http1_head_with_interim_reusable_raw_response,
     serialize_bodyless_http1_request,
@@ -200,7 +201,9 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-use self::backend_h2::{prepare_proxy_h2_request, send_h2_request_with_sender};
+use self::backend_h2::{
+    prepare_proxy_h2_request, send_h2_request_with_sender_with_response_body_timeout,
+};
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 pub(crate) use self::h3_pool::H3OriginPool;
 pub(crate) use self::pool::DirectOriginPools;
@@ -266,8 +269,10 @@ pub(crate) async fn proxy_http_with_receipt(
     Ok((proxied.response, receipt))
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct HttpOriginOptions<'a> {
     pub(crate) timeout: Duration,
+    pub(crate) response_body_read_timeout: Duration,
     pub(crate) connection_pool: Option<&'a PreparedPlainHttp1ConnectionAffinity>,
     pub(crate) cache_started: Option<Instant>,
 }
@@ -276,6 +281,7 @@ impl Default for HttpOriginOptions<'_> {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(30),
+            response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
             connection_pool: None,
             cache_started: None,
         }
@@ -293,11 +299,21 @@ pub(crate) async fn proxy_http_with_interim_timeout(
     let scheme = origin_scheme(origin)?;
     let proxied = match scheme {
         OriginScheme::Http | OriginScheme::Ws => {
-            proxy_plain_http(pools, req, origin, proxy_name, options.connection_pool).await
+            proxy_plain_http(
+                pools,
+                req,
+                origin,
+                proxy_name,
+                options.connection_pool,
+                options.response_body_read_timeout,
+            )
+            .await
         }
         OriginScheme::Https | OriginScheme::Wss => {
-            proxy_https_with_options(pools, req, origin, proxy_name, trust, true, options.timeout)
-                .await
+            proxy_https_with_options_with_response_body_timeout(
+                pools, req, origin, proxy_name, trust, true, options,
+            )
+            .await
         }
         OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options.timeout).await,
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
@@ -395,6 +411,7 @@ async fn proxy_plain_http(
     origin: &OriginEndpoint,
     proxy_name: &str,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
+    response_body_read_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority_ref(default_port)?;
@@ -406,6 +423,7 @@ async fn proxy_plain_http(
         connect_authority.as_ref(),
         host_authority.as_ref(),
         connection_pool,
+        response_body_read_timeout,
     )
     .await
 }
@@ -416,8 +434,15 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
     connect_authority: &str,
     host_authority: &str,
 ) -> Result<Http1ResponseWithInterim> {
-    proxy_direct_plain_http1_with_interim_inner(pools, req, connect_authority, host_authority, None)
-        .await
+    proxy_direct_plain_http1_with_interim_inner(
+        pools,
+        req,
+        connect_authority,
+        host_authority,
+        None,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await
 }
 
 fn plain_http1_recycler_for_slot(
@@ -460,6 +485,7 @@ async fn proxy_direct_plain_http1_with_interim_inner(
     connect_authority: &str,
     host_authority: &str,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
+    response_body_read_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let slot = pools
         .direct_origin
@@ -479,12 +505,13 @@ async fn proxy_direct_plain_http1_with_interim_inner(
     };
     let recycler = plain_http1_recycler(slot, local_target, connection.birth);
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;
-    let mut response = send_http1_request_with_interim_reusable(
+    let mut response = send_http1_request_with_interim_reusable_with_response_body_timeout(
         connection.stream,
         connection.read_buf,
         connection.write_buf,
         hyper_req,
         recycler,
+        response_body_read_timeout,
     )
     .await?;
     retain_active_permit(response.response.body_mut(), Some(active_permit));
@@ -727,17 +754,17 @@ async fn take_reusable_plain_http_stream(
     }
 }
 
-async fn proxy_https_with_options(
+async fn proxy_https_with_options_with_response_body_timeout(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,
     origin: &OriginEndpoint,
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
     verify_upstream_cert: bool,
-    timeout_dur: std::time::Duration,
+    options: HttpOriginOptions<'_>,
 ) -> Result<Http1ResponseWithInterim> {
     #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
-    let _ = timeout_dur;
+    let _ = options.timeout;
     #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
     if verify_upstream_cert
         && trust.is_none()
@@ -751,7 +778,7 @@ async fn proxy_https_with_options(
             &h3_origin,
             proxy_name,
             None,
-            timeout_dur,
+            options.timeout,
         )
         .await
         {
@@ -791,11 +818,12 @@ async fn proxy_https_with_options(
             let hyper_req = req
                 .into_http_for_codec()
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
-            let proxied = send_h2_request_with_sender(
+            let proxied = send_h2_request_with_sender_with_response_body_timeout(
                 hyper_req,
                 ready,
                 Some(shared.upstream_cert.clone()),
                 Some(shared.inflight_streams.clone()),
+                options.response_body_read_timeout,
             )
             .await;
             if proxied.is_err() {
@@ -805,7 +833,13 @@ async fn proxy_https_with_options(
         }
         HttpsConnectionAcquisition::H1(entry) => {
             let req = prepare_proxy_http1_request(req, host_authority.as_str(), proxy_name)?;
-            shared::send_tls_http1_with_recycle(slot, entry, req).await
+            shared::send_tls_http1_with_recycle_with_response_body_timeout(
+                slot,
+                entry,
+                req,
+                options.response_body_read_timeout,
+            )
+            .await
         }
     }
 }

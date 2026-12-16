@@ -182,7 +182,7 @@ where
         let Self {
             interim,
             raw,
-            response_body_read_timeout: _,
+            response_body_read_timeout,
             stream,
             read_buf,
             write_buf,
@@ -199,8 +199,11 @@ where
             read_buf,
             write_buf,
             recycler,
-            headers,
-            max_body_frame_size,
+            response::RawResponseBuildOptions {
+                materialized_headers: headers,
+                max_body_frame_size,
+                response_body_read_timeout,
+            },
         );
         retain_active_permit(response.body_mut(), active_permit);
         Ok(Http1ResponseWithInterim {
@@ -284,17 +287,19 @@ where
         BytesMut::with_capacity(512),
         req,
         head_idle_timeout,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         None,
     )
     .await
 }
 
-pub(crate) async fn send_http1_request_with_interim_reusable<S>(
+pub(crate) async fn send_http1_request_with_interim_reusable_with_response_body_timeout<S>(
     stream: S,
     read_buf: BytesMut,
     write_buf: BytesMut,
     req: Request<Body>,
     recycler: Http1ConnectionRecycler<S>,
+    response_body_read_timeout: tokio::time::Duration,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -305,6 +310,7 @@ where
         write_buf,
         req,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        response_body_read_timeout,
         Some(recycler),
     )
     .await
@@ -405,6 +411,7 @@ async fn send_http1_request_with_interim_inner<S>(
     mut write_buf: BytesMut,
     req: Request<Body>,
     head_idle_timeout: tokio::time::Duration,
+    response_body_read_timeout: tokio::time::Duration,
     recycler: Option<Http1ConnectionRecycler<S>>,
 ) -> Result<Http1ResponseWithInterim>
 where
@@ -420,7 +427,14 @@ where
     )
     .await?;
     let recycler = recycler.filter(|_| request_method != http::Method::CONNECT);
-    let response = response::build_response(stream, final_head, buffered_body, write_buf, recycler);
+    let response = response::build_response_with_timeout(
+        stream,
+        final_head,
+        buffered_body,
+        write_buf,
+        recycler,
+        response_body_read_timeout,
+    );
     Ok(Http1ResponseWithInterim {
         interim,
         response: OwnerResponse::from_http(response),

@@ -1866,12 +1866,13 @@ async fn framing_rejected_h1_request_never_recycles_upstream_connection() {
         .headers_mut()
         .append(CONTENT_LENGTH, HeaderValue::from_static("6"));
 
-    let error = crate::upstream::raw_http1::send_http1_request_with_interim_reusable(
+    let error = crate::upstream::raw_http1::send_http1_request_with_interim_reusable_with_response_body_timeout(
         stream,
         BytesMut::new(),
         BytesMut::new(),
         request,
         recycler,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .err()

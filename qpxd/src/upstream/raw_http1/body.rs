@@ -85,6 +85,10 @@ impl<S> Http1ResponseBody<S> {
         }
     }
 
+    pub(super) fn set_read_timeout(&mut self, timeout: Duration) {
+        self.read_timeout = timeout;
+    }
+
     fn finish(&mut self) {
         let Some(stream) = self.stream.take() else {
             return;

@@ -1,6 +1,6 @@
 use crate::http::codec::h2::{
-    InflightCounterGuard, h2_response_to_owner_with_inflight, http_uri_to_http1_uri,
-    parse_declared_content_length,
+    H2_BODY_IDLE_TIMEOUT, InflightCounterGuard, h2_response_to_owner_with_inflight_and_timeout,
+    http_uri_to_http1_uri, parse_declared_content_length,
 };
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use crate::upstream::raw_http1::Http1ResponseWithInterim;
@@ -47,9 +47,26 @@ impl Drop for UploadTaskAbort {
 
 pub(super) async fn send_h2_request_with_sender(
     req: hyper::Request<Body>,
+    sender: h2::client::SendRequest<Bytes>,
+    upstream_cert: Option<UpstreamCertificateInfo>,
+    inflight_streams: Option<Arc<AtomicUsize>>,
+) -> Result<Http1ResponseWithInterim> {
+    send_h2_request_with_sender_with_response_body_timeout(
+        req,
+        sender,
+        upstream_cert,
+        inflight_streams,
+        H2_BODY_IDLE_TIMEOUT,
+    )
+    .await
+}
+
+pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
+    req: hyper::Request<Body>,
     mut sender: h2::client::SendRequest<Bytes>,
     upstream_cert: Option<UpstreamCertificateInfo>,
     inflight_streams: Option<Arc<AtomicUsize>>,
+    response_body_read_timeout: std::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let inflight = InflightCounterGuard::reserve(inflight_streams);
     let (parts, mut body) = req.into_parts();
@@ -100,7 +117,11 @@ pub(super) async fn send_h2_request_with_sender(
         recv.as_mut().poll(cx)
     })
     .await?;
-    let mut response = h2_response_to_owner_with_inflight(response, inflight)?;
+    let mut response = h2_response_to_owner_with_inflight_and_timeout(
+        response,
+        inflight,
+        response_body_read_timeout,
+    )?;
     if !upload_consumed {
         // A final response can precede upload EOF. Keep the upload alive with
         // the response body; dropping that body aborts the upload instead of

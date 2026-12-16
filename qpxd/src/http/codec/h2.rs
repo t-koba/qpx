@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 use tokio::time::{Duration, Sleep, timeout};
 use tracing::{debug, warn};
 
-const H2_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const H2_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const H2_ABANDONED_REQUEST_DRAIN_LIMIT: usize = 1024 * 1024;
 const H2_INITIAL_STREAM_WINDOW_SIZE: u32 = 1024 * 1024;
 const H2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
@@ -810,12 +810,13 @@ pub(crate) fn h2_response_to_hyper(
     Ok(h2_response_to_owner(H2_BODY_IDLE_TIMEOUT, response)?.into_http_for_library())
 }
 
-pub(crate) fn h2_response_to_owner_with_inflight(
+pub(crate) fn h2_response_to_owner_with_inflight_and_timeout(
     response: ::http::Response<RecvStream>,
     inflight: InflightCounterGuard,
+    idle_timeout: Duration,
 ) -> Result<OwnerResponse<Body>> {
     Ok(own_h2_response(response, "HTTP/2 response")?
-        .map_body(|body| h2_response_body(body, inflight, H2_BODY_IDLE_TIMEOUT)))
+        .map_body(|body| h2_response_body(body, inflight, idle_timeout)))
 }
 
 enum H2RecvBodyKind {

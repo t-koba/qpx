@@ -598,7 +598,8 @@ async fn invalid_h2_response_releases_inflight_on_conversion_error() {
     let reservation = InflightCounterGuard::reserve(Some(inflight.clone()));
     assert_eq!(inflight.load(Ordering::Relaxed), 4);
 
-    let result = h2_response_to_owner_with_inflight(response, reservation);
+    let result =
+        h2_response_to_owner_with_inflight_and_timeout(response, reservation, H2_BODY_IDLE_TIMEOUT);
 
     assert!(result.is_err(), "invalid final status must be rejected");
     assert_eq!(inflight.load(Ordering::Relaxed), 3);
@@ -611,7 +612,8 @@ async fn empty_h2_response_releases_inflight_immediately() {
     let reservation = InflightCounterGuard::reserve(Some(inflight.clone()));
 
     let converted =
-        h2_response_to_owner_with_inflight(response, reservation).expect("convert response");
+        h2_response_to_owner_with_inflight_and_timeout(response, reservation, H2_BODY_IDLE_TIMEOUT)
+            .expect("convert response");
 
     assert!(converted.body().is_end_stream());
     assert_eq!(inflight.load(Ordering::Relaxed), 0);
@@ -624,7 +626,8 @@ async fn nonempty_h2_response_retains_inflight_until_body_drop() {
     let reservation = InflightCounterGuard::reserve(Some(inflight.clone()));
 
     let converted =
-        h2_response_to_owner_with_inflight(response, reservation).expect("convert response");
+        h2_response_to_owner_with_inflight_and_timeout(response, reservation, H2_BODY_IDLE_TIMEOUT)
+            .expect("convert response");
 
     assert!(!converted.body().is_end_stream());
     assert_eq!(inflight.load(Ordering::Relaxed), 1);
@@ -639,7 +642,8 @@ async fn nonempty_h2_response_releases_inflight_after_body_consumption() {
     let reservation = InflightCounterGuard::reserve(Some(inflight.clone()));
 
     let converted =
-        h2_response_to_owner_with_inflight(response, reservation).expect("convert response");
+        h2_response_to_owner_with_inflight_and_timeout(response, reservation, H2_BODY_IDLE_TIMEOUT)
+            .expect("convert response");
 
     assert_eq!(inflight.load(Ordering::Relaxed), 1);
     let bytes = to_bytes(converted.into_head_and_body().1)
@@ -2041,4 +2045,69 @@ async fn send_h2_responses_stay_window_backed_across_concurrent_streams() {
     .await
     .expect("concurrent bodies completion timeout");
     assert_eq!(completed.load(Ordering::SeqCst), streams);
+}
+
+#[tokio::test]
+async fn upstream_h2_response_body_idle_timeout_uses_configured_timeout() {
+    // The reverse origin converts the upstream H2 response with the route's
+    // streaming timeout; an idle body must fail fast instead of stalling on
+    // the 30-second default.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        let mut connection = h2::server::handshake(socket).await.expect("handshake");
+        let (request, mut respond) = connection
+            .accept()
+            .await
+            .expect("request state")
+            .expect("request");
+        drop(request);
+        let response = ::http::Response::builder()
+            .status(200)
+            .body(())
+            .expect("response");
+        // Headers only: keep the stream open without DATA so the body idles.
+        let _stream = respond
+            .send_response(response, false)
+            .expect("send response");
+        poll_fn(|cx| connection.poll_closed(cx))
+            .await
+            .expect("connection close");
+    });
+
+    let socket = TcpStream::connect(addr).await.expect("connect");
+    let (mut client, connection) = h2::client::handshake(socket).await.expect("handshake");
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client = client.ready().await.expect("ready");
+    let request = ::http::Request::builder()
+        .method("GET")
+        .uri("https://reverse_edges.test/idle-body")
+        .body(())
+        .expect("request");
+    let (response, _) = client.send_request(request, true).expect("send request");
+    let response = response.await.expect("response headers");
+    assert!(
+        !response.body().is_end_stream(),
+        "test response body must stay open"
+    );
+    let converted = h2_response_to_owner_with_inflight_and_timeout(
+        response,
+        InflightCounterGuard::reserve(None),
+        Duration::from_millis(50),
+    )
+    .expect("convert response");
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        to_bytes(converted.into_head_and_body().1),
+    )
+    .await
+    .expect("body read must finish")
+    .expect_err("idle upstream body must time out");
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected body error: {err}"
+    );
 }
