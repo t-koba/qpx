@@ -130,8 +130,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y netcat-openbsd lsof curl openssl procps redis-server
+          bash scripts/install-ubuntu-packages.sh netcat-openbsd lsof curl openssl procps redis-server
       - name: build qpxd (no warnings)
         env:
           RUSTFLAGS: "-D warnings"
@@ -198,8 +197,7 @@ jobs:
           shared-key: provider-neutral-matrix
       - name: install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y curl jq netcat-openbsd python3
+          bash scripts/install-ubuntu-packages.sh curl jq netcat-openbsd python3
       - name: build the single qpxd binary used by every provider
         env:
           RUSTFLAGS: "-D warnings"
@@ -220,8 +218,7 @@ jobs:
           shared-key: webdav-external-compliance
       - name: install build and runtime dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y automake autoconf libtool make gcc jq netcat-openbsd python3 python3-venv
+          bash scripts/install-ubuntu-packages.sh automake autoconf libtool make gcc jq netcat-openbsd python3 python3-venv
       - name: build qpxd
         env:
           RUSTFLAGS: "-D warnings"
@@ -293,8 +290,7 @@ jobs:
           shared-key: external-h3-${{ matrix.backend }}-${{ matrix.client }}
       - name: install common dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
+          bash scripts/install-ubuntu-packages.sh autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
       - name: build qpxd backend
         env:
           RUSTFLAGS: "-D warnings"
@@ -441,8 +437,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: criterion streaming throughput bench
         id: criterion_streaming_throughput_bench
         continue-on-error: true
@@ -617,8 +612,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: external proxy comparison bench
         id: external_proxy_comparison_bench
         continue-on-error: true
@@ -716,8 +710,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: external http2 comparison bench
         id: external_http2_comparison_bench
         continue-on-error: true
@@ -804,8 +797,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: external long streaming comparison bench
         id: external_long_streaming_comparison_bench
         continue-on-error: true
@@ -881,8 +873,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: allocation profile
         id: allocation_profile
         continue-on-error: true
@@ -959,8 +950,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: netem proxy comparison bench
         id: netem_proxy_comparison_bench
         continue-on-error: true
@@ -1019,8 +1009,7 @@ jobs:
           scripts/check-perf-runner.sh
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: http3 interop matrix
         id: http3_interop_matrix
         continue-on-error: true
@@ -1082,8 +1071,7 @@ jobs:
         run: cargo build -p qpxd --profile callgrind --locked --bin qpxd --features http3-backend-qpx
       - name: install proxy comparison packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: callgrind hot path profile
         id: callgrind_hot_path_profile
         continue-on-error: true

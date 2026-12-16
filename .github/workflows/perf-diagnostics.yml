@@ -104,18 +104,17 @@ jobs:
       - name: install comparison dependencies
         if: env.CATEGORY != 'scheduler-accounting'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
+          bash scripts/install-ubuntu-packages.sh apache2 apache2-utils lighttpd nginx nghttp2-client openssl squid strace time valgrind wrk jq
           if [[ "${{ env.CATEGORY }}" = http2-drain-contract || "${{ env.CATEGORY }}" = http2-drain-matrix || "${{ env.CATEGORY }}" = http2-drain-control || "${{ env.CATEGORY }}" = http2-revision ]]; then
-            sudo apt-get install -y cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
+            bash scripts/install-ubuntu-packages.sh cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
         if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline')
         run: |
           if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
-            sudo apt-get install -y "linux-tools-$(uname -r)" ripgrep
+            bash scripts/install-ubuntu-packages.sh "linux-tools-$(uname -r)" ripgrep
           else
-            sudo apt-get install -y linux-tools-generic ripgrep
+            bash scripts/install-ubuntu-packages.sh linux-tools-generic ripgrep
           fi
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           mkdir -p target/perf
