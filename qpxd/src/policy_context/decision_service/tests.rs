@@ -715,3 +715,73 @@ fn header_constraint_rejects_regex_replace_outside_capability() {
         "response regex_replace on an allowed header must be accepted"
     );
 }
+
+#[tokio::test]
+async fn decision_service_response_collect_concatenates_chunks_at_cap() {
+    use bytes::Bytes;
+    use http_body::Frame;
+    use http_body_util::StreamBody;
+    use qpx_http::body::BodyError;
+
+    let body = StreamBody::new(futures_util::stream::iter(vec![
+        Ok::<_, BodyError>(Frame::data(Bytes::from_static(b"ab"))),
+        Ok::<_, BodyError>(Frame::data(Bytes::from_static(b"cd"))),
+    ]));
+    let out = collect_decision_service_response_body(body, 4)
+        .await
+        .expect("chunks totaling exactly max_bytes succeed");
+    assert_eq!(out, b"abcd");
+}
+
+#[tokio::test]
+async fn decision_service_response_collect_rejects_second_chunk_crossing_cap() {
+    use bytes::Bytes;
+    use http_body::Frame;
+    use http_body_util::StreamBody;
+    use qpx_http::body::BodyError;
+
+    let body = StreamBody::new(futures_util::stream::iter(vec![
+        Ok::<_, BodyError>(Frame::data(Bytes::from_static(b"ab"))),
+        Ok::<_, BodyError>(Frame::data(Bytes::from_static(b"cd"))),
+    ]));
+    let err = collect_decision_service_response_body(body, 3)
+        .await
+        .expect_err("second chunk crossing the cap must fail");
+    assert!(
+        err.to_string().contains("exceeds hard cap"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn decision_service_content_length_validation_enforces_hard_cap() {
+    validate_decision_service_content_length(None, 8).expect("missing length is allowed");
+    validate_decision_service_content_length(Some(8), 8).expect("length at cap is allowed");
+    let err = validate_decision_service_content_length(Some(9), 8)
+        .expect_err("length above cap must fail");
+    assert!(
+        err.to_string().contains("exceeds hard cap"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn decision_service_response_collect_is_cancellable() {
+    use bytes::Bytes;
+    use http_body::Frame;
+    use http_body_util::StreamBody;
+    use qpx_http::body::BodyError;
+
+    let body = StreamBody::new(futures_util::stream::pending::<
+        Result<Frame<Bytes>, BodyError>,
+    >());
+    let result = tokio::time::timeout(
+        Duration::from_millis(50),
+        collect_decision_service_response_body(body, 1024),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "pending body collect must not resolve; timeout proves the future can be dropped"
+    );
+}

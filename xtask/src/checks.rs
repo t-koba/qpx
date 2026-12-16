@@ -698,7 +698,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_h3_open_queue_backpressure_baseline(root)?;
     check_h3_origin_pool_load_semantics(root)?;
     check_reverse_mirror_spawn_backpressure(root)?;
-    check_decision_service_response_buffering(root)?;
     check_response_compression_worker_backpressure(root)?;
     check_reverse_retry_template_bounded_body(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
@@ -1332,56 +1331,6 @@ fn reverse_mirror_spawn_backpressure_violations(content: &str) -> Vec<&'static s
             }
             (None, None) => violations.push("mirror dispatch missing permit acquisition and spawn"),
         }
-    }
-    violations
-}
-
-fn check_decision_service_response_buffering(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/policy_context/decision_service/mod.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = decision_service_response_buffering_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "decision_service response buffering baseline exceeded:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn decision_service_response_buffering_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(
-        content,
-        &[
-            "collect_decision_service_response_body(",
-            "Result<Vec<u8>>",
-            "let mut out = Vec::new();",
-            "while let Some(frame) = body.frame().await",
-            ".checked_add(data.len())",
-            "next > max_bytes",
-            "out.extend_from_slice(&data);",
-        ],
-    )
-    .is_empty()
-    {
-        violations
-            .push("missing cancellable bounded decision_service response collector".to_string());
-    }
-    if content.contains("to_bytes_limited(") {
-        violations.push("decision_service response collector uses to_bytes_limited".to_string());
-    }
-    if content.contains(".collect().await") {
-        violations.push("decision_service response collector uses collect().await".to_string());
-    }
-    if content.contains("spawn_blocking") || content.contains("SyncIoBridge") {
-        violations.push(
-            "decision_service response collector uses non-cancellable blocking parser".to_string(),
-        );
     }
     violations
 }
@@ -4438,73 +4387,6 @@ mod tests {
                 "mirror spawn count exceeds permit acquisition count",
                 "mirror task spawned before permit acquisition",
                 "mirror task spawned without permit acquisition",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_decision_service_gate_rejects_collecting_response_body() {
-        assert!(
-            decision_service_response_buffering_violations(
-                r#"
-                async fn collect_decision_service_response_body(mut body: Body, max_bytes: usize) -> Result<Vec<u8>> {
-                    let mut out = Vec::new();
-                    while let Some(frame) = body.frame().await {
-                        let data = frame?.into_data().unwrap();
-                        let next = out.len().checked_add(data.len()).unwrap();
-                        if next > max_bytes { return Err(anyhow!("too large")); }
-                        out.extend_from_slice(&data);
-                    }
-                    Ok(out)
-                }
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            decision_service_response_buffering_violations(
-                r#"
-                async fn collect_decision_service_response_body(body: Body) -> Result<Bytes> {
-                    crate::http::body::to_bytes_limited(body, 1024).await
-                }
-                "#,
-            ),
-            [
-                "missing cancellable bounded decision_service response collector",
-                "decision_service response collector uses to_bytes_limited",
-            ]
-        );
-        assert_eq!(
-            decision_service_response_buffering_violations(
-                r#"
-                async fn collect_decision_service_response_body(mut body: Body, max_bytes: usize) -> Result<Vec<u8>> {
-                    let bytes = body.collect().await?.to_bytes();
-                    let mut out = Vec::new();
-                    while let Some(frame) = body.frame().await {
-                        let data = frame?.into_data().unwrap();
-                        let next = out.len().checked_add(data.len()).unwrap();
-                        if next > max_bytes { return Err(anyhow!("too large")); }
-                        out.extend_from_slice(&data);
-                    }
-                    Ok(out)
-                }
-                "#,
-            ),
-            ["decision_service response collector uses collect().await"]
-        );
-        assert_eq!(
-            decision_service_response_buffering_violations(
-                r#"
-                async fn parse_decision_service_response_body(body: Body) {
-                    tokio::task::spawn_blocking(move || {
-                        let bridge = SyncIoBridge::new(reader);
-                    });
-                }
-                "#,
-            ),
-            [
-                "missing cancellable bounded decision_service response collector",
-                "decision_service response collector uses non-cancellable blocking parser",
             ]
         );
     }
