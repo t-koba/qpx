@@ -5,7 +5,6 @@ pub mod handle_common;
 
 #[cfg(any(
     feature = "auth-basic",
-    feature = "auth-digest",
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
 ))]
 use anyhow::anyhow;
@@ -26,8 +25,6 @@ use common::{build_h3_test_client_config, build_quinn_client_endpoint};
 use common::{read_http1_head, serve_tcp_echo_once, spawn_qpxd_on_random_port, temp_dir};
 #[cfg(feature = "auth-basic")]
 use common::{send_http1_and_read_head, serve_http1_capture_once};
-#[cfg(feature = "auth-digest")]
-use sha2::{Digest, Sha256};
 #[cfg(any(
     feature = "auth-basic",
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
@@ -88,69 +85,6 @@ fn header_values(headers: &[(String, String)], name: &str) -> Vec<String> {
         .filter(|(key, _)| key == &name)
         .map(|(_, value)| value.clone())
         .collect()
-}
-
-#[cfg(feature = "auth-digest")]
-fn build_digest_proxy_authorization(
-    challenge: &str,
-    username: &str,
-    password: &str,
-    method: &str,
-    uri: &str,
-) -> Result<String> {
-    let params = parse_digest_challenge(challenge);
-    let realm = params
-        .get("realm")
-        .ok_or_else(|| anyhow!("digest challenge missing realm"))?;
-    let nonce = params
-        .get("nonce")
-        .ok_or_else(|| anyhow!("digest challenge missing nonce"))?;
-    let opaque = params
-        .get("opaque")
-        .ok_or_else(|| anyhow!("digest challenge missing opaque"))?;
-    let algorithm = params
-        .get("algorithm")
-        .map(String::as_str)
-        .unwrap_or("SHA-256");
-    let cnonce = "abcdef0123456789";
-    let nc = "00000001";
-    let qop = "auth";
-    let ha1 = sha256_hex(format!("{username}:{realm}:{password}").as_bytes());
-    let ha2 = sha256_hex(format!("{method}:{uri}").as_bytes());
-    let response = sha256_hex(format!("{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}").as_bytes());
-    Ok(format!(
-        "Digest username=\"{username}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", response=\"{response}\", algorithm={algorithm}, qop={qop}, nc={nc}, cnonce=\"{cnonce}\", opaque=\"{opaque}\""
-    ))
-}
-
-#[cfg(feature = "auth-digest")]
-fn parse_digest_challenge(input: &str) -> std::collections::HashMap<String, String> {
-    let payload = input
-        .strip_prefix("Digest ")
-        .or_else(|| input.strip_prefix("Digest"))
-        .unwrap_or(input)
-        .trim();
-    let mut out = std::collections::HashMap::new();
-    for part in payload.split(',') {
-        let Some((name, value)) = part.trim().split_once('=') else {
-            continue;
-        };
-        out.insert(
-            name.trim().to_ascii_lowercase(),
-            value.trim().trim_matches('"').to_string(),
-        );
-    }
-    out
-}
-
-#[cfg(feature = "auth-digest")]
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
 }
 
 // Shared CONNECT-UDP post-FIN response fixture. A backend may deliver the

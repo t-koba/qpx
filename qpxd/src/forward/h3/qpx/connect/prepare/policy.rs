@@ -111,31 +111,6 @@ pub(super) async fn evaluate_connect_policy(
             .await?;
             return Ok(None);
         }
-        #[cfg(feature = "auth-basic")]
-        Ok(ForwardPolicyDecision::Forbidden) => {
-            let log_context = context.identity.to_log_context(None, None, None);
-            let response = finalize_h3_connect_auth_response(
-                proxy_name,
-                forbidden(state.messages.forbidden.as_str()),
-            );
-            send_qpx_policy_response(
-                req_stream,
-                response,
-                H3ConnectAuditContext {
-                    state: &state,
-                    listener_name: handler.listener_name.as_ref(),
-                    remote_ip: conn.remote_addr.ip(),
-                    host: context.host.as_str(),
-                    path: context.audit_path.as_deref(),
-                    outcome: crate::http::dispatch::DispatchOutcome::Forbidden,
-                    matched_rule: None,
-                    decision_service_policy_id: None,
-                    log_context: &log_context,
-                },
-            )
-            .await?;
-            return Ok(None);
-        }
         Err(err) => {
             warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT policy evaluation failed");
             send_qpx_static_response(

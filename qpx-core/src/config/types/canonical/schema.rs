@@ -1,9 +1,8 @@
 use crate::config::defaults::default_runtime_cache_writeback_concurrency;
 use crate::config::{
-    DEFAULT_DIGEST_NONCE_TTL_SECS, DEFAULT_LDAP_CACHE_TTL_SECS, MAX_CACHE_WRITEBACK_CONCURRENCY,
-    MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES, MAX_OBSERVED_BODY_BYTES,
-    MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES, MAX_SSE_LINE_BYTES,
-    MAX_SSE_STREAM_DURATION_MS,
+    MAX_CACHE_WRITEBACK_CONCURRENCY, MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES,
+    MAX_OBSERVED_BODY_BYTES, MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES,
+    MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
 };
 use serde_json::json;
 
@@ -12,6 +11,13 @@ fn nullable_schema(schema: serde_json::Value) -> serde_json::Value {
 }
 
 pub fn canonical_schema_value() -> serde_json::Value {
+    let rule_auth_schema = nullable_schema(json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "require": {"type": "array", "items": {"const": "local"}}
+        }
+    }));
     let reverse_route_schema = json!({
         "type": "object",
         "required": ["match", "target"],
@@ -739,7 +745,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "properties": {
                     "tls_inspection": {"type": ["object", "null"]},
                     "connection_filter": {"type": "array", "items": {"type": "object"}},
-                    "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}},
+                    "rules": {"type": "array", "items": {"type": "object", "properties": {"auth": rule_auth_schema.clone(), "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}},
                     "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})),
                     "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})),
                     "ftp": {"$ref": "#/$defs/ftpConfig"},
@@ -867,13 +873,18 @@ pub fn canonical_schema_value() -> serde_json::Value {
                 "properties": {
                     "auth": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
-                            "digest_nonce_ttl_secs": {"type": ["integer", "null"], "minimum": 1, "default": DEFAULT_DIGEST_NONCE_TTL_SECS},
-                            "ldap": {
-                                "type": ["object", "null"],
-                                "properties": {
-                                    "cache_ttl_secs": {"type": ["integer", "null"], "minimum": 1, "default": DEFAULT_LDAP_CACHE_TTL_SECS},
-                                    "timeout_ms": {"type": "integer", "minimum": 1}
+                            "users": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["username", "password"],
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "username": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                        "password": {"type": "string", "minLength": 1, "pattern": "\\S"}
+                                    }
                                 }
                             }
                         }
@@ -1060,14 +1071,14 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "forward"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "upstream_proxy": {"type": ["string", "null"]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"auth": rule_auth_schema.clone(), "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         },
                         {"type": "object", "required": ["kind", "name", "listen"], "additionalProperties": false, "properties": {"kind": {"const": "reverse"}, "name": {"type": "string"}, "listen": {"type": "string"}, "tls": {"type": ["object", "null"]}, "http3": nullable_schema(json!({"$ref": "#/$defs/reverseHttp3Config"})), "xdp": {"type": ["object", "null"]}, "enforce_sni_host_match": {"type": "boolean"}, "sni_host_exceptions": {"type": "array", "items": {"type": "string"}}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "routes": {"type": "array", "items": reverse_route_schema}, "tls_passthrough_routes": {"type": "array", "items": {"type": "object"}}}},
                         {
                             "allOf": [
                                 {"$ref": "#/$defs/commonEdgeFields"},
-                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
+                                {"type": "object", "required": ["kind", "name", "listen", "default_action"], "additionalProperties": false, "properties": {"kind": {"const": "transparent"}, "name": {"type": "string"}, "listen": {"type": "string"}, "default_action": {"type": "object"}, "original_dst": {"anyOf": [{"$ref": "#/$defs/originalDst"}, {"type": "null"}]}, "tls_inspection": {"type": ["object", "null"]}, "connection_filter": {"type": "array", "items": {"type": "object"}}, "rules": {"type": "array", "items": {"type": "object", "properties": {"auth": rule_auth_schema.clone(), "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}}}}, "http3": nullable_schema(json!({"$ref": "#/$defs/ingressHttp3Config"})), "connect_tcp": nullable_schema(json!({"$ref": "#/$defs/connectTcpConfig"})), "ftp": {"$ref": "#/$defs/ftpConfig"}, "xdp": {"type": ["object", "null"]}, "cache": {"anyOf": [{"$ref": "#/$defs/cachePolicy"}, {"type": "null"}]}, "capture": {"anyOf": [{"$ref": "#/$defs/capturePolicy"}, {"type": "null"}]}, "rate_limit": {"anyOf": [{"$ref": "#/$defs/rateLimitConfig"}, {"type": "null"}]}, "policy_context": {"type": ["object", "null"]}, "destination_resolution": {"type": ["object", "null"], "properties": {"min_confidence": {"type": ["object", "null"], "properties": {"category": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}, "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}}}}}, "http": {"$ref": "#/$defs/httpPolicy"}, "http_guard_profile": {"type": ["string", "null"]}, "modules": {"type": "array", "items": {"type": "string"}}, "http_modules": {"type": "array", "items": {"$ref": "#/$defs/httpModule"}}, "streaming": {"anyOf": [{"$ref": "#/$defs/streamingConfig"}, {"type": "null"}]}, "grpc": {"anyOf": [{"$ref": "#/$defs/grpcConfig"}, {"type": "null"}]}, "sse": {"anyOf": [{"$ref": "#/$defs/sseStreamingPolicy"}, {"type": "null"}]}, "streaming_requirement": {"anyOf": [{"enum": ["preferred", "required"]}, {"type": "null"}]}}}
                             ]
                         }
                     ]

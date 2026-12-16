@@ -8,8 +8,6 @@ use crate::http::dispatch::{
     DispatchConnectRuleContextInput, DispatchOutcome, build_dispatch_connect_rule_context,
 };
 use crate::http::local_response::finalized_local_response;
-#[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 use crate::http::protocol::common::{
     blocked_response as blocked, connect_established_response as connect_established,
     too_many_requests_response as too_many_requests,
@@ -214,15 +212,6 @@ pub(super) async fn handle_connect(
                 proxy_auth_required(chal, state.messages.proxy_auth_required.as_str()),
                 &log_context,
                 DispatchOutcome::Challenge
-            ));
-        }
-        #[cfg(feature = "auth-basic")]
-        ForwardPolicyDecision::Forbidden => {
-            let log_context = identity.to_log_context(None, None, None);
-            return Ok(pre_access_response!(
-                forbidden(state.messages.forbidden.as_str()),
-                &log_context,
-                DispatchOutcome::Forbidden
             ));
         }
     };

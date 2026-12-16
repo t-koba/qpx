@@ -121,7 +121,7 @@ jobs:
         if: matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
         env:
           CARGO_TARGET_DIR: target/alternate-features-preflight
-          QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap
+          QPXD_SAMPLE_NATIVE_FEATURES: auth-basic
           RUSTFLAGS: "-D warnings"
         shell: bash
         run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features "${QPXD_SAMPLE_NATIVE_FEATURES}"

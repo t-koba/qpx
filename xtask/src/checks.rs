@@ -736,8 +736,6 @@ fn secret_zeroize_boundary_violations(
             "struct LocalPasswordDigest",
             "impl Drop for LocalPasswordDigest",
             "self.0.zeroize();",
-            "struct LocalDigestHa1",
-            "impl Drop for LocalDigestHa1",
         ],
     ));
     violations
@@ -2503,7 +2501,7 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
     if alternate.is_empty()
         || !alternate.contains("shell: bash")
         || !alternate.contains("CARGO_TARGET_DIR: target/alternate-features-preflight")
-        || !alternate.contains("QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap")
+        || !alternate.contains("QPXD_SAMPLE_NATIVE_FEATURES: auth-basic")
         || !alternate.contains("run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features \"${QPXD_SAMPLE_NATIVE_FEATURES}\"")
     {
         violations.push(
@@ -4391,8 +4389,8 @@ mod tests {
                 "stage all six archives",
             ),
             (
-                "QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap",
                 "QPXD_SAMPLE_NATIVE_FEATURES: auth-basic",
+                "QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap",
                 "alternate qpxd feature variant",
             ),
             (
@@ -4635,7 +4633,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_zeroize_gate_requires_hmac_and_auth_digest_zeroization() {
+    fn secret_zeroize_gate_requires_hmac_and_local_password_digest_zeroization() {
         let util = r#"
             use zeroize::Zeroizing;
             fn load() {
@@ -4647,10 +4645,6 @@ mod tests {
             use zeroize::Zeroize;
             struct LocalPasswordDigest([u8; 32]);
             impl Drop for LocalPasswordDigest {
-                fn drop(&mut self) { self.0.zeroize(); }
-            }
-            struct LocalDigestHa1(String);
-            impl Drop for LocalDigestHa1 {
                 fn drop(&mut self) { self.0.zeroize(); }
             }
         "#;
@@ -4668,8 +4662,6 @@ mod tests {
                 "struct LocalPasswordDigest",
                 "impl Drop for LocalPasswordDigest",
                 "self.0.zeroize();",
-                "struct LocalDigestHa1",
-                "impl Drop for LocalDigestHa1",
             ]
         );
     }

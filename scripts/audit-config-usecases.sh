@@ -70,15 +70,11 @@ assert_all config/usecases/02-secure-egress/forward-upstream-chain.yaml \
   "named upstream" '^upstreams:' \
   "proxy action" 'type:[[:space:]]*proxy' \
   "upstream reference" 'upstream:'
-assert_all config/usecases/02-secure-egress/forward-local-auth-basic-digest.yaml \
+assert_all config/usecases/02-secure-egress/forward-local-auth-basic.yaml \
   "local auth users" 'auth:' \
-  "cleartext password sample" 'password:' \
-  "digest HA1 sample" 'ha1:'
-assert_all config/usecases/02-secure-egress/forward-ldap-group-policy.yaml \
-  "LDAP source" 'ldap:' \
-  "LDAP user filter" 'user_filter:' \
-  "LDAP group filter" 'group_filter:' \
-  "LDAP group attribute" 'group_attr:'
+  "password credentials" 'password:' \
+  "local Basic requirement" 'require:' \
+  "local provider" '^[[:space:]]*-[[:space:]]*local'
 assert_all config/usecases/02-secure-egress/forward-trusted-identity-decision-service.yaml \
   "trusted identity source" 'trusted_headers|trusted_header' \
   "decision service" 'decision_service'

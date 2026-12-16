@@ -21,8 +21,6 @@ use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
 use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
 use crate::http::local_response::finalized_local_response;
-#[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 use crate::http::protocol::common::{
     blocked_response as blocked, http_version_label,
     too_many_requests_response as too_many_requests,
@@ -213,15 +211,6 @@ pub(super) async fn handle_h2_extended_connect(
                 proxy_auth_required(chal, state.messages.proxy_auth_required.as_str()),
                 &log_context,
                 DispatchOutcome::Challenge
-            ));
-        }
-        #[cfg(feature = "auth-basic")]
-        ForwardPolicyDecision::Forbidden => {
-            let log_context = identity.to_log_context(None, None, None);
-            return Ok(pre_access_response!(
-                forbidden(state.messages.forbidden.as_str()),
-                &log_context,
-                DispatchOutcome::Forbidden
             ));
         }
     };
@@ -694,13 +683,6 @@ async fn handle_h2_connect_tcp(
             return Ok(tcp_access_response!(
                 http_auth_required(chal, state.messages.proxy_auth_required.as_str()),
                 DispatchOutcome::Challenge
-            ));
-        }
-        #[cfg(feature = "auth-basic")]
-        ForwardPolicyDecision::Forbidden => {
-            return Ok(tcp_access_response!(
-                forbidden(state.messages.forbidden.as_str()),
-                DispatchOutcome::Forbidden
             ));
         }
     };

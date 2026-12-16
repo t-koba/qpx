@@ -54,7 +54,6 @@ run_check() {
   local config_file="$1"
   echo "==> $config_file"
   env \
-    LDAP_BIND_PASSWORD="sample-bind-password" \
     CACHE_GW_AUTH_HEADER="Bearer sample-token" \
     EDGE_JWT_HMAC_SECRET="sample-hs256-secret" \
     XDG_RUNTIME_DIR="$RUNTIME_DIR" \
@@ -96,7 +95,7 @@ main() {
   require_cmd openssl
 
   echo "[CONFIG] building qpxd and qpxf"
-  cargo build -q -p qpxd -p qpxf --locked --features qpxd/auth-digest,qpxd/auth-ldap --target-dir "$RUSTLS_TARGET_DIR"
+  cargo build -q -p qpxd -p qpxf --locked --features qpxd/auth-basic --target-dir "$RUSTLS_TARGET_DIR"
 
   if [ ! -x "$QPXD_BUILD_BIN" ]; then
     echo "missing built qpxd binary: $QPXD_BUILD_BIN" >&2

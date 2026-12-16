@@ -9,8 +9,8 @@ qpx is a traffic-processing edge, protocol gateway, observability edge, and
 policy enforcement point, not a primary enterprise authentication authority. In
 production, identity should normally arrive from an external IdP, mTLS gateway,
 signed assertion, or `decision_service`; qpx enforces policy from that trusted
-context. Built-in Basic/Digest/LDAP auth is for labs, small deployments, and
-local edge use.
+context. Optional built-in Basic authentication serves small deployments that do not
+need a separate identity authority.
 
 qpx uses bounded, backpressure-aware body streams for HTTP/3 request and response relay. Streaming-aware policies cover gRPC, gRPC-Web, Connect, and SSE without requiring qpx to become an application authentication authority. Buffering modules must opt in explicitly and can be rejected by route-level streaming requirements.
 
@@ -132,13 +132,14 @@ profile. The full sample index is [`config/README.md`](config/README.md).
 <details>
 <summary>Build features</summary>
 
-`qpxd` default features are `tls-rustls`, `http3-backend-h3`, `mitm`, `acme`,
-`auth-digest`, and `auth-ldap`.
+`qpxd` default features are `tls-rustls`, `http3-backend-h3`, `mitm`, and `acme`.
 
 - `tls-rustls` is the default TLS backend and is required by HTTP/3, MITM, and
   ACME. Its AWS-LC provider prefers the hybrid X25519+ML-KEM-768 key-exchange
   group when a peer offers it; classical groups remain available for compatible
   fallback. This does not make certificate authentication post-quantum.
+- `auth-basic` optionally enables local Basic authentication; it is disabled by
+  default. qpx does not include Digest or LDAP authentication.
 - `tls-native` uses `native-tls` / `tokio-native-tls`; HTTP/3 and MITM are not
   available with this backend.
 - `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,

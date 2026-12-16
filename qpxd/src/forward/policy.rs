@@ -22,8 +22,6 @@ pub(crate) enum ForwardPolicyDecision {
     Allow(Box<AllowedPolicy>),
     #[cfg(feature = "auth-basic")]
     Challenge(AuthChallenge),
-    #[cfg(feature = "auth-basic")]
-    Forbidden,
 }
 
 pub(crate) async fn evaluate_forward_policy_staged(
@@ -81,46 +79,37 @@ pub(crate) async fn evaluate_forward_policy(
         };
 
         let mut authenticated_user = None;
-        if let Some(auth_cfg) = rule.auth() {
-            if !auth_cfg.require.is_empty() {
-                let key = normalized_require_key(&auth_cfg.require);
-                let outcome = match auth_cache.get(&key) {
-                    Some(outcome) => outcome.clone(),
-                    None => {
-                        let outcome = state
-                            .security
-                            .auth
-                            .authenticate_proxy(
-                                ctx.src_ip,
-                                request_headers,
-                                &auth_cfg.require,
-                                auth_method,
-                                auth_uri,
-                            )
-                            .await?;
-                        auth_cache.insert(key, outcome.clone());
-                        outcome
-                    }
-                };
-
-                match outcome {
-                    AuthOutcome::Allowed(user) => {
-                        if !auth_cfg.groups.is_empty()
-                            && !auth_cfg.groups.iter().any(|g| user.groups.contains(g))
-                        {
-                            continue;
-                        }
-                        authenticated_user = Some(user);
-                    }
-                    #[cfg(feature = "auth-basic")]
-                    AuthOutcome::Challenge(challenge) => {
-                        return Ok(ForwardPolicyDecision::Challenge(challenge));
-                    }
-                    #[cfg(feature = "auth-basic")]
-                    AuthOutcome::Denied(_) => return Ok(ForwardPolicyDecision::Forbidden),
+        if let Some(auth_cfg) = rule.auth()
+            && !auth_cfg.require.is_empty()
+        {
+            let key = normalized_require_key(&auth_cfg.require);
+            let outcome = match auth_cache.get(&key) {
+                Some(outcome) => outcome.clone(),
+                None => {
+                    let outcome = state
+                        .security
+                        .auth
+                        .authenticate_proxy(
+                            ctx.src_ip,
+                            request_headers,
+                            &auth_cfg.require,
+                            auth_method,
+                            auth_uri,
+                        )
+                        .await?;
+                    auth_cache.insert(key, outcome.clone());
+                    outcome
                 }
-            } else if !auth_cfg.groups.is_empty() {
-                continue;
+            };
+
+            match outcome {
+                AuthOutcome::Allowed(user) => {
+                    authenticated_user = Some(user);
+                }
+                #[cfg(feature = "auth-basic")]
+                AuthOutcome::Challenge(challenge) => {
+                    return Ok(ForwardPolicyDecision::Challenge(challenge));
+                }
             }
         }
 

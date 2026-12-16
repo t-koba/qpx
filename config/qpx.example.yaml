@@ -156,12 +156,6 @@ telemetry:
       encrypted: true
       max_chunk_bytes: 16384
 security:
-  auth:
-    users:
-    - username: localuser@example.invalid
-      password: change-me
-    - username: digestonly@example.invalid
-      ha1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   identity_sources:
   - name: corp-access-proxy
     type: trusted_headers
@@ -385,12 +379,10 @@ edges:
       method:
       - GET
       - CONNECT
-    auth:
-      require:
-      - ldap
-      groups:
-      - dev
-      - ops
+      identity:
+        groups:
+        - dev
+        - ops
     action:
       type: inspect
     headers:

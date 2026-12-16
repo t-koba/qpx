@@ -18,11 +18,10 @@ pub struct RuleConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RuleAuthConfig {
     #[serde(default)]
     pub require: Vec<String>,
-    #[serde(default)]
-    pub groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

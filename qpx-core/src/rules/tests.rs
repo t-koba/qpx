@@ -62,52 +62,6 @@ fn evaluates_first_match_in_order() {
 }
 
 #[test]
-fn group_restriction_requires_membership() {
-    let rules = vec![RuleConfig {
-        name: "group-rule".to_string(),
-        r#match: Some(MatchConfig::default()),
-        auth: Some(RuleAuthConfig {
-            require: vec!["ldap".to_string()],
-            groups: vec!["dev".to_string()],
-        }),
-        action: Some(action(ActionKind::Proxy)),
-        headers: None,
-        rate_limit: None,
-    }];
-    let engine = RuleEngine::new(rules, action(ActionKind::Direct)).expect("engine");
-
-    let deny_ctx = RuleMatchContext {
-        src_ip: None,
-        dst_port: None,
-        host: None,
-        sni: None,
-        method: None,
-        path: None,
-        headers: None,
-        user: None,
-        user_groups: &[],
-        device_id: None,
-        posture: &[],
-        tenant: None,
-        auth_strength: None,
-        idp: None,
-        ..Default::default()
-    };
-    let allow_ctx = RuleMatchContext {
-        user_groups: &["dev".to_string()],
-        ..deny_ctx
-    };
-
-    let denied = engine.evaluate_ref(&deny_ctx);
-    assert!(matches!(denied.action.kind, ActionKind::Direct));
-    assert!(denied.matched_rule.is_none());
-
-    let allowed = engine.evaluate_ref(&allow_ctx);
-    assert!(matches!(allowed.action.kind, ActionKind::Proxy));
-    assert_eq!(allowed.matched_rule, Some("group-rule"));
-}
-
-#[test]
 fn prefilter_keeps_first_match_semantics_with_exact_host() {
     let rules = vec![
         RuleConfig {

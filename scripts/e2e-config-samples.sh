@@ -512,7 +512,7 @@ main() {
   require_cmd lsof
 
   echo "[E2E] building qpxd"
-  cargo build -q -p qpxd --locked --features auth-digest
+  cargo build -q -p qpxd --locked --features auth-basic
   if [ ! -x "$QPXF_BIN" ]; then
     echo "[E2E] building qpxf"
     cargo build -q -p qpxf --locked

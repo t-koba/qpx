@@ -12,8 +12,6 @@ use crate::forward::request::proxy_auth_required;
 use crate::http::dispatch::DispatchOutcome;
 use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response as blocked;
-#[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::{
     H3ServerRequestStream, h3_static_response_send_timeout, send_h3_response,
@@ -251,15 +249,6 @@ pub(crate) async fn prepare_h3_connect_request(
                 proxy_auth_required(challenge, state.messages.proxy_auth_required.as_str()),
             );
             respond_with_unmatched_policy!(response, DispatchOutcome::Challenge, &log_context);
-        }
-        #[cfg(feature = "auth-basic")]
-        Ok(crate::forward::ForwardPolicyDecision::Forbidden) => {
-            let log_context = identity.to_log_context(None, None, None);
-            let response = finalize_h3_connect_auth_response(
-                proxy_name,
-                forbidden(state.messages.forbidden.as_str()),
-            );
-            respond_with_unmatched_policy!(response, DispatchOutcome::Forbidden, &log_context);
         }
         Err(err) => {
             if is_connect_udp {

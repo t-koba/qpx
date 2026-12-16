@@ -91,7 +91,6 @@ check_crate() {
 # recovery controls.
 # UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
-# qpx-core exposes shared effective defaults for Digest nonce and LDAP auth-cache TTLs.
 # qpx-core exposes constant_time::constant_time_eq, the shared hashed constant-time
 # byte equality replacing local copies in qpxr token checks and DPoP thumbprints.
 check_crate qpx-core 23c5cfad6be695162c6bc5b15ed9f8e18c6956b6b1e0d77a9965abfe23eb84f3

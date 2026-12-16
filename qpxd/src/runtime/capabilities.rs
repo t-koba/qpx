@@ -10,8 +10,6 @@ pub(crate) struct BuildCapabilities {
     pub(crate) mitm: bool,
     pub(crate) acme: bool,
     pub(crate) auth_basic: bool,
-    pub(crate) auth_digest: bool,
-    pub(crate) auth_ldap: bool,
     pub(crate) tls_rustls: bool,
     pub(crate) tls_native: bool,
     pub(crate) http3: bool,
@@ -25,8 +23,6 @@ impl BuildCapabilities {
             mitm: cfg!(feature = "mitm"),
             acme: cfg!(feature = "acme"),
             auth_basic: cfg!(feature = "auth-basic"),
-            auth_digest: cfg!(feature = "auth-digest"),
-            auth_ldap: cfg!(feature = "auth-ldap"),
             tls_rustls: cfg!(feature = "tls-rustls"),
             tls_native: cfg!(feature = "tls-native"),
             http3: cfg!(feature = "http3"),
@@ -35,13 +31,11 @@ impl BuildCapabilities {
         }
     }
 
-    pub(crate) fn text_lines(self) -> [(&'static str, bool); 10] {
+    pub(crate) fn text_lines(self) -> [(&'static str, bool); 8] {
         [
             ("mitm", self.mitm),
             ("acme", self.acme),
             ("auth_basic", self.auth_basic),
-            ("auth_digest", self.auth_digest),
-            ("auth_ldap", self.auth_ldap),
             ("tls_rustls", self.tls_rustls),
             ("tls_native", self.tls_native),
             ("http3", self.http3),
@@ -87,19 +81,6 @@ fn validate_auth_capabilities(
         violations.push(
             "security.auth.users requires qpxd feature auth-basic for local auth".to_string(),
         );
-    }
-    if !caps.auth_digest {
-        for user in &config.security.auth.users {
-            if user.ha1.is_some() {
-                violations.push(format!(
-                    "security.auth.users {} ha1 requires qpxd feature auth-digest",
-                    user.username
-                ));
-            }
-        }
-    }
-    if !caps.auth_ldap && config.security.auth.ldap.is_some() {
-        violations.push("security.auth.ldap requires qpxd feature auth-ldap".to_string());
     }
 }
 
@@ -284,10 +265,10 @@ fn validate_rules_capabilities(
                     "local" if !caps.auth_basic => violations.push(format!(
                         "{rule_context} auth.require local requires qpxd feature auth-basic"
                     )),
-                    "ldap" if !caps.auth_ldap => violations.push(format!(
-                        "{rule_context} auth.require ldap requires qpxd feature auth-ldap"
+                    "local" => {}
+                    _ => violations.push(format!(
+                        "{rule_context} auth.require provider {provider:?} is unsupported; only local Basic auth is available"
                     )),
-                    _ => {}
                 }
             }
         }
@@ -348,8 +329,6 @@ mod tests {
             mitm: true,
             acme: true,
             auth_basic: true,
-            auth_digest: true,
-            auth_ldap: true,
             tls_rustls: true,
             tls_native: false,
             http3: true,
@@ -532,21 +511,13 @@ edges:
     fn rejects_auth_features_that_are_not_built() {
         let mut caps = caps_all();
         caps.auth_basic = false;
-        caps.auth_digest = false;
-        caps.auth_ldap = false;
         assert_rejected(
             r#"
 security:
   auth:
     users:
     - username: alice
-      ha1: "sha-256:6fd6ccb92407d235ad4b54019200940672c20f7f5071111ee9fad443825285d4"
-    ldap:
-      url: ldaps://ldap.example.com
-      bind_dn: cn=proxy,dc=example,dc=com
-      bind_password_env: LDAP_BIND_PASSWORD
-      user_base_dn: ou=users,dc=example,dc=com
-      group_base_dn: ou=groups,dc=example,dc=com
+      password: secret
 edges:
 - kind: forward
   name: egress
@@ -554,9 +525,9 @@ edges:
   default_action:
     type: block
   rules:
-  - name: require-ldap
+  - name: require-local
     auth:
-      require: [ldap]
+      require: [local]
     action:
       type: direct
 "#,

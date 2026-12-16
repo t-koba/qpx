@@ -35,12 +35,7 @@ impl Authenticator {
     ) -> Result<Self> {
         if !config.users.is_empty() {
             return Err(anyhow!(
-                "built-in Basic/Digest auth is configured but this qpxd build was compiled without auth-basic/auth-digest"
-            ));
-        }
-        if config.ldap.is_some() {
-            return Err(anyhow!(
-                "built-in LDAP auth is configured but this qpxd build was compiled without auth-ldap"
+                "local Basic auth is configured but this qpxd build was compiled without auth-basic"
             ));
         }
         Ok(Self)
@@ -62,7 +57,7 @@ impl Authenticator {
             }));
         }
         Err(anyhow!(
-            "built-in auth provider {:?} requires qpxd auth-basic/auth-digest/auth-ldap build support",
+            "local Basic auth provider {:?} requires qpxd auth-basic build support",
             required_providers
         ))
     }

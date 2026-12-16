@@ -17,7 +17,6 @@ use crate::http::pipeline::PolicyStage;
 #[cfg(feature = "auth-basic")]
 use crate::http::policy::rule_context::attach_destination_trace;
 #[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 #[cfg(feature = "auth-basic")]
 use crate::http::protocol::l7::finalize_response_for_request;
 #[cfg(feature = "auth-basic")]
@@ -91,18 +90,6 @@ pub(super) async fn evaluate_forward_policy_outcome(
                 );
                 Err(DispatchError::AuthRequired {
                     method: "proxy".to_string(),
-                    response: Box::new(response),
-                })
-            }
-            #[cfg(feature = "auth-basic")]
-            ForwardPolicyDecision::Forbidden => {
-                let response = finalize_forward_policy_response(
-                    response_input,
-                    forbidden(response_input.state.messages.forbidden.as_str()),
-                    DispatchOutcome::Forbidden,
-                );
-                Err(DispatchError::PolicyDenied {
-                    reason: "authentication denied".to_string(),
                     response: Box::new(response),
                 })
             }

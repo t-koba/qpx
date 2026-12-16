@@ -22,7 +22,6 @@ jobs:
       RUSTFLAGS: -Zsanitizer=address
     steps:
       - uses: actions/checkout@v5
-      # Pinned: unpinned nightly regresses on the ldap3/lber async-drop query.
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-07-15
@@ -42,7 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      # Pinned: unpinned nightly regresses on the ldap3/lber async-drop query.
       - uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2026-07-15

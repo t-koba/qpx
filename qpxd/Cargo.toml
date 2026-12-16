@@ -14,8 +14,6 @@ default = [
   "http3-backend-h3",
   "mitm",
   "acme",
-  "auth-digest",
-  "auth-ldap",
 ]
 
 # The system allocator is the production default. Workloads that prove they
@@ -52,8 +50,6 @@ mitm = ["tls-rustls"]
 acme = ["dep:qpx-acme", "tls-rustls", "qpx-acme/http3"]
 
 auth-basic = ["dep:qpx-auth", "qpx-auth/basic-auth"]
-auth-digest = ["auth-basic", "qpx-auth/digest-auth"]
-auth-ldap = ["auth-basic", "qpx-auth/ldap-auth"]
 
 [dependencies]
 qpx-core = { path = "../qpx-core", default-features = false, features = ["ipc-support"] }

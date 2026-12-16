@@ -101,8 +101,7 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 
 ### 02-secure-egress (`config/usecases/02-secure-egress`)
 - `forward-upstream-chain.yaml`: forward proxy chained to upstream proxy.
-- `forward-local-auth-basic-digest.yaml`: optional built-in multi-user local auth (Basic/Digest) baseline for tests, local development, or small deployments; requires `qpxd` `auth-basic` / `auth-digest` features and shows both cleartext `password` and precomputed Digest `ha1`.
-- `forward-ldap-group-policy.yaml`: optional direct LDAP bind/group policy when `qpx` itself terminates the auth hop; requires `auth-ldap` and includes `user_filter`, `group_filter`, and `group_attr` overrides for non-default directory schemas.
+- `forward-local-auth-basic.yaml`: optional local Basic authentication for small standalone deployments; requires the `qpxd` `auth-basic` feature.
 - `forward-trusted-identity-decision-service.yaml`: trusted identity ingestion + decision service policy callout.
 - `forward-signed-assertion-policy.yaml`: locally verified signed identity assertions (`signed_assertion`) + decision service authorization, including `user_from_sub`.
 - `forward-tls-inspection-selective.yaml`: selective TLS inspection/tunnel/block.
@@ -296,7 +295,7 @@ cargo build -p qpxd -p qpxf
   for the allowed range.
 - Runtime knobs worth calling out explicitly: `runtime.max_h3_streams_per_connection`, `runtime.upstream_http_timeout_ms`, `runtime.upstream_max_idle_connections_per_origin`, `runtime.h2_initial_stream_window_size_bytes`, `runtime.h2_initial_connection_window_size_bytes`, `runtime.max_observed_request_body_bytes`, `runtime.max_observed_response_body_bytes`, `runtime.trace_enabled`, and `runtime.trace_reflect_all_headers`. See `runtime-multicore-scaling.yaml` and `config/qpx.example.yaml`.
 - `forward-trace-debug.yaml` is the dedicated loopback-only sample for TRACE diagnostics. Keep `trace_reflect_all_headers: false` unless you explicitly need full header echo for local troubleshooting.
-- Optional built-in auth supports `auth.users[].ha1` for Digest HA1 preload, and LDAP supports `user_filter`, `group_filter`, and `group_attr`. Set `security.auth.digest_nonce_ttl_secs` for Digest nonce lifetime (default 300 seconds) and `security.auth.ldap.cache_ttl_secs` for cached successful LDAP authentication and groups (default 60 seconds). Both must be at least 1 second when set. These require explicit `qpxd` auth features. See `forward-local-auth-basic-digest.yaml` and `forward-ldap-group-policy.yaml`.
+- Optional built-in authentication is local Basic only and is disabled unless qpxd is built with `auth-basic`. See `forward-local-auth-basic.yaml`.
 - Trusted identity mapping supports `map.user_from_subject_cn` for mTLS subjects and `assertion.claims.user_from_sub` / `groups_separator` for signed assertions. See `reverse-mtls-identity-routing.yaml` and `forward-signed-assertion-policy.yaml`.
 - Advanced rule matchers include `http_version`, `tls_version`, `tls_fingerprint`, `request_size`, `response_size`, destination `destination.<dimension>.source` / `destination.<dimension>.confidence`, `upstream_cert`, and reverse-TLS `client_cert`. See `forward-destination-intelligence-and-trust.yaml` and `config/qpx.example.yaml`.
 - `match.rpc.*` is the shared RPC-aware matcher family on HTTP rules and response rules. Use `protocol`, `service`, `method`, `status`, `message_size`, `message`, and `trailers` to write `gRPC` / `Connect` / `gRPC-Web` policy without a separate gateway DSL. See `reverse-rpc-aware-policy.yaml`.

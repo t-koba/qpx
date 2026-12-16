@@ -1178,57 +1178,14 @@ pub(super) fn validate_auth_config(auth: &AuthConfig) -> Result<()> {
         if !local_usernames.insert(user.username.clone()) {
             return Err(anyhow!("duplicate auth.users username: {}", user.username));
         }
-        if let Some(password) = user.password.as_deref()
-            && password.trim().is_empty()
-        {
+        if user.password.trim().is_empty() {
             return Err(anyhow!(
-                "auth.users {} password must not be empty when set",
+                "auth.users {} password must not be empty",
                 user.username
             ));
-        }
-        if let Some(ha1) = user.ha1.as_deref() {
-            if ha1.trim().is_empty() {
-                return Err(anyhow!(
-                    "auth.users {} ha1 must not be empty when set",
-                    user.username
-                ));
-            }
-            if !is_valid_sha256_ha1(ha1) {
-                return Err(anyhow!(
-                    "auth.users {} ha1 must be SHA-256 HA1 hex (64 chars) or sha-256:<hex>",
-                    user.username
-                ));
-            }
-        }
-        if user.password.is_none() && user.ha1.is_none() {
-            return Err(anyhow!(
-                "auth.users {} must set either password or ha1",
-                user.username
-            ));
-        }
-    }
-
-    if auth.digest_nonce_ttl_secs == Some(0) {
-        return Err(anyhow!("auth.digest_nonce_ttl_secs must be >= 1"));
-    }
-    if let Some(ldap) = auth.ldap.as_ref() {
-        if ldap.cache_ttl_secs == Some(0) {
-            return Err(anyhow!("auth.ldap.cache_ttl_secs must be >= 1"));
-        }
-        if ldap.url.starts_with("ldap://") && !ldap.require_starttls {
-            return Err(anyhow!(
-                "auth.ldap.require_starttls must be true when auth.ldap.url uses ldap://"
-            ));
-        }
-        if ldap.timeout_ms == 0 {
-            return Err(anyhow!("auth.ldap.timeout_ms must be >= 1"));
         }
     }
     Ok(())
-}
-
-fn is_valid_sha256_ha1(raw: &str) -> bool {
-    crate::http_auth::normalize_sha256_ha1(raw).is_some()
 }
 
 pub(super) fn default_signed_assertion_algorithms(
@@ -1274,11 +1231,6 @@ pub(super) fn default_signed_assertion_algorithms(
 mod tests {
     use super::*;
     use crate::config::DpopConfig;
-
-    #[test]
-    fn sha256_ha1_rejects_non_ascii_without_panicking() {
-        assert!(!is_valid_sha256_ha1("1234567é"));
-    }
 
     #[test]
     fn bearer_jwt_validates_supported_algorithms_only() {

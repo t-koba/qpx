@@ -114,8 +114,6 @@ tempfile = "3.25.0"
 uuid = { version = "1.21.0", default-features = false, features = ["std", "v4"] }
 windows-sys = "0.61"
 
-# Auth/LDAP
-ldap3 = { version = "0.12", default-features = false }
 base64 = "0.22"
 pem = "3.0.6"
 ring = "0.17.14"

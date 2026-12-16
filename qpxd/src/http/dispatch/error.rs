@@ -8,13 +8,6 @@ pub(crate) enum DispatchError {
     RateLimited { response: Box<OwnerResponse<Body>> },
 
     #[cfg(feature = "auth-basic")]
-    #[error("policy denied: {reason}")]
-    PolicyDenied {
-        reason: String,
-        response: Box<OwnerResponse<Body>>,
-    },
-
-    #[cfg(feature = "auth-basic")]
     #[error("authentication required: {method}")]
     AuthRequired {
         method: String,
@@ -35,8 +28,6 @@ impl DispatchError {
     pub(crate) fn into_response_result(self) -> anyhow::Result<OwnerResponse<Body>> {
         match self {
             Self::RateLimited { response } => Ok(*response),
-            #[cfg(feature = "auth-basic")]
-            Self::PolicyDenied { response, .. } => Ok(*response),
             #[cfg(feature = "auth-basic")]
             Self::AuthRequired { response, .. } => Ok(*response),
             Self::DecisionServiceDenied { response } => Ok(*response),

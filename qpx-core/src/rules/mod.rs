@@ -201,11 +201,7 @@ impl RuleEngine {
 
 impl Rule {
     pub fn matches_without_request_body_observation(&self, ctx: &RuleMatchContext<'_>) -> bool {
-        if !self.matcher.matches_without_request_body_observation(ctx) {
-            return false;
-        }
-
-        self.auth_matches(ctx)
+        self.matcher.matches_without_request_body_observation(ctx)
     }
 
     pub fn request_observation_requirements(&self) -> CandidateRequestObservationRequirements {
@@ -217,20 +213,7 @@ impl Rule {
     }
 
     pub fn matches(&self, ctx: &RuleMatchContext<'_>) -> bool {
-        if !self.matcher.matches(ctx) {
-            return false;
-        }
-
-        self.auth_matches(ctx)
-    }
-
-    fn auth_matches(&self, ctx: &RuleMatchContext<'_>) -> bool {
-        match self.auth.as_deref() {
-            Some(auth) => {
-                auth.groups.is_empty() || auth.groups.iter().any(|g| ctx.user_groups.contains(g))
-            }
-            None => true,
-        }
+        self.matcher.matches(ctx)
     }
 
     pub fn name(&self) -> &str {

@@ -33,8 +33,6 @@ Top-level shape:
     "mitm": true,
     "acme": true,
     "auth_basic": true,
-    "auth_digest": true,
-    "auth_ldap": true,
     "tls_rustls": true,
     "tls_native": false,
     "http3": true,

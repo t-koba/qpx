@@ -42,8 +42,8 @@ qpx-core          shared library: config loading/validation, rule engine, matche
 qpx-http          shared HTTP runtime primitives lifted out of qpxd (body channels
                   and spooling, protocol helpers, TLS glue, sharding) so sibling
                   crates can reuse them without depending on the daemon
-qpx-auth          optional runtime library: built-in Basic/Digest/LDAP proxy auth,
-                  auth caches, constant-time helpers
+qpx-auth          optional runtime library: local Basic proxy auth,
+                  constant-time password verification
 qpx-acme          runtime library: ACME HTTP-01 issuance/renewal and cert stores
 qpx-h3            clean-room HTTP/3 backend crate (`http3-backend-qpx`)
 qpx-wasm          WASI/wasmtime executor used by qpxf's `wasm` feature
@@ -168,8 +168,7 @@ internal compatibility re-exports.
 - `qpxd-cache`: RFC 9111 + RFC 5861 cache and opt-in RFC 9875 Cache Groups:
   `entry.rs`, `freshness.rs`, `vary.rs`, `groups.rs`, `store/`, `lookup_ops.rs`,
   `invalidate.rs`, `directives.rs`, disk / Redis / HTTP backends, `metrics.rs`.
-- `qpx-auth`: `authenticator.rs`, `digest.rs` nonce store, `ldap.rs` with
-  RFC 4515 escaping, `local.rs` (zeroized credentials), bounded `cache.rs`,
+- `qpx-auth`: `authenticator.rs`, `local.rs` (zeroized password digests), and
   `util.rs` constant-time compares.
 - `qpx-acme`: ACME account/order state, HTTP-01 responder, SNI-indexed cert
   stores, fd-validated key/cert persistence.

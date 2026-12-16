@@ -1578,40 +1578,78 @@ fn canonical_schema_decision_service_bounds_match_loader() {
 }
 
 #[test]
-fn canonical_schema_auth_lifetimes_match_loader() {
-    let schema = canonical_schema_value();
-    let auth_schema = &schema["properties"]["security"]["properties"]["auth"]["properties"];
-    assert_eq!(
-        auth_schema["digest_nonce_ttl_secs"]["default"],
-        crate::config::DEFAULT_DIGEST_NONCE_TTL_SECS
-    );
-    assert_eq!(
-        auth_schema["ldap"]["properties"]["cache_ttl_secs"]["default"],
-        crate::config::DEFAULT_LDAP_CACHE_TTL_SECS
-    );
-    let validator = jsonschema::validator_for(&schema).expect("canonical schema compiles");
-    let ldap = serde_json::json!({
-        "url": "ldaps://ldap.example.test",
-        "bind_dn": "cn=qpx,dc=example,dc=test",
-        "bind_password_env": "QPX_LDAP_PASSWORD",
-        "user_base_dn": "ou=users,dc=example,dc=test",
-        "group_base_dn": "ou=groups,dc=example,dc=test",
-    });
-    let base = serde_json::json!({"edges": [], "security": {"auth": {"ldap": ldap}}});
-    for (parent, field) in [
-        ("/security/auth/ldap", "timeout_ms"),
-        ("/security/auth/ldap", "cache_ttl_secs"),
-        ("/security/auth", "digest_nonce_ttl_secs"),
+fn canonical_schema_auth_is_basic_only_and_strict() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    for (config, valid) in [
+        (serde_json::json!({"edges": []}), true),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"auth": {"users": [{"username": "alice", "password": "secret"}]}}
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice"}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": " "}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": "secret", "ha1": "00"}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"ldap": {}}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"digest_nonce_ttl_secs": 300}}}),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"require": ["local"]}}]
+                }]
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"require": ["ldap"]}}]
+                }]
+            }),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"groups": ["ops"]}}]
+                }]
+            }),
+            false,
+        ),
     ] {
-        for (value, valid) in [(Some(0), false), (Some(1), true), (None, true)] {
-            let mut config = base.clone();
-            if let Some(value) = value {
-                config.pointer_mut(parent).expect("auth section")[field] = serde_json::json!(value);
-            }
-            assert_eq!(validator.is_valid(&config), valid, "{config}");
-            let loaded = load_via_loader(&config);
-            assert_eq!(loaded.is_ok(), valid, "{config}: {loaded:?}");
-        }
+        assert_eq!(validator.is_valid(&config), valid, "schema: {config}");
+        let loaded = load_via_loader(&config);
+        assert_eq!(loaded.is_ok(), valid, "loader: {config}: {loaded:?}");
     }
 }
 

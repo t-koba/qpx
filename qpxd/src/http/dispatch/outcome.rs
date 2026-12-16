@@ -13,8 +13,6 @@ pub(crate) enum DispatchOutcome {
     ConcurrencyLimited,
     EarlyResponse,
     Error,
-    #[cfg(feature = "auth-basic")]
-    Forbidden,
     GuardReject,
     HttpModuleLocalResponse,
     MaxForwards,
@@ -42,8 +40,6 @@ impl DispatchOutcome {
             Self::ConcurrencyLimited => "concurrency_limited",
             Self::EarlyResponse => "early_response",
             Self::Error => "error",
-            #[cfg(feature = "auth-basic")]
-            Self::Forbidden => "forbidden",
             Self::GuardReject => "http_guard_reject",
             Self::HttpModuleLocalResponse => "http_module_local_response",
             Self::MaxForwards => "max_forwards",

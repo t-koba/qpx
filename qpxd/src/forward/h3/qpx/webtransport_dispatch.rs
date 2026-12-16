@@ -209,15 +209,6 @@ pub(super) async fn handle_qpx_webtransport_connect(
             );
             return_with_unmatched_policy!(response, DispatchOutcome::Challenge, &log_context);
         }
-        #[cfg(feature = "auth-basic")]
-        Ok(ForwardPolicyDecision::Forbidden) => {
-            let log_context = identity.to_log_context(None, None, None);
-            let response = finalize_h3_connect_auth_response(
-                proxy_name.as_str(),
-                forbidden(state.messages.forbidden.as_str()),
-            );
-            return_with_unmatched_policy!(response, DispatchOutcome::Forbidden, &log_context);
-        }
         Err(err) => {
             warn!(error = ?err, "forward HTTP/3 WebTransport policy evaluation failed");
             send_qpx_static_response(

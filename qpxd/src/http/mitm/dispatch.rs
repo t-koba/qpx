@@ -26,8 +26,6 @@ use crate::http::policy::rule_context::{
 };
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::http::protocol::common::blocked_response as blocked;
-#[cfg(feature = "auth-basic")]
-use crate::http::protocol::common::forbidden_response as forbidden;
 use crate::http::protocol::l7::finalize_response_for_request;
 use crate::http::protocol::websocket::is_websocket_upgrade;
 use crate::policy_context::{DecisionServiceInput, DecisionServiceMode, enforce_decision_service};
@@ -337,18 +335,6 @@ async fn execute_mitm_request(
                 ))),
             )
         }
-        #[cfg(feature = "auth-basic")]
-        ForwardPolicyDecision::Forbidden => (
-            None,
-            None,
-            Some(MitmEarlyResponse::Response(finalize_response_for_request(
-                req.method(),
-                req.version(),
-                proxy_name,
-                forbidden(state.messages.forbidden.as_str()),
-                false,
-            ))),
-        ),
     };
     let selected_plan = state
         .plan

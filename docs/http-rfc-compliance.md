@@ -68,7 +68,7 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Early data | 8470 | not-enabled | ingress keeps `max_early_data_size = 0`; TCP TLS does not bridge accepted early bytes into HTTP, H3 waits for handshake, and no request-level `Early-Data`/425 policy exists |
 | Fields and metadata | 6265, 6266, 7239, 7240, 7838, 8288, 8594, 8942, 9209, 9440, 9651, 9745, 9842 | complete | cookies, disposition, forwarding, preferences, links, Client Hints, client certificates, proxy metadata, structured fields, dictionary compression |
 | Cache extensions | 5861, 8246, 9211, 9213, 9875 | complete / opt-in | stale controls, immutable, Cache-Status, targeted controls, origin-scoped Cache Groups |
-| Authentication and integrity | 6750, 6797, 7616, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, Basic/Digest, signatures, digests, optimistic-data safety |
+| Authentication and integrity | 6750, 6797, 7617, 9421, 9449, 9530, 9931 | complete / external-authority | resource-server Bearer and DPoP handling, HSTS, optional local Basic, signatures, digests, optimistic-data safety |
 | Provider-neutral security interfaces | 6749, 7517, 7519, 7662, 8705 | external-authority | client credentials, JWK/JWKS, JWT, introspection, mTLS client authentication |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
 | QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | native / transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; both HTTP/3 backends use initial Priority urgency for admission. `http3-backend-h3` prefers non-incremental requests within the same urgency and has no starvation bound; `http3-backend-qpx` ignores `i`, makes a waiting urgency eligible after 8 bypasses, and serves it within 15 admissions including up to 7 competing urgency buckets. The qpx backend classifies stream types before request-decode admission and routes associated WebTransport bidi streams directly to their session. Only the qpx backend offers opt-in active response scheduling (see RFC 9218 below); DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
@@ -162,7 +162,7 @@ aborts the chunked request without its terminating chunk.
 | 8246 | native | immutable response handling | `qpxd-cache` directive/freshness tests |
 | 9211 | native | each qpx cache appends its own named Cache-Status member | cache RFC scenarios |
 | 9213 | native / CDN opt-in | `Qpx-Cache-Control` takes precedence over `Cache-Control` / `Expires`. The generic cache ignores and forwards `CDN-Cache-Control`; explicit CDN mode targets it after `Qpx-Cache-Control`. | `qpxd-cache` directive and lookup policy tests |
-| 7617, 7616 | native | explicitly enabled Basic/Digest authentication | authentication contract tests |
+| 7617 | native | optional local Basic authentication | authentication contract tests |
 | 6750 | external-authority | resource-server JWT/JWKS or RFC 7662 introspection; qpx never issues tokens | bearer identity tests and real-provider integration lane |
 | 9449 | native / external-authority | DPoP proof signature, htm/htu/iat/jti/ath/nonce, cnf.jkt binding, and bounded atomic replay protection; the authorization server remains the token issuer | `dpop::tests`, bearer runtime tests, and HTTP transport contract tests |
 | 6797 | native | reverse TLS origin HSTS policy | `hsts::tests` and response module tests |

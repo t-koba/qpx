@@ -39,13 +39,12 @@ The same `http` object also accepts `fetch_metadata`, `browser_security`,
 These fields are reverse-route-only and are validated before the runtime plan
 is built. See [`browser-origin-security.md`](browser-origin-security.md).
 
-### Built-in authentication lifetimes
+### Optional local Basic authentication
 
-`security.auth.digest_nonce_ttl_secs` controls how long Digest challenge nonces
-remain valid (default `300` seconds). `security.auth.ldap.cache_ttl_secs`
-controls the lifetime of cached LDAP authentication results (default `60`
-seconds). Both settings accept positive integers; omission uses the effective
-default shown by `qpxd schema`.
+`security.auth.users` configures local username/password accounts. A rule with
+`auth.require: [local]` requests Basic credentials. This capability is disabled
+by default and requires the qpxd `auth-basic` build feature. qpx provides no
+Digest or LDAP authentication provider.
 
 Cache backends support `redis`, `http`, and `disk` kinds. `disk` backends use
 `path`, `max_bytes`, and optional `sweep_interval_secs`; the path is created as

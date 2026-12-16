@@ -34,7 +34,6 @@ generate_sample_cert() {
 
 run_qpxd() {
   env \
-    LDAP_BIND_PASSWORD="sample-bind-password" \
     CACHE_GW_AUTH_HEADER="Bearer sample-token" \
     EDGE_JWT_HMAC_SECRET="sample-hs256-secret" \
     XDG_RUNTIME_DIR="$RUNTIME_DIR" \
@@ -117,7 +116,7 @@ main() {
   mkdir -p "$RUNTIME_DIR" "$STATE_DIR"
 
   if [ -z "$QPXD_BIN_FROM_ENV" ]; then
-    cargo build -q -p qpxd --locked --features qpxd/auth-digest,qpxd/auth-ldap --target-dir "$TARGET_DIR"
+    cargo build -q -p qpxd --locked --features qpxd/auth-basic --target-dir "$TARGET_DIR"
   fi
 
   if [ ! -x "$QPXD_BIN" ]; then

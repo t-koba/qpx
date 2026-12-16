@@ -536,41 +536,17 @@ pub struct DecisionServiceCacheConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default)]
     pub users: Vec<LocalUser>,
-    #[serde(default)]
-    pub ldap: Option<LdapConfig>,
-    #[serde(default)]
-    pub digest_nonce_ttl_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LocalUser {
     pub username: String,
-    pub password: Option<String>,
-    pub ha1: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct LdapConfig {
-    pub url: String,
-    pub bind_dn: String,
-    pub bind_password_env: String,
-    pub user_base_dn: String,
-    pub group_base_dn: String,
-    #[serde(default)]
-    pub cache_ttl_secs: Option<u64>,
-    #[serde(default = "default_ldap_timeout_ms")]
-    pub timeout_ms: u64,
-    #[serde(default = "default_ldap_require_starttls")]
-    pub require_starttls: bool,
-    #[serde(default = "default_user_filter")]
-    pub user_filter: String,
-    #[serde(default = "default_group_filter")]
-    pub group_filter: String,
-    #[serde(default = "default_group_attr")]
-    pub group_attr: String,
+    pub password: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

@@ -156,34 +156,22 @@ fn load_config_rejects_experimental_rate_limit_fields_when_disabled() {
 }
 
 #[test]
-fn load_config_rejects_plain_ldap_without_starttls() {
+fn load_config_rejects_removed_ldap_auth_config() {
     let dir = unique_tmp_dir();
     fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("invalid-ldap-starttls.yaml");
+    let cfg = dir.join("removed-ldap-auth.yaml");
     write_config(
         &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
+        r#"edges: []
 security:
   auth:
-    ldap:
-      url: ldap://ad.example.com:389
-      bind_dn: cn=proxy,dc=example,dc=com
-      bind_password_env: LDAP_BIND_PASSWORD
-      user_base_dn: ou=users,dc=example,dc=com
-      group_base_dn: ou=groups,dc=example,dc=com
-      require_starttls: false"#,
+    ldap: {}"#,
     )
     .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
+    let err = load_config(&cfg).expect_err("removed LDAP config must fail closed");
     fs::remove_dir_all(&dir).ok();
     assert!(
-        err.to_string()
-            .contains("auth.ldap.require_starttls must be true when auth.ldap.url uses ldap://"),
+        err.to_string().contains("unknown field"),
         "unexpected error: {err}"
     );
 }

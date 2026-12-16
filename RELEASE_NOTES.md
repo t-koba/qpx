@@ -49,8 +49,7 @@
 - `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response head reads and HTTP/2 extended CONNECT error body reads (default `30000` ms).
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
-- `qpxd schema` now exposes effective defaults for LDAP authentication-cache lifetime
-  (`60` seconds) and Digest nonce validity (`300` seconds); both remain configurable.
+- Optional local authentication is limited to Basic. Digest and LDAP providers and their configuration have been removed.
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.
 - ACME failure backoff is configurable via `acme.failure_backoff_initial_secs`

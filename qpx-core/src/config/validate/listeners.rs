@@ -102,6 +102,19 @@ pub(super) fn validate_ingress_edge_configs(
             )?;
         }
         for rule in &edge.rules {
+            if let Some(auth) = rule.auth.as_ref()
+                && let Some(provider) = auth
+                    .require
+                    .iter()
+                    .find(|provider| provider.as_str() != "local")
+            {
+                return Err(anyhow!(
+                    "edge {} rule {} auth.require supports only local Basic auth; found provider {:?}",
+                    edge.name,
+                    rule.name,
+                    provider
+                ));
+            }
             validate_match_config(
                 rule.r#match.as_ref(),
                 &format!("edge {} rule {}", edge.name, rule.name),

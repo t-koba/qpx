@@ -18,8 +18,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 ## 02-secure-egress
 
 - `forward-upstream-chain.yaml`: chained upstream proxying.
-- `forward-local-auth-basic-digest.yaml`: built-in Basic/Digest auth, including HA1 preload.
-- `forward-ldap-group-policy.yaml`: direct LDAP auth/group policy.
+- `forward-local-auth-basic.yaml`: optional standalone local Basic authentication.
 - `forward-trusted-identity-decision-service.yaml`: trusted identity ingestion plus decision service authorization.
 - `forward-signed-assertion-policy.yaml`: signed assertion identity plus decision service authorization.
 - `forward-tls-inspection-selective.yaml`: selective inspect/tunnel/block.

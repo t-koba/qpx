@@ -8,8 +8,6 @@ security:
       password: change-me
     - username: ops@example.invalid
       password: change-me
-    - username: digestonly@example.invalid
-      ha1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 edges:
 - kind: forward
   name: local-auth-forward

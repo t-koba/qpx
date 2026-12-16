@@ -888,13 +888,10 @@ jobs:
             run_clippy qpx-core "${feats}"
           done
 
-          # qpx-auth: explicit Basic / Digest / LDAP feature combinations
+          # qpx-auth: optional local Basic feature
           for feats in \
             "" \
-            "basic-auth" \
-            "digest-auth" \
-            "ldap-auth" \
-            "ldap-auth,digest-auth"; do
+            "basic-auth"; do
             run_clippy qpx-auth "${feats}"
           done
 
@@ -930,15 +927,13 @@ jobs:
           # - tls backend: none | tls-native | tls-rustls
           # - HTTP/3 defaults to h3; qpx takes precedence when both backend features are present
           # - mitm/acme require tls-rustls
-          # - auth features are named auth-basic/auth-digest/auth-ldap
+          # - optional built-in auth is local Basic via auth-basic
           for feats in \
             "" \
             "tls-native" \
             "tls-rustls" \
+            "auth-basic" \
             "tls-rustls,auth-basic" \
-            "tls-rustls,auth-digest" \
-            "tls-rustls,auth-ldap" \
-            "tls-native,auth-ldap" \
             "tls-rustls,mitm" \
             "tls-rustls,acme" \
             "tls-rustls,mitm,acme" \

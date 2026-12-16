@@ -95,7 +95,7 @@ The identity stance is intentionally narrow.
 - isolated lab deployments
 - small operational setups with low integration overhead
 
-That means the current local `Basic` / `Digest` support and the current `LDAP` integration remain acceptable as convenience features, not as the strategic center of the product.
+The optional local `Basic` provider remains a convenience for small deployments, not the strategic center of the product. qpx does not provide Digest or LDAP authentication.
 
 The strategic center should be external identity integration.
 
@@ -170,11 +170,9 @@ It should not own login UX or account lifecycle.
 
 ### Keep minimal
 
-- local user/password auth
-- digest auth
-- LDAP bind/group lookup
+- optional local Basic authentication for small deployments
 
-These should stay documented as test, local-development, or small-deployment features.
+Directory and advanced identity providers belong outside qpx.
 
 ### Implemented and continue to strengthen
 
@@ -280,17 +278,6 @@ security:
     users:
       - username: alice
         password: change-me
-      - username: digest-only
-        ha1: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ldap:
-      url: "ldaps://ad.example.com:636"
-      bind_dn: "cn=qpx,ou=svc,dc=example,dc=com"
-      bind_password_env: LDAP_BIND_PASSWORD
-      user_base_dn: "ou=users,dc=example,dc=com"
-      group_base_dn: "ou=groups,dc=example,dc=com"
-      user_filter: "(&(objectClass=person)(uid={username}))"
-      group_filter: "(&(objectClass=groupOfNames)(member={user_dn}))"
-      group_attr: "cn"
 ```
 
 This is acceptable for tests and small deployments, but should not be the preferred path in examples aimed at enterprise operation.
@@ -470,7 +457,7 @@ telemetry:
 
 ### Pattern C: Small standalone deployment
 
-- `qpx` uses local auth or LDAP
+- `qpx` can use optional local Basic authentication
 - this is acceptable for small environments
 - this is not the preferred enterprise reference architecture
 
