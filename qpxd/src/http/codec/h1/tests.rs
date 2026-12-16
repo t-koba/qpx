@@ -115,6 +115,12 @@ fn finalized_head_response(status: StatusCode) -> OwnerResponse<Body> {
     finalized_response(&Method::HEAD, status)
 }
 
+async fn bind_loopback() -> (TcpListener, std::net::SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    (listener, addr)
+}
+
 #[test]
 fn request_head_parser_marks_empty_path_absolute_form_options() {
     for (request_line, expected) in [
@@ -336,8 +342,7 @@ impl RequestHandler<Request<Body>> for StaticInterimService {
 
 #[tokio::test]
 async fn serve_http1_with_interim_emits_early_hints() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_with_interim(socket, StaticInterimService, Duration::from_secs(1))
@@ -365,8 +370,7 @@ async fn serve_http1_with_interim_emits_early_hints() {
 
 #[tokio::test]
 async fn tcp_owned_halves_serve_prefetched_http1_request() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
@@ -395,8 +399,7 @@ async fn tcp_owned_halves_serve_prefetched_http1_request() {
 
 #[tokio::test]
 async fn serve_http1_with_interim_parse_errors_send_connection_close() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     let server = tokio::spawn(async move {
         for _ in 0..2 {
             let (socket, _) = listener.accept().await.expect("accept");
@@ -609,8 +612,7 @@ async fn static_response_recycles_header_storage() {
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("2"));
     let expected_capacity = headers.capacity();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("listener address");
+    let (listener, address) = bind_loopback().await;
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut client = client.expect("connect");
     let (mut server, _) = accepted.expect("accept");
@@ -674,8 +676,7 @@ async fn static_response_writes_one_canonical_content_length_line() {
             headers.append(CONTENT_LENGTH, HeaderValue::from_str(value).expect("value"));
         }
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("listener address");
+        let (listener, address) = bind_loopback().await;
         let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
         let mut client = client.expect("connect");
         let (mut server, _) = accepted.expect("accept");
@@ -1166,43 +1167,17 @@ async fn send_http1_response_sanitizes_forbidden_trailer_declarations() {
     }
 }
 
-#[tokio::test]
-async fn finalized_head_204_owner_response_omits_content_length_at_http1_egress() {
-    let response = finalized_head_response(StatusCode::NO_CONTENT);
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let mut head_buf = BytesMut::new();
-
-    send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::HEAD,
-        response,
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
-    drop(write_half);
-    drop(read_half);
-
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    assert!(raw.starts_with(b"HTTP/1.1 204"));
-    assert!(content_length_lines(&raw).is_empty());
-    assert!(
-        !raw.windows(b"Trailer:".len())
-            .any(|window| window == b"Trailer:")
-    );
-    assert!(raw.ends_with(b"\r\n\r\n"));
-}
-
-#[tokio::test]
-async fn finalized_get_205_is_zero_framed_without_content() {
-    let response = finalized_response(&Method::GET, StatusCode::RESET_CONTENT);
+/// Shared egress check for finalized 204/205/304 owner responses: the body is
+/// discarded, the head carries the status-specific framing, and reuse is checked
+/// only where the original test required it.
+async fn assert_finalized_no_body_egress(
+    method: &Method,
+    status: StatusCode,
+    expected_lengths: &[&str],
+    expect_keep_alive: Option<bool>,
+    check_trailer_absent: bool,
+) {
+    let response = finalized_response(method, status);
     let (mut client, server) = tokio::io::duplex(4096);
     let (read_half, mut write_half) = tokio::io::split(server);
     let mut head_buf = BytesMut::new();
@@ -1210,7 +1185,7 @@ async fn finalized_get_205_is_zero_framed_without_content() {
     let keep_alive = send_http1_response_with_interim(
         &mut write_half,
         Version::HTTP_11,
-        &Method::GET,
+        method,
         response,
         &[],
         true,
@@ -1220,15 +1195,48 @@ async fn finalized_get_205_is_zero_framed_without_content() {
     )
     .await
     .expect("send response");
-    assert!(keep_alive);
+    if let Some(expected) = expect_keep_alive {
+        assert_eq!(keep_alive, expected, "{method} {status}");
+    }
     drop(write_half);
     drop(read_half);
 
     let mut raw = Vec::new();
     client.read_to_end(&mut raw).await.expect("read response");
-    assert!(raw.starts_with(b"HTTP/1.1 205"));
-    assert_eq!(content_length_lines(&raw), ["content-length: 0"]);
-    assert!(raw.ends_with(b"\r\n\r\n"));
+    assert!(
+        raw.starts_with(format!("HTTP/1.1 {}", status.as_u16()).as_bytes()),
+        "{method} {status}: {raw:?}"
+    );
+    let expected = expected_lengths
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(content_length_lines(&raw), expected, "{method} {status}");
+    if check_trailer_absent {
+        assert!(
+            !raw.windows(b"Trailer:".len())
+                .any(|window| window == b"Trailer:"),
+            "{method} {status}: {raw:?}"
+        );
+    }
+    assert!(raw.ends_with(b"\r\n\r\n"), "{method} {status}: {raw:?}");
+}
+
+#[tokio::test]
+async fn finalized_head_204_owner_response_omits_content_length_at_http1_egress() {
+    assert_finalized_no_body_egress(&Method::HEAD, StatusCode::NO_CONTENT, &[], None, true).await;
+}
+
+#[tokio::test]
+async fn finalized_get_205_is_zero_framed_without_content() {
+    assert_finalized_no_body_egress(
+        &Method::GET,
+        StatusCode::RESET_CONTENT,
+        &["content-length: 0"],
+        Some(true),
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1272,8 +1280,7 @@ async fn static_205_sanitizes_length_and_zero_frames_persistent_response() {
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("invalid"));
     headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
     headers.insert(TRAILER, HeaderValue::from_static("x-end"));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("listener address");
+    let (listener, address) = bind_loopback().await;
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut client = client.expect("connect");
     let (mut server, _) = accepted.expect("accept");
@@ -1314,8 +1321,7 @@ async fn static_205_sanitizes_length_and_zero_frames_persistent_response() {
 async fn static_successful_connect_205_omits_content_length() {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("7"));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("listener address");
+    let (listener, address) = bind_loopback().await;
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut client = client.expect("connect");
     let (mut server, _) = accepted.expect("accept");
@@ -1350,8 +1356,7 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
             .into_http_for_codec()
             .expect("codec response");
         let (parts, _body) = response.into_parts();
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let address = listener.local_addr().expect("listener address");
+        let (listener, address) = bind_loopback().await;
         let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
         let mut client = client.expect("connect");
         let (mut server, _) = accepted.expect("accept");
@@ -1384,36 +1389,14 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
 
 #[tokio::test]
 async fn finalized_get_304_preserves_content_length_at_http1_egress() {
-    let response = finalized_response(&Method::GET, StatusCode::NOT_MODIFIED);
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let mut head_buf = BytesMut::new();
-
-    send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
+    assert_finalized_no_body_egress(
         &Method::GET,
-        response,
-        &[],
+        StatusCode::NOT_MODIFIED,
+        &["content-length: 7"],
+        None,
         true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
     )
-    .await
-    .expect("send 304 response");
-    drop(write_half);
-    drop(read_half);
-
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    assert!(raw.starts_with(b"HTTP/1.1 304"));
-    assert_eq!(content_length_lines(&raw), ["content-length: 7"]);
-    assert!(
-        !raw.windows(b"Trailer:".len())
-            .any(|window| window == b"Trailer:")
-    );
-    assert!(raw.ends_with(b"\r\n\r\n"));
+    .await;
 }
 
 #[tokio::test]
@@ -1422,8 +1405,7 @@ async fn static_finalized_get_304_preserves_content_length() {
         .into_http_for_codec()
         .expect("codec response");
     let (parts, _body) = response.into_parts();
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = listener.local_addr().expect("listener address");
+    let (listener, address) = bind_loopback().await;
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut client = client.expect("connect");
     let (mut server, _) = accepted.expect("accept");
@@ -1815,8 +1797,7 @@ async fn invalid_request_head_framing_is_rejected_and_closes_without_reaching_se
         let service = CountingService {
             calls: Arc::clone(&calls),
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
+        let (listener, addr) = bind_loopback().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
             let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
@@ -1925,8 +1906,7 @@ async fn invalid_transfer_encoding_framing_is_rejected_and_closes_without_reachi
         let service = CountingService {
             calls: Arc::clone(&calls),
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
+        let (listener, addr) = bind_loopback().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
             let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
@@ -1985,8 +1965,7 @@ async fn http11_chunked_and_http10_plain_controls_reach_service() {
         let service = CountingService {
             calls: Arc::clone(&calls),
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
+        let (listener, addr) = bind_loopback().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
             serve_http1_with_interim(socket, service, Duration::from_secs(5))
@@ -2870,8 +2849,7 @@ async fn read_http1_response_text(stream: &mut TcpStream) -> String {
 async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
     // An already-expired connection processes nothing: the first request head
     // is parsed, then the connection closes without a single response byte.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
@@ -2914,8 +2892,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
     // A live connection serves requests until the cap passes, then closes
     // instead of looping: the in-flight request completes, the next one does
     // not.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
@@ -2972,8 +2949,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
 async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
     // Idle keep-alive must expire at the cap without any further client
     // bytes: cap ~100 ms, header timeout 30 s, assert close within ~2 s.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
@@ -3045,8 +3021,7 @@ async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
     use tokio::io::AsyncWriteExt;
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let service_hits = Arc::clone(&hits);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let (listener, addr) = bind_loopback().await;
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
