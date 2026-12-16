@@ -54,6 +54,51 @@ fn finalize_rules() -> impl Iterator<Item = FinalizeRule> {
         })
 }
 
+// Shared needle helpers for the file-content checks below. Each check owns a
+// small table of required and/or forbidden needles; these helpers evaluate
+// the tables so the per-check wrappers stay one-liners with no copy-pasted
+// contains loops.
+
+/// Needles every production file in a check's scope must contain.
+///
+/// Returns the missing needles in table order; wrappers either report them
+/// directly or collapse them into a single message.
+fn missing_needles(content: &str, required: &[&str]) -> Vec<String> {
+    required
+        .iter()
+        .filter(|needle| !content.contains(*needle))
+        .map(|needle| (*needle).to_string())
+        .collect()
+}
+
+/// Needles no production file in a check's scope may contain.
+///
+/// Returns the present (forbidden) needles in table order.
+fn present_needles(content: &str, forbidden: &[&str]) -> Vec<String> {
+    forbidden
+        .iter()
+        .filter(|needle| content.contains(*needle))
+        .map(|needle| (*needle).to_string())
+        .collect()
+}
+
+/// Read one workspace-relative file and report its raw needle violations:
+/// the missing `required` needles followed by the present `forbidden` ones,
+/// in table order. Callers add their own file prefix and bail message.
+fn check_file_needles(
+    root: &Path,
+    rel: &str,
+    required: &[&str],
+    forbidden: &[&str],
+) -> Result<Vec<String>> {
+    let path = root.join(rel);
+    let content =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let mut violations = missing_needles(&content, required);
+    violations.extend(present_needles(&content, forbidden));
+    Ok(violations)
+}
+
 pub(crate) fn check_total_loc_budgets(root: &Path, budgets: TotalLocBudgets) -> Result<()> {
     let totals = measure_total_loc(root)?;
     let notices = [
@@ -995,36 +1040,29 @@ fn secret_zeroize_boundary_violations(
     policy_util: &str,
     auth_local: &str,
     cargo_toml: &str,
-) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "zeroize = \"1\"",
-        "use zeroize::Zeroizing;",
-        "let secret = Zeroizing::new(",
-        "Arc::<[u8]>::from(secret.as_slice())",
-        "use zeroize::Zeroize;",
-        "struct LocalPasswordDigest",
-        "impl Drop for LocalPasswordDigest",
-        "self.0.zeroize();",
-        "struct LocalDigestHa1",
-        "impl Drop for LocalDigestHa1",
-    ] {
-        let haystack = if required == "zeroize = \"1\"" {
-            cargo_toml
-        } else if required.contains("Zeroizing")
-            || required.contains("Arc::<[u8]>::from(secret.as_slice())")
-        {
-            policy_util
-        } else {
-            auth_local
-        };
-        if !haystack.contains(required) {
-            violations.push(required);
-        }
-    }
+) -> Vec<String> {
+    let mut violations = missing_needles(cargo_toml, &["zeroize = \"1\""]);
+    violations.extend(missing_needles(
+        policy_util,
+        &[
+            "use zeroize::Zeroizing;",
+            "let secret = Zeroizing::new(",
+            "Arc::<[u8]>::from(secret.as_slice())",
+        ],
+    ));
+    violations.extend(missing_needles(
+        auth_local,
+        &[
+            "use zeroize::Zeroize;",
+            "struct LocalPasswordDigest",
+            "impl Drop for LocalPasswordDigest",
+            "self.0.zeroize();",
+            "struct LocalDigestHa1",
+            "impl Drop for LocalDigestHa1",
+        ],
+    ));
     violations
 }
-
 fn check_reverse_dispatch_no_debug_cache_keys(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/reverse/transport/dispatch.rs",
@@ -1046,16 +1084,12 @@ fn check_reverse_dispatch_no_debug_cache_keys(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn reverse_debug_cache_key_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for forbidden in ["format!(\"{:?}\"", "format!(r#\"{:?}\""] {
-        if content.contains(forbidden) {
-            violations.push("format!(\"{:?}\")");
-        }
-    }
-    violations
+fn reverse_debug_cache_key_violations(content: &str) -> Vec<String> {
+    present_needles(content, &["format!(\"{:?}\"", "format!(r#\"{:?}\""])
+        .into_iter()
+        .map(|_| "format!(\"{:?}\")".to_string())
+        .collect()
 }
-
 fn check_dispatch_access_commonality_baseline(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/forward/request/dispatch.rs",
@@ -1083,32 +1117,36 @@ fn check_dispatch_access_commonality_baseline(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dispatch_access_commonality_violations(content: &str) -> Vec<&'static str> {
+fn dispatch_access_commonality_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     // The combined stage wraps audit construction and decision_service application;
     // dispatchers may either call it or use the two shared primitives, but
     // must never hand-roll the sequence.
-    let uses_combined_stage = content.contains("enforce_http_access(");
-    if !uses_combined_stage && !content.contains("build_dispatch_audit_context(") {
-        violations.push("missing build_dispatch_audit_context");
+    if !content.contains("enforce_http_access(") {
+        violations.extend(
+            missing_needles(
+                content,
+                &[
+                    "build_dispatch_audit_context(",
+                    "apply_decision_service_http_access(",
+                ],
+            )
+            .into_iter()
+            .map(|needle| format!("missing {}", needle.trim_end_matches('('))),
+        );
     }
-    if !uses_combined_stage && !content.contains("apply_decision_service_http_access(") {
-        violations.push("missing apply_decision_service_http_access");
-    }
-    for forbidden in [
-        "DispatchAuditContext::new(",
-        ".policy_id()",
-        ".policy_tags()",
-        "DecisionServiceEnforcement::Continue",
-        "DecisionServiceEnforcement::Deny",
-    ] {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
+    violations.extend(present_needles(
+        content,
+        &[
+            "DispatchAuditContext::new(",
+            ".policy_id()",
+            ".policy_tags()",
+            "DecisionServiceEnforcement::Continue",
+            "DecisionServiceEnforcement::Deny",
+        ],
+    ));
     violations
 }
-
 fn check_dispatch_audit_builder_commonality(root: &Path) -> Result<()> {
     let paths = [
         ("qpxd/src/forward/request/dispatch.rs", true),
@@ -1141,17 +1179,14 @@ fn check_dispatch_audit_builder_commonality(root: &Path) -> Result<()> {
 fn dispatch_audit_builder_commonality_violations(
     content: &str,
     require_builder: bool,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut violations = Vec::new();
     if require_builder && !content.contains("build_dispatch_audit_context(") {
-        violations.push("missing build_dispatch_audit_context");
+        violations.push("missing build_dispatch_audit_context".to_string());
     }
-    if content.contains("DispatchAuditContext::new(") {
-        violations.push("DispatchAuditContext::new(");
-    }
+    violations.extend(present_needles(content, &["DispatchAuditContext::new("]));
     violations
 }
-
 fn check_connection_pool_trait_boundary(root: &Path) -> Result<()> {
     let mod_rel = "qpxd/src/upstream/pool/mod.rs";
     let mod_content = fs::read_to_string(root.join(mod_rel))?;
@@ -1170,30 +1205,33 @@ fn check_connection_pool_trait_boundary(root: &Path) -> Result<()> {
 fn connection_pool_trait_boundary_violations(
     mod_content: &str,
     cluster_content: &str,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut violations = Vec::new();
-    for required in [
-        "trait ConnectionPool<T>",
-        "type Acquire;",
-        "fn acquire_connection",
-    ] {
-        if !mod_content.contains(required) {
-            violations.push("missing ConnectionPool acquire contract");
-            break;
-        }
+    if !missing_needles(
+        mod_content,
+        &[
+            "trait ConnectionPool<T>",
+            "type Acquire;",
+            "fn acquire_connection",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("missing ConnectionPool acquire contract".to_string());
     }
-    for required in [
-        "impl ConnectionPool<ResolvedUpstreamProxy> for Arc<UpstreamProxyCluster>",
-        "self.select()",
-    ] {
-        if !cluster_content.contains(required) {
-            violations.push("UpstreamProxyCluster must implement ConnectionPool acquisition without changing selection semantics");
-            break;
-        }
+    if !missing_needles(
+        cluster_content,
+        &[
+            "impl ConnectionPool<ResolvedUpstreamProxy> for Arc<UpstreamProxyCluster>",
+            "self.select()",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("UpstreamProxyCluster must implement ConnectionPool acquisition without changing selection semantics".to_string());
     }
     violations
 }
-
 fn check_dispatch_cache_collapse_commonality(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/forward/request/dispatch/request_dispatch_cache.rs",
@@ -1219,27 +1257,32 @@ fn check_dispatch_cache_collapse_commonality(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dispatch_cache_collapse_commonality_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    if !content.contains("dispatch_cache_collapse_continue(") {
-        violations.push("missing dispatch_cache_collapse_continue");
-    }
-    if !content.contains("dispatch_cache_collapse_response(") {
-        violations.push("missing dispatch_cache_collapse_response");
-    }
-    if !content.contains("finalize_dispatch_collapsed_cache_decision(") {
-        violations.push("missing finalize_dispatch_collapsed_cache_decision");
-    }
-    for forbidden in [
-        "DispatchOutcome::CacheCollapsedHit",
-        "DispatchOutcome::CacheCollapsedStale",
-    ] {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
+fn dispatch_cache_collapse_commonality_violations(content: &str) -> Vec<String> {
+    let mut violations: Vec<String> = missing_needles(
+        content,
+        &[
+            "dispatch_cache_collapse_continue(",
+            "dispatch_cache_collapse_response(",
+            "finalize_dispatch_collapsed_cache_decision(",
+        ],
+    )
+    .into_iter()
+    .map(|needle| format!("missing {}", needle.trim_end_matches('(')))
+    .collect();
+    violations.extend(present_needles(
+        content,
+        &[
+            "DispatchOutcome::CacheCollapsedHit",
+            "DispatchOutcome::CacheCollapsedStale",
+        ],
+    ));
     violations
 }
+const DISPATCH_LIMIT_RESPONSE_FORBIDDEN: &[&str] = &[
+    "too_many_requests_response(",
+    "DispatchOutcome::RateLimited",
+    "DispatchOutcome::ConcurrencyLimited",
+];
 
 fn check_dispatch_limit_response_commonality(root: &Path) -> Result<()> {
     let paths = [
@@ -1256,12 +1299,15 @@ fn check_dispatch_limit_response_commonality(root: &Path) -> Result<()> {
             if rel_path == "qpxd/src/http/dispatch/limit_response.rs" {
                 continue;
             }
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
             violations.extend(
-                dispatch_limit_response_commonality_violations(&content)
-                    .into_iter()
-                    .map(|violation| format!("{rel_path}: {violation}")),
+                check_file_needles(
+                    root,
+                    rel_path.as_ref(),
+                    &[],
+                    DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
+                )?
+                .into_iter()
+                .map(|violation| format!("{rel_path}: {violation}")),
             );
         }
     }
@@ -1273,21 +1319,6 @@ fn check_dispatch_limit_response_commonality(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-fn dispatch_limit_response_commonality_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for forbidden in [
-        "too_many_requests_response(",
-        "DispatchOutcome::RateLimited",
-        "DispatchOutcome::ConcurrencyLimited",
-    ] {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
-    violations
-}
-
 /// The HTTP token grammar and the comma-separated header token search have
 /// one owner: `qpx-core::http_token`.
 ///
@@ -1584,20 +1615,15 @@ const HTTP_TOKEN_VOCABULARY_NAMES: [&str; 7] = [
     "fn is_token(",
 ];
 
-fn http_token_vocabulary_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for forbidden in HTTP_TOKEN_VOCABULARY_NAMES {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
+fn http_token_vocabulary_violations(content: &str) -> Vec<String> {
+    let mut violations = present_needles(content, &HTTP_TOKEN_VOCABULARY_NAMES);
     if contains_token_search_idiom(content) {
-        violations
-            .push("the header token search idiom (a comma split compared case-insensitively)");
+        violations.push(
+            "the header token search idiom (a comma split compared case-insensitively)".to_string(),
+        );
     }
     violations
 }
-
 /// The owner's spelling of the header token search: a comma split on a
 /// comma literal whose members are compared case-insensitively after
 /// trimming.
@@ -1654,10 +1680,25 @@ fn check_http_response_body_hard_cap(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const HTTP_BODY_SPOOL_FAILURE_REQUIRED: &[&str] = &[
+    "pub(crate) enum ObservedBodySpoolError",
+    "Create {",
+    "operation: &'static str",
+    "is_observed_body_spool_error",
+    "record_body_spool_error(direction, reason, \"create\")",
+    "record_body_spool_error(direction, reason, \"write\")",
+    "record_body_spool_error(direction, reason, \"flush\")",
+    "write_observed_body_spool(",
+    "flush_observed_body_spool(",
+];
+
 pub(crate) fn check_http_body_spool_failure_handling(root: &Path) -> Result<()> {
-    let content = fs::read_to_string(root.join("qpxd/src/http/body/size.rs"))
-        .context("qpxd/src/http/body/size.rs")?;
-    let violations = http_body_spool_failure_handling_violations(&content);
+    let violations = check_file_needles(
+        root,
+        "qpxd/src/http/body/size.rs",
+        HTTP_BODY_SPOOL_FAILURE_REQUIRED,
+        &[],
+    )?;
     if !violations.is_empty() {
         bail!(
             "HTTP body spool failure handling violations:\n{}",
@@ -1666,31 +1707,21 @@ pub(crate) fn check_http_body_spool_failure_handling(root: &Path) -> Result<()> 
     }
     Ok(())
 }
-
-fn http_body_spool_failure_handling_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "pub(crate) enum ObservedBodySpoolError",
-        "Create {",
-        "operation: &'static str",
-        "is_observed_body_spool_error",
-        "record_body_spool_error(direction, reason, \"create\")",
-        "record_body_spool_error(direction, reason, \"write\")",
-        "record_body_spool_error(direction, reason, \"flush\")",
-        "write_observed_body_spool(",
-        "flush_observed_body_spool(",
-    ] {
-        if !content.contains(required) {
-            violations.push(required);
-        }
-    }
-    violations
-}
+const RPC_FRAME_BOUNDARY_TEST_REQUIRED: &[&str] = &[
+    "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
+    "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
+    "connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time",
+    "for byte in body",
+    "for byte in encoded.bytes()",
+];
 
 fn check_rpc_frame_boundary_tests(root: &Path) -> Result<()> {
-    let content = fs::read_to_string(root.join("qpxd/src/http/rpc/tests.rs"))
-        .context("qpxd/src/http/rpc/tests.rs")?;
-    let violations = rpc_frame_boundary_test_violations(&content);
+    let violations = check_file_needles(
+        root,
+        "qpxd/src/http/rpc/tests.rs",
+        RPC_FRAME_BOUNDARY_TEST_REQUIRED,
+        &[],
+    )?;
     if !violations.is_empty() {
         bail!(
             "RPC frame boundary test coverage violations:\n{}",
@@ -1699,46 +1730,25 @@ fn check_rpc_frame_boundary_tests(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-fn rpc_frame_boundary_test_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
-        "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
-        "connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time",
-        "for byte in body",
-        "for byte in encoded.bytes()",
-    ] {
-        if !content.contains(required) {
-            violations.push(required);
-        }
-    }
-    violations
+fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
+    missing_needles(
+        content,
+        &[
+            "pub(crate) fn limit_response_body_for_plan",
+            "plan.streaming.max_response_body_bytes",
+            "body.limit_bytes(max_bytes)",
+            "emit_optional_response_for_export(response, selected_plan",
+            "emit_optional_response_for_export(",
+            "capture_reverse_response_outcome",
+            "finalize_dispatch_cached_response",
+            "plan: &'a crate::runtime::ExecutionPlan",
+            "limit_response_body_for_plan(\n        response, plan,",
+            "limit_response_body_for_plan(response, &selected_plan)",
+            "limit_response_body_for_plan(response, selected_plan)",
+            "input.selected_plan",
+        ],
+    )
 }
-
-fn http_response_body_hard_cap_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "pub(crate) fn limit_response_body_for_plan",
-        "plan.streaming.max_response_body_bytes",
-        "body.limit_bytes(max_bytes)",
-        "emit_optional_response_for_export(response, selected_plan",
-        "emit_optional_response_for_export(",
-        "capture_reverse_response_outcome",
-        "finalize_dispatch_cached_response",
-        "plan: &'a crate::runtime::ExecutionPlan",
-        "limit_response_body_for_plan(\n        response, plan,",
-        "limit_response_body_for_plan(response, &selected_plan)",
-        "limit_response_body_for_plan(response, selected_plan)",
-        "input.selected_plan",
-    ] {
-        if !content.contains(required) {
-            violations.push(required);
-        }
-    }
-    violations
-}
-
 fn check_dispatch_annotated_local_response_commonality(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/forward/request/dispatch",
@@ -1773,14 +1783,9 @@ fn check_dispatch_annotated_local_response_commonality(root: &Path) -> Result<()
     Ok(())
 }
 
-fn dispatch_annotated_local_response_commonality_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    if content.contains("finalized_local_response(") {
-        violations.push("finalized_local_response(");
-    }
-    violations
+fn dispatch_annotated_local_response_commonality_violations(content: &str) -> Vec<String> {
+    present_needles(content, &["finalized_local_response("])
 }
-
 fn check_dispatch_max_forwards_response_commonality(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/reverse/transport/dispatch.rs",
@@ -1805,17 +1810,14 @@ fn check_dispatch_max_forwards_response_commonality(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn dispatch_max_forwards_response_commonality_violations(content: &str) -> Vec<&'static str> {
+fn dispatch_max_forwards_response_commonality_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     if !content.contains("annotated_max_forwards_response(") {
-        violations.push("missing annotated_max_forwards_response");
+        violations.push("missing annotated_max_forwards_response".to_string());
     }
-    if content.contains("handle_max_forwards_in_place(") {
-        violations.push("handle_max_forwards_in_place(");
-    }
+    violations.extend(present_needles(content, &["handle_max_forwards_in_place("]));
     violations
 }
-
 fn check_dispatch_body_too_large_response_commonality(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/http/dispatch/prepare.rs",
@@ -1840,32 +1842,29 @@ fn check_dispatch_body_too_large_response_commonality(root: &Path) -> Result<()>
     Ok(())
 }
 
-fn dispatch_body_too_large_response_commonality_violations(content: &str) -> Vec<&'static str> {
+fn dispatch_body_too_large_response_commonality_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     if !content.contains("request_body_too_large_response(") {
-        violations.push("missing request_body_too_large_response");
+        violations.push("missing request_body_too_large_response".to_string());
     }
-    for forbidden in [
-        "StatusCode::PAYLOAD_TOO_LARGE",
-        "http::StatusCode::PAYLOAD_TOO_LARGE",
-        "Body::from(\"request body too large\")",
-    ] {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
+    violations.extend(present_needles(
+        content,
+        &[
+            "StatusCode::PAYLOAD_TOO_LARGE",
+            "http::StatusCode::PAYLOAD_TOO_LARGE",
+            "Body::from(\"request body too large\")",
+        ],
+    ));
     violations
 }
+const CANONICAL_LOADER_FORBIDDEN: &[&str] =
+    &["unreachable!(", "panic!(", "todo!(", "unimplemented!("];
 
 fn check_canonical_config_loader_baseline(root: &Path) -> Result<()> {
-    let loader_path = root.join("qpx-core/src/config/types/canonical/mod.rs");
-    let content = fs::read_to_string(&loader_path)
-        .with_context(|| format!("failed to read {}", loader_path.display()))?;
-    let forbidden = ["unreachable!(", "panic!(", "todo!(", "unimplemented!("];
-    let mut violations = forbidden
+    let loader_rel = "qpx-core/src/config/types/canonical/mod.rs";
+    let mut violations = check_file_needles(root, loader_rel, &[], CANONICAL_LOADER_FORBIDDEN)?
         .into_iter()
-        .filter(|needle| content.contains(needle))
-        .map(|needle| format!("qpx-core/src/config/types/canonical/mod.rs: {needle}"))
+        .map(|violation| format!("{loader_rel}: {violation}"))
         .collect::<Vec<_>>();
     let sample_path = root.join("qpx-core/src/config/tests/sample_config_tests.rs");
     let sample_content = fs::read_to_string(&sample_path)
@@ -1885,26 +1884,29 @@ fn check_canonical_config_loader_baseline(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-fn canonical_sample_config_guard_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "fn sample_qpxd_configs_load()",
-        "collect_yaml_files(&root.join(\"config/usecases\"), &mut files)",
-        "root.join(\"config/qpx.example.yaml\")",
-        "is_qpxd_sample_config(path)",
-        "expand_sample_env(&raw)",
-        "copy_sample_fragments(&root, &dir)",
-        "load_config(&config)",
-    ] {
-        if !content.contains(required) {
-            violations.push("sample config guard must load qpx.example and qpxd usecases through the real loader");
-            break;
-        }
+fn canonical_sample_config_guard_violations(content: &str) -> Vec<String> {
+    if missing_needles(
+        content,
+        &[
+            "fn sample_qpxd_configs_load()",
+            "collect_yaml_files(&root.join(\"config/usecases\"), &mut files)",
+            "root.join(\"config/qpx.example.yaml\")",
+            "is_qpxd_sample_config(path)",
+            "expand_sample_env(&raw)",
+            "copy_sample_fragments(&root, &dir)",
+            "load_config(&config)",
+        ],
+    )
+    .is_empty()
+    {
+        Vec::new()
+    } else {
+        vec![
+            "sample config guard must load qpx.example and qpxd usecases through the real loader"
+                .to_string(),
+        ]
     }
-    violations
 }
-
 fn check_manual_session_shard_modulo_baseline(root: &Path) -> Result<()> {
     let paths = [
         "qpxd/src/reverse/h3/passthrough/index/shared.rs",
@@ -1998,19 +2000,18 @@ fn check_shard_initialization_helper_baseline(root: &Path) -> Result<()> {
 }
 
 fn shard_initialization_helper_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    for required in [
-        "fn sync_mutex_shards",
-        "fn async_mutex_shards",
-        "struct AsyncShardMap",
-    ] {
-        if !content.contains(required) {
-            violations.push(format!("missing {required}"));
-        }
-    }
-    violations
+    missing_needles(
+        content,
+        &[
+            "fn sync_mutex_shards",
+            "fn async_mutex_shards",
+            "struct AsyncShardMap",
+        ],
+    )
+    .into_iter()
+    .map(|needle| format!("missing {needle}"))
+    .collect()
 }
-
 fn shard_initialization_loop_violations(content: &str) -> Vec<String> {
     let compact = content
         .chars()
@@ -2055,23 +2056,24 @@ fn check_qpx_h3_datagram_send_boundary(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn qpx_h3_datagram_send_boundary_violations(content: &str) -> Vec<&'static str> {
+fn qpx_h3_datagram_send_boundary_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    for required in [
-        "pub fn send_prefixed_datagram",
-        "pub fn send_unprefixed_datagram_with_scratch",
-    ] {
-        if !content.contains(required) {
-            violations.push("missing explicit datagram send boundary");
-            break;
-        }
+    if !missing_needles(
+        content,
+        &[
+            "pub fn send_prefixed_datagram",
+            "pub fn send_unprefixed_datagram_with_scratch",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("missing explicit datagram send boundary".to_string());
     }
-    if content.contains("pub fn send_datagram(") {
-        violations.push("ambiguous unprefixed send_datagram API");
+    if !present_needles(content, &["pub fn send_datagram("]).is_empty() {
+        violations.push("ambiguous unprefixed send_datagram API".to_string());
     }
     violations
 }
-
 fn check_h3_open_queue_backpressure_baseline(root: &Path) -> Result<()> {
     let rel = "qpxd/src/upstream/origin/http_backend/h3_pool.rs";
     let path = root.join(rel);
@@ -2092,27 +2094,28 @@ fn check_h3_open_queue_backpressure_baseline(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn h3_open_queue_backpressure_violations(content: &str) -> Vec<&'static str> {
+fn h3_open_queue_backpressure_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    if !content.contains("request_open_tx.send(job)") {
-        violations.push("missing bounded request_open_tx.send(job)");
+    if !missing_needles(content, &["request_open_tx.send(job)"]).is_empty() {
+        violations.push("missing bounded request_open_tx.send(job)".to_string());
     }
     if content.contains("request_open_tx.try_send(") || content.contains(".try_send(job)") {
-        violations.push("request open queue uses try_send");
+        violations.push("request open queue uses try_send".to_string());
     }
-    for forbidden in [
-        "Mutex<H3SendRequest",
-        "Mutex < H3SendRequest",
-        "sender: Mutex",
-    ] {
-        if content.contains(forbidden) {
-            violations.push("request open uses sender mutex");
-            break;
-        }
+    if !present_needles(
+        content,
+        &[
+            "Mutex<H3SendRequest",
+            "Mutex < H3SendRequest",
+            "sender: Mutex",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("request open uses sender mutex".to_string());
     }
     violations
 }
-
 fn check_h3_origin_pool_load_semantics(root: &Path) -> Result<()> {
     let rel = "qpxd/src/upstream/origin/http_backend/h3_pool/pool.rs";
     let content = fs::read_to_string(root.join(rel))?;
@@ -2238,30 +2241,35 @@ fn check_decision_service_response_buffering(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn decision_service_response_buffering_violations(content: &str) -> Vec<&'static str> {
+fn decision_service_response_buffering_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    for needle in [
-        "collect_decision_service_response_body(",
-        "Result<Vec<u8>>",
-        "let mut out = Vec::new();",
-        "while let Some(frame) = body.frame().await",
-        ".checked_add(data.len())",
-        "next > max_bytes",
-        "out.extend_from_slice(&data);",
-    ] {
-        if !content.contains(needle) {
-            violations.push("missing cancellable bounded decision_service response collector");
-            break;
-        }
+    if !missing_needles(
+        content,
+        &[
+            "collect_decision_service_response_body(",
+            "Result<Vec<u8>>",
+            "let mut out = Vec::new();",
+            "while let Some(frame) = body.frame().await",
+            ".checked_add(data.len())",
+            "next > max_bytes",
+            "out.extend_from_slice(&data);",
+        ],
+    )
+    .is_empty()
+    {
+        violations
+            .push("missing cancellable bounded decision_service response collector".to_string());
     }
     if content.contains("to_bytes_limited(") {
-        violations.push("decision_service response collector uses to_bytes_limited");
+        violations.push("decision_service response collector uses to_bytes_limited".to_string());
     }
     if content.contains(".collect().await") {
-        violations.push("decision_service response collector uses collect().await");
+        violations.push("decision_service response collector uses collect().await".to_string());
     }
     if content.contains("spawn_blocking") || content.contains("SyncIoBridge") {
-        violations.push("decision_service response collector uses non-cancellable blocking parser");
+        violations.push(
+            "decision_service response collector uses non-cancellable blocking parser".to_string(),
+        );
     }
     violations
 }
@@ -2331,35 +2339,41 @@ fn reverse_retry_template_bounded_body_violations(
     template: &str,
     prepare: &str,
     validate: &str,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut violations = Vec::new();
-    for needle in [
-        "content_length(req).is_some_and(|len| len <= body_threshold_bytes as u64)",
-        "&OrdinaryHeaderName::try_from(http::header::TRANSFER_ENCODING)",
-        "return None;",
-        "if next > max_body_bytes",
-        "create_template_spool().await?",
-    ] {
-        if !template.contains(needle) {
-            violations.push("reverse retry template must stay explicitly bounded");
-            break;
-        }
+    if !missing_needles(
+        template,
+        &[
+            "content_length(req).is_some_and(|len| len <= body_threshold_bytes as u64)",
+            "&OrdinaryHeaderName::try_from(http::header::TRANSFER_ENCODING)",
+            "return None;",
+            "if next > max_body_bytes",
+            "create_template_spool().await?",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("reverse retry template must stay explicitly bounded".to_string());
     }
     if template.contains("request_may_have_body(req) ||") {
-        violations.push("reverse retry template accepts unknown body length");
+        violations.push("reverse retry template accepts unknown body length".to_string());
     }
     if template.contains("collect().await") || template.contains("to_bytes_limited(") {
-        violations.push("reverse retry template uses whole-body collection helper");
+        violations.push("reverse retry template uses whole-body collection helper".to_string());
     }
     if !prepare.contains("ReverseReplayRecorder::wrap_first_request(")
         || prepare.contains("ReverseRequestTemplate::from_request(")
     {
-        violations.push("reverse retry prepare must stream first attempt through replay recorder");
+        violations.push(
+            "reverse retry prepare must stream first attempt through replay recorder".to_string(),
+        );
     }
     if !validate.contains("retry.retry_body_threshold_bytes")
         || !validate.contains("> config.runtime.max_reverse_retry_template_body_bytes")
     {
-        violations.push("reverse retry body threshold is not capped by runtime template limit");
+        violations.push(
+            "reverse retry body threshold is not capped by runtime template limit".to_string(),
+        );
     }
     violations
 }
@@ -2388,38 +2402,42 @@ fn http_module_body_mode_contract_violations(
     chain: &str,
     streaming: &str,
     cli: &str,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut violations = Vec::new();
-    for needle in [
-        "pub fn mode_label(self) -> &'static str",
-        "pub fn streaming_safe(self) -> bool",
-        "pub fn request_buffer_bytes(self) -> Option<usize>",
-        "pub fn response_buffer_bytes(self) -> Option<usize>",
-    ] {
-        if !traits.contains(needle) {
-            violations.push("BodyAccess must expose explicit body mode metadata");
-            break;
-        }
+    if !missing_needles(
+        traits,
+        &[
+            "pub fn mode_label(self) -> &'static str",
+            "pub fn streaming_safe(self) -> bool",
+            "pub fn request_buffer_bytes(self) -> Option<usize>",
+            "pub fn response_buffer_bytes(self) -> Option<usize>",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("BodyAccess must expose explicit body mode metadata".to_string());
     }
-    for needle in [
-        "body_mode={}",
-        "streaming_safe={}",
-        "request_buffer_max_bytes=",
-        "response_buffer_max_bytes=",
-        "pub(crate) fn buffering_modules(&self) -> Vec<String>",
-    ] {
-        if !chain.contains(needle) {
-            violations.push("compiled HTTP modules must explain body mode per module");
-            break;
-        }
+    if !missing_needles(
+        chain,
+        &[
+            "body_mode={}",
+            "streaming_safe={}",
+            "request_buffer_max_bytes=",
+            "response_buffer_max_bytes=",
+            "pub(crate) fn buffering_modules(&self) -> Vec<String>",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push("compiled HTTP modules must explain body mode per module".to_string());
     }
     if !streaming.contains("modules.buffering_modules()")
         || !streaming.contains("requires body buffering: {}")
     {
-        violations.push("streaming requirement errors must identify buffering modules");
+        violations.push("streaming requirement errors must identify buffering modules".to_string());
     }
     if !cli.contains("body_access.mode_label()") {
-        violations.push("explain JSON must use canonical body mode labels");
+        violations.push("explain JSON must use canonical body mode labels".to_string());
     }
     violations
 }
@@ -2441,30 +2459,33 @@ fn check_qpxf_cgi_header_parser_zero_copy(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn qpxf_cgi_header_parser_zero_copy_violations(content: &str) -> Vec<&'static str> {
+fn qpxf_cgi_header_parser_zero_copy_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    for required in [
-        "use memchr::memmem;",
-        "body_leftover: Bytes",
-        "chunk.slice(chunk_header_end..)",
-        "memmem::find(chunk, b\"\\n\\n\")",
-        "memmem::find(chunk, b\"\\r\\n\\r\\n\")",
-    ] {
-        if !content.contains(required) {
-            violations.push("CGI parser must keep memmem search and Bytes-sliced body leftovers");
-            break;
-        }
+    if !missing_needles(
+        content,
+        &[
+            "use memchr::memmem;",
+            "body_leftover: Bytes",
+            "chunk.slice(chunk_header_end..)",
+            "memmem::find(chunk, b\"\\n\\n\")",
+            "memmem::find(chunk, b\"\\r\\n\\r\\n\")",
+        ],
+    )
+    .is_empty()
+    {
+        violations
+            .push("CGI parser must keep memmem search and Bytes-sliced body leftovers".to_string());
     }
     let Some(parser_section) = function_body_section(content, "fn consume_cgi_stdout_header")
     else {
-        violations.push("missing consume_cgi_stdout_header");
+        violations.push("missing consume_cgi_stdout_header".to_string());
         return violations;
     };
     if parser_section.contains("Bytes::copy_from_slice")
         || parser_section.contains("to_vec()")
         || parser_section.contains("Vec::from")
     {
-        violations.push("CGI parser must not materialize initial body leftover");
+        violations.push("CGI parser must not materialize initial body leftover".to_string());
     }
     violations
 }
@@ -2486,71 +2507,103 @@ fn check_qpxf_ipc_cleanup_backpressure(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn qpxf_ipc_cleanup_backpressure_violations(content: &str) -> Vec<&'static str> {
+fn qpxf_ipc_cleanup_backpressure_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let Some(drain_fn) = function_body_section(content, "async fn drain_req_ring") else {
-        violations.push("missing bounded SHM request drain");
+        violations.push("missing bounded SHM request drain".to_string());
         return violations;
     };
-    if !drain_fn.contains("max_drain_bytes: usize")
-        || !drain_fn.contains("drained = drained.saturating_add(data.len())")
-        || !drain_fn.contains("drained > max_drain_bytes")
+    if !missing_needles(
+        drain_fn,
+        &[
+            "max_drain_bytes: usize",
+            "drained = drained.saturating_add(data.len())",
+            "drained > max_drain_bytes",
+        ],
+    )
+    .is_empty()
     {
-        violations.push("SHM rejected-request drain must enforce a byte ceiling");
+        violations.push("SHM rejected-request drain must enforce a byte ceiling".to_string());
     }
     if content.matches("drain_req_ring(").count() < 4 || !content.contains("max_stdin_bytes,") {
-        violations.push("SHM rejection/overload/startup-error drains must pass max_stdin_bytes");
+        violations.push(
+            "SHM rejection/overload/startup-error drains must pass max_stdin_bytes".to_string(),
+        );
     }
 
     let Some(tcp_fn) = function_body_section(content, "pub(super) async fn handle_one_request_tcp")
     else {
-        violations.push("missing TCP IPC handler");
+        violations.push("missing TCP IPC handler".to_string());
         return violations;
     };
-    if !tcp_fn.contains("drained = drained.saturating_add(n)")
-        || !tcp_fn.contains("drained > max_stdin_bytes")
-        || !tcp_fn.contains("IPC TCP rejected request drain exceeded limit")
+    if !missing_needles(
+        tcp_fn,
+        &[
+            "drained = drained.saturating_add(n)",
+            "drained > max_stdin_bytes",
+            "IPC TCP rejected request drain exceeded limit",
+        ],
+    )
+    .is_empty()
     {
-        violations.push("TCP rejected-request drain must enforce max_stdin_bytes");
+        violations.push("TCP rejected-request drain must enforce max_stdin_bytes".to_string());
     }
-    if !tcp_fn.contains("bad gateway (no output)")
-        || !tcp_fn.contains("abort_execution(exec_abort, stdin_task, exec_done).await")
+    if !missing_needles(
+        tcp_fn,
+        &[
+            "bad gateway (no output)",
+            "abort_execution(exec_abort, stdin_task, exec_done).await",
+        ],
+    )
+    .is_empty()
     {
-        violations.push("TCP incomplete CGI headers must abort executor and stdin relay");
+        violations
+            .push("TCP incomplete CGI headers must abort executor and stdin relay".to_string());
     }
 
     let Some(shm_fn) = function_body_section(content, "pub(super) async fn handle_one_request_shm")
     else {
-        violations.push("missing SHM IPC handler");
+        violations.push("missing SHM IPC handler".to_string());
         return violations;
     };
     let Some(forwarding_start) = shm_fn.find("let forwarding_result: Result<()> = async {") else {
-        violations.push("SHM handler missing body_leftover write path");
+        violations.push("SHM handler missing body_leftover write path".to_string());
         return violations;
     };
     let forwarding_tail = &shm_fn[forwarding_start..];
     let Some(forwarding_end) = forwarding_tail.find(".await;") else {
-        violations.push("SHM handler missing body_leftover write path");
+        violations.push("SHM handler missing body_leftover write path".to_string());
         return violations;
     };
     let forwarding = &forwarding_tail[..forwarding_end];
-    if !forwarding.contains("if !prepared.body_leftover.is_empty()")
-        || !forwarding
-            .contains("push_ring_bytes(&mut res_ring, &prepared.body_leftover, input_idle).await?")
+    if !missing_needles(
+        forwarding,
+        &[
+            "if !prepared.body_leftover.is_empty()",
+            "push_ring_bytes(&mut res_ring, &prepared.body_leftover, input_idle).await?",
+        ],
+    )
+    .is_empty()
     {
-        violations.push("SHM body_leftover push failures must propagate to forwarding cleanup");
+        violations.push(
+            "SHM body_leftover push failures must propagate to forwarding cleanup".to_string(),
+        );
     }
 
     let cleanup = &forwarding_tail[forwarding_end..];
     let Some(error_check) = cleanup.find("if forwarding_result.is_err()") else {
-        violations
-            .push("SHM body_leftover push failures must abort execution and release response ring");
+        violations.push(
+            "SHM body_leftover push failures must abort execution and release response ring"
+                .to_string(),
+        );
         return violations;
     };
     let error_handling = &cleanup[error_check..];
     let Some(success_branch) = error_handling.find("} else {") else {
-        violations
-            .push("SHM body_leftover push failures must abort execution and release response ring");
+        violations.push(
+            "SHM body_leftover push failures must abort execution and release response ring"
+                .to_string(),
+        );
         return violations;
     };
     let error_branch = &error_handling[..success_branch];
@@ -2564,8 +2617,10 @@ fn qpxf_ipc_cleanup_backpressure_violations(content: &str) -> Vec<&'static str> 
         || release_path.is_none()
         || drop_ring >= release_path
     {
-        violations
-            .push("SHM body_leftover push failures must abort execution and release response ring");
+        violations.push(
+            "SHM body_leftover push failures must abort execution and release response ring"
+                .to_string(),
+        );
     }
     violations
 }
@@ -2593,28 +2648,33 @@ fn secure_file_write_boundary_violations(
     acme: &str,
     shm_ring: &str,
     qpxr_hub: &str,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut violations = Vec::new();
 
     let Some(validate_secure_file) =
         function_body_section(secure_file, "pub fn validate_secure_file_handle")
     else {
-        violations.push("secure_file missing fd-based handle validation");
+        violations.push("secure_file missing fd-based handle validation".to_string());
         return violations;
     };
-    for required in [
-        "meta.file_type().is_file()",
-        "meta.nlink() != 1",
-        "meta.uid()",
-    ] {
-        if !validate_secure_file.contains(required) {
-            violations.push("secure_file validation must reject non-regular, hardlinked, or foreign-owned files");
-            break;
-        }
+    if !missing_needles(
+        validate_secure_file,
+        &[
+            "meta.file_type().is_file()",
+            "meta.nlink() != 1",
+            "meta.uid()",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push(
+            "secure_file validation must reject non-regular, hardlinked, or foreign-owned files"
+                .to_string(),
+        );
     }
     let Some(open_secure_options) = function_body_section(secure_file, "fn open_secure_options")
     else {
-        violations.push("secure_file missing secure open helper");
+        violations.push("secure_file missing secure open helper".to_string());
         return violations;
     };
     if !open_secure_options.contains("validate_secure_file_handle(&file, path)?")
@@ -2622,64 +2682,70 @@ fn secure_file_write_boundary_violations(
         || open_secure_options.contains("fs::set_permissions(path")
         || open_secure_options.contains("std::fs::set_permissions(path")
     {
-        violations.push("secure output helper must validate and chmod the opened fd");
+        violations.push("secure output helper must validate and chmod the opened fd".to_string());
     }
 
     let Some(tls_write) = function_body_section(tls_ca, "fn write_text_file") else {
-        violations.push("MITM CA writer missing write_text_file");
+        violations.push("MITM CA writer missing write_text_file".to_string());
         return violations;
     };
     if !tls_write.contains("crate::secure_file::open_secure_output_file(path)")
         || !tls_write.contains("file.set_permissions")
         || tls_write.contains("fs::set_permissions(path")
     {
-        violations.push("MITM CA material writes must use secure fd helper and fd chmod");
+        violations
+            .push("MITM CA material writes must use secure fd helper and fd chmod".to_string());
     }
     let Some(tls_key) = function_body_section(tls_ca, "fn enforce_private_key_permissions") else {
-        violations.push("MITM CA key permission check missing");
+        violations.push("MITM CA key permission check missing".to_string());
         return violations;
     };
     if !tls_key.contains("validate_secure_file_handle(&file, path)")
         || !tls_key.contains("file.set_permissions")
         || tls_key.contains("fs::set_permissions(path")
     {
-        violations.push("MITM CA existing key chmod must validate and chmod the opened fd");
+        violations
+            .push("MITM CA existing key chmod must validate and chmod the opened fd".to_string());
     }
 
     let Some(acme_write) = function_body_section(acme, "fn write_bytes_file") else {
-        violations.push("ACME writer missing write_bytes_file");
+        violations.push("ACME writer missing write_bytes_file".to_string());
         return violations;
     };
     if !acme_write.contains("qpx_core::secure_file::open_secure_output_file(path)")
         || !acme_write.contains("file.set_permissions")
         || acme_write.contains("fs::set_permissions(path")
     {
-        violations.push("ACME material writes must use secure fd helper and fd chmod");
+        violations.push("ACME material writes must use secure fd helper and fd chmod".to_string());
     }
 
     let Some(shm_open) = function_body_section(shm_ring, "fn open_shm_file") else {
-        violations.push("SHM ring missing open_shm_file");
+        violations.push("SHM ring missing open_shm_file".to_string());
         return violations;
     };
     let validate_pos = shm_open.find("validate_secure_shm_file(&file, path)?");
     let chmod_pos = shm_open.find("file.set_permissions");
     match (validate_pos, chmod_pos) {
         (Some(validate_pos), Some(chmod_pos)) if validate_pos < chmod_pos => {}
-        _ => violations.push("SHM ring file must validate the opened fd before fd chmod"),
+        _ => {
+            violations.push("SHM ring file must validate the opened fd before fd chmod".to_string())
+        }
     }
     if shm_open.contains("fs::set_permissions(path") {
-        violations.push("SHM ring file must not chmod by path after open");
+        violations.push("SHM ring file must not chmod by path after open".to_string());
     }
 
     let Some(qpxr_open) = function_body_section(qpxr_hub, "fn open_secure_file") else {
-        violations.push("qpxr pcapng writer missing secure open helper");
+        violations.push("qpxr pcapng writer missing secure open helper".to_string());
         return violations;
     };
     if !qpxr_open.contains("qpx_core::secure_file::open_secure_output_file(path)")
         || qpxr_open.contains("OpenOptions::new")
         || qpxr_open.contains("fs::set_permissions(path")
     {
-        violations.push("qpxr pcapng writer must use secure output helper without path chmod");
+        violations.push(
+            "qpxr pcapng writer must use secure output helper without path chmod".to_string(),
+        );
     }
 
     violations
@@ -2702,38 +2768,41 @@ fn check_qpx_h3_static_response_boundary(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn qpx_h3_static_response_boundary_violations(content: &str) -> Vec<&'static str> {
+fn qpx_h3_static_response_boundary_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let Some(send_section) =
         function_body_section(content, "pub(super) async fn send_qpx_static_response")
     else {
-        return vec!["missing send_qpx_static_response"];
+        return vec!["missing send_qpx_static_response".to_string()];
     };
     if !send_section.contains("qpx_static_response(status, body)?") {
-        violations.push("send_qpx_static_response must delegate response construction");
+        violations.push("send_qpx_static_response must delegate response construction".to_string());
     }
     let Some(static_section) = function_body_section(content, "fn qpx_static_response") else {
-        violations.push("missing qpx_static_response");
+        violations.push("missing qpx_static_response".to_string());
         return violations;
     };
-    for required in [
-        "-> Result<OwnerResponse<Body>>",
-        "u64::try_from(body.len())?",
-        "OwnerResponse::new(Body::from(Bytes::copy_from_slice(body)))",
-        "set_content_length(content_length)",
-    ] {
-        if !static_section.contains(required) {
-            violations.push(
-                "qpx_static_response must return an owner with exact Content-Length and Bytes body",
-            );
-            break;
-        }
+    if !missing_needles(
+        static_section,
+        &[
+            "-> Result<OwnerResponse<Body>>",
+            "u64::try_from(body.len())?",
+            "OwnerResponse::new(Body::from(Bytes::copy_from_slice(body)))",
+            "set_content_length(content_length)",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push(
+            "qpx_static_response must return an owner with exact Content-Length and Bytes body"
+                .to_string(),
+        );
     }
     if static_section.contains("body.to_vec()")
         || static_section.contains("Vec::from(body)")
         || static_section.contains("Body::from(body.to_vec())")
     {
-        violations.push("qpx_static_response must not materialize through Vec");
+        violations.push("qpx_static_response must not materialize through Vec".to_string());
     }
     violations
 }
@@ -2940,33 +3009,37 @@ fn check_response_transform_trait(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn response_transform_trait_violations(content: &str) -> Vec<&'static str> {
+fn response_transform_trait_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    for required in [
-        "trait ResponseTransform",
-        "struct DispatchResponseTransformContext",
-        "impl ResponseTransform for ListenerResponsePolicyDecision",
-        "async fn apply_dispatch_transform(",
-        ".apply_dispatch_transform(DispatchResponseTransformContext",
-    ] {
-        if !content.contains(required) {
-            violations
-                .push("ListenerResponsePolicyDecision must transform through ResponseTransform");
-            break;
-        }
+    if !missing_needles(
+        content,
+        &[
+            "trait ResponseTransform",
+            "struct DispatchResponseTransformContext",
+            "impl ResponseTransform for ListenerResponsePolicyDecision",
+            "async fn apply_dispatch_transform(",
+            ".apply_dispatch_transform(DispatchResponseTransformContext",
+        ],
+    )
+    .is_empty()
+    {
+        violations.push(
+            "ListenerResponsePolicyDecision must transform through ResponseTransform".to_string(),
+        );
     }
     let Some(dispatch_section) = function_body_section(
         content,
         "pub(crate) async fn apply_dispatch_response_policy",
     ) else {
-        violations.push("missing apply_dispatch_response_policy");
+        violations.push("missing apply_dispatch_response_policy".to_string());
         return violations;
     };
     if dispatch_section.contains("ListenerResponsePolicyDecision::Continue")
         || dispatch_section.contains("ListenerResponsePolicyDecision::LocalResponse")
     {
-        violations
-            .push("apply_dispatch_response_policy must not inline listener decision matching");
+        violations.push(
+            "apply_dispatch_response_policy must not inline listener decision matching".to_string(),
+        );
     }
     violations
 }
@@ -2988,26 +3061,28 @@ fn check_header_transform_trait(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn header_transform_trait_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for required in [
-        "trait HeaderTransform",
-        "impl HeaderTransform for CompiledHeaderControl",
-        "fn apply_request_transform(&self, headers: &mut qpx_core::http_message::Headers)",
-        "control.apply_request_transform(headers)",
-        "fn apply_response_headers",
-        "control.apply_response_owned(headers)",
-    ] {
-        if !content.contains(required) {
-            violations.push(
-                "CompiledHeaderControl must implement HeaderTransform behind protocol entrypoints",
-            );
-            break;
-        }
+fn header_transform_trait_violations(content: &str) -> Vec<String> {
+    if missing_needles(
+        content,
+        &[
+            "trait HeaderTransform",
+            "impl HeaderTransform for CompiledHeaderControl",
+            "fn apply_request_transform(&self, headers: &mut qpx_core::http_message::Headers)",
+            "control.apply_request_transform(headers)",
+            "fn apply_response_headers",
+            "control.apply_response_owned(headers)",
+        ],
+    )
+    .is_empty()
+    {
+        Vec::new()
+    } else {
+        vec![
+            "CompiledHeaderControl must implement HeaderTransform behind protocol entrypoints"
+                .to_string(),
+        ]
     }
-    violations
 }
-
 fn count_direct_response_transform_files(
     root: &Path,
     needles: &[&str],
@@ -3035,6 +3110,13 @@ fn has_direct_response_transform_needle(content: &str, needles: &[&str]) -> bool
     needles.iter().any(|needle| content.contains(needle))
 }
 
+const PROXY_AUTHORIZATION_HEADER_FORBIDDEN: &[&str] = &[
+    ".insert(http::header::PROXY_AUTHORIZATION",
+    ".insert(::http::header::PROXY_AUTHORIZATION",
+    ".remove(http::header::PROXY_AUTHORIZATION",
+    ".remove(::http::header::PROXY_AUTHORIZATION",
+];
+
 fn check_proxy_authorization_header_boundary(root: &Path) -> Result<()> {
     let allowed = "qpxd/src/http/protocol/header_control.rs";
     let mut violations = Vec::new();
@@ -3046,12 +3128,15 @@ fn check_proxy_authorization_header_boundary(root: &Path) -> Result<()> {
         if rel.as_ref() == allowed {
             continue;
         }
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
         violations.extend(
-            proxy_authorization_header_boundary_violations(&content)
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}")),
+            check_file_needles(
+                root,
+                rel.as_ref(),
+                &[],
+                PROXY_AUTHORIZATION_HEADER_FORBIDDEN,
+            )?
+            .into_iter()
+            .map(|violation| format!("{rel}: {violation}")),
         );
     }
     if !violations.is_empty() {
@@ -3061,21 +3146,6 @@ fn check_proxy_authorization_header_boundary(root: &Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn proxy_authorization_header_boundary_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    for forbidden in [
-        ".insert(http::header::PROXY_AUTHORIZATION",
-        ".insert(::http::header::PROXY_AUTHORIZATION",
-        ".remove(http::header::PROXY_AUTHORIZATION",
-        ".remove(::http::header::PROXY_AUTHORIZATION",
-    ] {
-        if content.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
-    violations
 }
 
 fn count_direct_response_policy_engine_files(root: &Path, allowed_paths: &[&str]) -> Result<usize> {
@@ -3118,24 +3188,23 @@ fn check_reverse_response_rules_dispatch_boundary(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn reverse_response_rules_dispatch_boundary_violations(content: &str) -> Vec<&'static str> {
+fn reverse_response_rules_dispatch_boundary_violations(content: &str) -> Vec<String> {
     let mut violations = Vec::new();
     if !content.contains("fn response_policy_parts") {
-        violations.push("missing shared response_policy_parts");
+        violations.push("missing shared response_policy_parts".to_string());
     }
     if !content.contains("apply_dispatch_response_policy(DispatchResponsePolicyInput") {
-        violations.push("missing dispatch response policy entrypoint");
+        violations.push("missing dispatch response policy entrypoint".to_string());
     }
     let production = strip_cfg_test_response_policy_sections(content);
-    for forbidden in [
-        "apply_listener_response_policy",
-        "ListenerResponsePolicyDecision",
-        "response.headers().clone()",
-    ] {
-        if production.contains(forbidden) {
-            violations.push(forbidden);
-        }
-    }
+    violations.extend(present_needles(
+        &production,
+        &[
+            "apply_listener_response_policy",
+            "ListenerResponsePolicyDecision",
+            "response.headers().clone()",
+        ],
+    ));
     violations
 }
 
@@ -3245,24 +3314,19 @@ pub(crate) fn check_refactor_docs(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn crate_boundary_refactor_doc_violations(content: &str) -> Vec<&'static str> {
-    let required = [
-        "do not split qpxd solely to move LOC",
-        "no feature loss",
-        "no default hot-path performance regression",
-        "Cargo-enforced dependency direction",
-        "extract only acyclic boundaries",
-        "keep qpxd as wiring",
-    ];
-    let mut violations = Vec::new();
-    for needle in required {
-        if !content.contains(needle) {
-            violations.push(needle);
-        }
-    }
-    violations
+fn crate_boundary_refactor_doc_violations(content: &str) -> Vec<String> {
+    missing_needles(
+        content,
+        &[
+            "do not split qpxd solely to move LOC",
+            "no feature loss",
+            "no default hot-path performance regression",
+            "Cargo-enforced dependency direction",
+            "extract only acyclic boundaries",
+            "keep qpxd as wiring",
+        ],
+    )
 }
-
 pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))?;
     let security = fs::read_to_string(root.join(".github/workflows/security-qa.yml"))?;
@@ -4590,27 +4654,28 @@ fn ci_acceptance_violations(
     violations
 }
 
-fn forward_reverse_refactor_doc_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
+fn forward_reverse_refactor_doc_violations(content: &str) -> Vec<String> {
     let normalized = normalize_whitespace(content);
-    for required in [
-        "should not be fully merged",
-        "shared HTTP dispatch modules own reusable policy, audit, response, cache, and limit primitives",
-        "forward/reverse/transparent modules own mode-specific orchestration and upstream selection",
-        "any new shared helper must remove real duplicated behavior, improve a responsibility boundary, or enforce a new mechanical gate without adding a compatibility branch",
-        "the full forward/reverse request state machine",
-        "route selection and body-observation ordering",
-        "retry template creation and replay",
-        "WebSocket/CONNECT special cases",
-    ] {
-        if !normalized.contains(required) {
-            violations.push("missing forward/reverse commonality boundary or non-goal");
-            break;
-        }
+    if missing_needles(
+        &normalized,
+        &[
+            "should not be fully merged",
+            "shared HTTP dispatch modules own reusable policy, audit, response, cache, and limit primitives",
+            "forward/reverse/transparent modules own mode-specific orchestration and upstream selection",
+            "any new shared helper must remove real duplicated behavior, improve a responsibility boundary, or enforce a new mechanical gate without adding a compatibility branch",
+            "the full forward/reverse request state machine",
+            "route selection and body-observation ordering",
+            "retry template creation and replay",
+            "WebSocket/CONNECT special cases",
+        ],
+    )
+    .is_empty()
+    {
+        Vec::new()
+    } else {
+        vec!["missing forward/reverse commonality boundary or non-goal".to_string()]
     }
-    violations
 }
-
 fn normalize_whitespace(content: &str) -> String {
     content.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -6004,14 +6069,16 @@ mod tests {
     #[test]
     fn phase3_dispatch_limit_response_gate_rejects_direct_construction() {
         assert!(
-            dispatch_limit_response_commonality_violations(
-                "rate_limit_response_for_parts(method, version, proxy_name, retry_after, audit); concurrency_limited_response_for_parts(method, version, proxy_name, audit);"
-            )
+            present_needles(
+                "rate_limit_response_for_parts(method, version, proxy_name, retry_after, audit); concurrency_limited_response_for_parts(method, version, proxy_name, audit);",
+                DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
+                )
             .is_empty()
         );
         assert_eq!(
-            dispatch_limit_response_commonality_violations(
-                "too_many_requests_response(retry_after); DispatchOutcome::RateLimited; DispatchOutcome::ConcurrencyLimited;"
+            present_needles(
+                "too_many_requests_response(retry_after); DispatchOutcome::RateLimited; DispatchOutcome::ConcurrencyLimited;",
+                DISPATCH_LIMIT_RESPONSE_FORBIDDEN,
             ),
             [
                 "too_many_requests_response(",
@@ -6071,10 +6138,11 @@ mod tests {
             "flush_observed_body_spool(",
         ]
         .join("\n");
-        assert!(http_body_spool_failure_handling_violations(&good).is_empty());
+        assert!(missing_needles(&good, HTTP_BODY_SPOOL_FAILURE_REQUIRED).is_empty());
         assert_eq!(
-            http_body_spool_failure_handling_violations(
-                "record_body_spool_error(direction, reason, \"create\")"
+            missing_needles(
+                "record_body_spool_error(direction, reason, \"create\")",
+                HTTP_BODY_SPOOL_FAILURE_REQUIRED,
             ),
             [
                 "pub(crate) enum ObservedBodySpoolError",
@@ -6099,10 +6167,11 @@ mod tests {
             "for byte in encoded.bytes()",
         ]
         .join("\n");
-        assert!(rpc_frame_boundary_test_violations(&good).is_empty());
+        assert!(missing_needles(&good, RPC_FRAME_BOUNDARY_TEST_REQUIRED).is_empty());
         assert_eq!(
-            rpc_frame_boundary_test_violations(
-                "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time"
+            missing_needles(
+                "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
+                RPC_FRAME_BOUNDARY_TEST_REQUIRED,
             ),
             [
                 "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
@@ -6263,14 +6332,16 @@ mod tests {
     #[test]
     fn phase3_proxy_authorization_header_gate_rejects_direct_mutation() {
         assert!(
-            proxy_authorization_header_boundary_violations(
-                "set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());"
-            )
+            present_needles(
+                "set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());",
+                PROXY_AUTHORIZATION_HEADER_FORBIDDEN,
+                )
             .is_empty()
         );
         assert_eq!(
-            proxy_authorization_header_boundary_violations(
-                "headers.remove(http::header::PROXY_AUTHORIZATION); headers.insert(::http::header::PROXY_AUTHORIZATION, value);"
+            present_needles(
+                "headers.remove(http::header::PROXY_AUTHORIZATION); headers.insert(::http::header::PROXY_AUTHORIZATION, value);",
+                PROXY_AUTHORIZATION_HEADER_FORBIDDEN,
             ),
             [
                 ".insert(::http::header::PROXY_AUTHORIZATION",
