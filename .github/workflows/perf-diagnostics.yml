@@ -13,6 +13,8 @@ on:
       - scripts/check-perf-process-sampler.sh
       - scripts/perf-audit-streaming-compare.sh
       - scripts/perf-record-scheduler.sh
+      - scripts/lib/perf-scheduler-events.py
+      - scripts/check-perf-scheduler-events.py
       - .github/workflows/perf-diagnostics.yml
       - qpxd/src/config_watch/**
   workflow_dispatch:
@@ -36,7 +38,7 @@ on:
         options: [baseline-current, current-baseline]
         default: baseline-current
       profile_source_run:
-        description: Existing http2-client or streaming-native run to reanalyze without repeating requests
+        description: Existing CPU or scheduler diagnostic run to reanalyze without repeating requests
         type: string
         default: ""
       socket_syscalls:
@@ -97,6 +99,7 @@ jobs:
       - name: verify real process resource sampling
         run: |
           bash scripts/check-perf-process-sampler.sh
+          python3 -B scripts/check-perf-scheduler-events.py
           python3 scripts/check-perf-deadline.py
           python3 scripts/check-streaming-client-failure.py
       - name: record environment
@@ -194,11 +197,16 @@ jobs:
         env:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
         run: |
-          if { [ "$CATEGORY" != http2-client ] && [ "$CATEGORY" != streaming-native ]; } || [[ ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
-            echo "existing profile analysis requires http2-client or streaming-native and a numeric run ID" >&2
+          case "$CATEGORY" in
+            http2-client|streaming-native|cache-writer-phases|streaming-scheduler) ;;
+            *) echo "retained analysis requires a CPU or scheduler diagnostic category" >&2; exit 1 ;;
+          esac
+          if [[ ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
+            echo "retained analysis requires a numeric run ID" >&2
             exit 1
           fi
-      - name: download existing CPU profiles
+          cp target/perf/comparison-revision.json target/perf/analysis-revision.json
+      - name: download existing diagnostic records
         if: inputs.profile_source_run != ''
         uses: actions/download-artifact@v8
         with:
@@ -453,6 +461,37 @@ jobs:
               ;;
             *) echo "unsupported diagnostic category: $CATEGORY" >&2; exit 2 ;;
           esac
+      - name: decode original retained scheduler fields
+        if: inputs.profile_source_run != '' && (env.CATEGORY == 'cache-writer-phases' || env.CATEGORY == 'streaming-scheduler')
+        env:
+          SOURCE_RUN: ${{ inputs.profile_source_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > target/perf/scheduler-source-run.json
+          python3 -B - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          root = Path("target/perf")
+          source = json.loads((root / "scheduler-source-run.json").read_text())
+          revision = json.loads((root / "comparison-revision.json").read_text())
+          if (source["status"] != "completed" or
+                  source["head_sha"] != revision["comparison_sha"] or
+                  revision["category"] != os.environ["CATEGORY"]):
+              raise SystemExit("Retained scheduler source identity is inconsistent")
+          (root / "scheduler-analysis.json").write_text(json.dumps({
+              "source_run": source["id"], "source_commit": source["head_sha"],
+              "source_conclusion": source["conclusion"],
+              "analysis_commit": os.environ["GITHUB_SHA"],
+              "analysis_run": os.environ["GITHUB_RUN_ID"],
+              "replaces_required_gate": False,
+          }, indent=2) + "\n")
+          PYTHON
+          case "$CATEGORY" in
+            cache-writer-phases) mode=--replay-cache ;;
+            streaming-scheduler) mode=--replay-streaming ;;
+          esac
+          bash scripts/perf-record-scheduler.sh "$mode"
       - name: decode retained native streaming CPU profiles
         if: env.CATEGORY == 'streaming-native' && inputs.profile_source_run != ''
         env:

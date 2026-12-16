@@ -6,6 +6,7 @@ PERF_BIN="${QPX_NATIVE_PERF_BIN:?native perf executable is required}"
 directory="$ROOT_DIR/target/perf/streaming-scheduler"
 mkdir -p "$directory"
 additional_name=""
+replay=0
 case "${1:-}" in
   --probe)
     name=qpx-sched-probe
@@ -51,65 +52,110 @@ PY
     export QPX_PERF_SCHEDULER_THREADS=1
     set -- bash "$ROOT_DIR/scripts/perf-audit-proxy-compare.sh"
     ;;
-  *) echo "usage: perf-record-scheduler.sh --probe|--measure|--cache" >&2; exit 2 ;;
+  --replay-cache)
+    name=qpxd
+    additional_name=tokio-rt-worker
+    prefix="$ROOT_DIR/target/perf/cache-writer-scheduler/measurement"
+    replay=1
+    ;;
+  --replay-streaming)
+    name=qpxd
+    additional_name=qpx-stream-src
+    prefix="$directory/measurement"
+    replay=1
+    ;;
+  *) echo "usage: perf-record-scheduler.sh --probe|--measure|--cache|--replay-cache|--replay-streaming" >&2; exit 2 ;;
 esac
 
-for event in sched_switch sched_wakeup sched_wakeup_new; do
-  if [ ! -r "/sys/kernel/tracing/events/sched/$event/id" ]; then
-    echo "required scheduler tracepoint is unavailable: $event" >&2
-    exit 1
-  fi
-done
-
-# Record all CPUs so wakeups issued by another task and switch-ins are visible.
-# Comm filters bound collection; workload snapshots retain PID/start identity for replay.
 status=0
-switch_filter="prev_comm == \"$name\" || next_comm == \"$name\""
-wake_filter="comm == \"$name\""
-if [ -n "$additional_name" ]; then
-  switch_filter="$switch_filter || prev_comm == \"$additional_name\" || next_comm == \"$additional_name\""
-  wake_filter="$wake_filter || comm == \"$additional_name\""
-fi
-"$PERF_BIN" record --no-buildid --clockid CLOCK_MONOTONIC -a -m 8M \
-  -e sched:sched_switch --filter "$switch_filter" \
-  -e sched:sched_wakeup --filter "$wake_filter" \
-  -e sched:sched_wakeup_new --filter "$wake_filter" \
-  -o "$prefix.data" -- "$@" || status=$?
-"$PERF_BIN" script --ns --show-lost-events -F comm,pid,tid,cpu,time,event,trace \
-  -i "$prefix.data" > "$prefix.trace" 2> "$prefix.decode.log"
-"$PERF_BIN" script -D -i "$prefix.data" > "$prefix.raw" 2> "$prefix.raw-decode.log"
-python3 -B - "$prefix" "$status" "$name" "$additional_name" <<'PY'
+if [ "$replay" = 1 ]; then
+  cp "$prefix.quality.json" "$prefix.source-quality.json"
+  status="$(python3 -B - "$prefix.source-quality.json" <<'SOURCE_STATUS'
 import json
 from pathlib import Path
-import re
+import sys
+record = json.loads(Path(sys.argv[1]).read_text())
+status = record["workload_exit_status"]
+if type(status) is not int or status < 0 or record["lost_records"] != 0:
+    raise SystemExit("Retained scheduler workload status or lost-record evidence is invalid")
+print(status)
+SOURCE_STATUS
+)"
+else
+  for event in sched_switch sched_wakeup sched_wakeup_new; do
+    if [ ! -r "/sys/kernel/tracing/events/sched/$event/id" ]; then
+      echo "required scheduler tracepoint is unavailable: $event" >&2
+      exit 1
+    fi
+  done
+  # All CPUs retain cross-task wakeups; snapshots establish PID/start identity.
+  switch_filter="prev_comm == \"$name\" || next_comm == \"$name\""
+  wake_filter="comm == \"$name\""
+  if [ -n "$additional_name" ]; then
+    switch_filter="$switch_filter || prev_comm == \"$additional_name\" || next_comm == \"$additional_name\""
+    wake_filter="$wake_filter || comm == \"$additional_name\""
+  fi
+  "$PERF_BIN" record --no-buildid --clockid CLOCK_MONOTONIC -a -m 8M \
+    -e sched:sched_switch --filter "$switch_filter" \
+    -e sched:sched_wakeup --filter "$wake_filter" \
+    -e sched:sched_wakeup_new --filter "$wake_filter" \
+    -o "$prefix.data" -- "$@" || status=$?
+  "$PERF_BIN" script -D -i "$prefix.data" > "$prefix.raw" 2> "$prefix.raw-decode.log"
+fi
+"$PERF_BIN" script -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
+  -i "$prefix.data" > "$prefix.events.jsonl" 2> "$prefix.decode.log"
+python3 -B - "$prefix" "$status" "$name" "$additional_name" "$replay" <<'PY'
+import collections
+import json
+from pathlib import Path
 import sys
 
-prefix, status, name, additional_name = sys.argv[1:]
-trace = Path(prefix + ".trace").read_text()
-raw = Path(prefix + ".raw").read_text()
-counts = {event: trace.count("sched:" + event + ":")
-          for event in ("sched_switch", "sched_wakeup", "sched_wakeup_new")}
-lost = raw.count("PERF_RECORD_LOST")
-probe_pid = None
-if name == "qpx-sched-probe":
-    identity = json.loads(Path(prefix + ".process.json").read_text())
-    probe_pid = identity["pid"]
-    # libtraceevent prints scheduler payloads as comm:pid, not key=value fields.
-    target = re.escape(f"{name}:{probe_pid}")
-    wake = re.search(r"sched:sched_wakeup: " + target + r" \[\d+\] CPU:\d+", trace)
-    switch_in = re.search(r"sched:sched_switch: [^\n]+ ==> " + target + r" \[\d+\]", trace)
-    if not wake or not switch_in:
-        raise SystemExit("Scheduler probe did not record its real process identity")
+prefix, status, name, additional_name, replay = sys.argv[1:]
+counts = collections.Counter()
+states = collections.Counter()
+seen_wakes, seen_switches = set(), set()
+identity = json.loads(Path(prefix + ".process.json").read_text()) if name == "qpx-sched-probe" else None
+probe_pid = None if identity is None else identity["pid"]
+probe_wake = probe_switch = False
+with Path(prefix + ".events.jsonl").open() as events:
+    for line in events:
+        record = json.loads(line)
+        kind = record["event"]
+        if kind not in ("sched_switch", "sched_wakeup", "sched_wakeup_new"):
+            raise SystemExit("Unexpected scheduler event")
+        counts[kind] += 1
+        if kind == "sched_switch":
+            if type(record["prev_state"]) is not int or record["prev_state"] < 0:
+                raise SystemExit("Original scheduler state is missing")
+            states[record["prev_state"]] += 1
+            seen_switches.add(record["next_comm"])
+            probe_switch |= record["next_comm"] == name and record["next_pid"] == probe_pid
+        else:
+            seen_wakes.add(record["comm"])
+            probe_wake |= record["comm"] == name and record["pid"] == probe_pid
+lost = 0
+with Path(prefix + ".raw").open("rb") as raw:
+    tail = b""
+    while chunk := raw.read(1024 * 1024):
+        data = tail + chunk
+        lost += data.count(b"PERF_RECORD_LOST")
+        tail = data[-32:]
+if identity is not None and not (probe_wake and probe_switch):
+    raise SystemExit("Scheduler probe did not record its real process identity")
 valid = int(status) == 0 and lost == 0 and all(counts[event] > 0
                                              for event in ("sched_switch", "sched_wakeup"))
+source_quality = Path(prefix + ".source-quality.json")
+if replay == "1":
+    original = json.loads(source_quality.read_text())
+    if dict(counts) != original["event_counts"]:
+        raise SystemExit("Retained scheduler event counts changed during decoding")
 comm_filters = [name] + ([additional_name] if additional_name else [])
 for target_name in comm_filters:
-    target = re.escape(target_name) + r":\d+"
-    valid = valid and bool(re.search(r"sched:sched_wakeup: " + target + r" \[\d+\] CPU:\d+", trace))
-    valid = valid and bool(re.search(r"sched:sched_switch: [^\n]+ ==> " + target + r" \[\d+\]", trace))
+    valid = valid and target_name in seen_wakes and target_name in seen_switches
 Path(prefix + ".quality.json").write_text(json.dumps({
     "valid": valid, "workload_exit_status": int(status), "comm_filters": comm_filters,
     "clock": "CLOCK_MONOTONIC", "event_counts": counts,
+    "original_prev_state_counts": dict(states),
     "probe_pid": probe_pid,
     "workload_window_ownership_checked": False,
     "lost_records": lost, "diagnostic_instrumentation": True,

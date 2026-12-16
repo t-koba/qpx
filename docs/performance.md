@@ -4090,3 +4090,16 @@ recorder for this marked diagnostic, including both qpxd and Tokio worker comms,
 with the existing real-process probe and zero-loss checks. No new diagnostic
 category or normal workload change is introduced. PID/start identity and owned
 window replay remain necessary before attributing the resulting trace.
+
+
+Retained scheduler run `49783981561` exposes a lossy formatted trace: its real
+sample at 425913011199 ns has raw `prev_state = 256`, while the text formatter
+prints `R`. Runnable switchout totals cannot distinguish preemption from
+voluntary rescheduling using that text. The recorder now exports original
+numeric tracepoint fields through perf's Python interface to `events.jsonl`.
+A regression check replays the actual retained sample. Python decoding must
+pass the real-process probe; missing support is an error. Scheduler categories
+accept `profile_source_run` to decode retained `perf.data` without issuing new
+requests. Replay verifies source commit/category, original event counts and
+zero lost records, preserving workload status and source conclusion. This
+repairs diagnostic evidence; it does not establish a performance improvement.
