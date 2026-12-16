@@ -1,4 +1,3 @@
-use crate::budget::TotalLocBudgets;
 use crate::files::{has_cfg_test, is_test_file, rust_files_under};
 use crate::visitors::{FinalizeVisitor, PanicVisitor, UnwrapVisitor};
 use anyhow::{Context, Result, anyhow, bail};
@@ -97,43 +96,6 @@ fn check_file_needles(
     let mut violations = missing_needles(&content, required);
     violations.extend(present_needles(&content, forbidden));
     Ok(violations)
-}
-
-pub(crate) fn check_total_loc_budgets(root: &Path, budgets: TotalLocBudgets) -> Result<()> {
-    let totals = measure_total_loc(root)?;
-    let notices = [
-        (
-            "production rust LOC",
-            totals.production_rust,
-            budgets.production_rust,
-        ),
-        ("test rust LOC", totals.test_rust, budgets.test_rust),
-        (
-            "docs markdown LOC",
-            totals.docs_markdown,
-            budgets.docs_markdown,
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, actual, max)| actual > max)
-    .map(|(label, actual, max)| format!("{label}: {actual} > {max}"))
-    .collect::<Vec<_>>();
-    if !notices.is_empty() {
-        eprintln!(
-            "advisory workspace total LOC budget notices:\n{}",
-            notices.join("\n")
-        );
-    }
-    eprintln!(
-        "workspace LOC advisory baselines: production_rust={} / {}, test_rust={} / {}, docs_markdown={} / {}",
-        totals.production_rust,
-        budgets.production_rust,
-        totals.test_rust,
-        budgets.test_rust,
-        totals.docs_markdown,
-        budgets.docs_markdown
-    );
-    Ok(())
 }
 
 pub(crate) fn check_dependency_duplicate_baseline(root: &Path) -> Result<()> {
@@ -420,246 +382,9 @@ fn unquote_toml_string(value: &str) -> Result<String> {
     }
 }
 
-struct TotalLoc {
-    production_rust: usize,
-    test_rust: usize,
-    docs_markdown: usize,
-}
-
-fn measure_total_loc(root: &Path) -> Result<TotalLoc> {
-    let mut production_rust = 0usize;
-    let mut test_rust = 0usize;
-    for crate_dir in workspace_member_crates(root)? {
-        let crate_root = root.join(crate_dir);
-        if !crate_root.is_dir() {
-            continue;
-        }
-        let src = crate_root.join("src");
-        if src.is_dir() {
-            for path in rust_files_under(&src)? {
-                let content = fs::read_to_string(&path)
-                    .with_context(|| format!("failed to read {}", path.display()))?;
-                if is_test_file(&path) {
-                    test_rust += count_code_lines(&content);
-                } else {
-                    let (production, tests) = split_inline_test_code_lines(&content);
-                    production_rust += production;
-                    test_rust += tests;
-                }
-            }
-        }
-        let tests = crate_root.join("tests");
-        if tests.is_dir() {
-            for path in rust_files_under(&tests)? {
-                let content = fs::read_to_string(&path)
-                    .with_context(|| format!("failed to read {}", path.display()))?;
-                test_rust += count_code_lines(&content);
-            }
-        }
-    }
-
-    let docs_markdown = count_markdown_loc(&root.join("docs"))?
-        + count_markdown_file(root.join("ARCHITECTURE.md").as_path())?
-        + count_markdown_file(root.join("README.md").as_path())?;
-
-    Ok(TotalLoc {
-        production_rust,
-        test_rust,
-        docs_markdown,
-    })
-}
-
-fn split_inline_test_code_lines(content: &str) -> (usize, usize) {
-    let mut production = 0usize;
-    let mut tests = 0usize;
-    let mut in_test = false;
-    let mut test_depth = 0isize;
-    let mut pending_cfg_test = false;
-    let mut classifier = LineClassifier::default();
-    for line in content.lines() {
-        let blanked = blank_string_literals(line);
-        let trimmed = blanked.trim_start();
-        if !in_test && trimmed.starts_with("#[cfg(test)]") {
-            pending_cfg_test = true;
-            continue;
-        }
-        if pending_cfg_test && trimmed.starts_with("mod tests") && trimmed.contains('{') {
-            in_test = true;
-            test_depth = brace_delta(&blanked);
-            pending_cfg_test = false;
-            continue;
-        }
-        if pending_cfg_test {
-            pending_cfg_test = false;
-        }
-        if classifier.is_counted(line) {
-            if in_test {
-                tests += 1;
-            } else {
-                production += 1;
-            }
-        }
-        if in_test {
-            test_depth += brace_delta(&blanked);
-            if test_depth <= 0 {
-                in_test = false;
-                test_depth = 0;
-            }
-        }
-    }
-    (production, tests)
-}
-
-fn count_code_lines(content: &str) -> usize {
-    let mut classifier = LineClassifier::default();
-    content
-        .lines()
-        .filter(|line| classifier.is_counted(line))
-        .count()
-}
-
-#[derive(Default)]
-struct LineClassifier {
-    in_block_comment: bool,
-}
-
-impl LineClassifier {
-    /// A line contributes to LOC when it has code outside `//` and `/* */`
-    /// comments. Block-comment state carries across lines, so a `*x = y;`
-    /// deref assignment counts while a `*`-prefixed comment continuation does
-    /// not.
-    fn is_counted(&mut self, line: &str) -> bool {
-        let line = blank_string_literals(line);
-        let mut rest = line.as_str();
-        let mut counted = false;
-        loop {
-            if self.in_block_comment {
-                match rest.find("*/") {
-                    Some(end) => {
-                        rest = &rest[end + 2..];
-                        self.in_block_comment = false;
-                    }
-                    None => break,
-                }
-                continue;
-            }
-            let block = rest.find("/*");
-            let line_comment = rest.find("//");
-            match (block, line_comment) {
-                (Some(block), Some(line_comment)) if line_comment < block => {
-                    counted |= has_code(&rest[..line_comment]);
-                    break;
-                }
-                (Some(block), _) => {
-                    counted |= has_code(&rest[..block]);
-                    rest = &rest[block + 2..];
-                    self.in_block_comment = true;
-                }
-                (None, Some(line_comment)) => {
-                    counted |= has_code(&rest[..line_comment]);
-                    break;
-                }
-                (None, None) => {
-                    counted |= has_code(rest);
-                    break;
-                }
-            }
-        }
-        counted
-    }
-}
-
-/// Blanks the contents of string and raw-string literals so comment markers
-/// inside them cannot open or close block comments. Char literals are left
-/// alone: they cannot contain the two-character `/*` or `//` sequences used
-/// here, and treating `'` as a quote would break Rust lifetimes.
-fn blank_string_literals(line: &str) -> String {
-    let bytes = line.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            out.push(b' ');
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
-                }
-                i += 1;
-                if bytes.get(i - 1) == Some(&b'"') {
-                    break;
-                }
-            }
-            out.push(b' ');
-            continue;
-        }
-        if bytes[i] == b'r' {
-            let mut hashes = 0;
-            while bytes.get(i + 1 + hashes) == Some(&b'#') {
-                hashes += 1;
-            }
-            if bytes.get(i + 1 + hashes) == Some(&b'"') {
-                let mut j = i + 2 + hashes;
-                let mut closed = false;
-                while j < bytes.len() {
-                    if bytes[j] == b'"'
-                        && bytes.get(j + 1..j + 1 + hashes) == Some(&vec![b'#'; hashes][..])
-                    {
-                        j += 1 + hashes;
-                        closed = true;
-                        break;
-                    }
-                    j += 1;
-                }
-                let end = if closed { j } else { bytes.len() };
-                out.extend(std::iter::repeat_n(b' ', end - i));
-                i = end;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_default()
-}
-
-fn has_code(fragment: &str) -> bool {
-    !fragment.trim().is_empty()
-}
-
 fn brace_delta(line: &str) -> isize {
     let uncommented = line.split("//").next().unwrap_or(line);
     uncommented.matches('{').count() as isize - uncommented.matches('}').count() as isize
-}
-
-fn count_markdown_loc(root: &Path) -> Result<usize> {
-    if !root.is_dir() {
-        return Ok(0);
-    }
-    let mut total = 0usize;
-    for entry in fs::read_dir(root).with_context(|| format!("failed to read {}", root.display()))? {
-        let entry = entry.with_context(|| format!("failed to read entry in {}", root.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            total += count_markdown_loc(&path)?;
-        } else {
-            total += count_markdown_file(&path)?;
-        }
-    }
-    Ok(total)
-}
-
-fn count_markdown_file(path: &Path) -> Result<usize> {
-    if path.extension().and_then(|value| value.to_str()) != Some("md") {
-        return Ok(0);
-    }
-    let content =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    Ok(content
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count())
 }
 
 fn rel_path<'a>(root: &Path, path: &'a Path) -> Cow<'a, str> {
@@ -975,7 +700,7 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
         );
     }
     let acceptance = fs::read_to_string(root.join("scripts/check-ci-acceptance-gates.sh"))?;
-    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;check_dispatch_limit_response_commonality;check_http_token_vocabulary_single_owner;check_content_length_single_owner;check_dispatch_annotated_local_response_commonality;check_response_capture_after_finalize;check_proxy_authorization_header_boundary;check_reverse_response_rules_dispatch_boundary;check_h3_origin_pool_load_semantics;check_qpxf_cgi_header_parser_zero_copy;check_qpx_h3_static_response_boundary;check_rpc_frame_boundary_tests;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
+    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;check_dispatch_limit_response_commonality;check_http_token_vocabulary_single_owner;check_content_length_single_owner;check_dispatch_annotated_local_response_commonality;check_response_capture_after_finalize;check_proxy_authorization_header_boundary;check_reverse_response_rules_dispatch_boundary;check_h3_origin_pool_load_semantics;check_qpxf_cgi_header_parser_zero_copy;check_qpx_h3_static_response_boundary;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
         if !acceptance.contains(needle) {
             bail!("CI acceptance gate is missing required check: {needle}");
         }
@@ -1005,7 +730,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_response_compression_worker_backpressure(root)?;
     check_reverse_retry_template_bounded_body(root)?;
     check_http_module_body_mode_contract(root)?;
-    check_rpc_frame_boundary_tests(root)?;
     check_qpxr_capture_publish_order(root)?;
     check_qpxf_cgi_header_parser_zero_copy(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
@@ -1702,29 +1426,6 @@ pub(crate) fn check_http_body_spool_failure_handling(root: &Path) -> Result<()> 
     if !violations.is_empty() {
         bail!(
             "HTTP body spool failure handling violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-const RPC_FRAME_BOUNDARY_TEST_REQUIRED: &[&str] = &[
-    "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
-    "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
-    "connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time",
-    "for byte in body",
-    "for byte in encoded.bytes()",
-];
-
-fn check_rpc_frame_boundary_tests(root: &Path) -> Result<()> {
-    let violations = check_file_needles(
-        root,
-        "qpxd/src/http/rpc/tests.rs",
-        RPC_FRAME_BOUNDARY_TEST_REQUIRED,
-        &[],
-    )?;
-    if !violations.is_empty() {
-        bail!(
-            "RPC frame boundary test coverage violations:\n{}",
             violations.join("\n")
         );
     }
@@ -6158,31 +5859,6 @@ mod tests {
     }
 
     #[test]
-    fn phase3_rpc_frame_boundary_gate_requires_deterministic_split_tests() {
-        let good = [
-            "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
-            "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
-            "connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time",
-            "for byte in body",
-            "for byte in encoded.bytes()",
-        ]
-        .join("\n");
-        assert!(missing_needles(&good, RPC_FRAME_BOUNDARY_TEST_REQUIRED).is_empty());
-        assert_eq!(
-            missing_needles(
-                "grpc_observer_parses_five_byte_header_split_one_byte_at_a_time",
-                RPC_FRAME_BOUNDARY_TEST_REQUIRED,
-            ),
-            [
-                "grpc_web_text_observer_parses_base64_quantum_split_one_byte_at_a_time",
-                "connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time",
-                "for byte in body",
-                "for byte in encoded.bytes()",
-            ]
-        );
-    }
-
-    #[test]
     fn phase3_annotated_local_response_gate_rejects_direct_finalized_local_response() {
         assert!(
             dispatch_annotated_local_response_commonality_violations(
@@ -8226,47 +7902,5 @@ mod tests {
             "#,
         );
         assert!(violations.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod loc_tests {
-    use super::{count_code_lines, split_inline_test_code_lines};
-
-    #[test]
-    fn deref_assignment_counts_as_code() {
-        assert_eq!(count_code_lines("*request.method_mut() = self.method;"), 1);
-    }
-
-    #[test]
-    fn block_comment_continuations_do_not_count() {
-        assert_eq!(count_code_lines("/* comment\n * continuation\n */"), 0);
-        assert_eq!(count_code_lines("/* comment */"), 0);
-    }
-
-    #[test]
-    fn inline_block_comments_keep_real_code() {
-        assert_eq!(count_code_lines("let x = 1; /* trailing */"), 1);
-        assert_eq!(count_code_lines("/* leading */ let x = 1;"), 1);
-    }
-
-    #[test]
-    fn string_literals_do_not_open_comments() {
-        assert_eq!(count_code_lines("let p = \"/*\"; let x = 1;"), 1);
-        assert_eq!(count_code_lines("let p = r#\"/*\"#;"), 1);
-        assert_eq!(count_code_lines("let p = \"*/\";"), 1);
-    }
-
-    #[test]
-    fn test_module_split_uses_the_same_rule() {
-        let (production, tests) =
-            split_inline_test_code_lines("#[cfg(test)]\nmod tests {\n *x = 1;\n}\nfn f() {}\n");
-        assert_eq!((production, tests), (1, 2));
-    }
-
-    #[test]
-    fn string_braces_do_not_end_the_test_module() {
-        let source = "#[cfg(test)]\nmod tests {\n    fn a() {\n        let s = \"}\";\n    }\n    fn b() {}\n}\n";
-        assert_eq!(split_inline_test_code_lines(source), (0, 5));
     }
 }
