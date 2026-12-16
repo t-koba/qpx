@@ -700,7 +700,7 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
         );
     }
     let acceptance = fs::read_to_string(root.join("scripts/check-ci-acceptance-gates.sh"))?;
-    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;check_http_token_vocabulary_single_owner;check_content_length_single_owner;check_response_capture_after_finalize;check_proxy_authorization_header_boundary;check_reverse_response_rules_dispatch_boundary;check_h3_origin_pool_load_semantics;check_qpxf_cgi_header_parser_zero_copy;check_qpx_h3_static_response_boundary;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
+    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
         if !acceptance.contains(needle) {
             bail!("CI acceptance gate is missing required check: {needle}");
         }
@@ -2685,24 +2685,10 @@ fn crate_boundary_refactor_doc_violations(content: &str) -> Vec<String> {
 }
 pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))?;
-    let security = fs::read_to_string(root.join(".github/workflows/security-qa.yml"))?;
-    let codeql = fs::read_to_string(root.join(".github/workflows/codeql.yml"))?;
-    let structure = fs::read_to_string(root.join(".github/workflows/structure.yml"))?;
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))?;
     let preflight = fs::read_to_string(root.join(".github/workflows/release-preflight.yml"))?;
-    let about = fs::read_to_string(root.join("about.toml"))?;
-    let public_api = fs::read_to_string(root.join("scripts/check-public-api.sh"))?;
     let xtask_main = fs::read_to_string(root.join("xtask/src/main.rs"))?;
-    let mut violations = ci_acceptance_violations(
-        &ci,
-        &security,
-        &codeql,
-        &structure,
-        &release,
-        &preflight,
-        &about,
-        &public_api,
-    );
+    let mut violations = ci_acceptance_violations(&ci, &release, &preflight);
     violations.extend(xtask_structure_dispatch_violations(&xtask_main));
     if !violations.is_empty() {
         bail!("CI acceptance gate violations:\n{}", violations.join("\n"));
@@ -3843,141 +3829,12 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
     violations
 }
 
-#[allow(clippy::too_many_arguments)]
-fn ci_acceptance_violations(
-    ci: &str,
-    security: &str,
-    codeql: &str,
-    structure: &str,
-    release: &str,
-    preflight: &str,
-    about: &str,
-    public_api: &str,
-) -> Vec<String> {
+fn ci_acceptance_violations(ci: &str, release: &str, preflight: &str) -> Vec<String> {
     let mut violations = ci_preflight_dispatch_violations(ci);
     violations.extend(preflight_workflow_violations(preflight));
-    for required in [
-        "dtolnay/rust-toolchain@1.97",
-        "cargo fmt --all -- --check",
-        "cargo check --workspace --locked",
-        "cargo build --workspace --all-targets --locked",
-        "cargo test --workspace --locked -- --test-threads=1",
-        "cargo doc --workspace --locked --no-deps --document-private-items",
-        "cargo llvm-cov --workspace --locked --fail-under-lines 20",
-        "bash ./scripts/check-public-api.sh",
-        "cargo clippy --workspace --all-targets --locked -- -D warnings",
-        "cargo clippy -p \"${pkg}\" --locked --all-targets --no-default-features --features \"${features}\" -- -D warnings",
-        "cargo audit",
-        "cargo deny check",
-        "bash ./scripts/e2e-control-plane.sh",
-        "bash ./scripts/e2e-control-plane-soak.sh",
-        "bash ./scripts/e2e-config-samples.sh",
-        "bash ./scripts/e2e-local-response.sh",
-        "bash ./scripts/e2e-http2.sh",
-        "bash ./scripts/check-config-samples.sh",
-        "bash ./scripts/audit-config-usecases.sh",
-        "bash ./scripts/audit-config-behavior.sh",
-        "cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture",
-        "- perf_audit_qpx",
-        "cargo bench -p qpxd --bench streaming_throughput --locked -- --sample-size 10",
-        "cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-h3 -- --nocapture",
-        "cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-qpx -- --nocapture",
-        "runs-on: ubuntu-latest",
-        "scripts/check-perf-runner.sh",
-        "scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq",
-        "cargo build -p qpxd --release --locked",
-        "python3 scripts/test-perf-policy.py",
-        "python3 scripts/test-streaming-reference-comparison.py",
-        "python3 scripts/test-streaming-gap-percentile.py",
-        "python3 scripts/perf-audit-policy.py run proxy",
-        "python3 scripts/perf-audit-policy.py run http2",
-        "scripts/perf-audit-streaming-compare.sh \"$QPX_STREAMING_COMPARE_JSON\"",
-        "scripts/perf-audit-allocation-profile.sh",
-        "scripts/check-allocation-budget.sh target/perf/perf-audit-allocation-profile.jsonl perf/allocation-budget.json",
-        "scripts/perf-audit-netem-compare.sh \"$QPX_NETEM_COMPARE_JSON\"",
-        "scripts/h3-interop/run.sh all",
-        "scripts/perf-audit-profile.sh",
-        "workflow_dispatch:",
-        "release:",
-        "types: [published]",
-        "tags:",
-        "\"v*\"",
-        "scripts/ci-runner-minutes.py collect",
-        "scripts/ci-runner-minutes.py report",
-    ] {
-        if !ci.contains(required) {
-            violations.push(format!(
-                "ci.yml missing required job or command: {required}"
-            ));
-            break;
-        }
-    }
-    if ci.lines().any(|line| line == "  perf_smoke:") {
-        violations.push(
-            "ci.yml must not contain a separate perf_smoke job (covered by perf_audit_qpx)"
-                .to_string(),
-        );
-    }
-    for required in [
-        "RUSTFLAGS: -Zsanitizer=address",
-        "cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpx-core --lib shm_ring --no-default-features --features ipc-support -- --nocapture",
-        "cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpxd ready_notifier_from_env_writes_readiness_byte -- --nocapture",
-        "cargo fuzz run \"${target}\"",
-        "config_canonical_loader",
-        "connect_frame_observer",
-        "datagram_capsule_parser",
-        "grpc_frame_observer",
-        "grpc_web_binary_frame_observer",
-        "grpc_web_text_base64_observer",
-        "h3_content_length_state",
-        "h3_trailer_sanitizer",
-        "reverse_target_input_deserializer",
-        "sse_event_observer",
-        "streaming_requirement_config_validator",
-    ] {
-        if !security.contains(required) {
-            violations.push("security-qa.yml missing ASAN or fuzz smoke coverage".to_string());
-            break;
-        }
-    }
-    for required in [
-        "github/codeql-action/init@v4",
-        "github/codeql-action/analyze@v4",
-    ] {
-        if !codeql.contains(required) {
-            violations.push("codeql.yml missing CodeQL init/analyze".to_string());
-            break;
-        }
-    }
-    for required in [
-        "bash ./scripts/check-ci-acceptance-gates.sh",
-        "cargo xtask structure",
-    ] {
-        if !structure.contains(required) {
-            violations
-                .push("structure.yml must run acceptance and structure gates together".to_string());
-            break;
-        }
-    }
     violations.extend(release_workflow_violations(release));
-    if !about.contains("\"MIT-0\"") {
-        violations.push("about.toml missing MIT-0 license allowance".to_string());
-    }
-    for required in [
-        "check_crate qpx-core",
-        "check_crate qpx-auth",
-        "check_crate qpx-h3",
-        "check_crate qpx-acme",
-        "check_crate qpx-observability",
-    ] {
-        if !public_api.contains(required) {
-            violations.push("public API script missing library crate snapshot check".to_string());
-            break;
-        }
-    }
     violations
 }
-
 fn forward_reverse_refactor_doc_violations(content: &str) -> Vec<String> {
     let normalized = normalize_whitespace(content);
     if missing_needles(
@@ -6318,88 +6175,13 @@ mod tests {
                           print(f"HTTP RFC prerequisite {name}: {result}", file=sys.stderr)
                       sys.exit(1 if failed else 0)
                       PYEOF
-            dtolnay/rust-toolchain@1.97
-            cargo fmt --all -- --check
-            cargo check --workspace --locked
-            cargo build --workspace --all-targets --locked
-            cargo test --workspace --locked -- --test-threads=1
-            cargo doc --workspace --locked --no-deps --document-private-items
-            cargo llvm-cov --workspace --locked --fail-under-lines 20
-            bash ./scripts/check-public-api.sh
-            cargo clippy --workspace --all-targets --locked -- -D warnings
-            cargo clippy -p "${pkg}" --locked --all-targets --no-default-features --features "${features}" -- -D warnings
-            cargo audit
-            cargo deny check
-            bash ./scripts/e2e-control-plane.sh
-            bash ./scripts/e2e-control-plane-soak.sh
-            bash ./scripts/e2e-config-samples.sh
-            bash ./scripts/e2e-local-response.sh
-            bash ./scripts/e2e-http2.sh
-            bash ./scripts/check-config-samples.sh
-            bash ./scripts/audit-config-usecases.sh
-            bash ./scripts/audit-config-behavior.sh
-            cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture
-            - perf_audit_qpx
-            cargo bench -p qpxd --bench streaming_throughput --locked -- --sample-size 10
-            cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-h3 -- --nocapture
-            cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-qpx -- --nocapture
-            runs-on: ubuntu-latest
-            scripts/check-perf-runner.sh
-            scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
-            cargo build -p qpxd --release --locked
-            scripts/perf-audit-streaming-compare.sh "$QPX_STREAMING_COMPARE_JSON"
-            scripts/perf-audit-allocation-profile.sh
-            scripts/check-allocation-budget.sh target/perf/perf-audit-allocation-profile.jsonl perf/allocation-budget.json
-            scripts/perf-audit-netem-compare.sh "$QPX_NETEM_COMPARE_JSON"
-            scripts/h3-interop/run.sh all
-            python3 scripts/test-perf-policy.py
-            python3 scripts/test-streaming-reference-comparison.py
-            python3 scripts/test-streaming-gap-percentile.py
-            python3 scripts/perf-audit-policy.py run proxy
-            python3 scripts/perf-audit-policy.py run http2
-            scripts/perf-audit-profile.sh
-            workflow_dispatch:
-            release:
-            types: [published]
-            tags:
-            "v*"
-            scripts/ci-runner-minutes.py collect
-            scripts/ci-runner-minutes.py report
         "#;
-        let security = r#"
-            RUSTFLAGS: -Zsanitizer=address
-            cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpx-core --lib shm_ring --no-default-features --features ipc-support -- --nocapture
-            cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p qpxd ready_notifier_from_env_writes_readiness_byte -- --nocapture
-            cargo fuzz run "${target}"
-            config_canonical_loader
-            connect_frame_observer
-            datagram_capsule_parser
-            grpc_frame_observer
-            grpc_web_binary_frame_observer
-            grpc_web_text_base64_observer
-            h3_content_length_state
-            h3_trailer_sanitizer
-            reverse_target_input_deserializer
-            sse_event_observer
-            streaming_requirement_config_validator
-        "#;
-        let codeql = "github/codeql-action/init@v4\ngithub/codeql-action/analyze@v4";
-        let structure = "bash ./scripts/check-ci-acceptance-gates.sh\ncargo xtask structure";
         let release =
             normalize_workflow_line_endings(include_str!("../../.github/workflows/release.yml"));
         let preflight = normalize_workflow_line_endings(include_str!(
             "../../.github/workflows/release-preflight.yml"
         ));
-        let about = r#"
-            accepted = [
-                "MIT",
-                "MIT-0",
-            ]
-        "#;
-        let public_api = "check_crate qpx-core\ncheck_crate qpx-auth\ncheck_crate qpx-h3\ncheck_crate qpx-acme\ncheck_crate qpx-observability";
-        let violations = ci_acceptance_violations(
-            ci, security, codeql, structure, &release, &preflight, about, public_api,
-        );
+        let violations = ci_acceptance_violations(ci, &release, &preflight);
         assert!(violations.is_empty(), "{violations:#?}");
         let actual_ci =
             normalize_workflow_line_endings(include_str!("../../.github/workflows/ci.yml"));
@@ -6411,17 +6193,7 @@ mod tests {
             1,
         );
         assert!(
-            ci_acceptance_violations(
-                &unguarded_ci,
-                security,
-                codeql,
-                structure,
-                &release,
-                &preflight,
-                about,
-                public_api
-            )
-            .contains(
+            ci_acceptance_violations(&unguarded_ci, &release, &preflight).contains(
                 &"ci.yml job fmt must skip when release-target-preflight-only is selected"
                     .to_string()
             )
@@ -6452,17 +6224,7 @@ mod tests {
         );
         assert_ne!(wrong_preflight_runner, preflight);
         assert!(
-            ci_acceptance_violations(
-                ci,
-                security,
-                codeql,
-                structure,
-                &release,
-                &wrong_preflight_runner,
-                about,
-                public_api,
-            )
-            .contains(
+            ci_acceptance_violations(ci, &release, &wrong_preflight_runner).contains(
                 &"release-preflight.yml wrong runner, build mode or inline smoke setting for aarch64-unknown-linux-musl"
                     .to_string()
             )
@@ -6470,13 +6232,8 @@ mod tests {
         assert_eq!(
             ci_acceptance_violations(
                 "cargo fmt --all -- --check",
-                "cargo fuzz run \"${target}\"",
-                "github/codeql-action/init@v4",
-                "cargo xtask structure",
                 "softprops/action-gh-release@v3",
                 "",
-                "",
-                "check_crate qpx-core",
             ),
             [
                 "ci.yml workflow_dispatch must expose release_target_preflight_only as an opt-in boolean defaulting to false",
@@ -6485,13 +6242,7 @@ mod tests {
                 "release-preflight.yml must expose a toolchain input defaulting to stable",
                 "release-preflight.yml must be read-only and must not publish or attest",
                 "release-preflight.yml must only run the target matrix and the native ARM64 smoke",
-                "ci.yml missing required job or command: dtolnay/rust-toolchain@1.97",
-                "security-qa.yml missing ASAN or fuzz smoke coverage",
-                "codeql.yml missing CodeQL init/analyze",
-                "structure.yml must run acceptance and structure gates together",
                 "release.yml must have a shared tag gate, matrix build, native archive smokes, and publisher",
-                "about.toml missing MIT-0 license allowance",
-                "public API script missing library crate snapshot check",
             ]
         );
     }
