@@ -93,9 +93,9 @@ check_crate() {
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
 # qpx-core exposes constant_time::constant_time_eq, the shared hashed constant-time
 # byte equality replacing local copies in qpxr token checks and DPoP thumbprints.
-# The Basic-only auth boundary removes Digest/LDAP config and defaults from qpx-core and their
-# provider APIs from qpx-auth; RuleAuthConfig no longer matches external identity groups.
-check_crate qpx-core 8c9c674d795d1302f33c416484c3593c67ab1fad1844b675e9ee57d2e6302253
+# The qpx auth boundary removes Digest/LDAP settings, identity-source configuration, and
+# local identity-group matching; qid owns identity and user-policy decisions.
+check_crate qpx-core 369a7f20792f6f48cd0f7d77bc11f2bc4ccdebbb58e62f6a7439e334188fb41d
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
