@@ -695,7 +695,6 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
 pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_proxy_authorization_header_boundary(root)?;
     check_reverse_dispatch_no_debug_cache_keys(root)?;
-    check_h3_open_queue_backpressure_baseline(root)?;
     check_h3_origin_pool_load_semantics(root)?;
     check_response_compression_worker_backpressure(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
@@ -1183,48 +1182,6 @@ fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
     )
 }
 
-fn check_h3_open_queue_backpressure_baseline(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/upstream/origin/http_backend/h3_pool.rs";
-    let path = root.join(rel);
-    let content =
-        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    let production = content.split("#[cfg(test)]").next().unwrap_or(&content);
-    let violations = h3_open_queue_backpressure_violations(production);
-    if !violations.is_empty() {
-        bail!(
-            "H3 origin open queue backpressure baseline exceeded:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn h3_open_queue_backpressure_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    if !missing_needles(content, &["request_open_tx.send(job)"]).is_empty() {
-        violations.push("missing bounded request_open_tx.send(job)".to_string());
-    }
-    if content.contains("request_open_tx.try_send(") || content.contains(".try_send(job)") {
-        violations.push("request open queue uses try_send".to_string());
-    }
-    if !present_needles(
-        content,
-        &[
-            "Mutex<H3SendRequest",
-            "Mutex < H3SendRequest",
-            "sender: Mutex",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push("request open uses sender mutex".to_string());
-    }
-    violations
-}
 fn check_h3_origin_pool_load_semantics(root: &Path) -> Result<()> {
     let rel = "qpxd/src/upstream/origin/http_backend/h3_pool/pool.rs";
     let content = fs::read_to_string(root.join(rel))?;
@@ -4161,36 +4118,6 @@ mod tests {
             [
                 ".insert(::http::header::PROXY_AUTHORIZATION",
                 ".remove(http::header::PROXY_AUTHORIZATION",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_h3_open_queue_gate_requires_bounded_send() {
-        assert!(
-            h3_open_queue_backpressure_violations(
-                "match timeout(timeout_dur, request_open_tx.send(job)).await { Ok(Ok(())) => Ok(()) }"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            h3_open_queue_backpressure_violations("request_open_tx.try_send(job)?;"),
-            [
-                "missing bounded request_open_tx.send(job)",
-                "request open queue uses try_send"
-            ]
-        );
-        assert_eq!(
-            h3_open_queue_backpressure_violations("fn open() {}"),
-            ["missing bounded request_open_tx.send(job)"]
-        );
-        assert_eq!(
-            h3_open_queue_backpressure_violations(
-                "struct H3PooledConnection { sender: Mutex<H3SendRequest> }"
-            ),
-            [
-                "missing bounded request_open_tx.send(job)",
-                "request open uses sender mutex",
             ]
         );
     }

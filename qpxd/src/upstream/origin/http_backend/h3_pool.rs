@@ -702,18 +702,28 @@ mod tests {
     #[tokio::test]
     async fn h3_open_request_enqueue_uses_bounded_send() {
         let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(test_open_request())
+            .expect("fill bounded queue");
         let depth = AtomicUsize::new(0);
-
-        send_h3_open_request(
+        let mut enqueue = Box::pin(send_h3_open_request(
             &tx,
             &depth,
             "example.test",
             test_open_request(),
             Instant::now() + Duration::from_secs(1),
-        )
-        .await
-        .expect("enqueue succeeds");
+        ));
 
+        let waited_for_capacity = std::future::poll_fn(|cx| match enqueue.as_mut().poll(cx) {
+            std::task::Poll::Pending => std::task::Poll::Ready(true),
+            std::task::Poll::Ready(_) => std::task::Poll::Ready(false),
+        })
+        .await;
+        assert!(
+            waited_for_capacity,
+            "full bounded queue must apply backpressure"
+        );
+        assert!(rx.recv().await.is_some(), "release the queued request");
+        enqueue.await.expect("enqueue proceeds when capacity opens");
         assert_eq!(depth.load(Ordering::Relaxed), 1);
         assert!(rx.recv().await.is_some());
     }
