@@ -12,7 +12,7 @@ on:
       - scripts/lib/perf-thread-sampler.sh
       - scripts/check-perf-process-sampler.sh
       - scripts/perf-audit-streaming-compare.sh
-      - scripts/perf-record-streaming-scheduler.sh
+      - scripts/perf-record-scheduler.sh
       - .github/workflows/perf-diagnostics.yml
       - qpxd/src/config_watch/**
   workflow_dispatch:
@@ -109,9 +109,9 @@ jobs:
             bash scripts/install-ubuntu-packages.sh cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
-        if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline')
+        if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'cache-writer-phases' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline')
         run: |
-          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then
             bash scripts/install-ubuntu-packages.sh "linux-tools-$(uname -r)" ripgrep
           else
             bash scripts/install-ubuntu-packages.sh linux-tools-generic ripgrep
@@ -125,7 +125,7 @@ jobs:
             exit 1
           fi
           dpkg-query -L "${perf_packages[@]}" > target/perf/native-perf-package-files.txt
-          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then
             kernel_release="$(uname -r)"
             kernel_tools_dir="/usr/lib/linux-tools/$kernel_release"
             if ! rg -F -x -q "$kernel_tools_dir" target/perf/native-perf-package-files.txt; then
@@ -149,7 +149,7 @@ jobs:
           "$perf_binary" record -e cpu-clock -F 199 --clockid CLOCK_MONOTONIC \
             --call-graph dwarf,16384 -o target/perf/native-perf-probe.data \
             -- python3 -c $'import time\nend = time.monotonic() + 0.1\nwhile time.monotonic() < end:\n    pass'
-          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler ]]; then
+          if [[ "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then
             if ! mountpoint -q /sys/kernel/tracing; then
               sudo mount -t tracefs tracefs /sys/kernel/tracing
             fi
@@ -157,8 +157,8 @@ jobs:
             sudo chmod -R a+rX /sys/kernel/tracing/events/syscalls /sys/kernel/tracing/events/ftrace /sys/kernel/tracing/events/tcp /sys/kernel/tracing/events/sched
             sudo chmod a+r /sys/kernel/tracing/events/header_page /sys/kernel/tracing/events/header_event \
               /sys/kernel/tracing/printk_formats /sys/kernel/tracing/saved_cmdlines
-            if [ "${{ env.CATEGORY }}" = streaming-scheduler ]; then
-              QPX_NATIVE_PERF_BIN="$perf_binary" bash scripts/perf-record-streaming-scheduler.sh --probe
+            if [[ "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then
+              QPX_NATIVE_PERF_BIN="$perf_binary" bash scripts/perf-record-scheduler.sh --probe
             elif [[ "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native ]]; then
               QPX_PERF_NATIVE_IO_TIMELINE=1 QPX_NATIVE_PERF_BIN="$perf_binary" \
                 bash scripts/perf-diagnose-http2-events.sh --probe-only
@@ -230,7 +230,7 @@ jobs:
               python3 scripts/perf-evaluate.py "streaming diagnostic objectives" -- bash scripts/check-streaming-performance.sh target/perf/perf-audit-streaming-compare.jsonl
               ;;
             streaming-scheduler)
-              python3 scripts/perf-evaluate.py "streaming kernel scheduler diagnostics" -- bash scripts/perf-record-streaming-scheduler.sh --measure
+              python3 scripts/perf-evaluate.py "streaming kernel scheduler diagnostics" -- bash scripts/perf-record-scheduler.sh --measure
               python3 scripts/summarize-streaming-scheduler.py target/perf/streaming-compare-logs target/perf/streaming-scheduler-summary.json
               ;;
             origin-cache)
@@ -259,7 +259,7 @@ jobs:
                 QPX_PROXY_COMPARE_PROXY_FILTER=qpxd-cache,nginx-cache \
                 QPX_PROXY_COMPARE_BODY_SIZES=1024 \
                 QPX_PROXY_COMPARE_MISS_SAMPLE_ATTEMPTS=5 \
-                python3 scripts/perf-evaluate.py "1 KiB cache writer CPU and wait diagnostics" -- bash scripts/perf-audit-proxy-compare.sh
+                python3 scripts/perf-evaluate.py "1 KiB cache writer CPU and wait diagnostics" -- bash scripts/perf-record-scheduler.sh --cache
               python3 scripts/summarize-perf-phases.py target/perf/proxy-compare-logs target/perf/phase-summary.json --cache-miss-windows
               jq -e '. as $rows | ["cache_writer_execution", "cache_directory_validation", "cache_object_create", "cache_object_encode_write", "cache_object_commit"] | all(.[]; . as $phase | any($rows[]; .phase == $phase and .observed_sync_cpu_samples == .samples and .samples > 0))' target/perf/phase-summary.json
               ;;

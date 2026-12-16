@@ -4078,3 +4078,15 @@ records cannot establish complete-window attribution across worker creation or
 exit. Diagnostic snapshots now retain TID/start identity, taskstats and schedstat
 at both boundaries. The complete TGID counter remains authoritative; matched
 thread sums never replace it. Ordinary comparisons keep thread detail disabled.
+
+Cache-writer diagnostic `49773049051` captures 16 valid real workload windows.
+The original phase summary replays exactly. Across five miss windows, four
+matched startup workers account for 74.338..76.265% of TGID runqueue delay.
+Four matched-thread sums equal the TGID delta; the other window's residual
+1.151214255 seconds equals the cumulative counter of one newly appeared thread.
+Keep the complete TGID counter authoritative. These totals do not establish
+wake sources or scheduling transitions. Reuse the existing kernel scheduler
+recorder for this marked diagnostic, including both qpxd and Tokio worker comms,
+with the existing real-process probe and zero-loss checks. No new diagnostic
+category or normal workload change is introduced. PID/start identity and owned
+window replay remain necessary before attributing the resulting trace.
