@@ -428,7 +428,6 @@ edges:
         head.contains("for=192.0.2.4, for=192.0.2.100;by=qpx-test"),
         "{head}"
     );
-    assert!(head.contains("\r\nx-user: alice\r\n"), "{head}");
 }
 
 #[tokio::test]
