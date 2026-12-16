@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Summarize real writeback counters without treating collection as persistence."""
 
+import argparse
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import re
-import sys
-
-root, output = map(Path, sys.argv[1:])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("root", type=Path)
+parser.add_argument("output", type=Path)
+parser.add_argument("--miss-samples", type=int, default=3)
+args = parser.parse_args()
+if args.miss_samples <= 0:
+    parser.error("--miss-samples must be positive")
+root, output = args.root, args.output
 
 
 def counter(path, name, required):
@@ -78,8 +84,8 @@ for before in before_paths:
                           "initialized_before": initial_present, "initialized_after": final_present}
     records.append(record)
     miss_samples += prefix.startswith("proxy_cache_miss_http1.")
-if miss_samples != 3:
-    raise SystemExit(f"Writeback diagnostic requires exactly three real miss samples, found {miss_samples}")
+if miss_samples != args.miss_samples:
+    raise SystemExit(f"Writeback diagnostic requires exactly {args.miss_samples} real miss samples, found {miss_samples}")
 report = {
     "diagnostic_instrumentation": True, "replaces_required_gate": False,
     "metrics_recorder_enabled": True, "writeback_load_control": "unchanged_product_default",

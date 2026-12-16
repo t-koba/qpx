@@ -1145,6 +1145,10 @@ after each window. Process identity and monotonic capture order must agree.
 Concurrent publication and expiry make directory scans non-atomic; vanished
 entries are counted explicitly. Linux anonymous and private resident mappings
 do not measure live allocator bytes or the in-memory cache index capacity.
+For paired cache revisions, the optional workflow input
+`cache_storage_diagnostics` captures both binaries with this instrumentation.
+It marks the manifest and thread sampling as intrusive; normal acceptance
+checkers continue to reject those records. The default comparison is unchanged.
 
 The first real writeback diagnostic (`37146028231`, `76e98d8`) reports
 64,396/78,955/75,787 admission rejections for 105,991/118,214/111,144
