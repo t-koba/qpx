@@ -2901,6 +2901,9 @@ crosses a boundary, rejects missing CPU pairs or clock correlations, and
 requires all five writer stages in every window. The default global report
 remains available for other diagnostics. Replaying the retained real logs
 reproduces all owned stage statistics and leaves the default report identical.
+Primary-record writes no longer remove a separate default-variant index.
+Removal CPU and lock coverage remain mandatory whenever a removal is observed;
+their absence is valid for windows containing only primary-record writes.
 
 The `http2-native` diagnostic also records Linux process I/O counters
 (`rchar`, `wchar`, `syscr`, `syscw`) in the existing scheduler snapshots.
