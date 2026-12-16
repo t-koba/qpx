@@ -983,120 +983,251 @@ fn cache_key_parts(key: &qpxd_cache::CacheRequestKey) -> (String, String, String
 }
 
 #[test]
-fn cache_request_key_live_and_frozen_agree_on_authority_vs_host() {
-    let ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    let absolute = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource?x=1")
-            .header(HOST, "conflicting.example")
-            .body(Body::empty())
-            .expect("absolute request"),
+fn cache_request_key_cases() {
+    #[derive(Clone, Copy)]
+    enum CaseHost {
+        Absent,
+        Text(&'static str),
+        ObsText,
+    }
+    #[derive(Clone, Copy)]
+    enum Want {
+        Key(&'static str, &'static str, &'static str, &'static str),
+        None,
+        Err(&'static str),
+    }
+    #[derive(Clone, Copy)]
+    struct Case(
+        &'static str,
+        bool,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+        CaseHost,
+        Want,
     );
-    let origin = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/resource?x=1")
-            .header(HOST, "example.com")
-            .body(Body::empty())
-            .expect("origin request"),
-    );
-
-    let live_absolute = HttpModuleRequestView::from_request(&absolute);
-    let live_origin = HttpModuleRequestView::from_request(&origin);
-    let absolute_key = ctx
-        .cache_request_key(&live_absolute)
-        .expect("absolute key")
-        .expect("some key");
-    let origin_key = ctx
-        .cache_request_key(&live_origin)
-        .expect("origin key")
-        .expect("some key");
-    assert_eq!(cache_key_parts(&absolute_key), cache_key_parts(&origin_key));
-
-    let mut frozen_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(frozen_ctx.sync_frozen_request(&origin));
-    let frozen = frozen_ctx.frozen_request().expect("frozen");
-    let frozen_key = frozen_ctx
-        .cache_request_key(&frozen)
-        .expect("frozen key")
-        .expect("some key");
-    assert_eq!(cache_key_parts(&origin_key), cache_key_parts(&frozen_key));
-
-    let mut frozen_absolute_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(frozen_absolute_ctx.sync_frozen_request(&absolute));
-    let frozen_absolute = frozen_absolute_ctx.frozen_request().expect("frozen");
-    let frozen_absolute_key = frozen_absolute_ctx
-        .cache_request_key(&frozen_absolute)
-        .expect("frozen absolute key")
-        .expect("some key");
+    fn build_request(method: &str, uri: &str, host: CaseHost) -> OwnerRequest<Body> {
+        let http_method = Method::from_bytes(method.as_bytes()).expect("method");
+        let mut builder = Request::builder().method(http_method).uri(uri);
+        if let CaseHost::Text(value) = host {
+            builder = builder.header(HOST, value);
+        }
+        let mut request = OwnerRequest::from_http(builder.body(Body::empty()).expect("request"));
+        if matches!(host, CaseHost::ObsText) {
+            request.headers_mut().insert(
+                OrdinaryHeaderName::try_from(HOST).unwrap(),
+                HeaderValue::from_bytes(b"\x80").expect("obs-text HeaderValue"),
+            );
+        }
+        request
+    }
+    let cases = [
+        Case(
+            "absolute wins",
+            true,
+            Some("http"),
+            "GET",
+            "http://example.com/resource?x=1",
+            CaseHost::Text("conflicting.example"),
+            Want::Key("GET", "http", "example.com", "/resource?x=1"),
+        ),
+        Case(
+            "origin matches",
+            true,
+            Some("http"),
+            "GET",
+            "/resource?x=1",
+            CaseHost::Text("example.com"),
+            Want::Key("GET", "http", "example.com", "/resource?x=1"),
+        ),
+        Case(
+            "default port stripped",
+            true,
+            Some("http"),
+            "GET",
+            "/asset",
+            CaseHost::Text("Example.COM:80"),
+            Want::Key("GET", "http", "example.com", "/asset"),
+        ),
+        Case(
+            "explicit port kept",
+            true,
+            Some("http"),
+            "GET",
+            "http://example.com:8080/asset",
+            CaseHost::Absent,
+            Want::Key("GET", "http", "example.com:8080", "/asset"),
+        ),
+        Case(
+            "ipv6 default port stripped",
+            true,
+            Some("https"),
+            "GET",
+            "/asset",
+            CaseHost::Text("[2001:db8::1]:443"),
+            Want::Key("GET", "https", "[2001:db8::1]", "/asset"),
+        ),
+        Case(
+            "get method",
+            true,
+            Some("http"),
+            "GET",
+            "http://example.com/resource",
+            CaseHost::Absent,
+            Want::Key("GET", "http", "example.com", "/resource"),
+        ),
+        Case(
+            "head method",
+            true,
+            Some("http"),
+            "HEAD",
+            "http://example.com/resource",
+            CaseHost::Absent,
+            Want::Key("HEAD", "http", "example.com", "/resource"),
+        ),
+        Case(
+            "purge method",
+            true,
+            Some("http"),
+            "PURGE",
+            "http://example.com/resource",
+            CaseHost::Absent,
+            Want::Key("PURGE", "http", "example.com", "/resource"),
+        ),
+        Case(
+            "missing host none",
+            true,
+            Some("http"),
+            "GET",
+            "/resource",
+            CaseHost::Absent,
+            Want::None,
+        ),
+        Case(
+            "empty host none",
+            true,
+            Some("http"),
+            "GET",
+            "/resource",
+            CaseHost::Text(""),
+            Want::None,
+        ),
+        Case(
+            "obs-text host none",
+            true,
+            Some("http"),
+            "GET",
+            "/resource",
+            CaseHost::ObsText,
+            Want::None,
+        ),
+        Case(
+            "no policy none",
+            false,
+            Some("http"),
+            "GET",
+            "http://example.com/resource",
+            CaseHost::Absent,
+            Want::None,
+        ),
+        Case(
+            "missing scheme errs",
+            true,
+            None,
+            "GET",
+            "http://example.com/resource",
+            CaseHost::Absent,
+            Want::Err("missing default scheme"),
+        ),
+    ];
+    type KeyParts = (String, String, String, String);
+    let mut observed: Vec<(&str, Option<KeyParts>)> = Vec::new();
+    for case in cases {
+        let ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
+        let request = build_request(case.3, case.4, case.5);
+        let live = HttpModuleRequestView::from_request(&request);
+        match case.6 {
+            Want::Key(method, scheme, authority, path) => {
+                let want = (
+                    method.to_string(),
+                    scheme.to_string(),
+                    authority.to_string(),
+                    path.to_string(),
+                );
+                let live_key = ctx
+                    .cache_request_key(&live)
+                    .expect("live key")
+                    .expect("live some");
+                assert_eq!(cache_key_parts(&live_key), want, "live {}", case.0);
+                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
+                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
+                let frozen = frozen_ctx.frozen_request().expect("frozen");
+                let frozen_key = frozen_ctx
+                    .cache_request_key(&frozen)
+                    .expect("frozen key")
+                    .expect("frozen some");
+                assert_eq!(cache_key_parts(&frozen_key), want, "frozen {}", case.0);
+                assert_eq!(
+                    cache_key_parts(&live_key),
+                    cache_key_parts(&frozen_key),
+                    "live vs frozen {}",
+                    case.0
+                );
+                observed.push((case.0, Some(want)));
+            }
+            Want::None => {
+                assert!(
+                    ctx.cache_request_key(&live).expect("live key").is_none(),
+                    "live none {}",
+                    case.0
+                );
+                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
+                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
+                let frozen = frozen_ctx.frozen_request().expect("frozen");
+                assert!(
+                    frozen_ctx
+                        .cache_request_key(&frozen)
+                        .expect("frozen key")
+                        .is_none(),
+                    "frozen none {}",
+                    case.0
+                );
+                observed.push((case.0, None));
+            }
+            Want::Err(message) => {
+                let err = ctx.cache_request_key(&live).expect_err("live must fail");
+                assert!(err.to_string().contains(message), "live err {}", case.0);
+                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
+                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
+                let frozen = frozen_ctx.frozen_request().expect("frozen");
+                let frozen_err = frozen_ctx
+                    .cache_request_key(&frozen)
+                    .expect_err("frozen must fail");
+                assert!(
+                    frozen_err.to_string().contains(message),
+                    "frozen err {}",
+                    case.0
+                );
+            }
+        }
+    }
+    let parts_of = |name: &str| {
+        observed
+            .iter()
+            .find(|(seen, _)| *seen == name)
+            .and_then(|(_, parts)| parts.clone())
+    };
     assert_eq!(
-        cache_key_parts(&absolute_key),
-        cache_key_parts(&frozen_absolute_key)
+        parts_of("absolute wins"),
+        parts_of("origin matches"),
+        "authority agrees with host"
     );
-}
-
-#[test]
-fn cache_request_key_applies_default_scheme_and_strips_default_port() {
-    let ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    // Origin-form without a scheme falls back to the configured default.
-    let origin = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/asset")
-            .header(HOST, "Example.COM:80")
-            .body(Body::empty())
-            .expect("origin request"),
+    assert_ne!(
+        parts_of("get method"),
+        parts_of("head method"),
+        "method distinguishes keys"
     );
-    let live = HttpModuleRequestView::from_request(&origin);
-    let key = ctx
-        .cache_request_key(&live)
-        .expect("key")
-        .expect("some key");
-    assert_eq!(key.scheme.as_ref(), "http");
-    assert_eq!(key.authority.as_ref(), "example.com");
-
-    let mut frozen_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(frozen_ctx.sync_frozen_request(&origin));
-    let frozen = frozen_ctx.frozen_request().expect("frozen");
-    let frozen_key = frozen_ctx
-        .cache_request_key(&frozen)
-        .expect("frozen key")
-        .expect("some key");
-    assert_eq!(cache_key_parts(&key), cache_key_parts(&frozen_key));
-
-    // A non-default port is preserved byte-exactly after normalization.
-    let explicit = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com:8080/asset")
-            .body(Body::empty())
-            .expect("explicit port request"),
-    );
-    let live_explicit = HttpModuleRequestView::from_request(&explicit);
-    let explicit_key = ctx
-        .cache_request_key(&live_explicit)
-        .expect("explicit key")
-        .expect("some key");
-    assert_eq!(explicit_key.authority.as_ref(), "example.com:8080");
-
-    // HTTPS default ports and IPv6 authorities use the same cache owner.
-    let https_ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
-    let ipv6 = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/asset")
-            .header(HOST, "[2001:db8::1]:443")
-            .body(Body::empty())
-            .expect("IPv6 request"),
-    );
-    let ipv6_view = HttpModuleRequestView::from_request(&ipv6);
-    let ipv6_key = https_ctx
-        .cache_request_key(&ipv6_view)
-        .expect("IPv6 key")
-        .expect("some key");
-    assert_eq!(ipv6_key.scheme.as_ref(), "https");
-    // Keep the adapter aligned with the cache owner's authority normalization.
+    let ipv6 = build_request("GET", "/asset", CaseHost::Text("[2001:db8::1]:443"));
     let mut ipv6_head = OwnerRequest::new(());
     *ipv6_head.method_mut() = ipv6.method().clone();
     *ipv6_head.uri_mut() = ipv6.uri().clone();
@@ -1106,170 +1237,27 @@ fn cache_request_key_applies_default_scheme_and_strips_default_port() {
             ipv6_head.headers_mut().insert(host, value);
         }
     }
-    let direct_ipv6_key = qpxd_cache::CacheRequestKey::for_target(&ipv6_head, "https")
-        .expect("direct IPv6 key")
-        .expect("some direct key");
+    let https_ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
+    let ipv6_key = https_ctx
+        .cache_request_key(&HttpModuleRequestView::from_request(&ipv6))
+        .expect("ipv6 key")
+        .expect("ipv6 some");
+    let direct_key = qpxd_cache::CacheRequestKey::for_target(&ipv6_head, "https")
+        .expect("direct key")
+        .expect("direct some");
     assert_eq!(
         cache_key_parts(&ipv6_key),
-        cache_key_parts(&direct_ipv6_key)
+        cache_key_parts(&direct_key),
+        "ipv6 owner parity"
     );
-    let mut frozen_ipv6_ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
-    assert!(frozen_ipv6_ctx.sync_frozen_request(&ipv6));
-    let frozen_ipv6 = frozen_ipv6_ctx.frozen_request().expect("frozen IPv6");
-    let frozen_ipv6_key = frozen_ipv6_ctx
-        .cache_request_key(&frozen_ipv6)
-        .expect("frozen IPv6 key")
-        .expect("some key");
-    assert_eq!(
-        cache_key_parts(&ipv6_key),
-        cache_key_parts(&frozen_ipv6_key)
-    );
-}
-
-#[test]
-fn cache_request_key_preserves_method_and_rejects_missing_or_invalid_host() {
-    let ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    let get = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("GET request"),
-    );
-    let get_key = ctx
-        .cache_request_key(&HttpModuleRequestView::from_request(&get))
-        .expect("GET key")
-        .expect("some key");
-    assert_eq!(get_key.method.as_ref(), "GET");
-
-    let head = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::HEAD)
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("HEAD request"),
-    );
-    let head_key = ctx
-        .cache_request_key(&HttpModuleRequestView::from_request(&head))
-        .expect("HEAD key")
-        .expect("some key");
-    assert_eq!(head_key.method.as_ref(), "HEAD");
-    assert_ne!(get_key.method, head_key.method);
-
-    let purge = OwnerRequest::from_http(
-        Request::builder()
-            .method("PURGE")
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("purge request"),
-    );
-    let live_purge = HttpModuleRequestView::from_request(&purge);
-    let purge_key = ctx
-        .cache_request_key(&live_purge)
-        .expect("purge key")
-        .expect("some key");
-    assert_eq!(purge_key.method.as_ref(), "PURGE");
-
-    let mut frozen_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(frozen_ctx.sync_frozen_request(&purge));
-    let frozen = frozen_ctx.frozen_request().expect("frozen");
-    let frozen_purge_key = frozen_ctx
-        .cache_request_key(&frozen)
-        .expect("frozen purge key")
-        .expect("some key");
-    assert_eq!(
-        cache_key_parts(&purge_key),
-        cache_key_parts(&frozen_purge_key)
-    );
-
-    // Origin-form without any Host or authority names no key.
-    let missing = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/resource")
-            .body(Body::empty())
-            .expect("missing host request"),
-    );
-    let live_missing = HttpModuleRequestView::from_request(&missing);
-    assert!(ctx.cache_request_key(&live_missing).expect("key").is_none());
-    let mut missing_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(missing_ctx.sync_frozen_request(&missing));
-    let frozen_missing = missing_ctx.frozen_request().expect("frozen");
-    assert!(
-        missing_ctx
-            .cache_request_key(&frozen_missing)
-            .expect("frozen key")
-            .is_none()
-    );
-
-    // An empty Host value is invalid and also names no key.
-    let empty = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/resource")
-            .header(HOST, "")
-            .body(Body::empty())
-            .expect("empty host request"),
-    );
-    let live_empty = HttpModuleRequestView::from_request(&empty);
-    assert!(ctx.cache_request_key(&live_empty).expect("key").is_none());
-    let mut empty_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(empty_ctx.sync_frozen_request(&empty));
-    let frozen_empty = empty_ctx.frozen_request().expect("frozen");
-    assert!(
-        empty_ctx
-            .cache_request_key(&frozen_empty)
-            .expect("frozen key")
-            .is_none()
-    );
-
-    // Obs-text cannot be lossily treated as a URI authority.
-    let mut obs_text_host = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/resource")
-            .body(Body::empty())
-            .expect("obs-text Host request"),
-    );
-    obs_text_host.headers_mut().insert(
-        OrdinaryHeaderName::try_from(HOST).unwrap(),
-        HeaderValue::from_bytes(b"\x80").expect("obs-text HeaderValue"),
-    );
-    let live_obs_text = HttpModuleRequestView::from_request(&obs_text_host);
-    assert!(
-        ctx.cache_request_key(&live_obs_text)
-            .expect("key")
-            .is_none()
-    );
-    let mut obs_text_ctx = cache_test_context(Some(cache_test_policy()), Some("http"));
-    assert!(obs_text_ctx.sync_frozen_request(&obs_text_host));
-    let frozen_obs_text = obs_text_ctx.frozen_request().expect("frozen");
-    assert!(
-        obs_text_ctx
-            .cache_request_key(&frozen_obs_text)
-            .expect("frozen key")
-            .is_none()
-    );
-}
-
-#[test]
-fn cache_request_key_live_mutation_does_not_change_frozen_view() {
     let mut ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
-    let mut request = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("/before?q=1")
-            .header(HOST, "before.example:443")
-            .body(Body::empty())
-            .expect("request"),
-    );
+    let mut request = build_request("GET", "/before?q=1", CaseHost::Text("before.example:443"));
     assert!(ctx.sync_frozen_request(&request));
     let frozen = ctx.frozen_request().expect("frozen");
     let before = ctx
         .cache_request_key(&frozen)
         .expect("frozen key")
         .expect("some key");
-
     *request.method_mut() = Method::HEAD;
     *request.uri_mut() = "/after?x=2".parse().expect("updated URI");
     request.headers_mut().insert(
@@ -1287,7 +1275,7 @@ fn cache_request_key_live_mutation_does_not_change_frozen_view() {
             "GET".to_string(),
             "https".to_string(),
             "before.example".to_string(),
-            "/before?q=1".to_string(),
+            "/before?q=1".to_string()
         )
     );
     assert_eq!(
@@ -1296,51 +1284,14 @@ fn cache_request_key_live_mutation_does_not_change_frozen_view() {
             "HEAD".to_string(),
             "https".to_string(),
             "after.example:8443".to_string(),
-            "/after?x=2".to_string(),
+            "/after?x=2".to_string()
         )
     );
     let frozen_after = ctx
         .cache_request_key(&frozen)
-        .expect("frozen key after live mutation")
+        .expect("frozen key after mutation")
         .expect("some frozen key");
     assert_eq!(cache_key_parts(&before), cache_key_parts(&frozen_after));
-}
-
-#[test]
-fn cache_request_key_no_policy_returns_none_and_missing_default_scheme_errors() {
-    let request = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    let live = HttpModuleRequestView::from_request(&request);
-
-    let no_policy = cache_test_context(None, Some("http"));
-    assert!(no_policy.cache_request_key(&live).expect("key").is_none());
-    let mut no_policy_frozen = cache_test_context(None, Some("http"));
-    assert!(no_policy_frozen.sync_frozen_request(&request));
-    let frozen = no_policy_frozen.frozen_request().expect("frozen");
-    assert!(
-        no_policy_frozen
-            .cache_request_key(&frozen)
-            .expect("frozen key")
-            .is_none()
-    );
-
-    let missing_scheme = cache_test_context(Some(cache_test_policy()), None);
-    let err = missing_scheme
-        .cache_request_key(&live)
-        .expect_err("missing default scheme must fail");
-    assert!(err.to_string().contains("missing default scheme"));
-    let mut missing_frozen_ctx = cache_test_context(Some(cache_test_policy()), None);
-    assert!(missing_frozen_ctx.sync_frozen_request(&request));
-    let frozen = missing_frozen_ctx.frozen_request().expect("frozen");
-    let frozen_err = missing_frozen_ctx
-        .cache_request_key(&frozen)
-        .expect_err("frozen missing default scheme must fail");
-    assert!(frozen_err.to_string().contains("missing default scheme"));
 }
 
 fn module_test_trailers() -> super::Trailers {
