@@ -426,6 +426,183 @@ mod tests {
     }
 
     #[test]
+    fn mirror_permits_saturate_per_endpoint_and_recover_after_release() {
+        // Mirror permits are per endpoint target, capped at
+        // MIRROR_MAX_INFLIGHT_PER_ENDPOINT concurrent holds.
+        let endpoint = UpstreamEndpoint::new("http://mirror-permit-saturation.test".into());
+        let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
+        for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
+            held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
+        }
+        assert!(
+            try_acquire_mirror_permit(&endpoint).is_none(),
+            "permit past saturation must be refused"
+        );
+        // Saturation is per endpoint: an unrelated target is unaffected.
+        let other = UpstreamEndpoint::new("http://mirror-permit-saturation-other.test".into());
+        let _other_permit =
+            try_acquire_mirror_permit(&other).expect("unrelated target must have permits");
+        // Releasing every hold recovers the endpoint without any prune step.
+        drop(held);
+        assert!(
+            try_acquire_mirror_permit(&endpoint).is_some(),
+            "permits must recover after release"
+        );
+    }
+
+    #[tokio::test]
+    async fn buffered_mirror_drops_when_endpoint_permits_saturated() {
+        use crate::reverse::router::SelectedMirrorTarget;
+        use bytes::Bytes;
+        use std::sync::atomic::Ordering;
+
+        // try_hold_inflight increments endpoint.inflight synchronously inside
+        // dispatch_mirrors (before tokio::spawn), and the permit gate drops that
+        // guard again synchronously when saturated. The single-threaded test
+        // runtime cannot interleave the spawned task, so a scheduled dispatch
+        // reads as inflight == 1 until the test awaits.
+        let request = OwnerRequest::from_http(
+            http::Request::builder()
+                .method(http::Method::PUT)
+                .uri("http://example.test/upload")
+                .header(CONTENT_LENGTH, "4")
+                .body(Body::replay(Bytes::from_static(b"body"), None))
+                .expect("request"),
+        );
+        let template = super::super::request_template::ReverseRequestTemplate::from_request(
+            request,
+            16,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("template");
+        let endpoint = Arc::new(UpstreamEndpoint::new(
+            "http://mirror-buffered-saturated.test".into(),
+        ));
+        let mirrors = || {
+            vec![SelectedMirrorTarget {
+                upstream: endpoint.clone(),
+                max_mirror_body_bytes: None,
+            }]
+        };
+        let pools = Arc::new(crate::pool::PoolRegistry::new());
+
+        let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
+        for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
+            held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
+        }
+        dispatch_mirrors(
+            pools.clone(),
+            &template,
+            mirrors(),
+            Duration::from_secs(1),
+            HealthCheckRuntime::from_config(None),
+            EndpointLifecycleRuntime::default(),
+            None,
+            "test",
+        );
+        assert_eq!(
+            endpoint.inflight.load(Ordering::Relaxed),
+            0,
+            "saturated mirror must not be scheduled"
+        );
+
+        // Positive control: with permits available the same dispatch schedules
+        // a task, which holds inflight until the fast-failing origin exchange
+        // ends (unique .test target against an empty pool registry).
+        drop(held);
+        dispatch_mirrors(
+            pools,
+            &template,
+            mirrors(),
+            Duration::from_secs(1),
+            HealthCheckRuntime::from_config(None),
+            EndpointLifecycleRuntime::default(),
+            None,
+            "test",
+        );
+        assert_eq!(
+            endpoint.inflight.load(Ordering::Relaxed),
+            1,
+            "available permit must schedule the mirror task"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while endpoint.inflight.load(Ordering::Relaxed) != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mirror task must release inflight"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_mirror_drops_when_endpoint_permits_saturated() {
+        use super::super::request_template::ReverseRequestHeadTemplate;
+        use crate::reverse::router::SelectedMirrorTarget;
+        use std::sync::atomic::Ordering;
+
+        // Same synchronous inflight accounting as the buffered path: the guard
+        // is held inside dispatch_streaming_mirrors and dropped again on the
+        // saturated path before any task is spawned.
+        let request = OwnerRequest::from_http(
+            http::Request::builder()
+                .method(http::Method::PUT)
+                .uri("http://example.test/upload")
+                .body(Body::empty())
+                .expect("request"),
+        );
+        let (head, _) = request.into_head_and_body();
+        let head_template = ReverseRequestHeadTemplate::from_head(&head);
+        let endpoint = Arc::new(UpstreamEndpoint::new(
+            "http://mirror-streaming-saturated.test".into(),
+        ));
+        let pools = Arc::new(crate::pool::PoolRegistry::new());
+        let dispatch = || StreamingMirrorDispatch {
+            pools: pools.clone(),
+            template: head_template.clone(),
+            mirror_upstreams: vec![SelectedMirrorTarget {
+                upstream: endpoint.clone(),
+                max_mirror_body_bytes: None,
+            }],
+            mirror_bodies: vec![Body::empty()],
+            timeout_dur: Duration::from_secs(1),
+            health_policy: HealthCheckRuntime::from_config(None),
+            lifecycle: EndpointLifecycleRuntime::default(),
+            upstream_trust: None,
+            proxy_name: "test",
+        };
+
+        let mut held = Vec::with_capacity(MIRROR_MAX_INFLIGHT_PER_ENDPOINT);
+        for _ in 0..MIRROR_MAX_INFLIGHT_PER_ENDPOINT {
+            held.push(try_acquire_mirror_permit(&endpoint).expect("permit below saturation"));
+        }
+        dispatch_streaming_mirrors(dispatch());
+        assert_eq!(
+            endpoint.inflight.load(Ordering::Relaxed),
+            0,
+            "saturated streaming mirror must not be scheduled"
+        );
+
+        // Positive control, as in the buffered path.
+        drop(held);
+        dispatch_streaming_mirrors(dispatch());
+        assert_eq!(
+            endpoint.inflight.load(Ordering::Relaxed),
+            1,
+            "available permit must schedule the streaming mirror task"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while endpoint.inflight.load(Ordering::Relaxed) != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "streaming mirror task must release inflight"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[test]
     fn templateable_request_refuses_conflicting_content_lengths() {
         let conflicting = request_with_content_length("16, 17");
         assert!(!request_is_templateable(&conflicting, 16));

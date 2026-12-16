@@ -697,7 +697,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_reverse_dispatch_no_debug_cache_keys(root)?;
     check_h3_open_queue_backpressure_baseline(root)?;
     check_h3_origin_pool_load_semantics(root)?;
-    check_reverse_mirror_spawn_backpressure(root)?;
     check_response_compression_worker_backpressure(root)?;
     check_reverse_retry_template_bounded_body(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
@@ -1285,54 +1284,6 @@ fn function_body_section<'a>(content: &'a str, signature: &str) -> Option<&'a st
         }
     }
     Some(section)
-}
-
-fn check_reverse_mirror_spawn_backpressure(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/reverse/transport/mirrors.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = reverse_mirror_spawn_backpressure_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "reverse mirror spawn backpressure baseline exceeded:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn reverse_mirror_spawn_backpressure_violations(content: &str) -> Vec<&'static str> {
-    let mut violations = Vec::new();
-    let permit_count = content.matches("try_acquire_mirror_permit(").count();
-    let spawn_count = content.matches("tokio::spawn(async move").count();
-    if permit_count < spawn_count {
-        violations.push("mirror spawn count exceeds permit acquisition count");
-    }
-    for dispatch_fn in [
-        "pub(super) fn dispatch_mirrors(",
-        "pub(super) fn dispatch_streaming_mirrors(",
-    ] {
-        let Some(start) = content.find(dispatch_fn) else {
-            violations.push("missing mirror dispatch function");
-            continue;
-        };
-        let section = &content[start..];
-        let permit_pos = section.find("try_acquire_mirror_permit(");
-        let spawn_pos = section.find("tokio::spawn(async move");
-        match (permit_pos, spawn_pos) {
-            (Some(permit_pos), Some(spawn_pos)) if permit_pos < spawn_pos => {}
-            (Some(_), Some(_)) => violations.push("mirror task spawned before permit acquisition"),
-            (None, Some(_)) => violations.push("mirror task spawned without permit acquisition"),
-            (Some(_), None) => {
-                violations.push("mirror dispatch acquires permit but does not spawn task")
-            }
-            (None, None) => violations.push("mirror dispatch missing permit acquisition and spawn"),
-        }
-    }
-    violations
 }
 
 fn check_response_compression_worker_backpressure(root: &Path) -> Result<()> {
@@ -4350,43 +4301,6 @@ mod tests {
             [
                 "effective load must not double count open queue depth",
                 "stream capacity must be capped by open queue capacity",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_reverse_mirror_gate_requires_permit_before_spawn() {
-        assert!(
-            reverse_mirror_spawn_backpressure_violations(
-                r#"
-                pub(super) fn dispatch_mirrors() {
-                    let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else { return; };
-                    tokio::spawn(async move {});
-                }
-                pub(super) fn dispatch_streaming_mirrors() {
-                    let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else { return; };
-                    tokio::spawn(async move {});
-                }
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            reverse_mirror_spawn_backpressure_violations(
-                r#"
-                pub(super) fn dispatch_mirrors() {
-                    tokio::spawn(async move {});
-                    let _permit = try_acquire_mirror_permit(upstream.as_ref());
-                }
-                pub(super) fn dispatch_streaming_mirrors() {
-                    tokio::spawn(async move {});
-                }
-                "#,
-            ),
-            [
-                "mirror spawn count exceeds permit acquisition count",
-                "mirror task spawned before permit acquisition",
-                "mirror task spawned without permit acquisition",
             ]
         );
     }
