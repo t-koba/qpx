@@ -387,8 +387,8 @@ async fn observe_request_body(
         }
         Ok(req)
     } else {
-        let (observed, trailers) =
-            collect_observed_body_for_size(body, max_body_bytes, read_timeout, "request", reason)
+        let (observed, trailers, _) =
+            collect_observed_body(body, max_body_bytes, read_timeout, "request", reason, None)
                 .await?;
         let mut req = head.map_body(|()| observed.replay_body(trailers));
         set_observed_request_size(&mut req, observed.len);
@@ -437,8 +437,8 @@ async fn observe_response_body(
         }
         Ok(response)
     } else {
-        let (observed, trailers) =
-            collect_observed_body_for_size(body, max_body_bytes, read_timeout, "response", reason)
+        let (observed, trailers, _) =
+            collect_observed_body(body, max_body_bytes, read_timeout, "response", reason, None)
                 .await?;
         let mut response = parts.map_body(|()| observed.replay_body(trailers));
         response
@@ -522,65 +522,6 @@ async fn collect_observed_body(
         },
         trailers,
         rpc_summary,
-    ))
-}
-
-async fn collect_observed_body_for_size(
-    mut body: Body,
-    max_body_bytes: usize,
-    read_timeout: Duration,
-    direction: &'static str,
-    reason: &'static str,
-) -> Result<(ObservedBodyBytes, Option<HeaderMap>)> {
-    let mut chunks = Vec::new();
-    let mut file: Option<SpoolFile<TokioFile>> = None;
-    let mut size = 0usize;
-    while let Some(chunk) = read_body_data(&mut body, read_timeout).await? {
-        let chunk = chunk?;
-        let next = size
-            .checked_add(chunk.len())
-            .ok_or_else(|| anyhow!("observed body size overflow"))?;
-        if next > max_body_bytes {
-            return Err(ObservedBodyLimitExceeded {
-                limit: max_body_bytes,
-            }
-            .into());
-        }
-        size = next;
-        if file.is_none() && size <= OBSERVED_BODY_MEMORY_BYTES {
-            chunks.push(chunk);
-            continue;
-        }
-        if file.is_none() {
-            let mut spool = create_observed_body_spool(direction, reason)?;
-            for existing in chunks.drain(..) {
-                write_observed_body_spool(spool.handle_mut(), existing.as_ref(), direction, reason)
-                    .await?;
-            }
-            file = Some(spool);
-        }
-        if let Some(spool) = file.as_mut() {
-            write_observed_body_spool(spool.handle_mut(), chunk.as_ref(), direction, reason)
-                .await?;
-        }
-    }
-    let trailers = read_body_trailers(&mut body, read_timeout).await?;
-    let mut spooled = 0usize;
-    let storage = if let Some(mut spool) = file {
-        flush_observed_body_spool(spool.handle_mut(), direction, reason).await?;
-        spool.close();
-        spooled = size;
-        ObservedBodyStorage::File(Arc::new(spool))
-    } else {
-        ObservedBodyStorage::Memory(Arc::from(chunks))
-    };
-    record_body_buffering(direction, reason, size, spooled);
-    Ok((
-        ObservedBodyBytes {
-            storage,
-            len: size as u64,
-        },
-        trailers,
     ))
 }
 
