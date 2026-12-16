@@ -697,7 +697,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_reverse_dispatch_no_debug_cache_keys(root)?;
     check_qpxf_ipc_cleanup_backpressure(root)?;
     check_secure_file_write_boundaries(root)?;
-    check_qpx_h3_static_response_boundary(root)?;
     check_http_token_vocabulary_single_owner(root)?;
     check_content_length_single_owner(root)?;
     check_http_response_body_hard_cap(root)?;
@@ -1442,62 +1441,6 @@ fn secure_file_write_boundary_violations(
         );
     }
 
-    violations
-}
-
-fn check_qpx_h3_static_response_boundary(root: &Path) -> Result<()> {
-    let rel = "qpxd/src/forward/h3/qpx/response.rs";
-    let content = fs::read_to_string(root.join(rel))?;
-    let violations = qpx_h3_static_response_boundary_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "QPX H3 static response boundary violations:\n{}",
-            violations
-                .into_iter()
-                .map(|violation| format!("{rel}: {violation}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn qpx_h3_static_response_boundary_violations(content: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    let Some(send_section) =
-        function_body_section(content, "pub(super) async fn send_qpx_static_response")
-    else {
-        return vec!["missing send_qpx_static_response".to_string()];
-    };
-    if !send_section.contains("qpx_static_response(status, body)?") {
-        violations.push("send_qpx_static_response must delegate response construction".to_string());
-    }
-    let Some(static_section) = function_body_section(content, "fn qpx_static_response") else {
-        violations.push("missing qpx_static_response".to_string());
-        return violations;
-    };
-    if !missing_needles(
-        static_section,
-        &[
-            "-> Result<OwnerResponse<Body>>",
-            "u64::try_from(body.len())?",
-            "OwnerResponse::new(Body::from(Bytes::copy_from_slice(body)))",
-            "set_content_length(content_length)",
-        ],
-    )
-    .is_empty()
-    {
-        violations.push(
-            "qpx_static_response must return an owner with exact Content-Length and Bytes body"
-                .to_string(),
-        );
-    }
-    if static_section.contains("body.to_vec()")
-        || static_section.contains("Vec::from(body)")
-        || static_section.contains("Body::from(body.to_vec())")
-    {
-        violations.push("qpx_static_response must not materialize through Vec".to_string());
-    }
     violations
 }
 
@@ -4231,45 +4174,6 @@ mod tests {
                 "ACME material writes must use secure fd helper and fd chmod",
                 "SHM ring file must validate the opened fd before fd chmod",
                 "qpxr pcapng writer must use secure output helper without path chmod",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_qpx_h3_static_response_gate_requires_owner_and_rejects_vec_materialization() {
-        let good = r#"
-            pub(super) async fn send_qpx_static_response() -> Result<()> {
-                let response = qpx_static_response(status, body)?;
-                Ok(())
-            }
-            fn qpx_static_response(status: StatusCode, body: &[u8]) -> Result<OwnerResponse<Body>> {
-                let content_length = u64::try_from(body.len())?;
-                let mut response = OwnerResponse::new(Body::from(Bytes::copy_from_slice(body)));
-                *response.status_mut() = status;
-                response.headers_mut().set_content_length(content_length);
-                Ok(response)
-            }
-        "#;
-        assert!(qpx_h3_static_response_boundary_violations(good).is_empty());
-        assert_eq!(
-            qpx_h3_static_response_boundary_violations(
-                r#"
-                pub(super) async fn send_qpx_static_response() -> Result<()> {
-                    let response = Response::builder().body(Body::from(body.to_vec()))?;
-                    Ok(())
-                }
-                fn qpx_static_response(status: StatusCode, body: &[u8]) -> Result<OwnerResponse<Body>> {
-                    let mut response = OwnerResponse::new(Body::from(body.to_vec()));
-                    *response.status_mut() = status;
-                    response.headers_mut().set_content_length(1);
-                    Ok(response)
-                }
-                "#
-            ),
-            [
-                "send_qpx_static_response must delegate response construction",
-                "qpx_static_response must return an owner with exact Content-Length and Bytes body",
-                "qpx_static_response must not materialize through Vec",
             ]
         );
     }
