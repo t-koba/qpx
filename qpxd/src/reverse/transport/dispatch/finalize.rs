@@ -112,22 +112,91 @@ pub(super) async fn finalize_reverse_dispatch_response<R: ReverseTerminalRespons
                 route.upstream_trust.clone(),
                 proxy_name,
             );
-        } else if let Some(recorder) = replay_recorder
-            && let Some(template) = recorder.template().await
-        {
-            dispatch_mirrors(
-                state.pools.clone(),
-                template.as_ref(),
-                std::mem::take(mirror_upstreams),
-                route_timeout,
-                route.policy.health.clone(),
-                route.policy.lifecycle.clone(),
-                route.upstream_trust.clone(),
-                proxy_name,
-            );
+        } else if let Some(recorder) = replay_recorder.cloned() {
+            let pools = state.pools.clone();
+            let mirror_upstreams = std::mem::take(mirror_upstreams);
+            let health_policy = route.policy.health.clone();
+            let lifecycle = route.policy.lifecycle.clone();
+            let upstream_trust = route.upstream_trust.clone();
+            let proxy_name = proxy_name.to_owned();
+            resp = dispatch_mirrors_after_response(resp, recorder, move |template| {
+                dispatch_mirrors(
+                    pools,
+                    template.as_ref(),
+                    mirror_upstreams,
+                    route_timeout,
+                    health_policy,
+                    lifecycle,
+                    upstream_trust,
+                    proxy_name.as_str(),
+                );
+            });
         }
     }
     http_modules.on_logging(Some(resp.status()), None).await;
     annotate_dispatch_response(&mut resp, audit_ctx, DispatchOutcome::Allow, policy_tags);
     Ok(resp)
+}
+
+fn dispatch_mirrors_after_response<R>(
+    response: R,
+    recorder: ReverseReplayRecorder,
+    dispatch: impl FnOnce(Arc<ReverseRequestTemplate>) + Send + 'static,
+) -> R {
+    tokio::spawn(async move {
+        if let Some(template) = recorder.template().await {
+            dispatch(template);
+        }
+    });
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use qpx_core::http_message::Request as OwnerRequest;
+    use tokio::sync::oneshot::error::TryRecvError;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn primary_response_returns_before_mirror_template_is_ready() {
+        let (mut source, body) = Body::channel_with_capacity(1);
+        let request = OwnerRequest::from_http(
+            http::Request::builder()
+                .method(hyper::Method::PUT)
+                .uri("http://example.test/upload")
+                .header(http::header::CONTENT_LENGTH, "7")
+                .body(body)
+                .expect("request"),
+        );
+        let (first_attempt, recorder) =
+            ReverseReplayRecorder::wrap_first_request(request, 1024, Duration::from_secs(1), 1);
+        drop(first_attempt);
+
+        let (template_tx, mut template_rx) = tokio::sync::oneshot::channel();
+        let response = http::Response::builder()
+            .status(http::StatusCode::PAYLOAD_TOO_LARGE)
+            .body(Body::empty())
+            .expect("response");
+        let response = dispatch_mirrors_after_response(response, recorder, move |template| {
+            let _ = template_tx.send(template.body_len());
+        });
+
+        assert_eq!(response.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(matches!(template_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        source
+            .send_data(Bytes::from_static(b"partial"))
+            .await
+            .expect("upload chunk");
+        drop(source);
+        assert_eq!(
+            timeout(Duration::from_secs(1), template_rx)
+                .await
+                .expect("mirror template completion")
+                .expect("mirror callback"),
+            7
+        );
+    }
 }
