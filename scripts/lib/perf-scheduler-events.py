@@ -6,7 +6,6 @@ import sys
 
 def scheduler_event(event_name, fields):
     kinds = {
-        "raw_syscalls__sys_exit": ("id", "ret"),
         "sched__sched_switch": ("prev_comm", "prev_pid", "prev_prio", "prev_state",
                                 "next_comm", "next_pid", "next_prio"),
         "sched__sched_wakeup": ("comm", "pid", "prio", "target_cpu"),
@@ -16,7 +15,7 @@ def scheduler_event(event_name, fields):
         raise ValueError(f"unexpected scheduler event: {event_name}")
     numeric = ("common_cpu", "common_s", "common_ns", "common_pid")
     for key in numeric + tuple(key for key in kinds[event_name] if not key.endswith("comm")):
-        if type(fields[key]) is not int or (key != "ret" and fields[key] < 0):
+        if type(fields[key]) is not int or fields[key] < 0:
             raise ValueError(f"invalid scheduler numeric field: {key}")
     if fields["common_ns"] >= 1_000_000_000:
         raise ValueError("invalid scheduler nanosecond timestamp")
@@ -24,7 +23,7 @@ def scheduler_event(event_name, fields):
         if not isinstance(fields[key], str) or not fields[key]:
             raise ValueError(f"invalid scheduler command field: {key}")
     record = {
-        "event": "sys_exit" if event_name == "raw_syscalls__sys_exit" else event_name.removeprefix("sched__"),
+        "event": event_name.removeprefix("sched__"),
         "timestamp_ns": fields["common_s"] * 1_000_000_000 + fields["common_ns"],
         "cpu": fields["common_cpu"],
         "context_pid": fields["common_pid"],

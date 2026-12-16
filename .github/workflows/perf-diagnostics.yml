@@ -157,7 +157,7 @@ jobs:
               sudo mount -t tracefs tracefs /sys/kernel/tracing
             fi
             sudo chmod a+rx /sys/kernel/tracing /sys/kernel/tracing/events
-            sudo chmod -R a+rX /sys/kernel/tracing/events/syscalls /sys/kernel/tracing/events/ftrace /sys/kernel/tracing/events/tcp /sys/kernel/tracing/events/sched /sys/kernel/tracing/events/raw_syscalls
+            sudo chmod -R a+rX /sys/kernel/tracing/events/syscalls /sys/kernel/tracing/events/ftrace /sys/kernel/tracing/events/tcp /sys/kernel/tracing/events/sched
             sudo chmod a+r /sys/kernel/tracing/events/header_page /sys/kernel/tracing/events/header_event \
               /sys/kernel/tracing/printk_formats /sys/kernel/tracing/saved_cmdlines
             if [[ "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then

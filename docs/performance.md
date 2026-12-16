@@ -4122,24 +4122,23 @@ satisfy normal performance goals or justify runtime tuning.
 
 In cache trace `49794949972`, syscall-return rescheduling accounts for
 95.1..96.1% of startup-worker state-zero wait across five owned miss windows.
-The syscall body has already returned from that kernel stack, so its type
-cannot be inferred. The cache diagnostic reuses the existing native process
-owner to record `raw_syscalls:sys_exit` only from qpx and inherited threads,
-with the same monotonic clock. Numeric IDs and signed return values are saved
-without arguments or payloads, alongside the recording host's syscall-number
-macros. The real-process probe validates decoding before workloads run.
-Original perf data remains authoritative. Redundant multi-gigabyte raw text
-is replaced by streamed lost-record and original-sample counts; decoded counts
-must match exactly. This bounds storage without discarding binary evidence or
-relaxing loss checks. Instrumented results remain excluded from normal goals.
+Temporary per-process syscall capture `49803505036` preserves 28,529,862
+numeric exit records with exact original/decoded counts and zero loss. Across
+five owned miss windows, matched return waits are distributed among sendto,
+futex, writev, recvfrom and missing-file openat2. No single yield path explains
+the result. Retire the temporary syscall wrapper after preserving the raw
+binary, decoded events, syscall-number map, identities and interval analysis.
+The shared scheduler recorder retains kernel stacks and numeric states.
+Streamed raw-sample/lost-record checks retain exact original counts without
+redundant multi-gigabyte text dumps. Required errors still fail validation.
 
-The retained syscall counts show about three receives per cache-miss request,
-including repeat 17..18-byte reads before the remaining client header. A real
-TCP reproduction confirms that consuming 126 bytes from a 144-byte BytesMut
-leaves an 18-byte spare tail: a fully queued next request requires two reads.
-Reserving capacity before reading reclaims the allocation and reads that same
-queued request once. The raw HTTP/1 listener now reserves a 2 KiB read floor
-before empty-buffer and partial-header reads. The real TCP regression covers
-repeated reuse; listener and persistent-cache tests retain protocol behavior.
-This is a profile-backed candidate, pending independent revision comparisons;
-it is not a claim that the normal performance objectives have passed.
+Buffer-reservation candidate `686b559` reduced a queued 126-byte header from
+two reads to one in a real TCP reproduction. Two independent revision pairs,
+`49813682989` and `49821234800`, replay 136 real windows with both version
+measurement qualities passing and opposite execution orders. The miss CPU
+efficiency current/baseline ratios are 0.99285 and 0.99947; queue-delay ratios
+are 1.03353 and 1.00601. Throughput and p99 move in opposite directions across
+the pairs. Retire the candidate and its implementation-specific TCP test;
+normal workload measurements do not establish a repeatable performance gain.
+Preserve all pre-existing listener/cache tests and the original binary data.
+Do not repeat read-floor variants solely from the local read-count result.
