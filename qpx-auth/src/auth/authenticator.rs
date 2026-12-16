@@ -15,6 +15,10 @@ use std::time::Duration;
 #[cfg(any(feature = "basic-auth", feature = "digest-auth"))]
 use tracing::Level;
 
+#[cfg(feature = "digest-auth")]
+use qpx_core::config::DEFAULT_DIGEST_NONCE_TTL_SECS;
+#[cfg(feature = "ldap-auth")]
+use qpx_core::config::DEFAULT_LDAP_CACHE_TTL_SECS;
 use qpx_core::config::{AuthConfig, CaptureRedactionConfig};
 #[cfg(any(feature = "basic-auth", feature = "digest-auth"))]
 use qpx_core::redaction::redact_uri_query_keys;
@@ -78,7 +82,9 @@ impl Authenticator {
                 })?;
                 Some((
                     LdapAuthenticator::new(cfg.clone(), bind_password),
-                    LdapCache::new(Duration::from_secs(cfg.cache_ttl_secs.unwrap_or(60))),
+                    LdapCache::new(Duration::from_secs(
+                        cfg.cache_ttl_secs.unwrap_or(DEFAULT_LDAP_CACHE_TTL_SECS),
+                    )),
                 ))
             }
             None => None,
@@ -112,7 +118,9 @@ impl Authenticator {
             ldap,
             #[cfg(feature = "digest-auth")]
             nonces: NonceStore::new(Duration::from_secs(
-                config.digest_nonce_ttl_secs.unwrap_or(300),
+                config
+                    .digest_nonce_ttl_secs
+                    .unwrap_or(DEFAULT_DIGEST_NONCE_TTL_SECS),
             )),
         })
     }

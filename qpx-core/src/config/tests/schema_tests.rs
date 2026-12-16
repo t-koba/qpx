@@ -1579,8 +1579,17 @@ fn canonical_schema_decision_service_bounds_match_loader() {
 
 #[test]
 fn canonical_schema_auth_lifetimes_match_loader() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let schema = canonical_schema_value();
+    let auth_schema = &schema["properties"]["security"]["properties"]["auth"]["properties"];
+    assert_eq!(
+        auth_schema["digest_nonce_ttl_secs"]["default"],
+        crate::config::DEFAULT_DIGEST_NONCE_TTL_SECS
+    );
+    assert_eq!(
+        auth_schema["ldap"]["properties"]["cache_ttl_secs"]["default"],
+        crate::config::DEFAULT_LDAP_CACHE_TTL_SECS
+    );
+    let validator = jsonschema::validator_for(&schema).expect("canonical schema compiles");
     let ldap = serde_json::json!({
         "url": "ldaps://ldap.example.test",
         "bind_dn": "cn=qpx,dc=example,dc=test",

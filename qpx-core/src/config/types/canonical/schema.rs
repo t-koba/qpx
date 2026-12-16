@@ -1,8 +1,9 @@
 use crate::config::defaults::default_runtime_cache_writeback_concurrency;
 use crate::config::{
-    MAX_CACHE_WRITEBACK_CONCURRENCY, MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES,
-    MAX_OBSERVED_BODY_BYTES, MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES,
-    MAX_SSE_LINE_BYTES, MAX_SSE_STREAM_DURATION_MS,
+    DEFAULT_DIGEST_NONCE_TTL_SECS, DEFAULT_LDAP_CACHE_TTL_SECS, MAX_CACHE_WRITEBACK_CONCURRENCY,
+    MAX_GRPC_STREAM_DURATION_MS, MAX_GRPC_WEB_TRAILER_BYTES, MAX_OBSERVED_BODY_BYTES,
+    MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES, MAX_SSE_EVENT_ID_BYTES, MAX_SSE_LINE_BYTES,
+    MAX_SSE_STREAM_DURATION_MS,
 };
 use serde_json::json;
 
@@ -867,11 +868,11 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "auth": {
                         "type": "object",
                         "properties": {
-                            "digest_nonce_ttl_secs": {"type": ["integer", "null"], "minimum": 1},
+                            "digest_nonce_ttl_secs": {"type": ["integer", "null"], "minimum": 1, "default": DEFAULT_DIGEST_NONCE_TTL_SECS},
                             "ldap": {
                                 "type": ["object", "null"],
                                 "properties": {
-                                    "cache_ttl_secs": {"type": ["integer", "null"], "minimum": 1},
+                                    "cache_ttl_secs": {"type": ["integer", "null"], "minimum": 1, "default": DEFAULT_LDAP_CACHE_TTL_SECS},
                                     "timeout_ms": {"type": "integer", "minimum": 1}
                                 }
                             }

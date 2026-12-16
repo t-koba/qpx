@@ -90,6 +90,12 @@ pub(super) fn default_retry_body_threshold_bytes() -> usize {
     64 * 1024
 }
 
+/// Effective default lifetime for Digest authentication nonces, in seconds.
+pub const DEFAULT_DIGEST_NONCE_TTL_SECS: u64 = 300;
+
+/// Effective default lifetime for cached LDAP authentication results, in seconds.
+pub const DEFAULT_LDAP_CACHE_TTL_SECS: u64 = 60;
+
 /// Default interval between active health-check probes, in milliseconds.
 pub const DEFAULT_HEALTH_CHECK_INTERVAL_MS: u64 = 5_000;
 
