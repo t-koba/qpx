@@ -20,7 +20,7 @@ def main():
     reference_role = os.environ.get("QPX_NATIVE_REFERENCE_ROLE")
     if reference_role is not None and (reference_role not in ("apache-webdav", "streaming-backend") or mode != "cpu"):
         raise SystemExit("unsupported native reference profile role")
-    if mode not in ("cpu", "client-cpu", "syscalls"):
+    if mode not in ("cpu", "client-cpu", "syscalls", "kernel-syscalls"):
         raise SystemExit("unsupported native profiler mode")
     if not arguments or (mode == "cpu" and reference_role is None and arguments[0] != "run") or arguments in (["-v"], ["-V"], ["--version"]):
         os.execv(server, [server, *arguments])
@@ -46,7 +46,7 @@ def main():
     elif mode == "syscalls" and Path(server).name == "nginx" and "-c" in arguments:
         config = Path(arguments[arguments.index("-c") + 1])
         role = f"{config.parent.name}-{config.stem}"
-    elif mode in ("syscalls", "client-cpu"):
+    elif mode in ("syscalls", "client-cpu", "kernel-syscalls"):
         role = f"{Path(server).name}-{os.getpid()}"
     else:
         raise SystemExit("native CPU profiler requires a server config")
@@ -79,6 +79,12 @@ def main():
         if mode == "cpu":
             command.extend(["--call-graph", "dwarf,16384"])
         command.extend(["-o", str(directory / f"{role}.data"), "--", server, *arguments])
+    elif mode == "kernel-syscalls":
+        lifecycle["clock"] = "CLOCK_MONOTONIC"
+        lifecycle["events"] = ["raw_syscalls:sys_exit"]
+        command = [observer, "record", "--no-buildid", "-m", "8M",
+                   "--clockid", "CLOCK_MONOTONIC", "-e", "raw_syscalls:sys_exit",
+                   "-o", str(directory / f"{role}.data"), "--", server, *arguments]
     else:
         # Observe waits and socket ownership without recording payload buffers.
         syscalls = "epoll_wait,epoll_pwait,epoll_pwait2,epoll_ctl,poll,ppoll,select,pselect6,futex,connect,setsockopt,getsockopt,shutdown,close"

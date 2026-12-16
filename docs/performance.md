@@ -4118,3 +4118,17 @@ switchout stacks before workloads run. Required stacks or symbol resolution
 missing from a new recording fail validation. Historical recordings without
 stacks remain explicitly identified as such. These instrumented runs do not
 satisfy normal performance goals or justify runtime tuning.
+
+
+In cache trace `49794949972`, syscall-return rescheduling accounts for
+95.1..96.1% of startup-worker state-zero wait across five owned miss windows.
+The syscall body has already returned from that kernel stack, so its type
+cannot be inferred. The cache diagnostic reuses the existing native process
+owner to record `raw_syscalls:sys_exit` only from qpx and inherited threads,
+with the same monotonic clock. Numeric IDs and signed return values are saved
+without arguments or payloads, alongside the recording host's syscall-number
+macros. The real-process probe validates decoding before workloads run.
+Original perf data remains authoritative. Redundant multi-gigabyte raw text
+is replaced by streamed lost-record and original-sample counts; decoded counts
+must match exactly. This bounds storage without discarding binary evidence or
+relaxing loss checks. Instrumented results remain excluded from normal goals.

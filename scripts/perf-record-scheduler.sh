@@ -7,7 +7,8 @@ directory="$ROOT_DIR/target/perf/streaming-scheduler"
 mkdir -p "$directory"
 additional_name=""
 replay=0
-case "${1:-}" in
+mode="${1:-}"
+case "$mode" in
   --probe)
     name=qpx-sched-probe
     prefix="$directory/probe"
@@ -33,7 +34,8 @@ Path(sys.argv[1]).write_text(json.dumps({
     "finished_monotonic_ns": time.monotonic_ns(),
 }) + "\n")
 PY
-    set -- python3 -B "$prefix.py" "$prefix.process.json"
+    set -- env QPXD_REAL_BIN="$(command -v python3)" python3 -B \
+      "$ROOT_DIR/scripts/lib/perf-native-process.py" "$prefix.py" "$prefix.process.json"
     ;;
   --measure)
     name=qpxd
@@ -50,6 +52,15 @@ PY
     mkdir -p "$directory"
     prefix="$directory/measurement"
     export QPX_PERF_SCHEDULER_THREADS=1
+    export QPXD_REAL_BIN="${QPXD_BIN:-$ROOT_DIR/target/release/qpxd}"
+    wrapper="$directory/qpxd-syscall-events"
+    cat > "$wrapper" <<WRAPPER
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 -B "$ROOT_DIR/scripts/lib/perf-native-process.py" "\$@"
+WRAPPER
+    chmod 755 "$wrapper"
+    export QPXD_BIN="$wrapper"
     set -- bash "$ROOT_DIR/scripts/perf-audit-proxy-compare.sh"
     ;;
   --replay-cache)
@@ -67,6 +78,25 @@ PY
   *) echo "usage: perf-record-scheduler.sh --probe|--measure|--cache|--replay-cache|--replay-streaming" >&2; exit 2 ;;
 esac
 
+if [ "$mode" = --probe ] || [ "$mode" = --cache ]; then
+  export QPX_NATIVE_PROFILE_MODE=kernel-syscalls
+  export QPX_NATIVE_PROFILE_DIR="$directory/syscalls"
+  mkdir -p "$QPX_NATIVE_PROFILE_DIR"
+  cc -dM -E -include asm/unistd.h - < /dev/null > "$QPX_NATIVE_PROFILE_DIR/syscall-numbers.h"
+  uname -m > "$QPX_NATIVE_PROFILE_DIR/architecture.txt"
+fi
+if [ "$mode" = --cache ]; then
+  bash "$ROOT_DIR/scripts/check-perf-native-process.sh" "$wrapper"
+fi
+check_raw_samples() {
+  "$PERF_BIN" script -D -i "$1" 2> "$1.raw-decode.log" | \
+    python3 -B -c 'import json,sys; lost=samples=0
+for line in sys.stdin:
+ lost += "PERF_RECORD_LOST" in line
+ samples += "PERF_RECORD_SAMPLE" in line
+if lost or not samples: raise SystemExit("Trace is empty or lost events")
+print(json.dumps({"lost_records":lost,"raw_samples":samples}))' > "$1.raw-quality.json"
+}
 status=0
 decode_args=()
 if [ "$replay" = 1 ]; then
@@ -103,13 +133,48 @@ else
     -e sched:sched_wakeup --filter "$wake_filter" \
     -e sched:sched_wakeup_new --filter "$wake_filter" \
     -o "$prefix.data" -- "$@" || status=$?
-  "$PERF_BIN" script -D -i "$prefix.data" > "$prefix.raw" 2> "$prefix.raw-decode.log"
 fi
+check_raw_samples "$prefix.data"
 if [ "$replay" = 0 ] || [ -f "$prefix.kallsyms" ]; then
   decode_args=(--kallsyms "$prefix.kallsyms")
 fi
 "$PERF_BIN" script "${decode_args[@]}" -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
   -i "$prefix.data" > "$prefix.events.jsonl" 2> "$prefix.decode.log"
+if [ "$mode" = --probe ] || [ "$mode" = --cache ]; then
+  profiles=("$QPX_NATIVE_PROFILE_DIR"/*.data)
+  test -f "${profiles[0]}"
+  for data in "${profiles[@]}"; do
+    check_raw_samples "$data"
+    "$PERF_BIN" script -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
+      -i "$data" > "$data.events.jsonl" 2> "$data.decode.log"
+    python3 -B - "$data" "$prefix" <<'SYSCALL_QUALITY'
+import json
+from pathlib import Path
+import sys
+prefix = sys.argv[1]
+loss = json.loads(Path(prefix + ".raw-quality.json").read_text())
+probe_path = Path(sys.argv[2] + ".process.json")
+probe_pid = json.loads(probe_path.read_text())["pid"] if probe_path.exists() else None
+count = owned_probe_events = 0
+with Path(prefix + ".events.jsonl").open() as source:
+    for line in source:
+        event = json.loads(line)
+        if event["event"] != "sys_exit":
+            raise SystemExit("Unexpected per-process syscall event")
+        count += 1
+        owned_probe_events += event["context_pid"] == probe_pid
+if probe_pid is not None and not owned_probe_events:
+    raise SystemExit("Syscall probe did not record its real process identity")
+if count != loss["raw_samples"]:
+    raise SystemExit("Decoded syscall count differs from original samples")
+Path(prefix + ".quality.json").write_text(json.dumps({
+    **loss, "decoded_events": count, "clock": "CLOCK_MONOTONIC",
+    "probe_pid": probe_pid, "owned_probe_events": owned_probe_events,
+    "process_scope": "real server and inherited threads", "normal_goal_pass": False,
+}, indent=2) + "\n")
+SYSCALL_QUALITY
+  done
+fi
 python3 -B - "$prefix" "$status" "$name" "$additional_name" "$replay" <<'PY'
 import collections
 import json
@@ -152,13 +217,10 @@ with Path(prefix + ".events.jsonl").open() as events:
         else:
             seen_wakes.add(record["comm"])
             probe_wake |= record["comm"] == name and record["pid"] == probe_pid
-lost = 0
-with Path(prefix + ".raw").open("rb") as raw:
-    tail = b""
-    while chunk := raw.read(1024 * 1024):
-        data = tail + chunk
-        lost += data.count(b"PERF_RECORD_LOST")
-        tail = data[-32:]
+raw = json.loads(Path(prefix + ".data.raw-quality.json").read_text())
+lost = raw["lost_records"]
+if sum(counts.values()) != raw["raw_samples"]:
+    raise SystemExit("Decoded scheduler count differs from original samples")
 if identity is not None and not (probe_wake and probe_switch):
     raise SystemExit("Scheduler probe did not record its real process identity")
 valid = int(status) == 0 and lost == 0 and all(counts[event] > 0
