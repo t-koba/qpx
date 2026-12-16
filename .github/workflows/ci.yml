@@ -373,13 +373,10 @@ jobs:
           fi
           bash ./scripts/h3-interop/external-client.sh "${{ matrix.client }}"
 
-  # Perf audit split: three parallel jobs so wall time tracks the longest group
-  # (~30 min) instead of the serial sum (~89 min). Same-VM rule: every bench
-  # whose rows are compared with each other runs together with its enforcing
-  # checks on one VM (proxy matrix + its two enforcements + baseline; http2
-  # bench + its enforcement; streaming bench + its enforcement; netem bench;
-  # allocation profile + its budget). Independent qpx-only measurements form
-  # the third job.
+  # Perf audits retain three independent measurement jobs. The two comparison
+  # jobs share one build of their pinned previous-release binary; each current
+  # qpxd layout and every compared bench/enforcement pair stays on its own
+  # measurement VM. Independent qpx-only measurements form the third job.
   perf_audit_qpx:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     name: perf audit (qpx-only)
@@ -526,8 +523,39 @@ jobs:
             target/perf/advanced-transport-perf.jsonl
           if-no-files-found: ignore
 
+  perf_previous_release_binary:
+    if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+    name: perf comparison baseline binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: checkout pinned previous release
+        uses: actions/checkout@v5
+        with:
+          ref: d67a148e7ccbbd272750415213601005af0f38c5 # v0.4.2; also pinned in the objectives
+          path: .perf-previous-release
+      - name: build pinned previous release qpxd
+        run: |
+          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
+          test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
+          # The pinned previous release is a fixed measurement reference, not code
+          # under review: newer toolchain lints must not fail the comparison pair.
+          (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)
+          mkdir -p target/perf/qpxd-previous-release
+          cp "$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" target/perf/qpxd-previous-release/qpxd
+      - name: upload pinned previous release qpxd
+        uses: actions/upload-artifact@v7
+        with:
+          name: qpx-perf-previous-release
+          path: target/perf/qpxd-previous-release/qpxd
+          if-no-files-found: error
+          retention-days: 1
+
   perf_audit_proxy:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+    needs: perf_previous_release_binary
     name: perf audit (proxy comparison)
     runs-on: ubuntu-latest
     env:
@@ -555,26 +583,26 @@ jobs:
         run: python3 scripts/test-streaming-reference-comparison.py
       - name: check qpxd symbol size fixtures
         run: python3 scripts/test-qpxd-symbol-size.py
-      - name: checkout pinned previous release
-        uses: actions/checkout@v5
+      - name: download pinned previous release qpxd
+        uses: actions/download-artifact@v8
         with:
-          ref: d67a148e7ccbbd272750415213601005af0f38c5 # v0.4.2; also pinned in the objectives
-          path: .perf-previous-release
-      - name: build current and previous qpxd on the same toolchain
+          name: qpx-perf-previous-release
+          path: ${{ runner.temp }}/qpx-perf-previous-release
+      - name: configure pinned previous release qpxd
+        run: |
+          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
+          binary="$RUNNER_TEMP/qpx-perf-previous-release/qpxd"
+          test -f "$binary"
+          chmod +x "$binary"
+          echo "QPX_PREVIOUS_SOURCE_SHA=$pin" >> "$GITHUB_ENV"
+          echo "QPX_PREVIOUS_BIN=$binary" >> "$GITHUB_ENV"
+      - name: build current qpxd with startup layout
         env:
           RUSTFLAGS: "-D warnings"
         run: |
-          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
-          test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
           rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
           mkdir -p target/release
           cp target/perf/qpxd-startup-layout/qpxd target/release/qpxd
-          # The pinned previous release is a fixed measurement reference, not code
-          # under review: build it without deny-warnings so a newer toolchain's
-          # new lints (e.g. deprecated fetch_update) cannot fail the pair.
-          (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)
-          echo "QPX_PREVIOUS_SOURCE_SHA=$pin" >> "$GITHUB_ENV"
-          echo "QPX_PREVIOUS_BIN=$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" >> "$GITHUB_ENV"
       - name: record current qpxd ELF section sizes
         continue-on-error: true
         run: |
@@ -659,6 +687,7 @@ jobs:
 
   perf_audit_protocol:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+    needs: perf_previous_release_binary
     name: perf audit (protocol comparison)
     runs-on: ubuntu-latest
     env:
@@ -677,26 +706,26 @@ jobs:
         run: bash ./scripts/ci-ubuntu-tools.sh apache2 apache2-utils iproute2 lighttpd nginx nghttp2-client openssl squid valgrind wrk jq
       - name: check performance policy fixtures
         run: python3 scripts/test-perf-policy.py
-      - name: checkout pinned previous release
-        uses: actions/checkout@v5
+      - name: download pinned previous release qpxd
+        uses: actions/download-artifact@v8
         with:
-          ref: d67a148e7ccbbd272750415213601005af0f38c5 # v0.4.2; also pinned in the objectives
-          path: .perf-previous-release
-      - name: build current and previous qpxd on the same toolchain
+          name: qpx-perf-previous-release
+          path: ${{ runner.temp }}/qpx-perf-previous-release
+      - name: configure pinned previous release qpxd
+        run: |
+          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
+          binary="$RUNNER_TEMP/qpx-perf-previous-release/qpxd"
+          test -f "$binary"
+          chmod +x "$binary"
+          echo "QPX_PREVIOUS_SOURCE_SHA=$pin" >> "$GITHUB_ENV"
+          echo "QPX_PREVIOUS_BIN=$binary" >> "$GITHUB_ENV"
+      - name: build current qpxd with startup layout
         env:
           RUSTFLAGS: "-D warnings"
         run: |
-          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
-          test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
           rc=0; bash scripts/build-qpxd-layout.sh || rc=$?; if [ $rc -ne 0 ] && [ $rc -ne 3 ]; then exit $rc; fi
           mkdir -p target/release
           cp target/perf/qpxd-startup-layout/qpxd target/release/qpxd
-          # The pinned previous release is a fixed measurement reference, not code
-          # under review: build it without deny-warnings so a newer toolchain's
-          # new lints (e.g. deprecated fetch_update) cannot fail the pair.
-          (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)
-          echo "QPX_PREVIOUS_SOURCE_SHA=$pin" >> "$GITHUB_ENV"
-          echo "QPX_PREVIOUS_BIN=$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" >> "$GITHUB_ENV"
       - name: external http2 comparison bench
         id: external_http2_comparison_bench
         continue-on-error: true
