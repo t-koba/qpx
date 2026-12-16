@@ -425,12 +425,19 @@ The proxy and HTTP/2 CI jobs use `scripts/perf-audit-policy.py run`, not a
 competitive objective as a regression oracle. Their JSON objectives declare
 `ci_policy`; all three files must agree. The required previous-release reference
 is **v0.4.2**, pinned to `d67a148e7ccbbd272750415213601005af0f38c5`.
-CI checks out that exact revision and builds both binaries in the same job using
-one Rust toolchain, `--release --locked --features http3-backend-qpx` and identical
-`RUSTFLAGS`. Separate target directories prevent accidental binary reuse.
-Each pair records the current and previous source SHA, executable SHA-256,
-`rustc -Vv`, runner/job identity and sampling order. Missing binaries or a
-mismatched release pin are errors, not unmeasured performance.
+CI builds one current candidate and one pinned-reference artifact in parallel
+jobs. The candidate comes from the workflow SHA using
+`scripts/build-qpxd-layout.sh` with `RUSTFLAGS=-D warnings`; the current source
+SHA is carried beside the binary and checked in each comparison job. The
+v0.4.2 reference is built from the exact pinned SHA with
+`--release --locked --features http3-backend-qpx`, an isolated target directory,
+and empty `RUSTFLAGS` so newer lints cannot invalidate the historical reference.
+Both proxy and HTTP/2 comparisons download these same-run artifacts. Their
+`rustc -Vv` metadata must match the toolchain used to run the comparisons. Each
+pair records the current and previous source SHA, executable SHA-256,
+`rustc -Vv`, runner/job identity and sampling order. Missing binaries, a
+mismatched source/pin, or a toolchain mismatch are errors, not unmeasured
+performance.
 
 For every pair-compatible workload, the pair reuses the existing sampler,
 config, workers, client and functional probes. Pair compatibility defaults to
