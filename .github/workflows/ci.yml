@@ -1132,6 +1132,15 @@ jobs:
       - uses: actions/checkout@v5
       - name: collect every category artifact
         id: audit_artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: qpx-perf-audit-jsonl-*
+          path: target/perf/audit-artifacts
+          merge-multiple: false
+      - name: retry interrupted category artifact collection
+        id: audit_artifacts_retry
+        if: steps.audit_artifacts.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           pattern: qpx-perf-audit-jsonl-*
@@ -1141,7 +1150,7 @@ jobs:
         if: always()
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          DOWNLOAD_OUTCOME: ${{ steps.audit_artifacts.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.audit_artifacts_retry.outcome == 'skipped' && steps.audit_artifacts.outcome || steps.audit_artifacts_retry.outcome }}
           REPETITIONS: ${{ inputs.repeat_perf && '3' || '1' }}
         run: python3 scripts/summarize-perf-audit.py target/perf/audit-artifacts target/perf/audit-summary --commit "$GITHUB_SHA" --repetitions "$REPETITIONS"
       - name: preserve aggregate report
