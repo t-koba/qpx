@@ -41,26 +41,6 @@ enum FastParse<'a> {
 }
 
 pub(super) async fn serve_raw_or_fallback(
-    stream: TcpStream,
-    prefix: Bytes,
-    reverse: ReloadableReverse,
-    conn: ReverseConnInfo,
-    header_read_timeout: Duration,
-) -> Result<()> {
-    let mut phase =
-        crate::perf_diagnostics::PhaseTimer::begin_native_connection("h1_connection_poll");
-    phase
-        .observe_future(serve_raw_or_fallback_inner(
-            stream,
-            prefix,
-            reverse,
-            conn,
-            header_read_timeout,
-        ))
-        .await
-}
-
-async fn serve_raw_or_fallback_inner(
     mut stream: TcpStream,
     prefix: Bytes,
     reverse: ReloadableReverse,

@@ -55,8 +55,7 @@ echo "Native CPU workload started: $workload"
 workload_status=0
 case "$workload" in
   http1)
-    QPX_PERF_NATIVE_IO_TIMELINE=1 RUST_LOG=warn,qpx_perf_phase=debug \
-      QPXD_BIN="$wrapper" QPX_PROXY_COMPARE_THREAD_DIAGNOSTICS=1 \
+    QPXD_BIN="$wrapper" QPX_PROXY_COMPARE_THREAD_DIAGNOSTICS=1 \
       QPX_PROXY_COMPARE_DEPENDENCY_CPU_DIAGNOSTICS=1 \
       QPX_PROXY_COMPARE_PROXY_FILTER=direct-backend,qpxd,nginx,apache,lighttpd \
       QPX_PROXY_COMPARE_BODY_SIZES="1024 1048576" \
@@ -153,16 +152,4 @@ esac
 # Reporting and workload failures remain explicit failures of this diagnostic.
 bash "$ROOT_DIR/scripts/perf-report-proxy-native.sh" \
   "$workload" "$QPX_NATIVE_PROFILE_DIR" "$log_directory"
-if [ "$workload" = http1 ]; then
-  python3 "$ROOT_DIR/scripts/summarize-perf-phases.py" "$log_directory" "$QPX_NATIVE_PROFILE_DIR/http1-poll-summary.json"
-  python3 - "$QPX_NATIVE_PROFILE_DIR/http1-poll-summary.json" <<'POLL_COVERAGE'
-import json
-from pathlib import Path
-import sys
-records = json.loads(Path(sys.argv[1]).read_text())
-if not any(record["phase"] == "h1_connection_poll" and record["samples"] > 0
-           and "max_active_poll_cpu_ns" in record for record in records):
-    raise SystemExit("HTTP/1 connection poll CPU evidence is missing")
-POLL_COVERAGE
-fi
 exit "$workload_status"

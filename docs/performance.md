@@ -4056,8 +4056,17 @@ samples. The 1 MiB window has 674 samples, including 621 kernel leaves and
 403 stacks with splice ancestry; these are not syscall or copied-byte counts.
 Its connection work runs on one observed server thread. CPU sampling cannot
 establish the longest active connection poll or separate CPU from preemption.
-Reuse the existing connection-future observer for raw HTTP/1, with per-poll
-thread CPU validation in the existing `http1-native` diagnostic. The same
-real TCP readiness test covers HTTP/1, HTTP/2 and file transfer observers.
-Missing poll CPU evidence fails the diagnostic. Ordinary runs keep this
-observer disabled; instrumented results cannot satisfy performance acceptance.
+The temporary shared connection-future observer was exercised by diagnostic
+`49762357270`. Its 623 archive entries and exact executable are validated;
+all 30 real workload windows and the original phase summary replay exactly.
+Of 512 connection records, 266 have complete lifetimes inside both their
+measurement windows and conservatively correlated real client intervals.
+Other records are excluded from the owned analysis. In the second 1 MiB
+window, the largest observed active poll lasts 3.229563 ms with matched
+thread CPU of 0.168640 ms. Its remaining 3.060923 ms is not CPU execution;
+it does not uniquely identify kernel runqueue time. The largest thread CPU
+at any poll in that window is 0.293864 ms, possibly from a different poll.
+These parent-connection maxima are not request latency quantiles and do not
+justify reducing the connection's cooperative budget. Retire the temporary
+HTTP/1 observer after preserving the raw evidence and analysis. Existing
+HTTP/2 diagnostics, real TCP tests and all acceptance criteria are retained.
