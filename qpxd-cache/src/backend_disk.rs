@@ -2406,7 +2406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disk_backend_reuses_decoded_cache_records_and_invalidates_on_write() {
+    async fn disk_backend_validates_headers_and_reuses_decoded_records() {
         let dir = temp_dir("decoded-records");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
         let first_index = VariantIndex {
@@ -2469,7 +2469,11 @@ mod tests {
 
         let envelope = CachedResponseEnvelope {
             status: 200,
-            headers: vec![("content-type".to_string(), "text/plain".to_string())],
+            headers: vec![
+                ("content-type".to_string(), "text/plain".to_string()),
+                ("set-cookie".to_string(), "first=1".to_string()),
+                ("set-cookie".to_string(), "second=2".to_string()),
+            ],
             body: CachedBody::default(),
             body_len: 7,
             stored_at_ms: 1,
@@ -2509,7 +2513,46 @@ mod tests {
             .flatten()
             .expect("repeated metadata");
         assert!(std::sync::Arc::ptr_eq(&first, &repeated));
-        let _ = fs::remove_dir_all(dir);
+        assert_eq!(first.header_map().get_all("set-cookie").iter().count(), 2);
+
+        let mut envelope = envelope;
+        envelope.body_len = 0;
+        for headers in [
+            vec![("invalid field".to_string(), "value".to_string())],
+            vec![("x-field".to_string(), "invalid\nvalue".to_string())],
+            vec![("x".to_string(), String::new()); 65_536],
+        ] {
+            envelope.headers = headers;
+            let metadata = super::super::types::encode_cached_response_metadata(&envelope)
+                .expect("encode malformed metadata for the real storage boundary");
+            backend
+                .put_response(
+                    "ns",
+                    "primary:invalid-headers",
+                    Body::empty(),
+                    BodyStreamWriteOptions {
+                        max_body_bytes: 0,
+                        body_read_timeout: Duration::from_secs(1),
+                        ttl_secs: 60,
+                    },
+                    Box::new(move |_| Ok(metadata)),
+                )
+                .await
+                .expect("publish malformed metadata to a real cache file");
+            let reopened =
+                DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("reopen backend");
+            let result = reopened
+                .get_decoded_primary_record("ns", "primary:invalid-headers")
+                .await;
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => {
+                    panic!("malformed stored headers must fail decoding instead of disappearing")
+                }
+            };
+            assert!(error.to_string().contains("invalid cached response header"));
+        }
+        fs::remove_dir_all(dir).expect("remove cache directory");
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -501,6 +501,19 @@ pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvel
             .map_err(|err| anyhow!("invalid cached response status: {err}"))?,
         "cached response",
     )?;
+    // Reject malformed persisted fields before caching the decoded record.
+    // Retain the parsed map so later access does not repeat this work.
+    let mut header_map = http::HeaderMap::try_with_capacity(metadata.headers.len())
+        .context("invalid cached response header count")?;
+    for (name, value) in &metadata.headers {
+        let name = http::HeaderName::from_bytes(name.as_bytes())
+            .context("invalid cached response header name")?;
+        let value =
+            http::HeaderValue::from_str(value).context("invalid cached response header value")?;
+        header_map
+            .try_append(name, value)
+            .context("invalid cached response header count")?;
+    }
     Ok(CachedResponseEnvelope {
         status: metadata.status,
         headers: metadata.headers,
@@ -512,7 +525,7 @@ pub fn decode_cached_response_metadata(raw: Bytes) -> Result<CachedResponseEnvel
         freshness_lifetime_secs: metadata.freshness_lifetime_secs,
         vary_headers: metadata.vary_headers,
         vary_values: metadata.vary_values,
-        header_map: OnceLock::new(),
+        header_map: OnceLock::from(Box::new(header_map)),
         response_directives: OnceLock::new(),
         response_base_headers: Default::default(),
         response_header_values: OnceLock::new(),
