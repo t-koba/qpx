@@ -24,8 +24,6 @@ use local::LocalUserEntry;
 
 #[cfg(all(test, feature = "ldap-auth"))]
 use ldap::ldap_escape_filter_value;
-#[cfg(all(test, feature = "basic-auth"))]
-use util::constant_time_eq_bytes;
 #[cfg(test)]
 use util::escape_quoted_header_value;
 

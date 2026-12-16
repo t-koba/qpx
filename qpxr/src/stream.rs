@@ -5,7 +5,6 @@ use crate::hub::{
 use anyhow::{Result, anyhow};
 use cidr::IpCidr;
 use qpx_core::exporter::STREAM_PREFACE_LINE;
-use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,7 +133,7 @@ where
             .await?;
     if let Some(line) = next.as_ref().and_then(|l| parse_auth_line(l)) {
         if let Some(expected) = token.as_deref() {
-            if !constant_time_eq(line, expected) {
+            if !qpx_core::constant_time::constant_time_eq(line.as_bytes(), expected.as_bytes()) {
                 return Err(anyhow!("invalid token"));
             }
         } else {
@@ -284,18 +283,6 @@ fn parse_mode(line: &[u8]) -> Result<StreamMode> {
         "LIVE" => StreamMode::Live,
         other => return Err(anyhow!("unknown mode: {}", other)),
     })
-}
-
-/// Constant-time token comparison. Both inputs are reduced to fixed-length
-/// digests first so token length does not create a separate timing branch.
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let a_digest = Sha256::digest(a.as_bytes());
-    let b_digest = Sha256::digest(b.as_bytes());
-    a_digest
-        .iter()
-        .zip(b_digest.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
 }
 
 /// Drains the buffered live handoff without waiting for new publications.
@@ -626,24 +613,6 @@ mod tests {
             parse_mode(b"  MODE FOLLOW  ").unwrap(),
             StreamMode::Follow
         ));
-    }
-
-    #[test]
-    fn constant_time_eq_matches_equal_strings() {
-        assert!(constant_time_eq("secret", "secret"));
-        assert!(constant_time_eq("", ""));
-    }
-
-    #[test]
-    fn constant_time_eq_rejects_different_strings() {
-        assert!(!constant_time_eq("secret", "Secret"));
-        assert!(!constant_time_eq("abc", "abx"));
-    }
-
-    #[test]
-    fn constant_time_eq_rejects_different_lengths() {
-        assert!(!constant_time_eq("short", "longer"));
-        assert!(!constant_time_eq("a", ""));
     }
 
     #[test]

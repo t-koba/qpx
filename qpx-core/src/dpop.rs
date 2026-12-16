@@ -623,7 +623,7 @@ fn parse_proof(
     match (context.access_token, ath.as_deref()) {
         (Some(token), Some(actual)) => {
             let expected = access_token_hash(token)?;
-            if !constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+            if !crate::constant_time::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
                 return Err(DpopError::AccessTokenMismatch);
             }
         }
@@ -635,7 +635,7 @@ fn parse_proof(
     let jkt = jwk.thumbprint();
     if let Some(expected) = context.expected_jkt {
         validate_thumbprint(expected)?;
-        if !constant_time_eq(jkt.as_bytes(), expected.as_bytes()) {
+        if !crate::constant_time::constant_time_eq(jkt.as_bytes(), expected.as_bytes()) {
             return Err(DpopError::KeyBindingMismatch);
         }
     }
@@ -883,17 +883,6 @@ fn validate_thumbprint(value: &str) -> Result<(), DpopError> {
         return Err(DpopError::InvalidClaim("cnf.jkt"));
     }
     Ok(())
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
 }
 
 fn decode_base64url(value: &str) -> Result<Vec<u8>, DpopError> {

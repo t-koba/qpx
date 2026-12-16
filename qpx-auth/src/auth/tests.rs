@@ -175,9 +175,15 @@ fn quoted_header_escape_escapes_quote_and_backslash() {
 #[cfg(feature = "basic-auth")]
 #[test]
 fn basic_constant_time_compare_handles_different_lengths() {
-    assert!(constant_time_eq_bytes(b"secret", b"secret"));
-    assert!(!constant_time_eq_bytes(b"secret", b"secre"));
-    assert!(!constant_time_eq_bytes(b"secret", b"secret2"));
+    assert!(qpx_core::constant_time::constant_time_eq(
+        b"secret", b"secret"
+    ));
+    assert!(!qpx_core::constant_time::constant_time_eq(
+        b"secret", b"secre"
+    ));
+    assert!(!qpx_core::constant_time::constant_time_eq(
+        b"secret", b"secret2"
+    ));
 }
 
 #[cfg(any(feature = "basic-auth", feature = "digest-auth"))]

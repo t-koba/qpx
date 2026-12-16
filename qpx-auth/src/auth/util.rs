@@ -24,11 +24,6 @@ pub(super) fn constant_time_eq_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
-#[cfg(all(test, feature = "basic-auth"))]
-pub(super) fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    constant_time_eq_digest(&sha256_digest(a), &sha256_digest(b))
-}
-
 pub(super) fn escape_quoted_header_value(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
