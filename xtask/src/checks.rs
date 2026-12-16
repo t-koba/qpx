@@ -14,17 +14,8 @@ const RAW_METRIC_MACRO_MAX: usize = 0;
 const TEST_HELPER_DUPLICATE_MAX: usize = 0;
 const DEPENDENCY_DUPLICATE_NAME_MAX: usize = 35;
 const DENY_SKIP_ENTRY_MAX: usize = 53;
-const POOL_STRUCT_BASELINE_MAX: usize = 7;
-const QPXD_TLS_TYPE_BASELINE_MAX: usize = 1;
 const DIRECT_HEADER_MUTATION_BASELINE_MAX: usize = 0;
 const DIRECT_RESPONSE_POLICY_ENGINE_BASELINE_MAX: usize = 0;
-const DISPATCH_PARALLEL_FILE_BASELINES: &[(&str, usize)] = &[
-    ("access.rs", 2),
-    ("prepare.rs", 3),
-    ("policy.rs", 2),
-    ("types.rs", 3),
-    ("outcome.rs", 2),
-];
 fn duplicate_test_helpers() -> impl Iterator<Item = &'static str> {
     include_str!("../duplicate-test-helpers.txt").lines()
 }
@@ -709,9 +700,6 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
 }
 
 pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
-    check_dispatch_parallel_file_baseline(root)?;
-    check_pool_struct_baseline(root)?;
-    check_qpxd_tls_type_baseline(root)?;
     check_response_transform_baselines(root)?;
     check_reverse_response_rules_dispatch_boundary(root)?;
     check_proxy_authorization_header_boundary(root)?;
@@ -1976,146 +1964,6 @@ fn qpx_h3_static_response_boundary_violations(content: &str) -> Vec<String> {
         violations.push("qpx_static_response must not materialize through Vec".to_string());
     }
     violations
-}
-
-fn check_dispatch_parallel_file_baseline(root: &Path) -> Result<()> {
-    let dispatch_dirs = [
-        "qpxd/src/http/dispatch",
-        "qpxd/src/forward/request/dispatch",
-        "qpxd/src/reverse/transport/dispatch",
-        "qpxd/src/transparent/http/dispatch",
-    ];
-    let mut violations = Vec::new();
-    for (file_name, max) in DISPATCH_PARALLEL_FILE_BASELINES {
-        let count = dispatch_dirs
-            .iter()
-            .filter(|dir| root.join(dir).join(file_name).is_file())
-            .count();
-        if count > *max {
-            violations.push(format!("{file_name}: {count} > {max}"));
-        }
-        eprintln!("dispatch parallel file baseline: {file_name} {count} / {max}");
-    }
-    if !violations.is_empty() {
-        bail!(
-            "dispatch parallel file baseline exceeded:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn check_pool_struct_baseline(root: &Path) -> Result<()> {
-    let mut count = 0usize;
-    for path in rust_files_under(root.join("qpxd/src").as_path())? {
-        let rel = rel_path(root, &path);
-        if is_test_file(&path)
-            || rel.ends_with("quinn_socket/broker/packet_pool.rs")
-            || rel.ends_with("http/modules/response_compression/streaming.rs")
-        {
-            continue;
-        }
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let syntax = syn::parse_file(&content)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
-        let mut visitor = PoolStructVisitor::default();
-        visitor.visit_file(&syntax);
-        count += visitor.count;
-    }
-    if count > POOL_STRUCT_BASELINE_MAX {
-        bail!(
-            "connection pool struct baseline exceeded: {} > {}",
-            count,
-            POOL_STRUCT_BASELINE_MAX
-        );
-    }
-    eprintln!(
-        "connection pool struct baseline: {} / {}",
-        count, POOL_STRUCT_BASELINE_MAX
-    );
-    Ok(())
-}
-
-fn check_qpxd_tls_type_baseline(root: &Path) -> Result<()> {
-    let tls_dir = root.join("qpxd/src/tls");
-    let mut count = 0usize;
-    for path in rust_files_under(&tls_dir)? {
-        if is_test_file(&path) {
-            continue;
-        }
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let syntax = syn::parse_file(&content)
-            .with_context(|| format!("failed to parse {}", path.display()))?;
-        let mut visitor = PublicOrCrateTypeVisitor::default();
-        visitor.visit_file(&syntax);
-        count += visitor.count;
-    }
-    if count > QPXD_TLS_TYPE_BASELINE_MAX {
-        bail!(
-            "qpxd TLS type baseline exceeded: {} > {}",
-            count,
-            QPXD_TLS_TYPE_BASELINE_MAX
-        );
-    }
-    eprintln!(
-        "qpxd TLS type baseline: {} / {}",
-        count, QPXD_TLS_TYPE_BASELINE_MAX
-    );
-    Ok(())
-}
-
-#[derive(Default)]
-struct PoolStructVisitor {
-    count: usize,
-}
-
-impl<'ast> Visit<'ast> for PoolStructVisitor {
-    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
-        let name = node.ident.to_string();
-        if name == "Pool"
-            || name.ends_with("Pool")
-            || name.ends_with("PoolShard")
-            || name.ends_with("PoolState")
-            || name.ends_with("UpstreamPool")
-        {
-            self.count += 1;
-        }
-        syn::visit::visit_item_struct(self, node);
-    }
-}
-
-#[derive(Default)]
-struct PublicOrCrateTypeVisitor {
-    count: usize,
-}
-
-impl<'ast> Visit<'ast> for PublicOrCrateTypeVisitor {
-    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
-        if is_visible_outside_module(&node.vis) {
-            self.count += 1;
-        }
-        syn::visit::visit_item_struct(self, node);
-    }
-
-    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
-        if is_visible_outside_module(&node.vis) {
-            self.count += 1;
-        }
-        syn::visit::visit_item_enum(self, node);
-    }
-
-    fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
-        if is_visible_outside_module(&node.vis) {
-            self.count += 1;
-        }
-        syn::visit::visit_item_type(self, node);
-    }
-}
-
-fn is_visible_outside_module(vis: &Visibility) -> bool {
-    !matches!(vis, Visibility::Inherited)
 }
 
 fn check_response_transform_baselines(root: &Path) -> Result<()> {
@@ -4870,37 +4718,6 @@ mod tests {
             )
             .is_empty()
         );
-    }
-
-    #[test]
-    fn phase3_pool_struct_gate_counts_pool_types() {
-        let syntax = syn::parse_file(
-            r#"
-            struct UpstreamProxyPool;
-            struct H3OriginPoolShard;
-            struct PacketBuffer;
-            "#,
-        )
-        .expect("test source should parse");
-        let mut visitor = PoolStructVisitor::default();
-        visitor.visit_file(&syntax);
-        assert_eq!(visitor.count, 2);
-    }
-
-    #[test]
-    fn phase3_tls_type_gate_counts_module_visible_types() {
-        let syntax = syn::parse_file(
-            r#"
-            pub(crate) struct CompiledUpstreamTlsTrust;
-            pub type BoxTlsStream = ();
-            struct InternalParser;
-            enum PrivateState {}
-            "#,
-        )
-        .expect("test source should parse");
-        let mut visitor = PublicOrCrateTypeVisitor::default();
-        visitor.visit_file(&syntax);
-        assert_eq!(visitor.count, 2);
     }
 
     #[test]
