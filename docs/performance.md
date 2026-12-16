@@ -4103,3 +4103,18 @@ accept `profile_source_run` to decode retained `perf.data` without issuing new
 requests. Replay verifies source commit/category, original event counts and
 zero lost records, preserving workload status and source conclusion. This
 repairs diagnostic evidence; it does not establish a performance improvement.
+
+
+Numeric replay `49791201916` preserves all 4,358,136 original events with no
+loss. All five owned cache-miss interval totals replay exactly. Across startup
+workers, preemption-flagged switchout wait is only 0.25..0.31% of trace wait;
+state-zero runnable wait is 53.42..57.40%. State zero does not identify a
+userspace yield call or a kernel rescheduling caller. Scheduler diagnostics
+therefore capture kernel-only callchains with a 32-frame limit and retain the
+recording host's kallsyms for decoding on another runner. Export selected
+state-zero switchout frames, retaining unresolved symbols explicitly; the raw
+perf recording preserves other stacks. The real probe checks its actual
+switchout stacks before workloads run. Required stacks or symbol resolution
+missing from a new recording fail validation. Historical recordings without
+stacks remain explicitly identified as such. These instrumented runs do not
+satisfy normal performance goals or justify runtime tuning.

@@ -68,6 +68,7 @@ PY
 esac
 
 status=0
+decode_args=()
 if [ "$replay" = 1 ]; then
   cp "$prefix.quality.json" "$prefix.source-quality.json"
   status="$(python3 -B - "$prefix.source-quality.json" <<'SOURCE_STATUS'
@@ -95,14 +96,19 @@ else
     switch_filter="$switch_filter || prev_comm == \"$additional_name\" || next_comm == \"$additional_name\""
     wake_filter="$wake_filter || comm == \"$additional_name\""
   fi
+  cat /proc/kallsyms > "$prefix.kallsyms"
   "$PERF_BIN" record --no-buildid --clockid CLOCK_MONOTONIC -a -m 8M \
+    --call-graph fp,32 --kernel-callchains \
     -e sched:sched_switch --filter "$switch_filter" \
     -e sched:sched_wakeup --filter "$wake_filter" \
     -e sched:sched_wakeup_new --filter "$wake_filter" \
     -o "$prefix.data" -- "$@" || status=$?
   "$PERF_BIN" script -D -i "$prefix.data" > "$prefix.raw" 2> "$prefix.raw-decode.log"
 fi
-"$PERF_BIN" script -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
+if [ "$replay" = 0 ] || [ -f "$prefix.kallsyms" ]; then
+  decode_args=(--kallsyms "$prefix.kallsyms")
+fi
+"$PERF_BIN" script "${decode_args[@]}" -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
   -i "$prefix.data" > "$prefix.events.jsonl" 2> "$prefix.decode.log"
 python3 -B - "$prefix" "$status" "$name" "$additional_name" "$replay" <<'PY'
 import collections
@@ -111,6 +117,13 @@ from pathlib import Path
 import sys
 
 prefix, status, name, additional_name, replay = sys.argv[1:]
+original = None
+if replay == "1":
+    original = json.loads(Path(prefix + ".source-quality.json").read_text())
+require_callchains = replay == "0" or original.get("kernel_callchains_recorded", False)
+if require_callchains and not Path(prefix + ".kallsyms").is_file():
+    raise SystemExit("Retained kernel symbols are missing")
+callchain_switches = resolved_switches = 0
 counts = collections.Counter()
 states = collections.Counter()
 seen_wakes, seen_switches = set(), set()
@@ -128,6 +141,12 @@ with Path(prefix + ".events.jsonl").open() as events:
             if type(record["prev_state"]) is not int or record["prev_state"] < 0:
                 raise SystemExit("Original scheduler state is missing")
             states[record["prev_state"]] += 1
+            if record["prev_comm"] in (name, additional_name) and (record["prev_state"] == 0 or identity is not None):
+                chain = record["kernel_callchain"]
+                if require_callchains and not chain:
+                    raise SystemExit("Selected switch-out kernel callchain is missing")
+                callchain_switches += bool(chain)
+                resolved_switches += any(frame["symbol"] is not None for frame in chain)
             seen_switches.add(record["next_comm"])
             probe_switch |= record["next_comm"] == name and record["next_pid"] == probe_pid
         else:
@@ -144,11 +163,11 @@ if identity is not None and not (probe_wake and probe_switch):
     raise SystemExit("Scheduler probe did not record its real process identity")
 valid = int(status) == 0 and lost == 0 and all(counts[event] > 0
                                              for event in ("sched_switch", "sched_wakeup"))
-source_quality = Path(prefix + ".source-quality.json")
 if replay == "1":
-    original = json.loads(source_quality.read_text())
     if dict(counts) != original["event_counts"]:
         raise SystemExit("Retained scheduler event counts changed during decoding")
+if require_callchains and (callchain_switches == 0 or resolved_switches == 0):
+    raise SystemExit("Selected switch-out kernel callchains are unresolved")
 comm_filters = [name] + ([additional_name] if additional_name else [])
 for target_name in comm_filters:
     valid = valid and target_name in seen_wakes and target_name in seen_switches
@@ -156,6 +175,9 @@ Path(prefix + ".quality.json").write_text(json.dumps({
     "valid": valid, "workload_exit_status": int(status), "comm_filters": comm_filters,
     "clock": "CLOCK_MONOTONIC", "event_counts": counts,
     "original_prev_state_counts": dict(states),
+    "kernel_callchains_recorded": require_callchains,
+    "selected_switchout_callchains": callchain_switches,
+    "resolved_selected_switchout_callchains": resolved_switches,
     "probe_pid": probe_pid,
     "workload_window_ownership_checked": False,
     "lost_records": lost, "diagnostic_instrumentation": True,

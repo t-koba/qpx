@@ -22,7 +22,7 @@ def scheduler_event(event_name, fields):
     for key in ("common_comm",) + tuple(key for key in kinds[event_name] if key.endswith("comm")):
         if not isinstance(fields[key], str) or not fields[key]:
             raise ValueError(f"invalid scheduler command field: {key}")
-    return {
+    record = {
         "event": event_name.removeprefix("sched__"),
         "timestamp_ns": fields["common_s"] * 1_000_000_000 + fields["common_ns"],
         "cpu": fields["common_cpu"],
@@ -30,6 +30,21 @@ def scheduler_event(event_name, fields):
         "context_comm": fields["common_comm"],
         **{key: fields[key] for key in kinds[event_name]},
     }
+    if event_name == "sched__sched_switch":
+        chain = fields["common_callchain"] if (
+            fields["prev_state"] == 0 or fields["prev_comm"] == "qpx-sched-probe"
+        ) else []
+        record["kernel_callchain"] = []
+        for frame in chain:
+            if type(frame["ip"]) is not int or frame["ip"] <= 0:
+                raise ValueError("invalid scheduler callchain address")
+            symbol = frame.get("sym")
+            if symbol is not None and (not isinstance(symbol["name"], str) or not symbol["name"]):
+                raise ValueError("invalid scheduler callchain symbol")
+            record["kernel_callchain"].append({
+                "ip": frame["ip"], "symbol": None if symbol is None else symbol["name"],
+            })
+    return record
 
 
 def trace_unhandled(event_name, context, event_fields_dict):

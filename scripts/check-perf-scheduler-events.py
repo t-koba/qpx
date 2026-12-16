@@ -22,7 +22,7 @@ assert len(record) == 128 and struct.unpack_from("<I", record, 56)[0] == 68
 payload = record[60:128]
 fields = {"common_cpu": struct.unpack_from("<I", record, 40)[0],
           "common_pid": struct.unpack_from("<I", record, 28)[0],
-          "common_comm": "tokio-rt-worker"}
+          "common_comm": "tokio-rt-worker", "common_callchain": []}
 seconds, nanos = divmod(struct.unpack_from("<Q", record, 32)[0], 1_000_000_000)
 fields.update(common_s=seconds, common_ns=nanos)
 for key, offset in (("prev_comm", 8), ("next_comm", 40)):
