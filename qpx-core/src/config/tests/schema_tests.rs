@@ -109,8 +109,7 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "h3_request_body_drain": {
                 "mode": "best_effort", "max_concurrent": 1, "timeout_ms": 1
             },
-            "sse": {"flush_policy": "batched", "disable_compression": true},
-            "future_runtime_field": {"enabled": true}
+            "sse": {"flush_policy": "batched", "disable_compression": true}
         }),
         serde_json::json!({
             "worker_threads": 1,
@@ -152,6 +151,23 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
         assert!(!validator.is_valid(&config), "schema accepted {config}");
         assert!(serde_json::from_value::<crate::config::Config>(config).is_err());
     }
+}
+
+#[test]
+fn canonical_schema_runtime_rejects_unknown_keys_like_loader() {
+    // The loader rejects unknown keys via serde_ignored (load.rs), so the
+    // schema must reject unknown runtime keys too; otherwise schema-valid
+    // configs fail to boot. Nested runtime objects (h3_request_body_drain,
+    // sse) already reject unknown fields in both schema and serde.
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let config =
+        serde_json::json!({"edges": [], "runtime": {"future_runtime_field": {"enabled": true}}});
+    assert!(!validator.is_valid(&config), "schema accepted {config}");
+    assert!(
+        load_via_loader(&config).is_err(),
+        "loader accepted {config}"
+    );
 }
 
 #[test]

@@ -53,7 +53,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
         "$defs": {
             "runtimeConfig": {
                 "type": "object",
-                "additionalProperties": true,
+                "additionalProperties": false,
                 "properties": {
                     "worker_threads": {"type": ["integer", "null"], "minimum": 1, "maximum": usize::MAX},
                     "max_blocking_threads": {"type": ["integer", "null"], "minimum": 1, "maximum": usize::MAX},
