@@ -1139,16 +1139,13 @@ in-flight work and metric scrapes. Every diagnostic sample remains marked
 intrusive and cannot satisfy normal acceptance; full raw snapshots are saved
 even if comparison or summary generation fails.
 
-Storage captures outside the load counters retain committed `.qpxc` file
-counts and sizes, temporary files, and process resident mappings before and
-after each window. Process identity and monotonic capture order must agree.
-Concurrent publication and expiry make directory scans non-atomic; vanished
-entries are counted explicitly. Linux anonymous and private resident mappings
-do not measure live allocator bytes or the in-memory cache index capacity.
-For paired cache revisions, the optional workflow input
-`cache_storage_diagnostics` captures both binaries with this instrumentation.
-It marks the manifest and thread sampling as intrusive; normal acceptance
-checkers continue to reject those records. The default comparison is unchanged.
+Instrumented storage comparison `49697578187` retained 68 complete windows.
+Its final current capture held 36.3% more committed objects and used 14.7%
+more RSS than the baseline. At approximately 168,000 objects on both sides,
+current RSS was 1.8 MiB lower. This does not establish increased memory per
+stored object or justify changing cache capacity, admission, or RSS goals.
+The temporary storage-capture extension was retired after analysis; its raw
+Actions artifact and the measurement commits remain available for reproduction.
 
 The first real writeback diagnostic (`37146028231`, `76e98d8`) reports
 64,396/78,955/75,787 admission rejections for 105,991/118,214/111,144

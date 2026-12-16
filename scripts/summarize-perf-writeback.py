@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
 """Summarize real writeback counters without treating collection as persistence."""
 
-import argparse
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import re
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("root", type=Path)
-parser.add_argument("output", type=Path)
-parser.add_argument("--miss-samples", type=int, default=3)
-args = parser.parse_args()
-if args.miss_samples <= 0:
-    parser.error("--miss-samples must be positive")
-root, output = args.root, args.output
+import sys
+
+root, output = map(Path, sys.argv[1:])
 
 
 def counter(path, name, required):
@@ -61,19 +55,6 @@ for before in before_paths:
     record = {"sample": prefix, "completed_frontend_requests": int(match[1]),
               "before_capture_finished_unix_ns": captures[0],
               "after_capture_finished_unix_ns": captures[1]}
-    storage = []
-    for edge in ("before", "after"):
-        snapshot = json.loads((root / f"{prefix}.storage.{edge}.json").read_text())
-        if snapshot["process_before"]["identity"] != snapshot["process_after"]["identity"]:
-            raise SystemExit(f"Storage capture process identity changed: {prefix}")
-        if snapshot["started_monotonic_ns"] > snapshot["finished_monotonic_ns"]:
-            raise SystemExit(f"Storage capture times are not ordered: {prefix}")
-        storage.append(snapshot)
-    if (storage[0]["process_after"]["identity"] != storage[1]["process_before"]["identity"]
-            or storage[0]["finished_monotonic_ns"] >= storage[1]["started_monotonic_ns"]
-            or storage[0]["root"] != storage[1]["root"]):
-        raise SystemExit(f"Storage captures do not describe one live cache process: {prefix}")
-    record["storage_captures"] = dict(zip(("before", "after"), storage))
     for metric, required in (("qpx_cache_writeback_body_bytes_total", True),
                              ("qpx_cache_writeback_admission_rejections_total", False)):
         initial, initial_present = counter(before, metric, required)
@@ -84,15 +65,13 @@ for before in before_paths:
                           "initialized_before": initial_present, "initialized_after": final_present}
     records.append(record)
     miss_samples += prefix.startswith("proxy_cache_miss_http1.")
-if miss_samples != args.miss_samples:
-    raise SystemExit(f"Writeback diagnostic requires exactly {args.miss_samples} real miss samples, found {miss_samples}")
+if miss_samples != 3:
+    raise SystemExit(f"Writeback diagnostic requires exactly three real miss samples, found {miss_samples}")
 report = {
     "diagnostic_instrumentation": True, "replaces_required_gate": False,
     "metrics_recorder_enabled": True, "writeback_load_control": "unchanged_product_default",
     "body_counter_boundary": "body collection completed before metadata encoding and persistence",
     "counter_window": "includes scrapes and in-flight work at workload boundaries",
-    "storage_window": "outside load counters; concurrent publication and expiry are not atomic",
-    "resident_memory_scope": "process mappings, not live allocator bytes or cache index capacity",
     "samples": records,
 }
 output.write_text(json.dumps(report, indent=2) + "\n")

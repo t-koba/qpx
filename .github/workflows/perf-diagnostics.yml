@@ -35,10 +35,6 @@ on:
         type: choice
         options: [baseline-current, current-baseline]
         default: baseline-current
-      cache_storage_diagnostics:
-        description: Capture storage and resident memory in cache-revision comparisons (instrumented)
-        type: boolean
-        default: false
       profile_source_run:
         description: Existing http2-client or streaming-native run to reanalyze without repeating requests
         type: string
@@ -54,7 +50,6 @@ permissions:
 
 env:
   CATEGORY: ${{ inputs.category || 'streaming-scheduler' }}
-  CACHE_STORAGE_DIAGNOSTICS: ${{ inputs.cache_storage_diagnostics && '1' || '0' }}
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -73,10 +68,6 @@ jobs:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
           WORKFLOW_SHA: ${{ github.sha }}
         run: |
-          if [ "$CACHE_STORAGE_DIAGNOSTICS" = 1 ] && [ "$CATEGORY" != cache-revision ]; then
-            echo "cache storage diagnostics require the cache-revision category" >&2
-            exit 1
-          fi
           if [ -n "$COMPARISON_REF" ]; then
             case "$CATEGORY" in
               webdav-revision|cache-revision|http2-revision|streaming-revision) ;;
@@ -293,7 +284,6 @@ jobs:
                 python3 scripts/perf-evaluate.py "WebDAV same-runner revision objectives" -- bash scripts/perf-diagnose-origin-cache-revision.sh
               ;;
             cache-revision)
-              QPX_PROXY_COMPARE_WRITEBACK_DIAGNOSTICS="$CACHE_STORAGE_DIAGNOSTICS" \
               QPX_PERF_REVISION_WORKLOAD=cache QPX_PERF_REVISION_ORDER="${{ inputs.revision_order }}" \
                 python3 scripts/perf-evaluate.py "cache same-runner revision objectives" -- bash scripts/perf-diagnose-origin-cache-revision.sh
               ;;

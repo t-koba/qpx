@@ -11,15 +11,6 @@ CURRENT_BIN="${QPXD_BIN:-$ROOT_DIR/target/release/qpxd}"
 CURRENT_SHA="${GITHUB_SHA:-$(git -C "$ROOT_DIR" rev-parse HEAD)}"
 revision_order="${QPX_PERF_REVISION_ORDER:-baseline-current}"
 workload="${QPX_PERF_REVISION_WORKLOAD:-webdav}"
-storage_diagnostics="${QPX_PROXY_COMPARE_WRITEBACK_DIAGNOSTICS:-0}"
-case "$storage_diagnostics" in
-  0|1) ;;
-  *) echo "cache storage diagnostics must be 0 or 1" >&2; exit 2 ;;
-esac
-if [ "$storage_diagnostics" = 1 ] && [ "$workload" != cache ]; then
-  echo "cache storage diagnostics require the cache workload" >&2
-  exit 2
-fi
 case "$workload" in
   webdav) groups=(webdav) ;;
   cache) groups=(persistent feature-rich) ;;
@@ -38,13 +29,13 @@ for binary in "$BASELINE_BIN" "$CURRENT_BIN"; do
 done
 mkdir -p "$ROOT_DIR/target/perf/profiles"
 profile_dir="$(mktemp -d "$ROOT_DIR/target/perf/profiles/${workload}-pair.XXXXXX")"
-python3 - "$ROOT_DIR" "$profile_dir" "$BASELINE_BIN" "$BASELINE_SHA" "$CURRENT_BIN" "$CURRENT_SHA" "$revision_order" "$workload" "$storage_diagnostics" <<'PY_MANIFEST'
+python3 - "$ROOT_DIR" "$profile_dir" "$BASELINE_BIN" "$BASELINE_SHA" "$CURRENT_BIN" "$CURRENT_SHA" "$revision_order" "$workload" <<'PY_MANIFEST'
 import hashlib
 import json
 from pathlib import Path
 import re
 import sys
-root, output, baseline, baseline_sha, current, current_sha, order, workload, storage = sys.argv[1:]
+root, output, baseline, baseline_sha, current, current_sha, order, workload = sys.argv[1:]
 output = Path(output)
 if any(re.fullmatch(r"[0-9a-f]{40}", value) is None for value in (baseline_sha, current_sha)):
     raise SystemExit("origin/cache revision comparison requires exact commit identities")
@@ -79,8 +70,7 @@ manifest = {
                           "attempts": 5 if bench == "proxy_cache_miss_http1" else 3,
                           "minimum_valid": 3 if bench == "proxy_cache_miss_http1" else 2}
                          for bench, size in sorted(required)],
-    "diagnostic_instrumentation": storage == "1",
-    "storage_diagnostics": storage == "1",
+    "diagnostic_instrumentation": False,
     "binaries": {name: {"path": path, "commit": commit,
                          "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
                  for name, path, commit in (("baseline", baseline, baseline_sha),
@@ -113,7 +103,7 @@ for revision in "${revisions[@]}"; do
       *) echo "unsupported revision comparison group: $group" >&2; exit 2 ;;
     esac
     if ! env "${role_environment[@]}" GITHUB_SHA="$sha" QPXD_BIN="$binary" \
-      QPX_PROXY_COMPARE_THREAD_DIAGNOSTICS="$storage_diagnostics" \
+      QPX_PROXY_COMPARE_THREAD_DIAGNOSTICS=0 \
       QPX_PROXY_COMPARE_PROXY_FILTER="$proxies" \
       QPX_PROXY_COMPARE_BODY_SIZES="1024 1048576" \
       QPX_PROXY_COMPARE_DURATION_SECONDS=10 QPX_PROXY_COMPARE_CONCURRENCY=64 \
@@ -130,12 +120,6 @@ for revision in "${revisions[@]}"; do
     else
       echo "$revision $group comparison output is missing" >&2
       failed=1
-    fi
-    if [ "$storage_diagnostics" = 1 ] && [ "$group" = persistent ]; then
-      if ! python3 "$ROOT_DIR/scripts/summarize-perf-writeback.py" \
-        "$directory/logs/$group" "$directory/storage-writeback-summary.json" --miss-samples 5; then
-        failed=1
-      fi
     fi
   done
   if ! env GITHUB_SHA="$sha" python3 "$ROOT_DIR/scripts/perf-evaluate.py" "$revision $workload measurement quality" -- \
