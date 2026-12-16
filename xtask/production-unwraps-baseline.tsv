@@ -83,9 +83,6 @@ qpxd/src/http/rpc/protocol.rs	request_rpc_protocol	expect	1
 qpxd/src/http3/listener.rs	handle_stream	expect	1
 qpxd/src/http3/listener.rs	parse_expect_continue	expect	1
 qpxd/src/http3/listener/scheduler.rs	run_priority_scheduler	expect	1
-qpxd/src/policy_context/bearer.rs	dpop_header_name	expect	1
-qpxd/src/policy_context/identity.rs	from_request_parts	expect	1
-qpxd/src/policy_context/identity.rs	strip_untrusted_identity_headers	expect	1
 qpxd/src/rate_limit/plan.rs	apply_rate_limit_fields	expect	3
 qpxd/src/reverse/h3/terminate_qpx.rs	handle_request_inner	expect	1
 qpxd/src/reverse/tls/security.rs	request_host	expect	1
