@@ -502,11 +502,11 @@ edges:
         })
         .await
         .unwrap();
-        driver.abort();
         assert_eq!(response.status(), http::StatusCode::OK);
         let echoed = qpx_http::body::to_bytes(response.into_head_and_body().1)
             .await
             .unwrap();
+        driver.abort();
         let echoed = String::from_utf8(echoed.to_vec())
             .unwrap()
             .to_ascii_lowercase();
