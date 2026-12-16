@@ -1139,6 +1139,13 @@ in-flight work and metric scrapes. Every diagnostic sample remains marked
 intrusive and cannot satisfy normal acceptance; full raw snapshots are saved
 even if comparison or summary generation fails.
 
+Storage captures outside the load counters retain committed `.qpxc` file
+counts and sizes, temporary files, and process resident mappings before and
+after each window. Process identity and monotonic capture order must agree.
+Concurrent publication and expiry make directory scans non-atomic; vanished
+entries are counted explicitly. Linux anonymous and private resident mappings
+do not measure live allocator bytes or the in-memory cache index capacity.
+
 The first real writeback diagnostic (`37146028231`, `76e98d8`) reports
 64,396/78,955/75,787 admission rejections for 105,991/118,214/111,144
 completed miss requests. Collected body-byte deltas are

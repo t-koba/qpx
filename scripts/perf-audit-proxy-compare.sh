@@ -1340,6 +1340,9 @@ LUA
   while [ "$attempt" -le "$SAMPLE_ATTEMPTS" ]; do
     out="$TMP_DIR/${artifact_name}.attempt-${attempt}.wrk"
     if [ "$WRITEBACK_DIAGNOSTICS" = 1 ] && [ "$proxy" = qpxd-cache ]; then
+      perf_proc_python "$ROOT_DIR/scripts/lib/perf-cache-storage.py" \
+        "$TMP_DIR/qpxd-cache-cache" "$resource_pid" \
+        "$LOG_DIR/${artifact_name}.attempt-${attempt}.storage.before.json"
       curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:$((port + 1000))/metrics" \
         > "$LOG_DIR/${artifact_name}.attempt-${attempt}.writeback.before.prom"
       python3 -c 'import time; print(time.time_ns())' \
@@ -1516,6 +1519,11 @@ PY
     fi
     cpu_ms="$(monotonic_counter_delta "process-tree CPU milliseconds" "$cpu_before_ms" "$cpu_after_ms")"
     rss_kb="$(process_tree_status_kb "$resource_pid" "VmRSS")"
+    if [ "$WRITEBACK_DIAGNOSTICS" = 1 ] && [ "$proxy" = qpxd-cache ]; then
+      perf_proc_python "$ROOT_DIR/scripts/lib/perf-cache-storage.py" \
+        "$TMP_DIR/qpxd-cache-cache" "$resource_pid" \
+        "$LOG_DIR/${artifact_name}.attempt-${attempt}.storage.after.json"
+    fi
     if [ "$mode" = "forward" ]; then
       status_after="$(safe_probe_forward_status "$port" "$probe_path")"
     else
