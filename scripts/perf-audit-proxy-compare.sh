@@ -1716,6 +1716,7 @@ case "$THREAD_DIAGNOSTICS" in
       echo "thread diagnostics require Linux /proc" >&2
       exit 1
     fi
+    export QPX_PERF_SCHEDULER_THREADS=1
     ;;
   *) echo "QPX_PROXY_COMPARE_THREAD_DIAGNOSTICS must be 0 or 1" >&2; exit 1 ;;
 esac

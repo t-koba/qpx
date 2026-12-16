@@ -4070,3 +4070,11 @@ These parent-connection maxima are not request latency quantiles and do not
 justify reducing the connection's cooperative budget. Retire the temporary
 HTTP/1 observer after preserving the raw evidence and analysis. Existing
 HTTP/2 diagnostics, real TCP tests and all acceptance criteria are retained.
+
+Explicit proxy thread diagnostics now request the existing per-thread scheduler
+snapshots as well as the sampled CSV. Retained native cache-miss windows have
+`thread_details: false`, and their CSV lacks thread start identities. Those
+records cannot establish complete-window attribution across worker creation or
+exit. Diagnostic snapshots now retain TID/start identity, taskstats and schedstat
+at both boundaries. The complete TGID counter remains authoritative; matched
+thread sums never replace it. Ordinary comparisons keep thread detail disabled.
