@@ -60,11 +60,18 @@ for role in ("qpxd", "nginx", "apache", "lighttpd", "direct-backend"):
                                     raise SystemExit(f"Streaming thread counter regressed: {field}")
                                 row[field] = delta
                         threads.append(row)
+                matched_thread_delay = sum(thread["cpu_delay_total_ns"] for thread in threads
+                                           if thread["status"] == "matched")
+                # TGID counters include completed threads. Sequential thread reads
+                # also have different boundaries, so retain the signed difference.
                 records.append({"role": role, "mode": mode, "round": round_number,
                                 "family": "origin" if family else "frontend",
                                 "appeared_processes": [row for identity, row in new.items()
                                                        if identity not in old],
-                                "total_cpu_delay_ns": delay, "threads": threads})
+                                "total_cpu_delay_ns": delay,
+                                "matched_thread_cpu_delay_ns": matched_thread_delay,
+                                "tgid_minus_matched_thread_cpu_delay_ns": delay - matched_thread_delay,
+                                "threads": threads})
                 print(f"Streaming {role} {mode} round={round_number} "
                       f"{records[-1]['family']} delay_us={delay / 1000:.3f}")
 output.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")
