@@ -39,23 +39,38 @@ impl PhaseTimer {
     pub(crate) fn measure_sync<T>(&self, work: impl FnOnce() -> T) -> T {
         #[cfg(target_os = "linux")]
         if self.started.is_some() {
+            // SAFETY: gettid has no arguments and returns the calling Linux thread ID.
+            let os_tid = unsafe { libc::gettid() };
             let wall_started = Instant::now();
-            let cpu_started = thread_cpu_ns();
+            let cpu_started = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID, "thread CPU");
+            // Keep CPU-clock syscall return delays outside the work interval.
+            let work_started = clock_ns(libc::CLOCK_MONOTONIC, "monotonic");
             let result = work();
-            let cpu_finished = thread_cpu_ns();
-            let wall_ns = wall_started.elapsed().as_nanos();
-            match cpu_started.and_then(|start| {
-                cpu_finished.and_then(|end| {
-                    end.checked_sub(start)
-                        .filter(|cpu| u128::from(*cpu) <= wall_ns)
-                        .ok_or_else(|| {
-                            std::io::Error::other("synchronous phase CPU clock is inconsistent")
-                        })
-                })
-            }) {
-                Ok(cpu_ns) => tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
-                    elapsed_ns = wall_ns as u64, cpu_ns, sample_interval = SAMPLE_INTERVAL,
-                    thread = ?std::thread::current().id(), "performance phase synchronous CPU sampled"),
+            let work_finished = clock_ns(libc::CLOCK_MONOTONIC, "monotonic");
+            let cpu_finished = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID, "thread CPU");
+            let wall_ns = wall_started.elapsed().as_nanos() as u64;
+            let measurement = (|| -> std::io::Result<_> {
+                let started = work_started?;
+                let finished = work_finished?;
+                let cpu_ns = cpu_finished?.checked_sub(cpu_started?);
+                match (finished.checked_sub(started), cpu_ns) {
+                    (Some(work), Some(cpu))
+                        if work > 0 && work <= wall_ns && cpu <= wall_ns && os_tid > 0 =>
+                    {
+                        Ok((started, finished, cpu))
+                    }
+                    _ => Err(std::io::Error::other(
+                        "synchronous phase clocks or thread ID are inconsistent",
+                    )),
+                }
+            })();
+            match measurement {
+                Ok((work_started_monotonic_ns, work_finished_monotonic_ns, cpu_ns)) => {
+                    tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
+                    elapsed_ns = wall_ns, cpu_ns, work_started_monotonic_ns, work_finished_monotonic_ns,
+                    os_pid = std::process::id(), os_tid, sample_interval = SAMPLE_INTERVAL,
+                    thread = ?std::thread::current().id(), "performance phase synchronous CPU sampled")
+                }
                 Err(error) => tracing::error!(target: "qpx_perf_phase", phase = self.phase,
                     error = %error, "performance phase CPU sampling failed"),
             }
@@ -80,26 +95,26 @@ impl Drop for PhaseTimer {
 }
 
 #[cfg(target_os = "linux")]
-fn thread_cpu_ns() -> std::io::Result<u64> {
+fn clock_ns(clock: libc::clockid_t, name: &str) -> std::io::Result<u64> {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: `time` is an initialized, exclusively borrowed timespec that stays
-    // valid for this call. CLOCK_THREAD_CPUTIME_ID refers to the calling thread.
-    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+    // SAFETY: `time` is initialized and exclusively borrowed for this call.
+    // Callers supply only CLOCK_MONOTONIC or CLOCK_THREAD_CPUTIME_ID.
+    if unsafe { libc::clock_gettime(clock, &mut time) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     let seconds = u64::try_from(time.tv_sec)
-        .map_err(|_| std::io::Error::other("thread CPU clock has negative seconds"))?;
+        .map_err(|_| std::io::Error::other(format!("{name} clock has negative seconds")))?;
     let nanoseconds = u64::try_from(time.tv_nsec)
         .ok()
         .filter(|value| *value < 1_000_000_000)
-        .ok_or_else(|| std::io::Error::other("thread CPU clock has invalid nanoseconds"))?;
+        .ok_or_else(|| std::io::Error::other(format!("{name} clock has invalid nanoseconds")))?;
     seconds
         .checked_mul(1_000_000_000)
         .and_then(|value| value.checked_add(nanoseconds))
-        .ok_or_else(|| std::io::Error::other("thread CPU clock exceeds nanosecond range"))
+        .ok_or_else(|| std::io::Error::other(format!("{name} clock exceeds nanosecond range")))
 }
 
 macro_rules! phase_timer {

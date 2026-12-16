@@ -41,6 +41,7 @@ samples = collections.defaultdict(list)
 poll_samples = collections.defaultdict(list)
 socket_samples = collections.defaultdict(list)
 sync_cpu_samples = collections.defaultdict(list)
+sync_identity_samples = collections.Counter()
 for path in sorted(root.rglob("*.log")):
     for line in path.open(errors="strict"):
         try:
@@ -81,6 +82,14 @@ for path in sorted(root.rglob("*.log")):
             if not all(type(value) is int and value >= 0 for value in (wall, cpu)) or cpu > wall:
                 raise SystemExit(f"invalid synchronous phase CPU measurement in {path}")
             key = (source, fields["phase"], fields["sample_interval"])
+            identity = ("work_started_monotonic_ns", "work_finished_monotonic_ns", "os_pid", "os_tid")
+            if any(field in fields for field in identity):
+                if not all(type(fields.get(field)) is int and fields[field] > 0 for field in identity):
+                    raise SystemExit(f"invalid synchronous phase clock or thread identity in {path}")
+                work = fields["work_finished_monotonic_ns"] - fields["work_started_monotonic_ns"]
+                if not 0 < work <= wall:
+                    raise SystemExit(f"synchronous phase work exceeds its enclosing wall interval in {path}")
+                sync_identity_samples[key] += 1
             sync_cpu_samples[key].append((wall, cpu, wall - cpu))
             continue
         if message == "file socket queue sampled":
@@ -159,6 +168,7 @@ for (source, phase, interval), values in sorted(samples.items()):
         raise SystemExit(f"{phase} lacks complete synchronous CPU coverage in {source}")
     if synchronous:
         record["observed_sync_cpu_samples"] = len(synchronous)
+        record["observed_identified_sync_samples"] = sync_identity_samples[(source, phase, interval)]
         for index, metric in enumerate(("sync_wall_ns", "sync_cpu_ns", "sync_non_cpu_ns")):
             measurements = sorted(value[index] for value in synchronous)
             record[metric] = {
