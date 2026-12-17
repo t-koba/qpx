@@ -1,8 +1,10 @@
 use super::*;
 use anyhow::anyhow;
 use std::future::{Future, poll_fn};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
+use std::time::Instant;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mismatched_request_authority_is_reset_before_dispatch() -> Result<()> {
@@ -630,16 +632,24 @@ async fn wt_stream_on_control_stream_closes_connection() -> Result<()> {
     Ok(())
 }
 
+const AGE_CAP_DURATION: Duration = Duration::from_secs(2);
+const AGE_CAP_REQUEST_LEAD: Duration = Duration::from_millis(800);
+const AGE_CAP_RESPONSE_DELAY: Duration = Duration::from_millis(900);
+
 #[derive(Clone)]
 struct AgeCapHandler {
-    slow_response: bool,
+    response_delay: Duration,
+    age_started: Option<Arc<OnceLock<Instant>>>,
 }
 
 impl RequestHandler for AgeCapHandler {
     fn settings(&self) -> Settings {
+        if let Some(age_started) = &self.age_started {
+            let _ = age_started.set(Instant::now());
+        }
         Settings {
             read_timeout: TEST_TIMEOUT,
-            max_connection_duration: Some(Duration::from_millis(200)),
+            max_connection_duration: Some(AGE_CAP_DURATION),
             ..Default::default()
         }
     }
@@ -650,8 +660,8 @@ impl RequestHandler for AgeCapHandler {
         _conn: ConnectionInfo,
         mut stream: RequestStream,
     ) -> H3Result<()> {
-        if self.slow_response {
-            tokio::time::sleep(Duration::from_millis(600)).await;
+        if !self.response_delay.is_zero() {
+            tokio::time::sleep(self.response_delay).await;
         }
         let response = http::Response::builder()
             .status(http::StatusCode::NO_CONTENT)
@@ -693,15 +703,26 @@ fn assert_graceful_no_error(err: quinn::ConnectionError) -> Result<()> {
 // gracefully with H3_NO_ERROR.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connection_age_cap_drains_in_flight_then_closes() -> Result<()> {
+    let age_started = Arc::new(OnceLock::new());
     let (addr, client_config, server_task) = start_server(AgeCapHandler {
-        slow_response: true,
+        response_delay: AGE_CAP_RESPONSE_DELAY,
+        age_started: Some(age_started.clone()),
     })
     .await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
     open_client_control_stream(&connection).await?;
     open_client_qpack_streams(&connection).await?;
 
-    // Slow request is in flight when the 200 ms cap passes; it must complete.
+    // Send 800 ms before the accept-side deadline. Its 900 ms response
+    // completes about 100 ms into the server's one-second drain grace, while
+    // leaving over a second for handshake and critical-stream setup.
+    let age_started = age_started
+        .get()
+        .copied()
+        .ok_or_else(|| anyhow!("age-cap clock was not started"))?;
+    let request_at = age_started + AGE_CAP_DURATION - AGE_CAP_REQUEST_LEAD;
+    tokio::time::sleep_until(tokio::time::Instant::from_std(request_at)).await;
+
     let authority = format!("localhost:{}", addr.port());
     let (_send, mut recv) = age_cap_head_request(&connection, &authority).await?;
     let (frame_type, _) = timeout(
@@ -747,7 +768,8 @@ async fn connection_age_cap_drains_in_flight_then_closes() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connection_age_cap_closes_idle() -> Result<()> {
     let (addr, client_config, server_task) = start_server(AgeCapHandler {
-        slow_response: false,
+        response_delay: Duration::ZERO,
+        age_started: None,
     })
     .await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
