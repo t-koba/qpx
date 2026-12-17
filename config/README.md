@@ -285,11 +285,13 @@ cargo build -p qpxd -p qpxf
 - `runtime.idle_timeout_ms` (minimum `1`, default `30000` ms) bounds each HTTP/1
   response write or flush, each stalled HTTP/1 upstream request write or
   flush (reset after successful write progress), each HTTP/1 response head read
-  through an upstream proxy, and waits for response body data or trailers on
-  unsuccessful forward HTTP/2 extended CONNECT requests. Other deadlines still
-  apply. Forward raw HTTP/1 response-body reads, through direct origins or an
-  upstream proxy, instead use `runtime.upstream_http_timeout_ms`; HTTP/2 request
-  reads, trailer validation and tunnel idle limits are separate.
+  through an upstream proxy, idle waits for non-tunnel HTTP/2 request-body data
+  and trailers, abandoned non-tunnel HTTP/2 request-body drains, and waits for
+  response body data or trailers on unsuccessful forward HTTP/2 extended CONNECT
+  requests. Other deadlines still apply. Forward raw HTTP/1 response-body reads,
+  through direct origins or an upstream proxy, instead use
+  `runtime.upstream_http_timeout_ms`;
+  HTTP/2 tunnel idle limits use `runtime.tunnel_idle_timeout_ms`.
 - `runtime.connect_handshake_timeout_ms` (minimum `1`, default `10000` ms) applies
   separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
   request write and each response header read. The overall tunnel setup timeout

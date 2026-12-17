@@ -91,7 +91,7 @@ async fn serve_one_h2(socket: TcpStream) -> Result<()> {
         let (request, respond) = result?;
         tokio::spawn(async move {
             let service = StaticInterimService;
-            let request = h2_request_to_hyper(request).expect("request");
+            let request = h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT).expect("request");
             let request_method = request.method().clone();
             let mut response = service.call(request).await.expect("response");
             let interim = response
@@ -729,7 +729,8 @@ async fn early_h2_response_drains_abandoned_request_body() {
         while let Some(result) = conn.accept().await {
             let (request, respond) = result.expect("request");
             tokio::spawn(async move {
-                let mut request = h2_request_to_hyper(request).expect("convert request");
+                let mut request =
+                    h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT).expect("convert request");
                 assert_eq!(
                     request
                         .body_mut()
@@ -1144,7 +1145,9 @@ async fn h2_request_to_hyper_rejects_content_length_mismatch() {
             // Consume a valid prefix before ending the stream, so both cases exercise
             // the converted streaming body rather than rejection at header import.
             let (request, _respond) = request_rx.await.expect("receive request");
-            let mut body = h2_request_to_hyper(request).expect("convert").into_body();
+            let mut body = h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT)
+                .expect("convert")
+                .into_body();
             assert_eq!(
                 body.data().await.expect("prefix").expect("prefix data"),
                 "OK"
@@ -1170,6 +1173,50 @@ async fn h2_request_to_hyper_rejects_content_length_mismatch() {
         .await
         .unwrap_or_else(|_| panic!("{case} timed out"));
     }
+}
+
+#[tokio::test]
+async fn h2_request_body_uses_configured_idle_timeout() {
+    timeout(Duration::from_secs(2), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept");
+            let mut conn = h2::server::handshake(socket).await.expect("handshake");
+            let request = conn.accept().await.expect("request").expect("request");
+            request_tx.send(request).expect("deliver request");
+            // Keep driving DATA and reset state while the test waits for the body timeout.
+            let _ = conn.accept().await;
+        });
+
+        let socket = TcpStream::connect(addr).await.expect("connect");
+        let (client, connection) = h2::client::handshake(socket).await.expect("handshake");
+        let client_driver = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut client = client.ready().await.expect("ready");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("https://reverse_edges.test/idle-body")
+            .body(())
+            .expect("request");
+        let (_response, _send_stream) = client.send_request(request, false).expect("send");
+
+        let (request, _respond) = request_rx.await.expect("receive request");
+        let mut body = h2_request_to_hyper(request, Duration::from_millis(25))
+            .expect("convert request")
+            .into_body();
+        let body_result = body.data().await.expect("body timeout must not be EOF");
+        assert!(body_result.is_err(), "idle request body must time out");
+
+        server.abort();
+        client_driver.abort();
+        let _ = server.await;
+        let _ = client_driver.await;
+    })
+    .await
+    .expect("configured HTTP/2 request-body idle timeout must fire");
 }
 
 #[test]
@@ -1362,10 +1409,12 @@ async fn h2_server_refuses_header_count_over_edge_cap() {
         // surface as a servable request: the semantic boundary refuses them.
         match conn.accept().await {
             None => "closed".to_string(),
-            Some(Ok((request, _respond))) => match h2_request_to_hyper(request) {
-                Ok(_) => "accepted".to_string(),
-                Err(err) => format!("convert-err: {err}"),
-            },
+            Some(Ok((request, _respond))) => {
+                match h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT) {
+                    Ok(_) => "accepted".to_string(),
+                    Err(err) => format!("convert-err: {err}"),
+                }
+            }
             Some(Err(err)) => format!("accept-err: {err}"),
         }
     });
@@ -1406,7 +1455,7 @@ async fn h2_request_preserves_cookie_occurrences_for_policy() {
         let (socket, _) = listener.accept().await.unwrap();
         let mut conn = h2::server::handshake(socket).await.unwrap();
         let (request, _respond) = conn.accept().await.unwrap().unwrap();
-        let request = h2_request_to_hyper(request).unwrap();
+        let request = h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT).unwrap();
         assert_eq!(
             request
                 .headers()
@@ -1448,10 +1497,12 @@ async fn h2_server_refuses_cookie_split_over_edge_cap() {
         // Count all 200 Cookie fields at the transport ceiling (H1 parity).
         match conn.accept().await {
             None => "closed".to_string(),
-            Some(Ok((request, _respond))) => match h2_request_to_hyper(request) {
-                Ok(_) => "accepted".to_string(),
-                Err(err) => format!("convert-err: {err}"),
-            },
+            Some(Ok((request, _respond))) => {
+                match h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT) {
+                    Ok(_) => "accepted".to_string(),
+                    Err(err) => format!("convert-err: {err}"),
+                }
+            }
             Some(Err(err)) => format!("accept-err: {err}"),
         }
     });

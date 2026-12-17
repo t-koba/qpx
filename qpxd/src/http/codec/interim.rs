@@ -332,7 +332,7 @@ async fn serve_h2_stream<S>(
         + Sync
         + 'static,
 {
-    let request = match crate::http::codec::h2::h2_request_to_hyper(request) {
+    let request = match crate::http::codec::h2::h2_request_to_hyper(request, idle_timeout) {
         Ok(request) => request,
         Err(err) => {
             warn!(error = ?err, "invalid HTTP/2 request");

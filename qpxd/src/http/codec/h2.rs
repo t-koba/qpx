@@ -145,7 +145,10 @@ pub(crate) fn tune_h2_server_builder_with(
     builder.max_concurrent_reset_streams(H2_MAX_CONCURRENT_RESET_STREAMS);
 }
 
-pub(crate) fn h2_request_to_hyper(req: Http1Request<RecvStream>) -> Result<Request<Body>> {
+pub(crate) fn h2_request_to_hyper(
+    req: Http1Request<RecvStream>,
+    idle_timeout: Duration,
+) -> Result<Request<Body>> {
     let (mut parts, body) = req.into_parts();
     // Count decoded fields before policy, including every Cookie occurrence.
     if parts.headers.len() > H2_MAX_HEADER_COUNT {
@@ -172,7 +175,7 @@ pub(crate) fn h2_request_to_hyper(req: Http1Request<RecvStream>) -> Result<Reque
     let body = if body.is_end_stream() {
         Body::empty()
     } else {
-        Body::wrap(H2RecvBody::request(body, tunnel))
+        Body::wrap(H2RecvBody::request(body, tunnel, idle_timeout))
     };
     parts.version = http::Version::HTTP_2;
     Ok(Request::from_parts(parts, body))
@@ -839,12 +842,12 @@ struct H2RecvBody {
 }
 
 impl H2RecvBody {
-    fn request(body: RecvStream, tunnel: bool) -> Self {
+    fn request(body: RecvStream, tunnel: bool, idle_timeout: Duration) -> Self {
         Self {
             body: Some(body),
             kind: H2RecvBodyKind::Request { seen: 0, tunnel },
             state: H2RecvBodyState::Data,
-            idle_timeout: H2_BODY_IDLE_TIMEOUT,
+            idle_timeout,
             read_timer: None,
         }
     }
@@ -878,11 +881,14 @@ impl H2RecvBody {
 
 impl Drop for H2RecvBody {
     fn drop(&mut self) {
-        if !matches!(self.kind, H2RecvBodyKind::Request { .. })
-            || matches!(self.state, H2RecvBodyState::Done)
-        {
+        if matches!(self.state, H2RecvBodyState::Done) {
             return;
         }
+        let idle_timeout = match &self.kind {
+            H2RecvBodyKind::Request { tunnel: true, .. } => H2_BODY_IDLE_TIMEOUT,
+            H2RecvBodyKind::Request { .. } => self.idle_timeout,
+            H2RecvBodyKind::Response { .. } => return,
+        };
         let Some(body) = self.body.take() else {
             return;
         };
@@ -893,7 +899,7 @@ impl Drop for H2RecvBody {
             warn!("cannot drain abandoned HTTP/2 request body outside a Tokio runtime");
             return;
         };
-        runtime.spawn(drain_abandoned_h2_request(body));
+        runtime.spawn(drain_abandoned_h2_request(body, idle_timeout));
     }
 }
 
@@ -1035,7 +1041,7 @@ fn poll_h2_trailers(
     }
 }
 
-async fn drain_abandoned_h2_request(mut body: RecvStream) {
+async fn drain_abandoned_h2_request(mut body: RecvStream, idle_timeout: Duration) {
     let drain = async {
         let mut drained = 0usize;
         while let Some(chunk) = body.data().await {
@@ -1070,7 +1076,7 @@ async fn drain_abandoned_h2_request(mut body: RecvStream) {
         }
     };
 
-    if timeout(H2_BODY_IDLE_TIMEOUT, drain).await.is_err() {
+    if timeout(idle_timeout, drain).await.is_err() {
         debug!("abandoned HTTP/2 request body drain timed out");
     }
 }
