@@ -207,13 +207,19 @@ jobs:
           fi
           cp target/perf/comparison-revision.json target/perf/analysis-revision.json
       - name: download existing diagnostic records
-        if: inputs.profile_source_run != ''
+        if: inputs.profile_source_run != '' && env.CATEGORY != 'http2-timeline-native'
         uses: actions/download-artifact@v8
         with:
           name: ${{ format('performance-diagnostics-{0}', env.CATEGORY) }}
           path: target/perf
           run-id: ${{ inputs.profile_source_run }}
           github-token: ${{ github.token }}
+      - name: download retained native CPU evidence
+        if: inputs.profile_source_run != '' && env.CATEGORY == 'http2-timeline-native'
+        env:
+          SOURCE_RUN: ${{ inputs.profile_source_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/fetch-native-profile-artifact.py "$SOURCE_RUN" target/perf
       - name: diagnostic comparison
         if: inputs.profile_source_run == ''
         env:
@@ -378,7 +384,10 @@ jobs:
             http2-io-timeline)
               RUST_LOG=warn,qpx_perf_phase=debug QPX_PERF_NATIVE_IO_TIMELINE=1 \
                 QPX_HTTP2_COMPARE_BODY_SIZES=1024 \
-                python3 scripts/perf-evaluate.py "HTTP/2 real TCP arrival and notification timeline" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-events.sh
+                python3 scripts/perf-evaluate.py "HTTP/2 real TCP arrival and notification timeline" -- timeout --signal=TERM --kill-after=40s 20m bash -e -o pipefail -c '
+                  bash scripts/perf-diagnose-http2-events.sh
+                  python3 scripts/summarize-http2-io-timeline.py --recorded target/perf/http2-compare-logs target/perf/profiles
+                '
               ;;
             http2-events)
               QPX_HTTP2_COMPARE_BODY_SIZES=1024 QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES="1 100" \

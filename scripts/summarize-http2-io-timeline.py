@@ -45,9 +45,17 @@ if len(sys.argv) == 4 and sys.argv[1] == "--probe":
     print(f"Real TCP receive tracepoint identity verified: packets={len(observed)}")
     raise SystemExit(0)
 
-if len(sys.argv) != 4:
-    raise SystemExit("usage: summarize-http2-io-timeline.py LOG_ROOT EVENTS OUTPUT")
-root, events, output = map(Path, sys.argv[1:])
+if len(sys.argv) == 4 and sys.argv[1] == "--recorded":
+    root, profiles = map(Path, sys.argv[2:])
+    recordings = list(profiles.glob("http2-events.*/measurement.events.txt"))
+    if len(recordings) != 1:
+        raise SystemExit("TCP timeline recording is missing or ambiguous")
+    events = recordings[0]
+    output = events.with_name("io-timeline.json")
+elif len(sys.argv) == 4:
+    root, events, output = map(Path, sys.argv[1:])
+else:
+    raise SystemExit("usage: summarize-http2-io-timeline.py LOG_ROOT EVENTS OUTPUT | --recorded LOG_ROOT PROFILES")
 windows = []
 for round_number in range(1, 4):
     prefix = f"http2.qpxd.1024.m100.round-{round_number}.attempt-1.scheduler-"

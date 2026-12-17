@@ -152,4 +152,8 @@ esac
 # Reporting and workload failures remain explicit failures of this diagnostic.
 bash "$ROOT_DIR/scripts/perf-report-proxy-native.sh" \
   "$workload" "$QPX_NATIVE_PROFILE_DIR" "$log_directory"
+if [ "$workload" = http2-timeline ]; then
+  python3 "$ROOT_DIR/scripts/summarize-http2-io-timeline.py" --recorded \
+    "$log_directory" "$ROOT_DIR/target/perf/profiles"
+fi
 exit "$workload_status"

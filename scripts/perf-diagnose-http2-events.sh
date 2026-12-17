@@ -147,8 +147,10 @@ cleanup_sampler() {
 }
 trap cleanup_sampler EXIT
 tcp_record_args=(-e tcp:tcp_retransmit_skb --filter "$TCP_FILTER")
+TCP_RECEIVE_FILTER=""
 if [ "${QPX_PERF_NATIVE_IO_TIMELINE:-0}" = 1 ]; then
-  tcp_record_args+=(-e tcp:tcp_probe --filter "$TCP_FILTER")
+  TCP_RECEIVE_FILTER="sport == ${TCP_PORTS[0]} || dport == ${TCP_PORTS[0]}"
+  tcp_record_args+=(-e tcp:tcp_probe --filter "$TCP_RECEIVE_FILTER")
 fi
 body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"
 stream_values="${QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES:-100}"
@@ -229,24 +231,20 @@ for process in nginx h2load; do
     exit 1
   fi
 done
-python3 - "$PROFILE_DIR" "$status" "$EVENTS,$TCP_EVENTS" "$TCP_FILTER" <<'PY_MANIFEST'
+python3 - "$PROFILE_DIR" "$status" "$EVENTS,$TCP_EVENTS" "$TCP_FILTER" "$TCP_RECEIVE_FILTER" <<'PY_MANIFEST'
 import json
 from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 (root / "manifest.json").write_text(json.dumps({
-    "measurement": "http2_kernel_wait_events_v3", "clock": "CLOCK_MONOTONIC",
+    "measurement": "http2_kernel_wait_events_v5", "clock": "CLOCK_MONOTONIC",
     "diagnostic_instrumentation": True, "payload_capture": False,
     "events": sys.argv[3].split(","), "benchmark_exit_status": int(sys.argv[2]),
-    "tcp_filter": sys.argv[4],
+    "tcp_retransmit_filter": sys.argv[4],
+    "tcp_receive_filter": sys.argv[5] or None,
     "tcp_state": "tcp-state.jsonl.gz", "tcp_sampling_interval_seconds": 0.1,
     "required_processes": ["qpxd", "nginx", "h2load"],
     "event_stream": "measurement.events.txt",
 }, indent=2) + "\n")
 PY_MANIFEST
-if [ "${QPX_PERF_NATIVE_IO_TIMELINE:-0}" = 1 ]; then
-  python3 "$ROOT_DIR/scripts/summarize-http2-io-timeline.py" \
-    "$ROOT_DIR/target/perf/http2-compare-logs" "$PROFILE_DIR/measurement.events.txt" \
-    "$PROFILE_DIR/io-timeline.json"
-fi
 exit "$status"
