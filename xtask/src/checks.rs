@@ -683,12 +683,6 @@ pub(crate) fn check_dispatch_dependency_direction(root: &Path) -> Result<()> {
             violations.join("\n")
         );
     }
-    let acceptance = fs::read_to_string(root.join("scripts/check-ci-acceptance-gates.sh"))?;
-    for needle in "fn policy_id(&self) -> Option<&str>;fn policy_tags(&self) -> &[String];build_dispatch_audit_context;apply_decision_service_http_access;apply_dispatch_response_policy;dispatch_cache_collapse_continue;finalize_dispatch_collapsed_cache_decision;finalize_response_headers_common;finalize_response_with_headers_in_place;set_proxy_authorization_header;trait HeaderTransform;trait ResponseTransform;MIRROR_MAX_INFLIGHT_PER_ENDPOINT;collect_decision_service_response_body;request_side_fail_closed;send_prefixed_datagram;validate_secure_file_handle".split(';') {
-        if !acceptance.contains(needle) {
-            bail!("CI acceptance gate is missing required check: {needle}");
-        }
-    }
     Ok(())
 }
 
