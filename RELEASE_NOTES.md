@@ -20,6 +20,8 @@
 - Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
   incomplete connections.
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
+- Forward direct-origin raw HTTP/1 response bodies use the configured
+  `runtime.upstream_http_timeout_ms` idle timeout instead of a separate fixed limit.
 - Reverse upstream HTTP/1 and HTTP/2 response bodies now honor the route's configured `streaming.body_read_timeout_ms` idle timeout.
 - Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
   optional peer-relative success-rate ejection. Bounded retry-body replay completes recording if the

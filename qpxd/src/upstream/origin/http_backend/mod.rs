@@ -438,6 +438,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
     req: OwnerRequest<Body>,
     connect_authority: &str,
     host_authority: &str,
+    response_body_read_timeout: Duration,
     request_write_idle_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     proxy_direct_plain_http1_with_interim_inner(
@@ -446,7 +447,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
         connect_authority,
         host_authority,
         None,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        response_body_read_timeout,
         request_write_idle_timeout,
     )
     .await

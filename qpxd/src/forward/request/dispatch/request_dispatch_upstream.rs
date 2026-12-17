@@ -113,6 +113,7 @@ pub(super) async fn execute_forward_upstream(
         http_authority,
         upstream_timeout,
         state.plan.limits.timeouts.idle_timeout(),
+        state.plan.limits.timeouts.upstream_body_read_timeout(),
         state.pools.as_ref(),
     )
     .await;
