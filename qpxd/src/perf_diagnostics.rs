@@ -3,6 +3,7 @@ use std::time::Instant;
 use std::{sync::Arc, task::Wake};
 
 const SAMPLE_INTERVAL: u64 = 1024;
+static H2_CONNECTION_IDS: AtomicU64 = AtomicU64::new(1);
 static TCP_TIMELINE_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     std::env::var_os("QPX_PERF_NATIVE_IO_TIMELINE").as_deref() == Some(std::ffi::OsStr::new("1"))
 });
@@ -29,6 +30,9 @@ struct StartedPhase {
     io_sample_id: u64,
     first_notification_ns: u64,
     first_resumption_ns: u64,
+    h2_connection_id: u64,
+    pending_h2_poll: Option<H2Poll>,
+    first_h2_resumption: Option<H2Resumption>,
     #[cfg(target_os = "linux")]
     request_started_monotonic_ns: u64,
     poll_cpu: Option<PollCpu>,
@@ -47,6 +51,45 @@ struct RecordedWake {
     at: Instant,
     first_notify_ns: AtomicU64,
     parent: std::task::Waker,
+}
+
+#[derive(Clone, Copy)]
+struct H2Poll {
+    connection_id: u64,
+    sequence: u64,
+    at: Instant,
+}
+
+struct H2Resumption {
+    pending: Option<H2Poll>,
+    resumed: Option<H2Poll>,
+}
+
+thread_local! {
+    static H2_POLL: std::cell::Cell<Option<H2Poll>> = const { std::cell::Cell::new(None) };
+}
+
+struct H2PollScope(Option<H2Poll>);
+
+impl H2PollScope {
+    fn enter(poll: H2Poll) -> Self {
+        Self(H2_POLL.replace(Some(poll)))
+    }
+}
+
+impl Drop for H2PollScope {
+    fn drop(&mut self) {
+        H2_POLL.set(self.0);
+    }
+}
+
+fn instant_offset_ns(at: Instant, origin: Instant) -> i64 {
+    if let Some(offset) = at.checked_duration_since(origin) {
+        i64::try_from(offset.as_nanos()).expect("diagnostic instant offset exceeds i64")
+    } else {
+        -i64::try_from(origin.duration_since(at).as_nanos())
+            .expect("diagnostic instant offset exceeds i64")
+    }
 }
 
 impl Wake for RecordedWake {
@@ -106,6 +149,13 @@ impl PhaseTimer {
                     io_sample_id: 0,
                     first_notification_ns: 0,
                     first_resumption_ns: 0,
+                    h2_connection_id: if phase == "h2_connection_poll" {
+                        H2_CONNECTION_IDS.fetch_add(1, Ordering::Relaxed)
+                    } else {
+                        0
+                    },
+                    pending_h2_poll: None,
+                    first_h2_resumption: None,
                     #[cfg(target_os = "linux")]
                     request_started_monotonic_ns: 0,
                     poll_cpu: (cfg!(target_os = "linux")
@@ -206,12 +256,21 @@ impl PhaseTimer {
         let mut pending: Option<(Arc<RecordedWake>, u64)> = None;
         std::future::poll_fn(|cx| {
             let poll_started = started.at.elapsed().as_nanos() as u64;
+            let parent_poll = (self.phase == "plain_origin_read")
+                .then(|| H2_POLL.get())
+                .flatten();
             if let Some((previous, pending_since)) = pending.take() {
                 let notified = previous.first_notify_ns.load(Ordering::Relaxed);
                 if notified > 0 && notified - 1 <= poll_started {
                     if started.first_notification_ns == 0 {
                         started.first_notification_ns = notified - 1;
                         started.first_resumption_ns = poll_started;
+                        if self.phase == "plain_origin_read" {
+                            started.first_h2_resumption = Some(H2Resumption {
+                                pending: started.pending_h2_poll,
+                                resumed: parent_poll,
+                            });
+                        }
                     }
                     let notification = (notified - 1).clamp(pending_since, poll_started);
                     started.before_notify_ns += notification - pending_since;
@@ -231,7 +290,18 @@ impl PhaseTimer {
             let at = Instant::now();
             #[cfg(target_os = "linux")]
             let cpu_before = started.poll_cpu.as_ref().map(|_| native_thread_cpu_ns());
-            let result = future.as_mut().poll(&mut observed);
+            let result = {
+                // The scope describes this parent future's synchronous poll only. It is
+                // restored before returning Pending and never propagates to spawned tasks.
+                let _scope = (started.h2_connection_id > 0).then(|| {
+                    H2PollScope::enter(H2Poll {
+                        connection_id: started.h2_connection_id,
+                        sequence: started.polls + 1,
+                        at,
+                    })
+                });
+                future.as_mut().poll(&mut observed)
+            };
             #[cfg(target_os = "linux")]
             let cpu_after = started.poll_cpu.as_ref().map(|_| native_thread_cpu_ns());
             let elapsed = at.elapsed().as_nanos() as u64;
@@ -268,6 +338,7 @@ impl PhaseTimer {
             started.max_active_poll_ns = started.max_active_poll_ns.max(elapsed);
             if result.is_pending() {
                 pending = Some((probe, started.at.elapsed().as_nanos() as u64));
+                started.pending_h2_poll = parent_poll;
             }
             result
         })
@@ -322,6 +393,8 @@ impl Drop for PhaseTimer {
             let native_completed_tid = (started.io_sample_id > 0).then(native_thread_id);
             #[cfg(not(target_os = "linux"))]
             let native_completed_tid = None::<u32>;
+            let pending_h2 = started.first_h2_resumption.as_ref().and_then(|r| r.pending);
+            let resumed_h2 = started.first_h2_resumption.as_ref().and_then(|r| r.resumed);
             tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
                 elapsed_ns = started.at.elapsed().as_nanos() as u64,
                 sample_interval = if self.phase == "h2_connection_poll" { 1 } else { SAMPLE_INTERVAL },
@@ -337,6 +410,12 @@ impl Drop for PhaseTimer {
                 io_sample_id = started.io_sample_id,
                 first_notification_ns = started.first_notification_ns,
                 first_resumption_ns = started.first_resumption_ns,
+                h2_connection_id = started.h2_connection_id,
+                first_pending_h2_connection_id = pending_h2.map(|p| p.connection_id),
+                first_pending_h2_poll = pending_h2.map(|p| p.sequence),
+                first_resumed_h2_connection_id = resumed_h2.map(|p| p.connection_id),
+                first_resumed_h2_poll = resumed_h2.map(|p| p.sequence),
+                first_resumed_h2_poll_start_offset_ns = resumed_h2.map(|p| instant_offset_ns(p.at, started.at)),
                 native_completed_tid,
                 poll_cpu_enabled = started.poll_cpu.is_some(),
                 poll_cpu_samples = started.poll_cpu.as_ref().map_or(0, |cpu| cpu.polls),
@@ -400,7 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn sampled_future_forwards_real_tcp_readiness() {
-        for phase in ["h2_connection_poll", "file_body_send"] {
+        for phase in ["h2_connection_poll", "file_body_send", "plain_origin_read"] {
             assert_sampled_future_forwards_real_tcp_readiness(phase).await;
         }
     }
@@ -425,9 +504,19 @@ mod tests {
         #[cfg(target_os = "linux")]
         timer.record_tcp_identity(&client).unwrap();
         let mut response = [0; 5];
+        let mut parent =
+            PhaseTimer::begin_sampled("h2_connection_poll", phase == "plain_origin_read");
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            timer.observe_future(client.read_exact(&mut response)),
+            parent.observe_future(async {
+                if phase == "plain_origin_read" {
+                    assert!(H2_POLL.get().is_some());
+                    tokio::spawn(async { assert!(H2_POLL.get().is_none()) })
+                        .await
+                        .unwrap();
+                }
+                timer.observe_future(client.read_exact(&mut response)).await
+            }),
         )
         .await
         .unwrap()
@@ -440,6 +529,20 @@ mod tests {
         assert!(sample.before_notify_ns > 0);
         assert!(sample.first_notification_ns > 0);
         assert!(sample.first_resumption_ns >= sample.first_notification_ns);
+        assert!(H2_POLL.get().is_none());
+        if phase == "plain_origin_read" {
+            let ownership = sample.first_h2_resumption.as_ref().unwrap();
+            let pending = ownership.pending.unwrap();
+            let resumed = ownership.resumed.unwrap();
+            assert_eq!(pending.connection_id, resumed.connection_id);
+            assert_eq!(
+                resumed.connection_id,
+                parent.started.as_ref().unwrap().h2_connection_id
+            );
+            assert!(resumed.sequence > pending.sequence);
+            assert!(resumed.at >= pending.at);
+            assert!(instant_offset_ns(resumed.at, sample.at) <= sample.first_resumption_ns as i64);
+        }
         #[cfg(target_os = "linux")]
         {
             assert!(sample.io_sample_id > 0);
