@@ -932,6 +932,8 @@ PY_PLAN
     fi
     cpu_ms="$(monotonic_counter_delta "process-tree CPU milliseconds" "$cpu_before_ms" "$cpu_after_ms")"
     backend_cpu_ms="$(monotonic_counter_delta "backend CPU milliseconds" "$backend_cpu_before_ms" "$backend_cpu_after_ms")"
+    printf 'qpx_proc_cpu_before_ms %s\nqpx_proc_cpu_after_ms %s\nqpx_backend_proc_cpu_before_ms %s\nqpx_backend_proc_cpu_after_ms %s\n' \
+      "$cpu_before_ms" "$cpu_after_ms" "$backend_cpu_before_ms" "$backend_cpu_after_ms" >>"$out"
     if [ "$resource_pid" = "$backend_pid" ]; then
       total_cpu_ms="$cpu_ms"
     else
