@@ -49,6 +49,8 @@ pub mod secure_file;
 #[cfg(feature = "ipc-support")]
 pub mod shm_ring;
 
+/// Shared text-pattern matching primitives; callers own normalization.
+pub mod text_pattern;
 /// TLS configuration, certificate, trust, and MITM CA helpers.
 pub mod tls;
 /// RFC 6570 URI template parsing, expansion, and reverse matching.

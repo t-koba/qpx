@@ -1,5 +1,6 @@
-use super::text_pattern::{extract_domain_suffix, host_matches_suffix, is_exact_pattern};
+use super::text_pattern::extract_domain_suffix;
 use super::*;
+use crate::text_pattern::{host_matches_suffix, is_exact_pattern};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 // ---- BitMask ----

@@ -1,5 +1,9 @@
 use super::{TlsResult, UpstreamCertificateInfo};
 use crate::config::UpstreamTlsTrustConfig;
+use crate::text_pattern::{
+    extract_case_insensitive_regex_pattern as extract_regex_pattern, host_matches_suffix,
+    is_exact_pattern,
+};
 use anyhow::anyhow;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::{Regex, RegexBuilder};
@@ -374,39 +378,6 @@ fn normalize_domain(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_ascii_lowercase())
 }
 
-/// Extract a `re:`/`regex:` expression from the trimmed raw value, before
-/// literal/domain normalization. Prefix recognition stays case-insensitive
-/// (so `RE:` keeps working) but the returned expression keeps its original
-/// case so regex operators such as `\D`, `\S`, `\B`, and Unicode property
-/// spellings are not mutated by lowercasing.
-fn extract_regex_pattern(item: &str) -> Option<&str> {
-    strip_regex_prefix(item)
-        .map(str::trim)
-        .filter(|pattern| !pattern.is_empty())
-}
-
-fn strip_regex_prefix(item: &str) -> Option<&str> {
-    let bytes = item.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].eq_ignore_ascii_case(&b'r')
-        && bytes[1].eq_ignore_ascii_case(&b'e')
-        && bytes[2] == b':'
-    {
-        return item.get(3..);
-    }
-    if bytes.len() >= 6
-        && bytes[0].eq_ignore_ascii_case(&b'r')
-        && bytes[1].eq_ignore_ascii_case(&b'e')
-        && bytes[2].eq_ignore_ascii_case(&b'g')
-        && bytes[3].eq_ignore_ascii_case(&b'e')
-        && bytes[4].eq_ignore_ascii_case(&b'x')
-        && bytes[5] == b':'
-    {
-        return item.get(6..);
-    }
-    None
-}
-
 /// Compile a trust regex with case-insensitive matching while preserving the
 /// expression's original syntax.
 fn compile_case_insensitive_regex(pattern: &str) -> TlsResult<Regex> {
@@ -421,23 +392,6 @@ fn trim_text_candidate(value: &str) -> Option<&str> {
 fn trim_domain_candidate(value: &str) -> Option<&str> {
     let value = value.trim().trim_end_matches('.');
     (!value.is_empty()).then_some(value)
-}
-
-fn is_exact_pattern(item: &str) -> bool {
-    !item.contains('*')
-        && !item.contains('?')
-        && !item.contains('[')
-        && !item.contains(']')
-        && !item.contains('{')
-        && !item.contains('}')
-}
-
-fn host_matches_suffix(host: &str, suffix: &str) -> bool {
-    if host.len() <= suffix.len() || !host.ends_with(suffix) {
-        return false;
-    }
-    let boundary = host.len() - suffix.len();
-    host.as_bytes().get(boundary.wrapping_sub(1)).copied() == Some(b'.')
 }
 
 fn build_globset(items: &[String]) -> TlsResult<Option<GlobSet>> {

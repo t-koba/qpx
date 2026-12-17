@@ -5,6 +5,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::StringInterner;
+use crate::text_pattern::{
+    extract_case_insensitive_regex_pattern as extract_regex_pattern_case_insensitive,
+    host_matches_suffix, is_exact_pattern,
+};
 
 #[derive(Debug, Clone)]
 pub struct TextPatternMatcher {
@@ -138,32 +142,12 @@ impl TextPatternMatcher {
     }
 }
 
-pub(super) fn is_exact_pattern(item: &str) -> bool {
-    !item.contains('*')
-        && !item.contains('?')
-        && !item.contains('[')
-        && !item.contains(']')
-        && !item.contains('{')
-        && !item.contains('}')
-}
-
 pub(super) fn extract_domain_suffix(pattern: &str) -> Option<&str> {
     let rest = pattern.strip_prefix("*.")?;
     if rest.is_empty() || !is_exact_pattern(rest) {
         return None;
     }
     Some(rest)
-}
-
-pub(super) fn host_matches_suffix(host: &str, suffix: &str) -> bool {
-    if host.len() <= suffix.len() {
-        return false;
-    }
-    if !host.ends_with(suffix) {
-        return false;
-    }
-    let boundary = host.len() - suffix.len();
-    host.as_bytes().get(boundary.wrapping_sub(1)).copied() == Some(b'.')
 }
 
 fn build_globset(items: &[String]) -> Result<Option<GlobSet>> {
@@ -183,38 +167,6 @@ fn extract_regex_pattern(item: &str) -> Option<&str> {
         .or_else(|| item.strip_prefix("regex:"))
         .map(str::trim)
         .filter(|pattern| !pattern.is_empty())
-}
-
-/// Extract a `re:`/`regex:` expression with case-insensitive prefix
-/// recognition, preserving the expression's original case. No leading
-/// whitespace is trimmed before prefix detection, matching the historical
-/// case-sensitive behavior.
-fn extract_regex_pattern_case_insensitive(item: &str) -> Option<&str> {
-    strip_regex_prefix_case_insensitive(item)
-        .map(str::trim)
-        .filter(|pattern| !pattern.is_empty())
-}
-
-fn strip_regex_prefix_case_insensitive(item: &str) -> Option<&str> {
-    let bytes = item.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].eq_ignore_ascii_case(&b'r')
-        && bytes[1].eq_ignore_ascii_case(&b'e')
-        && bytes[2] == b':'
-    {
-        return item.get(3..);
-    }
-    if bytes.len() >= 6
-        && bytes[0].eq_ignore_ascii_case(&b'r')
-        && bytes[1].eq_ignore_ascii_case(&b'e')
-        && bytes[2].eq_ignore_ascii_case(&b'g')
-        && bytes[3].eq_ignore_ascii_case(&b'e')
-        && bytes[4].eq_ignore_ascii_case(&b'x')
-        && bytes[5] == b':'
-    {
-        return item.get(6..);
-    }
-    None
 }
 
 pub(crate) fn compile_text_patterns(
