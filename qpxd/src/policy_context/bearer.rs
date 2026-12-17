@@ -3,6 +3,7 @@ use super::jwt::{
     CompiledIdentityClaims, JwtAlgorithm, decode_jwt_payload, decode_jwt_segment, json_i64_claim,
     parse_jwt_header, split_jwt, unix_seconds, validate_claims_with_skew,
 };
+use crate::pool::{FlightRole, SingleFlight};
 use crate::runtime::RuntimeState;
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
@@ -495,7 +496,8 @@ struct JwksSource {
     authority_timeout: Duration,
     refresh_cooldown: Duration,
     url: Url,
-    cache: tokio::sync::Mutex<JwksCache>,
+    cache: Mutex<JwksCache>,
+    flight: SingleFlight<(), CachedJwks>,
 }
 
 #[derive(Debug, Default)]
@@ -529,6 +531,7 @@ struct IntrospectionSource {
     positive_cache_seconds: u64,
     negative_cache_seconds: u64,
     cache: Mutex<LruCache<[u8; 32], CachedIntrospection>>,
+    flight: SingleFlight<[u8; 32], Result<Option<Value>, Arc<str>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -577,7 +580,8 @@ impl CompiledBearerIdentity {
                         authority_timeout,
                         refresh_cooldown: Duration::from_secs(*jwks_refresh_cooldown_seconds),
                         url,
-                        cache: tokio::sync::Mutex::new(JwksCache::default()),
+                        cache: Mutex::new(JwksCache::default()),
+                        flight: SingleFlight::new(),
                     },
                     clock_skew_seconds: *clock_skew_seconds,
                 })
@@ -619,6 +623,7 @@ impl CompiledBearerIdentity {
                             anyhow!("introspection cache capacity must be positive")
                         })?,
                     )),
+                    flight: SingleFlight::new(),
                 })
             }
         };
@@ -832,6 +837,55 @@ impl JwtSource {
     }
 }
 
+enum JwksDecision {
+    Key(Arc<[u8]>),
+    Refresh { unknown_kid: bool },
+    UnknownKidCooldown,
+    Fail(anyhow::Error),
+}
+
+fn jwks_cache_decision(
+    cache: &JwksCache,
+    now: Instant,
+    kid: Option<&str>,
+    algorithm: JwtAlgorithm,
+    refresh_cooldown: Duration,
+    authority_timeout: Duration,
+) -> JwksDecision {
+    if let Some(cached) = cache
+        .cached
+        .as_ref()
+        .filter(|cached| now < cached.expires_at)
+    {
+        match select_jwks_key(Some(cached), kid, algorithm) {
+            Ok(Some(key)) => return JwksDecision::Key(key),
+            Ok(None) => {}
+            Err(error) => return JwksDecision::Fail(error),
+        }
+        if cache
+            .unknown_kid_refreshed_at
+            .is_some_and(|at| now.duration_since(at) < refresh_cooldown)
+        {
+            return JwksDecision::UnknownKidCooldown;
+        }
+        // A missing `kid` is attacker-controlled. Refresh at most once per
+        // interval for this source, and never let its failure turn a key
+        // miss against a still-fresh set into an authority error.
+        return JwksDecision::Refresh { unknown_kid: true };
+    }
+
+    let failure_cooldown = authority_timeout.max(Duration::from_secs(1));
+    if cache
+        .failed_refresh_at
+        .is_some_and(|at| now.duration_since(at) < failure_cooldown)
+    {
+        return JwksDecision::Fail(
+            BearerAuthorityError::new("JWKS refresh is temporarily unavailable").into(),
+        );
+    }
+    JwksDecision::Refresh { unknown_kid: false }
+}
+
 impl JwksSource {
     async fn verification_key(
         &self,
@@ -839,68 +893,122 @@ impl JwksSource {
         kid: Option<&str>,
         algorithm: JwtAlgorithm,
     ) -> Result<Arc<[u8]>> {
-        let mut cache = self.cache.lock().await;
-        let now = Instant::now();
-        if let Some(cached) = cache
-            .cached
-            .as_ref()
-            .filter(|cached| now < cached.expires_at)
-        {
-            if let Some(key) = select_jwks_key(Some(cached), kid, algorithm)? {
-                return Ok(key);
-            }
-            if cache
-                .unknown_kid_refreshed_at
-                .is_some_and(|at| now.duration_since(at) < self.refresh_cooldown)
-            {
-                return Err(anyhow!("JWT signing key was not found"));
-            }
-
-            // A missing `kid` is attacker-controlled. Refresh at most once per
-            // interval for this source, and never let its failure turn a key
-            // miss against a still-fresh set into an authority error.
-            cache.unknown_kid_refreshed_at = Some(now);
-            let fetched = match fetch_jwks(state, &self.url, self.authority_timeout).await {
-                Ok(fetched) => fetched,
-                Err(_) => return Err(anyhow!("JWT signing key was not found")),
+        loop {
+            let decision = {
+                let cache = self.cache.lock();
+                jwks_cache_decision(
+                    &cache,
+                    Instant::now(),
+                    kid,
+                    algorithm,
+                    self.refresh_cooldown,
+                    self.authority_timeout,
+                )
             };
-            let key = select_jwks_key(Some(&fetched), kid, algorithm)?;
-            if fetched.cacheable {
-                cache.cached = Some(fetched);
+            match decision {
+                JwksDecision::Key(key) => return Ok(key),
+                JwksDecision::Fail(error) => return Err(error),
+                JwksDecision::UnknownKidCooldown => {
+                    if let Some(waiter) = self.flight.join_existing(&()).await {
+                        if let Some(fetched) = waiter.await {
+                            return select_jwks_key(Some(fetched.as_ref()), kid, algorithm)?
+                                .ok_or_else(|| anyhow!("JWT signing key was not found"));
+                        }
+                        continue;
+                    }
+                    return Err(anyhow!("JWT signing key was not found"));
+                }
+                JwksDecision::Refresh { .. } => {}
             }
-            return key.ok_or_else(|| anyhow!("JWT signing key was not found"));
-        }
 
-        let failure_cooldown = self.authority_timeout.max(Duration::from_secs(1));
-        if cache
-            .failed_refresh_at
-            .is_some_and(|at| now.duration_since(at) < failure_cooldown)
-        {
-            return Err(
-                BearerAuthorityError::new("JWKS refresh is temporarily unavailable").into(),
-            );
-        }
+            match self.flight.join(&()).await {
+                FlightRole::Leader(guard) => {
+                    let decision = {
+                        let mut cache = self.cache.lock();
+                        let now = Instant::now();
+                        let decision = jwks_cache_decision(
+                            &cache,
+                            now,
+                            kid,
+                            algorithm,
+                            self.refresh_cooldown,
+                            self.authority_timeout,
+                        );
+                        if matches!(&decision, JwksDecision::Refresh { unknown_kid: true }) {
+                            cache.unknown_kid_refreshed_at = Some(now);
+                        }
+                        decision
+                    };
+                    let unknown_kid = match decision {
+                        JwksDecision::Key(key) => {
+                            guard.finish().await;
+                            return Ok(key);
+                        }
+                        JwksDecision::Fail(error) => {
+                            guard.finish().await;
+                            return Err(error);
+                        }
+                        JwksDecision::UnknownKidCooldown => {
+                            guard.finish().await;
+                            return Err(anyhow!("JWT signing key was not found"));
+                        }
+                        JwksDecision::Refresh { unknown_kid } => unknown_kid,
+                    };
 
-        let fetched = match fetch_jwks(state, &self.url, self.authority_timeout).await {
-            Ok(fetched) => fetched,
-            Err(error) => {
-                cache.failed_refresh_at = Some(Instant::now());
-                return Err(BearerAuthorityError::new(format!(
-                    "JWKS authority request failed: {error}"
-                ))
-                .into());
+                    let fetched = match fetch_jwks(state, &self.url, self.authority_timeout).await {
+                        Ok(fetched) => fetched,
+                        Err(error) => {
+                            if unknown_kid {
+                                guard.finish().await;
+                                return Err(anyhow!("JWT signing key was not found"));
+                            }
+                            self.cache.lock().failed_refresh_at = Some(Instant::now());
+                            guard.finish().await;
+                            return Err(BearerAuthorityError::new(format!(
+                                "JWKS authority request failed: {error}"
+                            ))
+                            .into());
+                        }
+                    };
+
+                    let selected = match select_jwks_key(Some(&fetched), kid, algorithm) {
+                        Ok(selected) => selected,
+                        Err(error) => {
+                            if !unknown_kid {
+                                self.cache.lock().failed_refresh_at = None;
+                            }
+                            guard.finish_with(fetched).await;
+                            return Err(error);
+                        }
+                    };
+                    {
+                        let mut cache = self.cache.lock();
+                        if unknown_kid {
+                            if fetched.cacheable {
+                                cache.cached = Some(fetched.clone());
+                            }
+                        } else {
+                            cache.failed_refresh_at = None;
+                            if fetched.cacheable {
+                                cache.unknown_kid_refreshed_at = Some(Instant::now());
+                                cache.cached = Some(fetched.clone());
+                            } else {
+                                cache.unknown_kid_refreshed_at = None;
+                                cache.cached = None;
+                            }
+                        }
+                    }
+                    guard.finish_with(fetched).await;
+                    return selected.ok_or_else(|| anyhow!("JWT signing key was not found"));
+                }
+                FlightRole::Follower(waiter) => {
+                    if let Some(fetched) = waiter.await {
+                        return select_jwks_key(Some(fetched.as_ref()), kid, algorithm)?
+                            .ok_or_else(|| anyhow!("JWT signing key was not found"));
+                    }
+                }
             }
-        };
-        cache.failed_refresh_at = None;
-        let key = select_jwks_key(Some(&fetched), kid, algorithm)?;
-        if fetched.cacheable {
-            cache.unknown_kid_refreshed_at = Some(Instant::now());
-            cache.cached = Some(fetched);
-        } else {
-            cache.unknown_kid_refreshed_at = None;
-            cache.cached = None;
         }
-        key.ok_or_else(|| anyhow!("JWT signing key was not found"))
     }
 }
 
@@ -935,45 +1043,86 @@ fn select_jwks_key(
 impl IntrospectionSource {
     async fn introspect(&self, state: &RuntimeState, token: &str) -> Result<Option<Value>> {
         let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let now = Instant::now();
-        {
-            let mut cache = self.cache.lock();
-            match cache.get(&digest) {
-                Some(entry) if now < entry.expires_at => return Ok(entry.payload.clone()),
-                Some(_) => {
-                    cache.pop(&digest);
+        loop {
+            let now = Instant::now();
+            {
+                let mut cache = self.cache.lock();
+                match cache.get(&digest) {
+                    Some(entry) if now < entry.expires_at => return Ok(entry.payload.clone()),
+                    Some(_) => {
+                        cache.pop(&digest);
+                    }
+                    None => {}
                 }
-                None => {}
+            }
+
+            match self.flight.join(&digest).await {
+                FlightRole::Leader(guard) => {
+                    let cached = {
+                        let mut cache = self.cache.lock();
+                        let now = Instant::now();
+                        match cache.get(&digest) {
+                            Some(entry) if now < entry.expires_at => Some(entry.payload.clone()),
+                            Some(_) => {
+                                cache.pop(&digest);
+                                None
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(payload) = cached {
+                        guard.finish().await;
+                        return Ok(payload);
+                    }
+                    let payload = match fetch_introspection(state, self, token).await {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            let message = Arc::<str>::from(error.to_string());
+                            guard.finish_with(Err(Arc::clone(&message))).await;
+                            return Err(BearerAuthorityError::new(format!(
+                                "introspection authority request failed: {message}"
+                            ))
+                            .into());
+                        }
+                    };
+                    let now_unix = unix_seconds();
+                    let ttl = if payload.is_some() {
+                        payload
+                            .as_ref()
+                            .and_then(|value| json_i64_claim(value, "exp"))
+                            .map(|exp| exp.saturating_sub(now_unix).max(0) as u64)
+                            .unwrap_or(self.positive_cache_seconds)
+                            .min(self.positive_cache_seconds)
+                    } else {
+                        self.negative_cache_seconds
+                    };
+                    if ttl > 0 {
+                        self.cache.lock().put(
+                            digest,
+                            CachedIntrospection {
+                                payload: payload.clone(),
+                                expires_at: Instant::now() + Duration::from_secs(ttl),
+                            },
+                        );
+                    }
+                    guard.finish_with(Ok(payload.clone())).await;
+                    return Ok(payload);
+                }
+                FlightRole::Follower(waiter) => {
+                    if let Some(result) = waiter.await {
+                        match result.as_ref() {
+                            Ok(payload) => return Ok(payload.clone()),
+                            Err(message) => {
+                                return Err(BearerAuthorityError::new(format!(
+                                    "introspection authority request failed: {message}"
+                                ))
+                                .into());
+                            }
+                        }
+                    }
+                }
             }
         }
-        let payload = fetch_introspection(state, self, token)
-            .await
-            .map_err(|error| {
-                BearerAuthorityError::new(format!(
-                    "introspection authority request failed: {error}"
-                ))
-            })?;
-        let now_unix = unix_seconds();
-        let ttl = if payload.is_some() {
-            payload
-                .as_ref()
-                .and_then(|value| json_i64_claim(value, "exp"))
-                .map(|exp| exp.saturating_sub(now_unix).max(0) as u64)
-                .unwrap_or(self.positive_cache_seconds)
-                .min(self.positive_cache_seconds)
-        } else {
-            self.negative_cache_seconds
-        };
-        if ttl > 0 {
-            self.cache.lock().put(
-                digest,
-                CachedIntrospection {
-                    payload: payload.clone(),
-                    expires_at: Instant::now() + Duration::from_secs(ttl),
-                },
-            );
-        }
-        Ok(payload)
     }
 }
 
@@ -1362,6 +1511,12 @@ mod tests {
             headers: Vec<(&'static str, String)>,
             body: String,
         },
+        BlockUntil {
+            gate: Arc<tokio::sync::Notify>,
+            status: &'static str,
+            headers: Vec<(&'static str, String)>,
+            body: String,
+        },
         StallBody {
             content_length: usize,
             delay: Duration,
@@ -1374,16 +1529,54 @@ mod tests {
         }
 
         fn json_with_cache_control(body: impl Into<String>, cache_control: Option<&str>) -> Self {
-            let mut headers = vec![("Content-Type", "application/json".to_string())];
-            if let Some(value) = cache_control {
-                headers.push(("Cache-Control", value.to_string()));
-            }
             Self::Respond {
                 status: "200 OK",
-                headers,
+                headers: json_headers(cache_control),
                 body: body.into(),
             }
         }
+
+        fn json_block_until(
+            body: impl Into<String>,
+            cache_control: Option<&str>,
+            gate: Arc<tokio::sync::Notify>,
+        ) -> Self {
+            Self::BlockUntil {
+                gate,
+                status: "200 OK",
+                headers: json_headers(cache_control),
+                body: body.into(),
+            }
+        }
+    }
+
+    fn json_headers(cache_control: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut headers = vec![("Content-Type", "application/json".to_string())];
+        if let Some(value) = cache_control {
+            headers.push(("Cache-Control", value.to_string()));
+        }
+        headers
+    }
+
+    async fn write_test_response(
+        stream: &mut tokio::net::TcpStream,
+        status: &str,
+        headers: &[(&str, String)],
+        body: &str,
+    ) {
+        let mut response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            response.push_str(name);
+            response.push_str(": ");
+            response.push_str(value);
+            response.push_str("\r\n");
+        }
+        response.push_str("\r\n");
+        response.push_str(body);
+        let _ = stream.write_all(response.as_bytes()).await;
     }
 
     async fn spawn_authority(
@@ -1426,19 +1619,16 @@ mod tests {
                         headers,
                         body,
                     } => {
-                        let mut response = format!(
-                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                            body.len()
-                        );
-                        for (name, value) in headers {
-                            response.push_str(name);
-                            response.push_str(": ");
-                            response.push_str(&value);
-                            response.push_str("\r\n");
-                        }
-                        response.push_str("\r\n");
-                        response.push_str(&body);
-                        let _ = stream.write_all(response.as_bytes()).await;
+                        write_test_response(&mut stream, status, &headers, &body).await;
+                    }
+                    ServerAction::BlockUntil {
+                        gate,
+                        status,
+                        headers,
+                        body,
+                    } => {
+                        gate.notified().await;
+                        write_test_response(&mut stream, status, &headers, &body).await;
                     }
                     ServerAction::StallBody {
                         content_length,
@@ -2864,6 +3054,205 @@ security:
             }
             assert!(requests.try_recv().is_err(), "key material was not cached");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cached_jwks_key_verifies_while_unknown_kid_refresh_is_in_flight() {
+        let state = test_runtime_state();
+        let old_signer = Es256Signer::generate();
+        let new_signer = Es256Signer::generate();
+        let old_jwks = serde_json::to_string(&json!({"keys": [old_signer.jwk("old")]})).unwrap();
+        let new_jwks = serde_json::to_string(&json!({"keys": [new_signer.jwk("new")]})).unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (addr, mut requests) = spawn_authority(vec![
+            ServerAction::json_with_cache_control(old_jwks, Some("max-age=3600")),
+            ServerAction::json_block_until(new_jwks, Some("max-age=3600"), Arc::clone(&gate)),
+        ])
+        .await;
+        let identity = Arc::new(jwt_identity_with_refresh_cooldown(
+            &format!("http://{addr}/jwks"),
+            &["ES256"],
+            30,
+            1,
+        ));
+        let old_token = old_signer.sign("old", &jwt_payload());
+        let new_token = new_signer.sign("new", &jwt_payload());
+        identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {old_token}")),
+                None,
+            )
+            .await
+            .expect("initial cached key accepted");
+        assert!(requests.try_recv().is_ok(), "initial JWKS fetch");
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        let refresh = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {new_token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        requests
+            .recv()
+            .await
+            .expect("unknown-kid refresh request reached authority");
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            identity.extract(
+                &state,
+                &authorization_headers(&format!("Bearer {old_token}")),
+                None,
+            ),
+        )
+        .await
+        .expect("cached JWKS key lookup must not wait for the refresh")
+        .expect("cached JWKS key remains valid during refresh");
+        assert!(
+            !refresh.is_finished(),
+            "refresh must still be blocked on the authority"
+        );
+        let waiting = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {new_token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "unknown-kid waiter must join the in-flight refresh"
+        );
+        gate.notify_one();
+        refresh
+            .await
+            .expect("refresh task")
+            .expect("new key accepted after refresh");
+        waiting
+            .await
+            .expect("waiter task")
+            .expect("waiting unknown-kid token accepted after refresh");
+        assert!(
+            requests.try_recv().is_err(),
+            "unknown-kid waiters share the in-flight authority call"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_uncacheable_jwks_misses_share_one_flight() {
+        let state = test_runtime_state();
+        let signer = Es256Signer::generate();
+        let jwks = serde_json::to_string(&json!({"keys": [signer.jwk("k1")]})).unwrap();
+        let token = signer.sign("k1", &jwt_payload());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (addr, mut requests) = spawn_authority(vec![
+            ServerAction::json_block_until(jwks.clone(), Some("no-store"), Arc::clone(&gate)),
+            ServerAction::json_with_cache_control(jwks, Some("no-store")),
+        ])
+        .await;
+        let identity = Arc::new(jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30));
+        let first = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        let second = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        requests.recv().await.expect("first JWKS request");
+        tokio::task::yield_now().await;
+        gate.notify_one();
+        let first = first.await.expect("task").expect("first token accepted");
+        let second = second.await.expect("task").expect("second token accepted");
+        assert_eq!(first.user.as_deref(), Some("alice"));
+        assert_eq!(second.user.as_deref(), Some("alice"));
+        assert!(
+            requests.try_recv().is_err(),
+            "concurrent waiters share one authority call"
+        );
+
+        identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                None,
+            )
+            .await
+            .expect("later uncacheable fetch still succeeds");
+        assert!(
+            requests.try_recv().is_ok(),
+            "non-cacheable response is not retained for later requests"
+        );
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_introspection_misses_share_one_flight() {
+        let state = test_runtime_state();
+        let token = "opaque-concurrent-token";
+        let active = serde_json::to_string(&json!({
+            "active": true,
+            "sub": "alice",
+            "groups": "eng, ops",
+            "exp": now() + 120,
+        }))
+        .unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (addr, mut requests) = spawn_authority(vec![ServerAction::json_block_until(
+            active,
+            None,
+            Arc::clone(&gate),
+        )])
+        .await;
+        let claims = json!({
+            "user_from_sub": true,
+            "groups": "groups",
+            "groups_separator": ",",
+        });
+        let (identity, _) =
+            compile_introspection(&format!("http://{addr}/introspect"), claims, 5000, 60, 5);
+        let identity = Arc::new(identity);
+        let first = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        let second = {
+            let identity = Arc::clone(&identity);
+            let state = Arc::clone(&state);
+            let headers = authorization_headers(&format!("Bearer {token}"));
+            tokio::spawn(async move { identity.extract(&state, &headers, None).await })
+        };
+        requests.recv().await.expect("introspection request");
+        tokio::task::yield_now().await;
+        gate.notify_one();
+        let first = first.await.expect("task").expect("first token accepted");
+        let second = second.await.expect("task").expect("second token accepted");
+        assert_eq!(first.user.as_deref(), Some("alice"));
+        assert_eq!(second.user, first.user);
+        assert_eq!(second.groups, first.groups);
+        assert_eq!(first.groups, ["eng", "ops"]);
+        assert!(
+            requests.try_recv().is_err(),
+            "concurrent misses share one authority call"
+        );
+
+        let cached = identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                None,
+            )
+            .await
+            .expect("subsequent request uses cached introspection");
+        assert_eq!(cached.user.as_deref(), Some("alice"));
+        assert!(requests.try_recv().is_err());
     }
 
     #[tokio::test]

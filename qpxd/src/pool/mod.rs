@@ -9,11 +9,9 @@
 #[cfg(feature = "http3")]
 mod evict;
 mod registry;
-#[cfg(feature = "http3")]
 mod single_flight;
 
 #[cfg(feature = "http3")]
 pub(crate) use evict::evict_oldest_if_full;
 pub(crate) use registry::{PoolLimits, PoolRegistry};
-#[cfg(feature = "http3")]
 pub(crate) use single_flight::{FlightRole, SingleFlight};

@@ -69,7 +69,8 @@
   `mtls_subject` sources map verified client-certificate subjects on reverse edges configured with
   `tls.client_ca`. A `bearer` source validates incoming `Authorization: Bearer` credentials through
   a configured JWKS endpoint (`mode: jwt`, asymmetric algorithms only, issuer/audience/`exp`/`nbf`
-  validation, bounded unknown-key refresh, shared-cache directive handling, ambiguous-key rejection) or OAuth
+  validation, bounded unknown-key refresh, shared-cache directive handling, ambiguous-key rejection,
+  concurrent authority misses coalesced in flight, cached keys usable during refresh) or OAuth
   introspection (`mode: introspection`, boolean `active`, OAuth client credentials, bounded LRU
   digest cache with configurable entry capacity), then maps configured claims into the existing
   identity context. Optional `bearer.dpop` enables RFC 9449 resource-server proof verification for

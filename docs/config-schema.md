@@ -103,8 +103,11 @@ local user-identity allow/deny decisions.
   plus `DPoP-Nonce` where configured. JWKS/introspection authority failures
   fail closed as `502`. Verified request `Authorization` headers are not
   stripped when forwarded. Authority response bodies and total request time are
-  bounded; introspection caches are bounded LRU keyed only by token digest, and
-  neither cache holds a lock across network awaits.
+  bounded; introspection caches are bounded LRU keyed only by token digest.
+  Cache locks only guard state transitions and are never held across network
+  awaits; concurrent JWKS fetches and concurrent introspection misses for the
+  same token are coalesced in flight, and cached JWKS keys remain usable while a
+  refresh is in flight.
 - `signed_assertion` verifies a compact JWT assertion from an explicit
   `assertion.header` (with optional case-sensitive `prefix`) using static key
   material from `secret_env` (HMAC HS256/384/512) and/or `public_key_env`
