@@ -2213,28 +2213,33 @@ async fn check_response_library_boundary<R: super::execution::ModuleResponseCarr
 }
 
 #[tokio::test]
-async fn downstream_module_library_boundary_preserves_and_mutates_both_carriers() {
+async fn module_library_boundary_preserves_and_mutates_both_carriers() {
     use qpx_core::http_message::Response as OwnerResponse;
-    for framing in [
-        vec![],
-        vec!["0"],
-        vec!["0007", "7"],
-        vec!["malformed"],
-        vec!["7", "8"],
+    for stage in [
+        HttpModuleStage::DownstreamResponse,
+        HttpModuleStage::UpstreamResponse,
     ] {
-        for abort_body in [false, true] {
-            check_response_library_boundary::<Response<Body>>(
-                HttpModuleStage::DownstreamResponse,
-                framing.clone(),
-                abort_body,
-            )
-            .await;
-            check_response_library_boundary::<OwnerResponse<Body>>(
-                HttpModuleStage::DownstreamResponse,
-                framing.clone(),
-                abort_body,
-            )
-            .await;
+        for framing in [
+            vec![],
+            vec!["0"],
+            vec!["0007", "7"],
+            vec!["malformed"],
+            vec!["7", "8"],
+        ] {
+            for abort_body in [false, true] {
+                check_response_library_boundary::<Response<Body>>(
+                    stage,
+                    framing.clone(),
+                    abort_body,
+                )
+                .await;
+                check_response_library_boundary::<OwnerResponse<Body>>(
+                    stage,
+                    framing.clone(),
+                    abort_body,
+                )
+                .await;
+            }
         }
     }
 }
@@ -2290,33 +2295,6 @@ async fn downstream_owner_without_module_calls_keeps_exact_framing_and_applies_p
                 .unwrap(),
             "untouched"
         );
-    }
-}
-
-#[tokio::test]
-async fn upstream_module_library_boundary_preserves_and_mutates_both_carriers() {
-    use qpx_core::http_message::Response as OwnerResponse;
-    for framing in [
-        vec![],
-        vec!["0"],
-        vec!["0007", "7"],
-        vec!["malformed"],
-        vec!["7", "8"],
-    ] {
-        for abort_body in [false, true] {
-            check_response_library_boundary::<Response<Body>>(
-                HttpModuleStage::UpstreamResponse,
-                framing.clone(),
-                abort_body,
-            )
-            .await;
-            check_response_library_boundary::<OwnerResponse<Body>>(
-                HttpModuleStage::UpstreamResponse,
-                framing.clone(),
-                abort_body,
-            )
-            .await;
-        }
     }
 }
 
