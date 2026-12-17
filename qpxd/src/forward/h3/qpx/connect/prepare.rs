@@ -6,11 +6,13 @@ use super::super::super::connect::tcp::{
     is_connect_tcp_protocol_token, parse_connect_tcp_target, validate_connect_tcp_scheme,
 };
 use super::super::connect_upstream::validate_qpx_connect_head;
-use super::super::response::send_qpx_static_response;
+use super::super::response::{send_qpx_response_stream, send_qpx_static_response};
 use super::ForwardQpxHandler;
 use crate::destination::DestinationInputs;
 use crate::http::protocol::incremental::incremental_enabled;
-use crate::policy_context::{ResolvedIdentity, resolve_identity, sanitize_headers_for_policy};
+use crate::policy_context::{
+    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
+};
 use crate::rate_limit::RateLimitContext;
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
@@ -97,7 +99,32 @@ pub(super) async fn prepare_qpx_connect_request(
     let Some(validated) = validate_connect_request(&mut input).await? else {
         return Ok(None);
     };
-    let context = build_connect_policy_context(&input, validated).await?;
+    let context = match build_connect_policy_context(&input, validated).await {
+        Ok(context) => context,
+        Err(error) => {
+            let state = input.handler.runtime.state();
+            if let Some(response) = identity_response_for_error(
+                input.req_head.method(),
+                http::Version::HTTP_3,
+                state.plan.identity.proxy_name.as_ref(),
+                &error,
+            ) {
+                send_qpx_response_stream(
+                    input.req_stream,
+                    response?,
+                    input.req_head.method(),
+                    state.plan.limits.body.max_h3_response_body_bytes,
+                    crate::forward::h3::h3_response_send_timeout(
+                        state.plan.limits.timeouts.h3_read_timeout_ms,
+                        None,
+                    ),
+                )
+                .await?;
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    };
     let Some(evaluated) = evaluate_connect_policy(&mut input, context).await? else {
         return Ok(None);
     };
@@ -631,7 +658,8 @@ async fn build_connect_policy_context(
         input.conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),

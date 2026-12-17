@@ -14,11 +14,12 @@ use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response as blocked;
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::{
-    H3ServerRequestStream, h3_static_response_send_timeout, send_h3_static_response,
+    H3ServerRequestStream, h3_static_response_send_timeout, send_h3_response,
+    send_h3_static_response,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, enforce_decision_service, resolve_identity,
-    sanitize_headers_for_policy,
+    DecisionServiceInput, DecisionServiceMode, enforce_decision_service,
+    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::config::{ActionKind, ConnectUdpConfig};
@@ -112,13 +113,36 @@ pub(crate) async fn prepare_h3_connect_request(
         conn.remote_addr.ip(),
         &mut sanitized_headers,
     )?;
-    let mut identity = resolve_identity(
+    let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) = identity_response_for_error(
+                req_head.method(),
+                http::Version::HTTP_3,
+                proxy_name,
+                &error,
+            ) {
+                send_h3_response(
+                    response?,
+                    req_head.method(),
+                    req_stream,
+                    max_h3_response_body_bytes,
+                    response_send_timeout,
+                )
+                .await?;
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    };
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),

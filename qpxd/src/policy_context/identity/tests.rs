@@ -40,8 +40,8 @@ fn effective_policy_context_merges_sources_and_overlay_decision_service() {
     );
 }
 
-#[test]
-fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
+#[tokio::test]
+async fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
     let state = runtime_with_identity_sources(
         r#"- name: headers
   type: trusted_headers
@@ -112,6 +112,7 @@ fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
         Some(&headers),
         None,
     )
+    .await
     .expect("trusted identity");
     assert_eq!(trusted.user.as_deref(), Some("alice"));
     assert_eq!(trusted.groups, ["eng", "ops"]);
@@ -131,6 +132,7 @@ fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
         Some(&headers),
         None,
     )
+    .await
     .expect("untrusted identity");
     assert!(untrusted.user.is_none());
     assert!(untrusted.groups.is_empty());
@@ -172,8 +174,8 @@ fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
     );
 }
 
-#[test]
-fn trusted_header_sanitization_respects_shared_header_trust() {
+#[tokio::test]
+async fn trusted_header_sanitization_respects_shared_header_trust() {
     let state = runtime_with_identity_sources(
         r#"- name: provider-a
   type: trusted_headers
@@ -229,6 +231,7 @@ fn trusted_header_sanitization_respects_shared_header_trust() {
         Some(&from_a),
         None,
     )
+    .await
     .expect("provider A identity");
     assert_eq!(identity_a.user.as_deref(), Some("alice"));
 
@@ -243,6 +246,7 @@ fn trusted_header_sanitization_respects_shared_header_trust() {
         Some(&from_a),
         None,
     )
+    .await
     .expect("provider B identity");
     assert!(identity_b.user.is_none());
 
@@ -293,6 +297,7 @@ fn trusted_header_sanitization_respects_shared_header_trust() {
         Some(&from_untrusted),
         None,
     )
+    .await
     .expect("no identity from untrusted peer");
     assert!(untrusted_identity.user.is_none());
 }
@@ -314,8 +319,8 @@ fn peer_certificate_with_uri_and_cn(uri: Option<&str>, cn: &str) -> Vec<Vec<u8>>
 }
 
 #[cfg(feature = "tls-rustls")]
-#[test]
-fn mtls_subject_maps_san_uri_then_subject_cn() {
+#[tokio::test]
+async fn mtls_subject_maps_san_uri_then_subject_cn() {
     let state = runtime_with_identity_sources(
         r#"- name: partner-mtls
   type: mtls_subject
@@ -342,6 +347,7 @@ fn mtls_subject_maps_san_uri_then_subject_cn() {
         None,
         Some(&with_uri),
     )
+    .await
     .expect("identity");
     assert_eq!(identity.user.as_deref(), Some("alice"));
     assert_eq!(identity.auth_strength.as_deref(), Some("mTLS"));
@@ -356,18 +362,20 @@ fn mtls_subject_maps_san_uri_then_subject_cn() {
         None,
         Some(&fallback),
     )
+    .await
     .expect("identity");
     assert_eq!(identity.user.as_deref(), Some("bob"));
 
     let none = resolve_identity(&state, &policy, IpAddr::V4(Ipv4Addr::LOCALHOST), None, None)
+        .await
         .expect("identity");
     assert!(none.user.is_none());
     assert!(none.identity_source.is_none());
 }
 
 #[cfg(feature = "tls-rustls")]
-#[test]
-fn mtls_subject_merges_with_trusted_header_identity() {
+#[tokio::test]
+async fn mtls_subject_merges_with_trusted_header_identity() {
     let state = runtime_with_identity_sources(
         r#"- name: headers
   type: trusted_headers
@@ -402,6 +410,7 @@ fn mtls_subject_merges_with_trusted_header_identity() {
         Some(&headers),
         Some(&certs),
     )
+    .await
     .expect("identity");
     assert_eq!(identity.user.as_deref(), Some("header-user"));
     assert_eq!(identity.auth_strength.as_deref(), Some("mTLS"));

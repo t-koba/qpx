@@ -66,11 +66,37 @@ local user-identity allow/deny decisions.
   It is valid only
   when the reverse edge configures `tls.client_ca`, which verifies client
   certificates before their subjects are used.
+- `bearer` validates an incoming `Authorization: Bearer` credential and maps
+  configured claims into identity fields. `bearer.source.mode: jwt` requires
+  `issuer`, `audience`, and a `jwks_url` using HTTPS (or loopback HTTP), with
+  optional permitted asymmetric `algorithms` from `RS256`, `RS384`, `RS512`,
+  `ES256`, `ES384`, `EdDSA` (default `RS256`, `ES256`) and
+  `clock_skew_seconds` (default `60`, range `0`–`300`). JWT validation checks the signature,
+  issuer, audience, required `exp`, and optional `nbf`; unknown-key refreshes
+  are limited per source by `jwks_refresh_cooldown_seconds` (default `30`, range
+  `1`–`300`) and ambiguous key matches are rejected. JWKS `no-store`, `no-cache`, and `private` responses are not retained; while no usable key set is available,
+  refreshes are bounded by the same cooldown and requests fail as `502` until
+  another fetch is permitted.
+  `mode: introspection` requires an HTTPS/loopback-HTTP `endpoint`, `client_id`,
+  `client_secret_env`, positive/negative cache TTLs, and accepts only a boolean
+  `active`; client credentials are sent with OAuth `client_secret_basic`.
+  `cache_max_entries` bounds the in-memory introspection LRU (default `1024`).
+  Both modes require `authority_timeout_ms` (default `5000`) and at least one
+  `claims` mapping (`user_from_sub`, `user`, `groups`, `roles`, `entitlements`,
+  `device_id`, `posture`, `tenant`, `auth_strength`, `idp`,
+  `groups_separator`). No credential means no identity from this source, and a
+  different `Authorization` scheme is not claimed. Malformed, duplicate, or
+  invalid Bearer credentials return `401` with
+  `WWW-Authenticate: Bearer error="invalid_token"`; JWKS/introspection
+  authority failures fail closed as `502`. Verified request `Authorization`
+  headers are not stripped when forwarded. Authority response bodies and total
+  request time are bounded; introspection caches are bounded LRU keyed only by
+  token digest, and neither cache holds a lock across network awaits.
 - An absent or unrecognized header/certificate claim produces no corresponding
-  identity value. These mappings do not authenticate directory accounts or
-  validate incoming Bearer/JWT credentials, introspection responses, DPoP
-  proofs, or signed assertions. qid or another authority remains responsible for
-  identity issuance, sessions, tokens, and user-level policy decisions.
+  identity value. These mappings do not authenticate directory accounts,
+  implement DPoP or signed assertions, or issue tokens/sessions; qid or another
+  authority remains responsible for identity issuance, sessions, tokens, and
+  user-level policy decisions.
 
 Example trusted-header configuration:
 
@@ -99,6 +125,33 @@ edges:
 Define the referenced `edge-policy` service under
 `security.decisions.services`; the snippet shows the identity source and edge
 selection only.
+
+Example external Bearer JWT source:
+
+```yaml
+security:
+  identity_sources:
+    - name: external-jwt
+      type: bearer
+      bearer:
+        authority_timeout_ms: 5000
+        source:
+          mode: jwt
+          issuer: "https://issuer.example"
+          audience: "https://proxy.example"
+          algorithms: ["RS256", "ES256"]
+          jwks_url: "https://issuer.example/.well-known/jwks.json"
+          clock_skew_seconds: 60
+          jwks_refresh_cooldown_seconds: 30
+        claims:
+          user_from_sub: true
+          groups: groups
+          groups_separator: ","
+          tenant: tenant
+```
+
+For opaque tokens, use `mode: introspection` with `endpoint`, `client_id`,
+`client_secret_env`, and the positive/negative cache TTL settings.
 
 Cache backends support `redis`, `http`, and `disk` kinds. `disk` backends use
 `path`, `max_bytes`, and optional `sweep_interval_secs`; the path is created as

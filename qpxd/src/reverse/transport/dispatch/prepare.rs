@@ -151,4 +151,5 @@ pub(super) async fn prepare_reverse_request(
         selection,
         request_rpc,
     )
+    .await
 }

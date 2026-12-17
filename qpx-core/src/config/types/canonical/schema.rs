@@ -903,8 +903,9 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         }
                     },
                     // Loader (validate/security.rs validate_identity_sources)
-                    // accepts only trusted_headers and mtls_subject sources and
-                    // validates peers, headers and map outputs in the loader.
+                    // accepts trusted_headers, mtls_subject and bearer sources
+                    // and validates peers, headers, map outputs, bearer
+                    // authority URLs and claim mappings in the loader.
                     "identity_sources": {
                         "type": "array",
                         "items": {
@@ -913,7 +914,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "required": ["name", "type"],
                             "properties": {
                                 "name": {"type": "string"},
-                                "type": {"enum": ["trusted_headers", "mtls_subject"]},
+                                "type": {"enum": ["trusted_headers", "mtls_subject", "bearer"]},
                                 "from": {
                                     "type": "object",
                                     "additionalProperties": false,
@@ -944,6 +945,66 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                         "user_from_subject_cn": {"type": "boolean"},
                                         "auth_strength": {"type": ["string", "null"]},
                                         "idp": {"type": ["string", "null"]}
+                                    }
+                                },
+                                "bearer": {
+                                    "type": ["object", "null"],
+                                    "additionalProperties": false,
+                                    "required": ["source"],
+                                    "properties": {
+                                        "authority_timeout_ms": {"type": "integer", "minimum": 1},
+                                        "source": {
+                                            "oneOf": [
+                                                {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": ["mode", "issuer", "audience", "jwks_url"],
+                                                    "properties": {
+                                                        "mode": {"const": "jwt"},
+                                                        "issuer": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                                        "audience": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                                        "algorithms": {
+                                                            "type": "array",
+                                                            "items": {"enum": ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"]}
+                                                        },
+                                                        "jwks_url": {"type": "string", "minLength": 1},
+                                                        "clock_skew_seconds": {"type": "integer", "minimum": 0, "maximum": 300},
+                                                        "jwks_refresh_cooldown_seconds": {"type": "integer", "minimum": 1, "maximum": 300}
+                                                    }
+                                                },
+                                                {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": ["mode", "endpoint", "client_id", "client_secret_env"],
+                                                    "properties": {
+                                                        "mode": {"const": "introspection"},
+                                                        "endpoint": {"type": "string", "minLength": 1},
+                                                        "client_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                                        "client_secret_env": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                                        "positive_cache_seconds": {"type": "integer", "minimum": 1},
+                                                        "negative_cache_seconds": {"type": "integer", "minimum": 1},
+                                                        "cache_max_entries": {"type": "integer", "minimum": 1}
+                                                    }
+                                                }
+                                            ]
+                                        },
+                                        "claims": {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "user": {"type": ["string", "null"]},
+                                                "groups": {"type": ["string", "null"]},
+                                                "roles": {"type": ["string", "null"]},
+                                                "entitlements": {"type": ["string", "null"]},
+                                                "device_id": {"type": ["string", "null"]},
+                                                "posture": {"type": ["string", "null"]},
+                                                "tenant": {"type": ["string", "null"]},
+                                                "auth_strength": {"type": ["string", "null"]},
+                                                "idp": {"type": ["string", "null"]},
+                                                "user_from_sub": {"type": "boolean"},
+                                                "groups_separator": {"type": ["string", "null"]}
+                                            }
+                                        }
                                     }
                                 },
                                 "strip_from_untrusted": {"type": ["boolean", "null"], "default": true}

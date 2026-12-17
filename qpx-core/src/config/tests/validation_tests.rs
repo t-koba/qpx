@@ -6,21 +6,6 @@ fn load_config_rejects_removed_identity_features() {
         serde_json::json!({
             "edges": [],
             "security": {"identity_sources": [{
-                "name": "oauth",
-                "type": "bearer",
-                "bearer": {
-                    "source": {
-                        "mode": "jwt",
-                        "issuer": "https://issuer.example",
-                        "audience": "api",
-                        "jwks_url": "https://issuer.example/jwks"
-                    }
-                }
-            }]}
-        }),
-        serde_json::json!({
-            "edges": [],
-            "security": {"identity_sources": [{
                 "name": "assertion",
                 "type": "signed_assertion",
                 "assertion": {"header": "x-assertion"}
@@ -42,12 +27,275 @@ fn load_config_rejects_removed_identity_features() {
     ];
     for config in configs {
         let error = serde_json::from_value::<crate::config::Config>(config)
-            .expect_err("qpx accepts only trusted-header and mTLS subject identity mapping");
+            .expect_err("qpx accepts only identity mappings and external bearer verification");
         assert!(
             error.to_string().contains("unknown field")
                 || error.to_string().contains("unknown variant")
                 || error.to_string().contains("did not match any variant"),
             "unexpected error: {error}"
+        );
+    }
+}
+
+#[test]
+fn load_config_validates_bearer_identity_sources() {
+    let valid = [
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "jwt",
+                "type": "bearer",
+                "bearer": {
+                    "authority_timeout_ms": 500,
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "api",
+                        "algorithms": ["RS256", "ES256", "EdDSA"],
+                        "jwks_url": "https://issuer.example/jwks",
+                        "clock_skew_seconds": 30,
+                        "jwks_refresh_cooldown_seconds": 12
+                    },
+                    "claims": {
+                        "user_from_sub": true,
+                        "groups": "groups",
+                        "groups_separator": ","
+                    }
+                }
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "opaque",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "introspection",
+                        "endpoint": "http://127.0.0.1:9000/introspect",
+                        "client_id": "qpx",
+                        "client_secret_env": "QPX_TEST_INTROSPECTION_SECRET",
+                        "positive_cache_seconds": 30,
+                        "negative_cache_seconds": 3,
+                        "cache_max_entries": 8
+                    },
+                    "claims": {"user": "sub", "roles": "roles"}
+                }
+            }]}
+        }),
+    ];
+    for case in valid {
+        load_config_value(
+            serde_yaml::to_value(case).expect("yaml"),
+            "bearer validation",
+        )
+        .expect("valid bearer identity source");
+    }
+
+    let jwt = |source: serde_json::Value, claims: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "jwt",
+                "type": "bearer",
+                "bearer": {"source": source, "claims": claims}
+            }]}
+        })
+    };
+    let jwt_source = serde_json::json!({
+        "mode": "jwt",
+        "issuer": "https://issuer.example",
+        "audience": "api",
+        "jwks_url": "https://issuer.example/jwks"
+    });
+    let introspection = |source: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "opaque",
+                "type": "bearer",
+                "bearer": {"source": source, "claims": {"user": "sub"}}
+            }]}
+        })
+    };
+    let cases = [
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks", "algorithms": ["HS256"]
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "algorithm is unsupported",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks", "algorithms": ["none"]
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "algorithm is unsupported",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "http://issuer.example/jwks"
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "must use https or loopback http",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks", "public_key_env": "KEY"
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "unknown field",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks",
+                    "jwks_refresh_cooldown_seconds": 0
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "jwks_refresh_cooldown_seconds must be between 1 and 300",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks",
+                    "jwks_refresh_cooldown_seconds": 301
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "jwks_refresh_cooldown_seconds must be between 1 and 300",
+        ),
+        (
+            jwt(
+                serde_json::json!({
+                    "mode": "jwt", "issuer": "iss", "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks",
+                    "clock_skew_seconds": 301
+                }),
+                serde_json::json!({"user_from_sub": true}),
+            ),
+            "clock_skew_seconds must not exceed 300",
+        ),
+        (
+            jwt(jwt_source.clone(), serde_json::json!({})),
+            "requires at least one claim mapping",
+        ),
+        (
+            introspection(serde_json::json!({
+                "mode": "introspection", "endpoint": "http://auth.example/introspect",
+                "client_id": "qpx", "client_secret_env": "SECRET"
+            })),
+            "must use https or loopback http",
+        ),
+        (
+            introspection(serde_json::json!({
+                "mode": "introspection", "endpoint": "https://auth.example/introspect",
+                "client_id": "qpx", "client_secret_env": "SECRET",
+                "positive_cache_seconds": 0
+            })),
+            "cache limits must be positive",
+        ),
+        (
+            introspection(serde_json::json!({
+                "mode": "introspection", "endpoint": "https://auth.example/introspect",
+                "client_id": "qpx", "client_secret_env": "SECRET",
+                "cache_max_entries": 0
+            })),
+            "cache limits must be positive",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+                "security": {"identity_sources": [{
+                    "name": "opaque", "type": "introspection",
+                    "bearer": {"source": jwt_source.clone(), "claims": {"user_from_sub": true}}
+                }]}
+            }),
+            "unknown variant",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+                "security": {"identity_sources": [{
+                    "name": "headers",
+                    "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user"},
+                    "bearer": {"source": jwt_source.clone(), "claims": {"user_from_sub": true}}
+                }]}
+            }),
+            "contains fields for another identity source type",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+                "security": {"identity_sources": [{
+                    "name": "jwt",
+                    "type": "bearer",
+                    "strip_from_untrusted": false,
+                    "bearer": {"source": jwt_source, "claims": {"user_from_sub": true}}
+                }]}
+            }),
+            "only supports bearer configuration",
+        ),
+    ];
+    for (case, expected) in cases {
+        let err = load_config_value(serde_yaml::to_value(case).expect("yaml"), "bearer")
+            .expect_err("invalid bearer identity configuration must fail");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
         );
     }
 }

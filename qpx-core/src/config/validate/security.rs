@@ -3,13 +3,35 @@ use cidr::IpCidr;
 use std::collections::HashSet;
 
 use super::super::types::{
-    AuthConfig, DecisionServiceConfig, DecisionServiceDriver, DecisionServiceMappingTargetDocument,
-    DestinationResolutionConfig, DestinationResolutionOverrideConfig, HttpGuardProfileConfig,
-    IdentitySourceConfig, IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod,
-    RateLimitProfileConfig, UpstreamTlsTrustProfileConfig,
+    AuthConfig, BearerIdentitySourceConfig, DecisionServiceConfig, DecisionServiceDriver,
+    DecisionServiceMappingTargetDocument, DestinationResolutionConfig,
+    DestinationResolutionOverrideConfig, HttpGuardProfileConfig, IdentitySourceConfig,
+    IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod, RateLimitProfileConfig,
+    UpstreamTlsTrustProfileConfig,
 };
 use super::rules::{validate_header_name, validate_rate_limit_config};
 use super::upstreams::validate_upstream_tls_trust_config;
+
+fn validate_secure_or_loopback_url(value: &str, context: &str) -> Result<()> {
+    let url =
+        url::Url::parse(value.trim()).map_err(|error| anyhow!("{context} is invalid: {error}"))?;
+    let loopback = url.scheme() == "http"
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            None => false,
+        };
+    if url.scheme() != "https" && !loopback {
+        return Err(anyhow!("{context} must use https or loopback http"));
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(anyhow!(
+            "{context} must not contain credentials or a fragment"
+        ));
+    }
+    Ok(())
+}
 
 pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig]) -> Result<()> {
     let mut names = HashSet::new();
@@ -43,8 +65,146 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
         }
 
         match source.kind {
+            IdentitySourceKind::Bearer => {
+                if !source.from.trusted_peers.is_empty()
+                    || source.headers.is_some()
+                    || source.map.is_some()
+                    || source.strip_from_untrusted.is_some()
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} type=bearer only supports bearer configuration",
+                        source.name
+                    ));
+                }
+                let bearer = source.bearer.as_ref().ok_or_else(|| {
+                    anyhow!(
+                        "identity_sources {} type=bearer requires bearer configuration",
+                        source.name
+                    )
+                })?;
+                if bearer.authority_timeout_ms == 0 {
+                    return Err(anyhow!(
+                        "identity_sources {} bearer.authority_timeout_ms must be positive",
+                        source.name
+                    ));
+                }
+                match &bearer.source {
+                    BearerIdentitySourceConfig::Jwt {
+                        issuer,
+                        audience,
+                        algorithms,
+                        jwks_url,
+                        jwks_refresh_cooldown_seconds,
+                        clock_skew_seconds,
+                        ..
+                    } => {
+                        if issuer.trim().is_empty() || audience.trim().is_empty() {
+                            return Err(anyhow!(
+                                "identity_sources {} bearer JWT issuer and audience are required",
+                                source.name
+                            ));
+                        }
+                        if !(1..=300).contains(jwks_refresh_cooldown_seconds) {
+                            return Err(anyhow!(
+                                "identity_sources {} bearer.jwks_refresh_cooldown_seconds must be between 1 and 300",
+                                source.name
+                            ));
+                        }
+                        if *clock_skew_seconds > 300 {
+                            return Err(anyhow!(
+                                "identity_sources {} bearer.clock_skew_seconds must not exceed 300",
+                                source.name
+                            ));
+                        }
+                        for algorithm in algorithms {
+                            if !matches!(
+                                algorithm.as_str(),
+                                "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "EdDSA"
+                            ) {
+                                return Err(anyhow!(
+                                    "identity_sources {} bearer JWT algorithm is unsupported: {}",
+                                    source.name,
+                                    algorithm
+                                ));
+                            }
+                        }
+                        validate_secure_or_loopback_url(
+                            jwks_url,
+                            &format!("identity_sources {} bearer.jwks_url", source.name),
+                        )?;
+                    }
+                    BearerIdentitySourceConfig::Introspection {
+                        endpoint,
+                        client_id,
+                        client_secret_env,
+                        positive_cache_seconds,
+                        negative_cache_seconds,
+                        cache_max_entries,
+                    } => {
+                        if client_id.trim().is_empty() || client_secret_env.trim().is_empty() {
+                            return Err(anyhow!(
+                                "identity_sources {} introspection client credentials are required",
+                                source.name
+                            ));
+                        }
+                        if *positive_cache_seconds == 0
+                            || *negative_cache_seconds == 0
+                            || *cache_max_entries == 0
+                        {
+                            return Err(anyhow!(
+                                "identity_sources {} introspection cache limits must be positive",
+                                source.name
+                            ));
+                        }
+                        validate_secure_or_loopback_url(
+                            endpoint,
+                            &format!(
+                                "identity_sources {} bearer.introspection.endpoint",
+                                source.name
+                            ),
+                        )?;
+                    }
+                }
+                let claims = &bearer.claims;
+                if let Some(separator) = claims.groups_separator.as_deref()
+                    && separator.is_empty()
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} bearer.claims.groups_separator must not be empty when set",
+                        source.name
+                    ));
+                }
+                let mut any = claims.user_from_sub;
+                for (label, claim) in [
+                    ("user", claims.user.as_deref()),
+                    ("groups", claims.groups.as_deref()),
+                    ("roles", claims.roles.as_deref()),
+                    ("entitlements", claims.entitlements.as_deref()),
+                    ("device_id", claims.device_id.as_deref()),
+                    ("posture", claims.posture.as_deref()),
+                    ("tenant", claims.tenant.as_deref()),
+                    ("auth_strength", claims.auth_strength.as_deref()),
+                    ("idp", claims.idp.as_deref()),
+                ] {
+                    if let Some(claim) = claim {
+                        if claim.trim().is_empty() {
+                            return Err(anyhow!(
+                                "identity_sources {} bearer.claims.{label} must not be empty when set",
+                                source.name
+                            ));
+                        }
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Err(anyhow!(
+                        "identity_sources {} bearer requires at least one claim mapping",
+                        source.name
+                    ));
+                }
+            }
             IdentitySourceKind::TrustedHeaders => {
-                if source.map.is_some() {
+                if source.bearer.is_some() || source.map.is_some() {
                     return Err(anyhow!(
                         "identity_sources {} type=trusted_headers contains fields for another identity source type",
                         source.name
@@ -105,6 +265,12 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                 }
             }
             IdentitySourceKind::MtlsSubject => {
+                if source.bearer.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=mtls_subject does not support bearer configuration",
+                        source.name
+                    ));
+                }
                 if source.strip_from_untrusted.is_some() {
                     return Err(anyhow!(
                         "identity_sources {} strip_from_untrusted applies only to trusted_headers",

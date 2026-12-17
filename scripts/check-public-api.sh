@@ -98,9 +98,10 @@ check_crate() {
 # Its text_pattern primitives share exactness, DNS suffix boundaries, and
 # ASCII-case-insensitive regex prefixes across prefilter, TLS trust, and destination;
 # callers retain their own normalization and the prefilter's case-sensitive parser.
-# The qpx auth boundary removes Digest/LDAP settings, identity-source configuration, and
-# local identity-group matching; qid owns identity and user-policy decisions.
-check_crate qpx-core eb744e5918a8ff8c4bdcda47c22c5cb9ff669b3424060e7fb529735782f131a1
+# qpx-core exposes edge identity-source configuration for trusted headers, verified mTLS,
+# external Bearer JWT/JWKS and introspection. qpx verifies external credentials and maps them
+# into its decision-service context; qid retains identity issuance, sessions and user policy.
+check_crate qpx-core fc60cd9432684e5a4c0683223cacd5d29c7ada9475ed231f5e945ae975d19973
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

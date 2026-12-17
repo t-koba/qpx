@@ -67,15 +67,33 @@ apply to new connections.
 
 ## Identity context for external decisions
 
-`security.identity_sources` can map headers from configured `trusted_peers` or
-subjects from verified reverse-edge client certificates. Select sources with
+`security.identity_sources` can map headers from configured `trusted_peers`,
+subjects from verified reverse-edge client certificates, or claims from
+verified external Bearer credentials. Select sources with
 `policy_context.identity_sources` on an edge or reverse route. When a
 `decision_service` is selected, qpx passes the mapped context to it; qpx does
-not make local user-identity decisions. Mapped headers are stripped when no
-source trusts the direct peer for that header; each selected source still maps
-identity only when its own CIDRs match. Token validation,
-introspection, DPoP, signed assertions, and user/session authority are not
-currently provided by these mappings. See
+not make local user-identity decisions. Mapped trusted headers are stripped when
+no source trusts the direct peer for that header; each selected source still
+maps identity only when its own CIDRs match.
+
+A `bearer` source validates either a JWT access token against a configured
+HTTPS/loopback-HTTP JWKS endpoint (`mode: jwt`; asymmetric RS256/384/512,
+ES256/384 or EdDSA only, with issuer, audience, required `exp`, optional `nbf`
+and configured skew) or an opaque token through OAuth introspection
+(`mode: introspection`; configured client credentials via `client_secret_env`,
+`active: true` required; `cache_max_entries` defaults to `1024`). JWT unknown-key
+refreshes are limited per source by `jwks_refresh_cooldown_seconds` (default
+`30`, range `1`–`300`), and `no-store`, `no-cache`, or `private` JWKS responses
+are not retained. The standard
+`Authorization: Bearer` header is used; other schemes are ignored by this
+source, malformed/duplicate/invalid credentials return `401` with
+`WWW-Authenticate: Bearer error="invalid_token"`, and required authority
+failures return `502`. A valid request's `Authorization` header is not stripped
+before forwarding. JWKS/introspection caches hold token/key state in memory
+with bounded TTLs (introspection caches are bounded LRU keyed only by token
+digest and configured maximum entries). DPoP, signed assertions, static-key alternatives,
+custom token headers, token issuance, and local user/session authority remain
+outside qpx; see
 [`docs/enterprise-edge-scope.md`](../docs/enterprise-edge-scope.md#identity-context-at-the-edge)
 and the `forward-decision-service.yaml` and `reverse-mtls-client-auth.yaml`
 examples.
@@ -117,7 +135,7 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 ### 02-secure-egress (`config/usecases/02-secure-egress`)
 - `forward-upstream-chain.yaml`: forward proxy chained to upstream proxy.
 - `forward-local-auth-basic.yaml`: optional local Basic authentication for small standalone deployments; requires the `qpxd` `auth-basic` feature.
-- `forward-decision-service.yaml`: provider-neutral external policy callout with trusted-header identity mapping.
+- `forward-decision-service.yaml`: provider-neutral external policy callout with trusted-header and external Bearer identity mapping examples.
 - `forward-tls-inspection-selective.yaml`: selective TLS inspection/tunnel/block.
 - `forward-adblock-privacy.yaml`: ad/tracker blocking profile.
 - `forward-firewall-style-policy.yaml`: firewall-style multi-condition rules.
@@ -320,13 +338,17 @@ cargo build -p qpxd -p qpxf
 - Runtime knobs worth calling out explicitly: `runtime.max_h3_streams_per_connection`, `runtime.upstream_http_timeout_ms`, `runtime.upstream_max_idle_connections_per_origin`, `runtime.h2_initial_stream_window_size_bytes`, `runtime.h2_initial_connection_window_size_bytes`, `runtime.max_observed_request_body_bytes`, `runtime.max_observed_response_body_bytes`, `runtime.trace_enabled`, and `runtime.trace_reflect_all_headers`. See `runtime-multicore-scaling.yaml` and `config/qpx.example.yaml`.
 - `forward-trace-debug.yaml` is the dedicated loopback-only sample for TRACE diagnostics. Keep `trace_reflect_all_headers: false` unless you explicitly need full header echo for local troubleshooting.
 - Optional built-in authentication is local Basic only and is disabled unless qpxd is built
-  with `auth-basic`. See `forward-local-auth-basic.yaml`. qpx can also map trusted headers and
-  verified reverse-edge mTLS subjects into external decision context; those mappings do not
-  perform directory authentication or local user-identity decisions.
-- qpx currently does not validate incoming Bearer/JWT credentials, introspection responses, DPoP
-  proofs, or signed assertions. The generic decision service excludes incoming `Authorization`,
-  `Proxy-Authorization`, and `Cookie` values; selected headers remain caller-supplied facts unless
-  they are mapped by a configured trusted-header source.
+  with `auth-basic`. See `forward-local-auth-basic.yaml`. qpx can also map trusted headers,
+  verified reverse-edge mTLS subjects, and configured external Bearer credentials into external
+  decision context; those mappings do not perform directory authentication or local user-identity
+  decisions.
+- Configured `bearer` sources validate JWT access tokens through JWKS (with bounded unknown-key
+  refresh and shared-cache directive handling) or opaque tokens through OAuth introspection (with a configurable
+  LRU entry limit) and map only configured claims into identity context; DPoP proofs, signed
+  assertions, token/session issuance, and static-key alternatives are not supported. The generic
+  decision service excludes incoming `Authorization`, `Proxy-Authorization`, and `Cookie` values;
+  selected headers remain caller-supplied facts unless they are mapped by a configured
+  trusted-header source.
 - Configured identity headers are stripped from untrusted peers by default. Other identity-shaped
   headers follow the ordinary request-header policy; remove or overwrite them before an origin
   treats them as identity.

@@ -24,7 +24,8 @@ pub use load::{
 pub use types::{
     AccessLogConfig, AcmeConfig, AcmeDnsHookConfig, ActionConfig, ActionKind,
     AdaptiveThresholdConfig, ApiMetadataConfig, ApiMetadataLinkConfig, AuditIncludeField,
-    AuditLogConfig, AuthConfig, CacheBackendConfig, CachePolicyConfig, CachePurgeModuleConfig,
+    AuditLogConfig, AuthConfig, BearerClaimsConfig, BearerIdentityConfig,
+    BearerIdentitySourceConfig, CacheBackendConfig, CachePolicyConfig, CachePurgeModuleConfig,
     CacheWriterMode, CaptureBodyMode, CapturePlaintextPolicyConfig, CapturePolicyConfig,
     CaptureRedactionConfig, CertificateMatchConfig, ClientCertificateForwardingConfig, Config,
     ConnectIpConfig, ConnectTcpConfig, ConnectUdpConfig, ConsecutiveFailuresConfig,

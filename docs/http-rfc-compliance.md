@@ -202,15 +202,22 @@ assertions when configured, TLS, or mTLS. These credentials authenticate qpx
 to the token or decision-service endpoint; they do not validate the proxy
 caller's user credential.
 
-Incoming Bearer/JWT verification, JWKS discovery, token introspection, DPoP
-resource-server checks, and signed identity assertions are not currently
-implemented by qpx. qpx does support explicitly configured trusted-header and
+Configured external Bearer sources support JWT verification through a
+configured JWKS endpoint (asymmetric algorithms only, issuer/audience/`exp`/
+`nbf` validation, bounded unknown-key refresh) and opaque-token OAuth
+introspection (a boolean `active`), with malformed or invalid credentials
+failing closed as `401` with
+`WWW-Authenticate: Bearer error="invalid_token"` and authority failures as
+`502`. DPoP resource-server checks and signed identity assertions are not
+implemented by qpx. qpx also supports explicitly configured trusted-header and
 verified reverse-mTLS subject mapping into configured external decision
-context; those mappings are not token validation or a local user-policy decision. qid remains
+context; those mappings are not a local user-policy decision. qid remains
 responsible for identity issuance, sessions, tokens, user-level policy, and
 identity audit. qpx excludes incoming `Authorization`, `Proxy-Authorization`,
 and `Cookie` values from external decision-service signals, logs, audit records,
-and QPX-IPC metadata.
+and QPX-IPC metadata; a bearer source contributes only mapped claims to identity
+context and does not strip a verified request's `Authorization` before
+forwarding.
 
 External authorization supports the provider-neutral `authzen` and
 `schema_mapped_http` drivers. Effects are mapped to `QpxEnforceableEffectV1`,

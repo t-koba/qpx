@@ -80,9 +80,10 @@ pub use self::rules::{
     TlsFingerprintMatchConfig,
 };
 pub use self::security::{
-    AuthConfig, DecisionServiceAuthConfig, DecisionServiceAuthorityConfig,
-    DecisionServiceCacheConfig, DecisionServiceCapabilityConfig, DecisionServiceConfig,
-    DecisionServiceConstraintsConfig, DecisionServiceContractConfig, DecisionServiceDriver,
+    AuthConfig, BearerClaimsConfig, BearerIdentityConfig, BearerIdentitySourceConfig,
+    DecisionServiceAuthConfig, DecisionServiceAuthorityConfig, DecisionServiceCacheConfig,
+    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceConstraintsConfig,
+    DecisionServiceContractConfig, DecisionServiceDriver,
     DecisionServiceHttpMessageSignaturesConfig, DecisionServiceMappingRuleConfig,
     DecisionServiceMappingTargetDocument, DecisionServiceMtlsConfig,
     DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,

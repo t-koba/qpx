@@ -153,6 +153,43 @@ telemetry:
       encrypted: true
       max_chunk_bytes: 16384
 security:
+  identity_sources:
+  - name: external-jwt
+    type: bearer
+    bearer:
+      authority_timeout_ms: 5000
+      source:
+        mode: jwt
+        issuer: "https://issuer.example"
+        audience: "https://proxy.example"
+        algorithms: [RS256, ES256]
+        jwks_url: "https://issuer.example/.well-known/jwks.json"
+        clock_skew_seconds: 60
+        jwks_refresh_cooldown_seconds: 30
+      claims:
+        user_from_sub: true
+        groups: groups
+        groups_separator: ","
+        tenant: tenant
+        auth_strength: amr
+  # Opaque-token alternative for the same edge policy context:
+  # - name: external-opaque
+  #   type: bearer
+  #   bearer:
+  #     authority_timeout_ms: 5000
+  #     source:
+  #       mode: introspection
+  #       endpoint: "https://issuer.example/oauth/introspect"
+  #       client_id: qpxd
+  #       client_secret_env: QPX_INTROSPECTION_CLIENT_SECRET
+  #       positive_cache_seconds: 60
+  #       negative_cache_seconds: 5
+  #       cache_max_entries: 1024
+  #     claims:
+  #       user: sub
+  #       groups: groups
+  #       roles: roles
+  #       groups_separator: ","
   destination:
     defaults:
       precedence:

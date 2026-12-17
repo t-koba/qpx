@@ -31,8 +31,8 @@ use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, enforce_decision_service, resolve_identity,
-    sanitize_headers_for_policy,
+    DecisionServiceInput, DecisionServiceMode, enforce_decision_service,
+    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
 };
 use crate::rate_limit::RateLimitContext;
 use crate::runtime::Runtime;
@@ -104,13 +104,25 @@ pub(super) async fn handle_h2_extended_connect(
         direct_addr.ip(),
         &mut sanitized_headers,
     )?;
-    let mut identity = resolve_identity(
+    let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) =
+                identity_response_for_error(req.method(), req_version, proxy_name, &error)
+            {
+                return response;
+            }
+            return Err(error);
+        }
+    };
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -557,13 +569,25 @@ async fn handle_h2_connect_tcp(
     let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
     #[cfg(not(feature = "auth-basic"))]
     let auth_headers = sanitized_headers.clone();
-    let mut identity = resolve_identity(
+    let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) =
+                identity_response_for_error(req.method(), req_version, proxy_name, &error)
+            {
+                return response;
+            }
+            return Err(error);
+        }
+    };
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(target_host.as_str()),

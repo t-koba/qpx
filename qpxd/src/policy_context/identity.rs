@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use super::bearer::CompiledBearerIdentity;
+
 #[cfg(feature = "tls-rustls")]
 use x509_parser::certificate::X509Certificate;
 #[cfg(feature = "tls-rustls")]
@@ -149,6 +151,7 @@ pub(crate) struct CompiledHeaderSanitization {
 
 #[derive(Debug)]
 enum CompiledIdentitySourceKind {
+    Bearer(Box<CompiledBearerIdentity>),
     TrustedHeaders(Box<CompiledTrustedHeaders>),
     MtlsSubject(CompiledMtlsIdentityMap),
 }
@@ -217,6 +220,18 @@ pub(crate) fn compile_header_sanitization(
 impl CompiledIdentitySource {
     pub(crate) fn from_config(config: &IdentitySourceConfig) -> Result<Self> {
         let kind = match config.kind {
+            IdentitySourceKind::Bearer => {
+                let bearer = config.bearer.as_ref().ok_or_else(|| {
+                    anyhow!(
+                        "bearer identity source {} is missing configuration",
+                        config.name
+                    )
+                })?;
+                CompiledIdentitySourceKind::Bearer(Box::new(CompiledBearerIdentity::from_config(
+                    &config.name,
+                    bearer,
+                )?))
+            }
             IdentitySourceKind::TrustedHeaders => {
                 let headers = config
                     .headers
@@ -370,7 +385,7 @@ pub(crate) fn sanitize_headers_for_policy(
     Ok(())
 }
 
-pub(crate) fn resolve_identity(
+pub(crate) async fn resolve_identity(
     state: &RuntimeState,
     policy: &EffectivePolicyContext,
     direct_peer_ip: IpAddr,
@@ -386,6 +401,10 @@ pub(crate) fn resolve_identity(
             .get(source_name)
             .ok_or_else(|| anyhow!("identity source missing at runtime: {source_name}"))?;
         let extracted = match &source.kind {
+            CompiledIdentitySourceKind::Bearer(cfg) => match headers {
+                Some(headers) => cfg.extract(state, headers).await?,
+                None => ResolvedIdentity::default(),
+            },
             CompiledIdentitySourceKind::TrustedHeaders(cfg) => headers
                 .filter(|_| peer_matches(direct_peer_ip, &cfg.trusted_peers))
                 .map(|headers| cfg.extract(headers))

@@ -47,6 +47,8 @@ pub struct IdentitySourceConfig {
     #[serde(default)]
     pub map: Option<MtlsIdentityMapConfig>,
     #[serde(default)]
+    pub bearer: Option<BearerIdentityConfig>,
+    #[serde(default)]
     pub strip_from_untrusted: Option<bool>,
 }
 
@@ -55,6 +57,95 @@ pub struct IdentitySourceConfig {
 pub enum IdentitySourceKind {
     TrustedHeaders,
     MtlsSubject,
+    Bearer,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BearerIdentityConfig {
+    #[serde(default = "default_authority_timeout_ms")]
+    pub authority_timeout_ms: u64,
+    pub source: BearerIdentitySourceConfig,
+    #[serde(default)]
+    pub claims: BearerClaimsConfig,
+}
+
+fn default_authority_timeout_ms() -> u64 {
+    5000
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BearerIdentitySourceConfig {
+    Jwt {
+        issuer: String,
+        audience: String,
+        #[serde(default)]
+        algorithms: Vec<String>,
+        jwks_url: String,
+        #[serde(default = "default_bearer_clock_skew_seconds")]
+        clock_skew_seconds: u64,
+        #[serde(default = "default_jwks_refresh_cooldown_seconds")]
+        jwks_refresh_cooldown_seconds: u64,
+    },
+    Introspection {
+        endpoint: String,
+        client_id: String,
+        client_secret_env: String,
+        #[serde(default = "default_introspection_positive_cache_seconds")]
+        positive_cache_seconds: u64,
+        #[serde(default = "default_introspection_negative_cache_seconds")]
+        negative_cache_seconds: u64,
+        #[serde(default = "default_introspection_cache_max_entries")]
+        cache_max_entries: usize,
+    },
+}
+
+fn default_bearer_clock_skew_seconds() -> u64 {
+    60
+}
+
+fn default_jwks_refresh_cooldown_seconds() -> u64 {
+    30
+}
+
+fn default_introspection_positive_cache_seconds() -> u64 {
+    60
+}
+
+fn default_introspection_negative_cache_seconds() -> u64 {
+    5
+}
+
+fn default_introspection_cache_max_entries() -> usize {
+    1024
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BearerClaimsConfig {
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub groups: Option<String>,
+    #[serde(default)]
+    pub roles: Option<String>,
+    #[serde(default)]
+    pub entitlements: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub posture: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub auth_strength: Option<String>,
+    #[serde(default)]
+    pub idp: Option<String>,
+    #[serde(default)]
+    pub user_from_sub: bool,
+    #[serde(default)]
+    pub groups_separator: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

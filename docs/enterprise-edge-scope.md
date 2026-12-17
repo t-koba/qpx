@@ -12,15 +12,17 @@ transparent traffic; HTTP/1.1, HTTP/2, and HTTP/3; CONNECT and related tunnels;
 TLS termination, passthrough, and inspection; routing, caching, header control,
 rate limits, and traffic telemetry.
 
-qpx can map identity context supplied by a trusted upstream or established by
-verified TLS client authentication. It does not issue identities, sessions, or
-tokens, run user directories, or decide user policy locally. The current
-configuration supports trusted-header mapping and reverse-edge mTLS subject
-mapping. Incoming Bearer/JWT validation, JWKS discovery, token introspection,
-DPoP verification, and signed identity assertions are not currently
-implemented. Optional local Basic authentication remains available for small
-standalone deployments and tests; it is disabled unless qpxd is built with
-`auth-basic`.
+qpx can map identity context supplied by a trusted upstream, established by
+verified TLS client authentication, or verified from an external Bearer
+credential. It does not issue identities, sessions, or tokens, run user
+directories, or decide user policy locally. The current configuration supports
+trusted-header mapping, reverse-edge mTLS subject mapping, JWT access-token
+verification with configured JWKS, and opaque-token OAuth introspection.
+DPoP verification, signed identity assertions, token/session issuance, local
+identity-based allow/deny rules, directory authentication, and identity audit
+remain outside qpx. Optional local Basic authentication remains available for
+small standalone deployments and tests; it is disabled unless qpxd is built
+with `auth-basic`.
 
 ## Identity context at the edge
 
@@ -29,8 +31,9 @@ Identity sources are opt-in under `security.identity_sources` and selected by
 `decision_service` is selected, qpx sends the resulting identity context
 through its existing signal; qpx does not use it for local identity-based
 allow/deny rules. A
-selected and usable source is required to derive identity from headers or
-client certificates; optional local Basic authentication is a separate source.
+selected and usable source is required to derive identity from headers, client
+certificates, or a verified Bearer credential; optional local Basic
+authentication is a separate source.
 
 A `trusted_headers` source requires `from.trusted_peers` CIDRs and explicit
 header-to-field mappings. Trust is based on the immediate peer address, not a
@@ -50,6 +53,33 @@ selected only on a reverse edge with `tls.client_ca`; the TLS listener verifies
 the client certificate before its subject is used. A missing certificate or
 non-matching subject produces no user identity. This mapping does not replace
 user authentication or a policy decision by qid or another authority.
+
+A `bearer` source validates the standard `Authorization: Bearer` credential and
+maps configured claims into `ResolvedIdentity` fields. `mode: jwt` requires
+issuer and audience, a configured `jwks_url` (HTTPS or loopback HTTP) and an
+explicit allow-list of ring-supported asymmetric algorithms
+(`RS256/384/512`, `ES256/384`, `EdDSA`; `none` and HMAC are never accepted).
+It validates the signature, issuer, audience, required `exp`, and optional
+`nbf` with configured skew (0–300 seconds) and rejects ambiguous keys. An unknown `kid` may
+refresh the JWKS at the configured `jwks_refresh_cooldown_seconds` interval
+(default 30 seconds, range 1–300); a miss before then is rejected without an
+authority request, and a failed refresh against a still-fresh key set remains
+an invalid credential. JWKS `no-store`, `no-cache`, and `private` responses are not
+retained; without a usable key set, a refresh during cooldown returns `502`.
+`mode: introspection` posts the opaque token to the
+configured HTTPS/loopback-HTTP endpoint with OAuth `client_secret_basic`
+credentials from `client_secret_env` and requires a boolean `active`. Both
+modes use a bounded authority timeout and response body; required authority
+failures return `502`, while invalid or inactive credentials return `401`.
+Cached introspection state is a configured-capacity LRU keyed only by token
+digest with configured TTLs; cache locks are not held across network awaits. A missing credential produces no
+identity from this source, and a different `Authorization` scheme is not
+claimed. A malformed, duplicate, or invalid Bearer credential returns `401`
+with `WWW-Authenticate: Bearer error="invalid_token"`. A valid request's
+`Authorization` header is not stripped before forwarding. DPoP, signed
+assertions, static-key alternatives, custom token headers, token/session
+issuance, local identity allow/deny rules, directory authentication, and
+identity audit remain out of scope.
 
 Mapped identity fields are part of qpx's existing request context and may be
 included in structured access logs. Audit output remains the existing
@@ -114,6 +144,34 @@ edges:
           upstreams: ["http://127.0.0.1:8080"]
 ```
 
+Example external Bearer JWT source:
+
+```yaml
+security:
+  identity_sources:
+    - name: external-jwt
+      type: bearer
+      bearer:
+        authority_timeout_ms: 5000
+        source:
+          mode: jwt
+          issuer: "https://issuer.example"
+          audience: "https://proxy.example"
+          algorithms: ["RS256", "ES256"]
+          jwks_url: "https://issuer.example/.well-known/jwks.json"
+          clock_skew_seconds: 60
+          jwks_refresh_cooldown_seconds: 30
+        claims:
+          user_from_sub: true
+          groups: groups
+          groups_separator: ","
+          tenant: tenant
+```
+
+For opaque tokens, configure `mode: introspection` with `endpoint`,
+`client_id`, `client_secret_env`, `positive_cache_seconds`, and
+`negative_cache_seconds` instead of the JWT fields.
+
 The examples select an external decision service named `edge-policy`; configure
 its endpoint, contract, and response mapping under
 `security.decisions.services`. The service remains the policy decision point.
@@ -131,8 +189,9 @@ the service's supported result. Service-to-service authentication under
 `security.decisions.services[].auth` authenticates qpx to the decision service;
 it is not validation of the requesting user's credentials. Incoming
 `Authorization`, `Proxy-Authorization`, and `Cookie` values are excluded from
-the signal. Selected headers remain caller-supplied facts unless configured as
-a trusted identity source.
+the signal; a configured `bearer` source validates the credential and exposes
+only the mapped claims in identity context. Selected headers remain
+caller-supplied facts unless configured as a trusted identity source.
 
 The external service can be qid or another policy authority. qpx verifies only
 the edge credentials it currently supports, maps the resulting identity

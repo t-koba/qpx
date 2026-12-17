@@ -10,6 +10,21 @@ security:
       user: x-authenticated-user
       groups: x-authenticated-groups
     strip_from_untrusted: true
+  - name: external-jwt
+    type: bearer
+    bearer:
+      authority_timeout_ms: 5000
+      source:
+        mode: jwt
+        issuer: "https://issuer.example"
+        audience: "https://proxy.example"
+        algorithms: [RS256, ES256]
+        jwks_url: "https://issuer.example/.well-known/jwks.json"
+        clock_skew_seconds: 60
+      claims:
+        user_from_sub: true
+        groups: groups
+        groups_separator: ","
   decisions:
     services:
     - name: central-policy
@@ -50,7 +65,7 @@ edges:
   listen: 127.0.0.1:18088
   default_action: { type: block }
   policy_context:
-    identity_sources: [trusted-idp]
+    identity_sources: [trusted-idp, external-jwt]
     decision_service: central-policy
   rules:
   - name: policy-controlled-web

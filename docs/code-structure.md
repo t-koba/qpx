@@ -140,7 +140,7 @@ internal compatibility re-exports.
 | `upstream/` | outbound connections: `origin/` direct origins (HTTP/1, H2, pooled H3), `pool/` chained-proxy pools, `raw_http1/` |
 | `pool/` | generic pool plumbing shared by the concrete pools: `registry.rs`, `evict.rs`, `single_flight.rs` |
 | `tunnel/` | unified tunnel runtime (CONNECT, WebSocket, legacy WebTransport relays): metrics, idle-timeout and byte-limit policies |
-| `policy_context/` | optional Basic-derived identity context, `decision_service/` external authorization, audit records, crypto helpers |
+| `policy_context/` | identity resolution (Basic, trusted headers, mTLS subject, external Bearer JWT/introspection), `decision_service/` external authorization, audit records, crypto helpers |
 | `destination/` | destination intelligence: category/reputation/application classification |
 | `rate_limit/` | sharded token buckets for requests/traffic/sessions |
 | `ipc_client/` | QPX-IPC client for `target.type: ipc` routes (SHM and TCP body transfer, idle pool) |

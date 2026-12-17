@@ -3,8 +3,9 @@ use super::prepare_scan::ReverseRouteSelection;
 use super::route_constraints::enforce_selected_reverse_route_constraints;
 use super::{PreparedReverseRequest, ReversePreparedContext, ReversePreparedRoute};
 use crate::http::protocol::base_fields::BaseRequestFields;
+use crate::policy_context::identity_response_for_error;
 use crate::reverse::transport::destination::classify_reverse_destination;
-use crate::reverse::transport::{InterimList, ReverseConnInfo};
+use crate::reverse::transport::{InterimList, ReverseConnInfo, empty_interim_response};
 use anyhow::{Result, anyhow};
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::http_message::Response;
@@ -15,7 +16,7 @@ use std::sync::Arc;
     clippy::too_many_arguments,
     reason = "route finalize assembles the prepared request from explicit selection outputs"
 )]
-pub(super) fn finalize_reverse_route_selection(
+pub(super) async fn finalize_reverse_route_selection(
     req: OwnerRequest<Body>,
     base: &BaseRequestFields,
     conn: &ReverseConnInfo,
@@ -33,13 +34,28 @@ pub(super) fn finalize_reverse_route_selection(
     let selected_route = router
         .route_at(selected_route_idx)
         .ok_or_else(|| anyhow!("selected reverse route is unavailable"))?;
-    let identity = crate::policy_context::resolve_identity(
+    let identity = match crate::policy_context::resolve_identity(
         state,
         &selection.selected_policy,
         conn.direct_remote.ip(),
         Some(req.headers()),
         conn.peer_certificates.as_deref().map(Vec::as_slice),
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) = identity_response_for_error(
+                &base.method,
+                base.version,
+                state.plan.identity.proxy_name.as_ref(),
+                &error,
+            ) {
+                return Ok(Err(empty_interim_response(response?)));
+            }
+            return Err(error);
+        }
+    };
     let selected_resolution_override = selected_route.plan.destination_resolution.as_ref();
     let selected_override_key = super::destination_override_key(selected_resolution_override);
     if !selection

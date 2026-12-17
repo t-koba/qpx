@@ -5,7 +5,8 @@ use crate::http::body::size::{is_observed_body_limit_exceeded, limit_request_bod
 use crate::http::policy::guard::CompiledHttpGuardProfile;
 use crate::http::policy::response_policy::ResponseRuleCandidates;
 use crate::policy_context::{
-    EffectivePolicyContext, ResolvedIdentity, resolve_identity, sanitize_headers_for_policy,
+    EffectivePolicyContext, ResolvedIdentity, identity_response_for_error, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use anyhow::Result;
 use hyper::Method;
@@ -114,13 +115,28 @@ pub(crate) async fn prepare_dispatch_request(
     };
     tracing::trace!(effective_ip = %input.remote_ip, "preparing dispatch request");
     let sanitized_headers = req.headers().clone();
-    let identity = resolve_identity(
+    let identity = match resolve_identity(
         input.state,
         input.effective_policy,
         input.direct_ip,
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) = identity_response_for_error(
+                input.request_method,
+                input.request_version,
+                input.proxy_name,
+                &error,
+            ) {
+                return Ok(Err(response?));
+            }
+            return Err(error);
+        }
+    };
     let request_rpc = if observation_plan.needs_rpc {
         Some(crate::http::rpc::inspect_request(&req).await)
     } else {

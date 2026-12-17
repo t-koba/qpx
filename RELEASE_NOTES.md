@@ -67,11 +67,18 @@
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.
   Configured `trusted_headers` sources map identity fields only from CIDR-trusted direct peers;
   `mtls_subject` sources map verified client-certificate subjects on reverse edges configured with
-  `tls.client_ca`. These values can feed configured external decision context, not local
-  user-identity rules.
-  Incoming Bearer/JWT verification, JWKS, introspection, DPoP, and signed assertions are not
-  currently implemented; qid remains responsible for identity issuance, sessions, tokens, and
-  user-level decisions.
+  `tls.client_ca`. A `bearer` source validates incoming `Authorization: Bearer` credentials through
+  a configured JWKS endpoint (`mode: jwt`, asymmetric algorithms only, issuer/audience/`exp`/`nbf`
+  validation, bounded unknown-key refresh, shared-cache directive handling, ambiguous-key rejection) or OAuth
+  introspection (`mode: introspection`, boolean `active`, OAuth client credentials, bounded LRU
+  digest cache with configurable entry capacity), then
+  maps configured claims into the existing identity context. Malformed, duplicate, or invalid Bearer
+  credentials fail closed as `401` with `WWW-Authenticate: Bearer error="invalid_token"`; JWKS or
+  introspection authority failures fail closed as `502`. Verified `Authorization` headers are not
+  stripped before forwarding. These values can feed configured external decision context, not local
+  user-identity rules. DPoP, signed assertions, static-key alternatives, custom token headers,
+  token/session issuance, and identity audit remain outside qpx; qid remains responsible for
+  identity issuance, sessions, tokens, and user-level decisions.
 - By default, mapped identity headers are stripped when no configured source trusts the direct
   peer; shared headers remain available to a source that trusts the peer, while identity mapping
   still checks the selected source. `strip_from_untrusted: false` preserves headers as ordinary

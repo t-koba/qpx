@@ -1,4 +1,5 @@
 mod audit;
+mod bearer;
 mod decision_service;
 mod identity;
 mod metrics;
@@ -6,6 +7,7 @@ mod oauth;
 mod util;
 
 pub(crate) use audit::{AuditRecord, emit_audit_log};
+pub(crate) use bearer::identity_response_for_error;
 pub(crate) use decision_service::{
     CompiledDecisionService, DecisionServiceAllow, DecisionServiceDeny, DecisionServiceEnforcement,
     DecisionServiceInput, DecisionServiceMode, enforce_decision_service, merge_header_controls,

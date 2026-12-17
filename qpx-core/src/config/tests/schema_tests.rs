@@ -1,6 +1,90 @@
 use super::*;
 
 #[test]
+fn canonical_schema_bounds_bearer_cache_and_refresh_settings() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let bearer = |cache_max_entries| {
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "opaque",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "introspection",
+                        "endpoint": "https://issuer.example/introspect",
+                        "client_id": "qpx",
+                        "client_secret_env": "QPX_TEST_SECRET",
+                        "cache_max_entries": cache_max_entries
+                    },
+                    "claims": {"user_from_sub": true}
+                }
+            }]}
+        })
+    };
+    for capacity in [1, 1024] {
+        let config = bearer(capacity);
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+    }
+    let config = bearer(0);
+    assert!(!validator.is_valid(&config), "schema accepted {config}");
+
+    let jwt = serde_json::json!({
+        "edges": [],
+        "security": {"identity_sources": [{
+            "name": "signed",
+            "type": "bearer",
+            "bearer": {
+                "source": {
+                    "mode": "jwt",
+                    "issuer": "https://issuer.example",
+                    "audience": "qpx",
+                    "jwks_url": "https://issuer.example/jwks",
+                    "jwks_refresh_cooldown_seconds": 12
+                },
+                "claims": {"user_from_sub": true}
+            }
+        }]}
+    });
+    assert!(validator.is_valid(&jwt), "schema rejected {jwt}");
+    for invalid_policy in [
+        serde_json::json!({
+            "clock_skew_seconds": 301,
+            "jwks_refresh_cooldown_seconds": 12
+        }),
+        serde_json::json!({
+            "clock_skew_seconds": 60,
+            "jwks_refresh_cooldown_seconds": 301
+        }),
+    ] {
+        let invalid_jwt = serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "signed",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "qpx",
+                        "jwks_url": "https://issuer.example/jwks",
+                        "clock_skew_seconds": invalid_policy["clock_skew_seconds"],
+                        "jwks_refresh_cooldown_seconds": invalid_policy["jwks_refresh_cooldown_seconds"]
+                    },
+                    "claims": {"user_from_sub": true}
+                }
+            }]}
+        });
+        assert!(
+            !validator.is_valid(&invalid_jwt),
+            "schema accepted {invalid_jwt}"
+        );
+    }
+}
+
+#[test]
 fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
@@ -808,6 +892,27 @@ fn canonical_schema_identity_sources_match_loader() {
                         "auth_strength": "mTLS",
                         "idp": "corp"
                     }
+                },
+                {
+                    "name": "jwt",
+                    "type": "bearer",
+                    "bearer": {
+                        "authority_timeout_ms": 500,
+                        "source": {
+                            "mode": "jwt",
+                            "issuer": "https://issuer.example",
+                            "audience": "api",
+                            "algorithms": ["RS256", "ES256", "EdDSA"],
+                            "jwks_url": "https://issuer.example/jwks",
+                            "clock_skew_seconds": 30
+                        },
+                        "claims": {
+                            "user_from_sub": true,
+                            "groups": "groups",
+                            "user": null,
+                            "groups_separator": ","
+                        }
+                    }
                 }
             ]
         }
@@ -823,6 +928,14 @@ fn canonical_schema_identity_sources_match_loader() {
             "edges": [],
             "security": {"identity_sources": [{
                 "name": "oauth", "type": "bearer", "bearer": {}
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "oauth", "type": "bearer",
+                "bearer": {"source": {"mode": "jwt", "issuer": "iss", "audience": "api", "jwks_url": "https://issuer.example/jwks"}},
+                "header": "x-token"
             }]}
         }),
         serde_json::json!({
@@ -845,6 +958,20 @@ fn canonical_schema_identity_sources_match_loader() {
         assert!(!validator.is_valid(&invalid), "schema accepted {invalid}");
         assert!(serde_json::from_value::<crate::config::Config>(invalid).is_err());
     }
+    let invalid_algorithm = serde_json::json!({
+        "edges": [],
+        "security": {"identity_sources": [{
+            "name": "jwt", "type": "bearer",
+            "bearer": {"source": {
+                "mode": "jwt", "issuer": "iss", "audience": "api",
+                "jwks_url": "https://issuer.example/jwks", "algorithms": ["HS256"]
+            }}
+        }]}
+    });
+    assert!(
+        !validator.is_valid(&invalid_algorithm),
+        "schema accepted {invalid_algorithm}"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use super::ForwardQpxHandler;
 use super::connect_upstream::{
     OpenUpstreamQpxExtendedConnectInput, open_upstream_qpx_extended_connect_stream,
 };
-use super::response::send_qpx_static_response;
+use super::response::{send_qpx_response_stream, send_qpx_static_response};
 #[cfg(feature = "auth-basic")]
 use crate::forward::h3::connect::finalize_h3_connect_auth_response;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
@@ -18,9 +18,9 @@ use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::{blocked_response as blocked, forbidden_response as forbidden};
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
-    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, ResolvedIdentity,
-    enforce_decision_service, prepare_decision_service_allow, resolve_identity,
-    sanitize_headers_for_policy,
+    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode,
+    enforce_decision_service, identity_response_for_error, prepare_decision_service_allow,
+    resolve_identity, sanitize_headers_for_policy,
 };
 use crate::rate_limit::{RateLimitContext, TransportScope};
 use anyhow::{Result, anyhow};
@@ -91,13 +91,39 @@ pub(super) async fn handle_qpx_webtransport_connect(
             .map(|pq| pq.as_str())
             .unwrap_or("/"),
     );
-    let mut identity = resolve_identity(
+    let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
-    )?;
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) = identity_response_for_error(
+                req_head.method(),
+                http::Version::HTTP_3,
+                proxy_name.as_str(),
+                &error,
+            ) {
+                send_qpx_response_stream(
+                    &mut req_stream,
+                    response?,
+                    req_head.method(),
+                    state.plan.limits.body.max_h3_response_body_bytes,
+                    crate::forward::h3::h3_response_send_timeout(
+                        state.plan.limits.timeouts.h3_read_timeout_ms,
+                        None,
+                    ),
+                )
+                .await?;
+                return Ok(());
+            }
+            return Err(error);
+        }
+    };
     let destination = state.classify_destination(
         &crate::destination::DestinationInputs {
             host: Some(host.as_str()),
