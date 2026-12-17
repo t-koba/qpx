@@ -256,6 +256,9 @@ impl PhaseTimer {
         let mut future = Box::pin(future);
         let mut pending: Option<(Arc<RecordedWake>, u64)> = None;
         std::future::poll_fn(|cx| {
+            // Capture the sampled state as one borrow rather than storing a separate
+            // reference to every diagnostic field in the enclosing future.
+            let started = &mut **started;
             let poll_started = started.at.elapsed().as_nanos() as u64;
             let parent_poll = started.record_h2_parent.then(|| H2_POLL.get()).flatten();
             if let Some((previous, pending_since)) = pending.take() {
