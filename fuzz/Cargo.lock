@@ -2070,7 +2070,6 @@ name = "qpx-core"
 version = "0.5.1"
 dependencies = [
  "anyhow",
- "base64",
  "bytes",
  "cidr",
  "dirs-next",
