@@ -283,8 +283,48 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-  external_h3_interop:
+  # Build the shared proxy backend once; each independently reported client cell
+  # downloads the run-scoped binary and checks its source and feature identity.
+  external_h3_backend_build:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+    name: external H3 backend build (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [h3, qpx]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: external-h3-backend-${{ matrix.backend }}
+      - name: build and stage qpxd backend
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "${{ matrix.backend }}" in
+            h3) features=tls-rustls,http3-backend-h3 ;;
+            qpx) features=tls-rustls,http3-backend-qpx ;;
+            *) echo "unknown backend: ${{ matrix.backend }}" >&2; exit 1 ;;
+          esac
+          cargo build -p qpxd --locked --no-default-features --features "$features"
+          mkdir -p target/external-h3-qpxd
+          cp target/debug/qpxd target/external-h3-qpxd/qpxd
+          printf '%s\n' "$GITHUB_SHA" > target/external-h3-qpxd/source.sha
+          printf '%s\n' "$features" > target/external-h3-qpxd/features
+      - name: upload qpxd backend
+        uses: actions/upload-artifact@v7
+        with:
+          name: external-h3-qpxd-${{ matrix.backend }}
+          path: target/external-h3-qpxd/
+          if-no-files-found: error
+          retention-days: 1
+
+  external_h3_interop:
+    needs: external_h3_backend_build
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true) }}
     name: external H3 (${{ matrix.backend }}, ${{ matrix.client }})
     runs-on: ubuntu-latest
     strategy:
@@ -295,21 +335,31 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.client == 'quiche'
       - uses: Swatinem/rust-cache@v2
+        if: matrix.client == 'quiche'
         with:
           shared-key: external-h3-${{ matrix.backend }}-${{ matrix.client }}
+      - name: download qpxd backend
+        uses: actions/download-artifact@v8
+        with:
+          name: external-h3-qpxd-${{ matrix.backend }}
+          path: ${{ runner.temp }}/external-h3-qpxd-${{ matrix.backend }}
+      - name: verify qpxd backend artifact
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          artifact="$RUNNER_TEMP/external-h3-qpxd-${{ matrix.backend }}"
+          test "$(cat "$artifact/source.sha")" = "$GITHUB_SHA"
+          case "${{ matrix.backend }}" in
+            h3) features=tls-rustls,http3-backend-h3 ;;
+            qpx) features=tls-rustls,http3-backend-qpx ;;
+            *) echo "unknown backend: ${{ matrix.backend }}" >&2; exit 1 ;;
+          esac
+          test "$(cat "$artifact/features")" = "$features"
+          test -f "$artifact/qpxd"
+          chmod +x "$artifact/qpxd"
       - name: install common dependencies
         run: bash ./scripts/ci-ubuntu-tools.sh autoconf automake libtool make gcc g++-14 pkg-config libev-dev libgnutls28-dev libssl-dev libcunit1-dev nettle-dev openssl python3 python3-venv
-      - name: build qpxd backend
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: |
-          if [ "${{ matrix.backend }}" = h3 ]; then
-            features=tls-rustls,http3-backend-h3
-          else
-            features=tls-rustls,http3-backend-qpx
-          fi
-          cargo build -p qpxd --locked --no-default-features --features "$features"
       - name: install pinned aioquic
         if: matrix.client == 'aioquic'
         run: |
@@ -361,7 +411,7 @@ jobs:
         run: command -v google-chrome
       - name: run external H3 client
         env:
-          QPXD_BIN: ${{ github.workspace }}/target/debug/qpxd
+          QPXD_BIN: ${{ runner.temp }}/external-h3-qpxd-${{ matrix.backend }}/qpxd
           AIOQUIC_DIR: ${{ runner.temp }}/aioquic
           CURL_HTTP3_BIN: ${{ runner.temp }}/curl-install/bin/curl
           NGTCP2_CLIENT_BIN: ${{ runner.temp }}/ngtcp2/examples/gtlsclient
