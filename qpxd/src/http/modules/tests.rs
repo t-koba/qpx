@@ -20,11 +20,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn module_test_runtime() -> Runtime {
+    module_test_runtime_with_config(RuntimeConfig::default())
+}
+
+fn module_test_runtime_with_config(runtime: RuntimeConfig) -> Runtime {
     Runtime::new(Config {
         state_dir: None,
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
+        runtime,
         telemetry: qpx_core::config::TelemetryConfig {
             system_log: SystemLogConfig::default(),
             access_log: AccessLogConfig::default(),
@@ -57,8 +61,15 @@ pub(super) fn module_test_context() -> HttpModuleContext {
 }
 
 pub(super) fn module_test_context_with_identity(identity_user: Option<&str>) -> HttpModuleContext {
+    module_test_context_for_runtime(module_test_runtime(), identity_user)
+}
+
+fn module_test_context_for_runtime(
+    runtime: Runtime,
+    identity_user: Option<&str>,
+) -> HttpModuleContext {
     HttpModuleContext::new(
-        module_test_runtime().state(),
+        runtime.state(),
         HttpModuleSessionInit {
             proxy_kind: crate::http::dispatch::ProxyKind::Forward,
             proxy_name: "test-proxy",
@@ -1741,6 +1752,152 @@ async fn module_wrapped_transport_trust_is_reset_and_response_finalized() {
         .mark_trailers_sanitized(),
     );
     assert_module_finalized_trailers(super::HttpModuleResponse::new(StatusCode::OK, body)).await;
+}
+
+#[tokio::test]
+async fn module_absolute_requests_use_runtime_request_and_body_idle_timeouts() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    #[derive(Clone, Copy)]
+    enum Outcome {
+        RequestTimeout,
+        BodyIdleTimeout,
+        BodyOutlivesIdleLimit,
+    }
+
+    async fn origin(
+        head_delay: Duration,
+        after_first_chunk: Duration,
+        after_second_chunk: Duration,
+    ) -> (std::net::SocketAddr, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            loop {
+                let mut buffer = [0; 1024];
+                let count = socket.read(&mut buffer).await.expect("read request");
+                if count == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+                assert!(request.len() <= 8192, "request headers exceeded test bound");
+            }
+            tokio::time::sleep(head_delay).await;
+            if socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n",
+                )
+                .await
+                .is_err()
+            {
+                return;
+            }
+            tokio::time::sleep(after_first_chunk).await;
+            if socket.write_all(b"1\r\nb\r\n").await.is_err() {
+                return;
+            }
+            tokio::time::sleep(after_second_chunk).await;
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        (address, server)
+    }
+
+    fn request(address: std::net::SocketAddr) -> OwnerRequest<super::Body> {
+        OwnerRequest::from_http(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("http://{address}/"))
+                .body(super::Body::empty())
+                .expect("request"),
+        )
+    }
+
+    let runtime_config = RuntimeConfig {
+        upstream_http_timeout_ms: 250,
+        ..RuntimeConfig::default()
+    };
+    let context = module_test_context_for_runtime(
+        module_test_runtime_with_config(runtime_config),
+        Some("alice"),
+    );
+    let bound = Duration::from_secs(2);
+    for (head_delay, after_first, after_second, outcome) in [
+        (
+            Duration::from_millis(400),
+            Duration::ZERO,
+            Duration::ZERO,
+            Outcome::RequestTimeout,
+        ),
+        (
+            Duration::ZERO,
+            Duration::from_millis(400),
+            Duration::ZERO,
+            Outcome::BodyIdleTimeout,
+        ),
+        (
+            Duration::ZERO,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+            Outcome::BodyOutlivesIdleLimit,
+        ),
+    ] {
+        let (address, server) = origin(head_delay, after_first, after_second).await;
+        let response =
+            tokio::time::timeout(bound, context.send_absolute_request(request(address))).await;
+        match outcome {
+            Outcome::RequestTimeout => {
+                let error = match response {
+                    Ok(Err(error)) => error,
+                    Ok(Ok(_)) => {
+                        panic!("runtime upstream timeout must bound response-head arrival")
+                    }
+                    Err(_) => panic!("module request exceeded the external test bound"),
+                };
+                assert!(
+                    error
+                        .to_string()
+                        .contains("upstream HTTP request timed out")
+                );
+            }
+            Outcome::BodyIdleTimeout => {
+                let response = response
+                    .expect("response-head request is bounded")
+                    .expect("response head arrives promptly");
+                let error = tokio::time::timeout(
+                    bound,
+                    qpx_http::body::to_bytes(response.into_owner().into_head_and_body().1),
+                )
+                .await
+                .expect("idle body read is bounded")
+                .expect_err("runtime upstream timeout must bound an idle body read");
+                assert!(error.to_string().contains("timed out"));
+            }
+            Outcome::BodyOutlivesIdleLimit => {
+                let response = response
+                    .expect("response-head request is bounded")
+                    .expect("response head arrives promptly");
+                let body = tokio::time::timeout(
+                    bound,
+                    qpx_http::body::to_bytes(response.into_owner().into_head_and_body().1),
+                )
+                .await
+                .expect("body read is bounded")
+                .expect("each idle interval is below the runtime limit");
+                assert_eq!(body.as_ref(), b"ab");
+            }
+        }
+        tokio::time::timeout(bound, server)
+            .await
+            .expect("origin server exits")
+            .expect("server task");
+    }
 }
 
 #[tokio::test]

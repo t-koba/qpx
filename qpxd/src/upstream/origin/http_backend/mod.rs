@@ -245,6 +245,20 @@ pub(crate) async fn proxy_http(
     Ok(response)
 }
 
+pub(crate) async fn proxy_http_with_options(
+    pools: &crate::pool::PoolRegistry,
+    req: OwnerRequest<Body>,
+    origin: &OriginEndpoint,
+    proxy_name: &str,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    options: HttpOriginOptions<'_>,
+) -> Result<(OwnerResponse<Body>, Option<CacheResponseReceipt>)> {
+    let (mut proxied, receipt) =
+        proxy_http_with_interim_timeout(pools, req, origin, proxy_name, trust, options).await?;
+    attach_interim_response_heads(&mut proxied.response, proxied.interim);
+    Ok((proxied.response, receipt))
+}
+
 pub(crate) async fn proxy_http_with_receipt(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,
@@ -253,7 +267,7 @@ pub(crate) async fn proxy_http_with_receipt(
     trust: Option<&CompiledUpstreamTlsTrust>,
     cache_started: Option<Instant>,
 ) -> Result<(OwnerResponse<Body>, Option<CacheResponseReceipt>)> {
-    let (mut proxied, receipt) = proxy_http_with_interim_timeout(
+    proxy_http_with_options(
         pools,
         req,
         origin,
@@ -264,9 +278,7 @@ pub(crate) async fn proxy_http_with_receipt(
             ..HttpOriginOptions::default()
         },
     )
-    .await?;
-    attach_interim_response_heads(&mut proxied.response, proxied.interim);
-    Ok((proxied.response, receipt))
+    .await
 }
 
 #[derive(Clone, Copy)]

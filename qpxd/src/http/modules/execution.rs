@@ -11,7 +11,7 @@ use super::{
 use crate::http::dispatch::ProxyKind;
 use crate::http::response_carrier::ResponseCarrier;
 use crate::runtime::RuntimeState;
-use crate::upstream::origin::{OriginEndpoint, proxy_http};
+use crate::upstream::origin::{HttpOriginOptions, OriginEndpoint, proxy_http_with_options};
 use anyhow::{Context, Result, anyhow};
 use http::header::HOST;
 use http::{Extensions, HeaderName, HeaderValue, Method, StatusCode, Version};
@@ -811,15 +811,7 @@ impl HttpModuleContext {
     ) -> Result<OwnerResponse<Body>> {
         let url = req.uri().to_string();
         let origin = OriginEndpoint::direct(url.as_str());
-        let inner = proxy_http(
-            &self.runtime.pools,
-            req,
-            &origin,
-            self.session.proxy_name.as_str(),
-            None,
-        )
-        .await?;
-        Ok(inner)
+        self.send_origin_request(req, &origin).await
     }
 
     /// Sends a caller-owned absolute-form request to a pinned address.
@@ -865,15 +857,40 @@ impl HttpModuleContext {
             logical_port,
             host.to_string(),
         );
-        let inner = proxy_http(
-            &self.runtime.pools,
-            req,
-            &origin,
-            self.session.proxy_name.as_str(),
-            None,
+        self.send_origin_request(req, &origin).await
+    }
+
+    async fn send_origin_request(
+        &self,
+        req: OwnerRequest<Body>,
+        origin: &OriginEndpoint,
+    ) -> Result<OwnerResponse<Body>> {
+        let options = self.upstream_options();
+        let (response, _) = tokio::time::timeout(
+            options.timeout,
+            proxy_http_with_options(
+                &self.runtime.pools,
+                req,
+                origin,
+                self.session.proxy_name.as_str(),
+                None,
+                options,
+            ),
         )
-        .await?;
-        Ok(inner)
+        .await
+        .map_err(|_| anyhow!("upstream HTTP request timed out"))??;
+        Ok(response)
+    }
+
+    fn upstream_options(&self) -> HttpOriginOptions<'static> {
+        let timeouts = &self.runtime.plan.limits.timeouts;
+        HttpOriginOptions {
+            timeout: timeouts.upstream_body_read_timeout(),
+            response_body_read_timeout: timeouts.upstream_body_read_timeout(),
+            request_write_idle_timeout: timeouts.idle_timeout(),
+            connection_pool: None,
+            cache_started: None,
+        }
     }
 
     /// Builds the cache key for a module request view.

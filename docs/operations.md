@@ -184,11 +184,12 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   ceiling are clamped. Changes restart listeners during configuration reload,
   because the credit is advertised by the QUIC transport.
 - `runtime.upstream_http_timeout_ms` is the default dial/request timeout for
-  upstream HTTP and reverse route proxying. It also bounds each idle read of a
-  forward HTTP/1 response body from a direct origin or upstream proxy (not its
-  total lifetime), and the total lifetime of non-gRPC HTTP/3 qpx request-body
-  relays when no route-specific timeout is known before body inspection; a
-  selected reverse route uses its own timeout.
+  upstream HTTP, including HTTP-module absolute-request subrequests, and reverse
+  route proxying. It also bounds each idle read of forward HTTP/1 response bodies
+  from a direct origin, upstream proxy, or module subrequest (not their total
+  lifetime), and the total lifetime of non-gRPC HTTP/3 qpx request-body relays
+  when no route-specific timeout is known before body inspection; a selected
+  reverse route uses its own timeout.
 - `runtime.max_connection_duration_ms` is an opt-in cap on total downstream
   connection age, unset by default (unlimited). Once a connection outlives the
   cap, it finishes its in-flight request and then closes instead of serving
