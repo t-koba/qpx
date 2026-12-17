@@ -173,36 +173,128 @@ fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
 }
 
 #[test]
-fn trusted_header_source_strips_declared_headers_even_when_not_selected() {
+fn trusted_header_sanitization_respects_shared_header_trust() {
     let state = runtime_with_identity_sources(
-        r#"- name: global-dangerous
+        r#"- name: provider-a
   type: trusted_headers
   from:
     trusted_peers: [10.0.0.0/8]
   headers:
     user: x-user
+- name: provider-b
+  type: trusted_headers
+  from:
+    trusted_peers: [192.0.2.0/24]
+  headers:
+    user: x-user
+- name: provider-c
+  type: trusted_headers
+  from:
+    trusted_peers: [203.0.113.0/24]
+  headers:
     groups: x-groups
 "#,
     );
+    // This runs before edge/route selection, so provider-b must not veto the
+    // shared header trusted by provider-a, while unrelated untrusted headers
+    // are still stripped.
     let policy = EffectivePolicyContext::default();
-    let mut headers = Headers::new();
-    headers.append(
+    let mut from_a = Headers::new();
+    from_a.append(
         header_name("x-user"),
         http::HeaderValue::from_static("alice"),
     );
-    headers.append(
+    from_a.append(
         header_name("x-groups"),
         http::HeaderValue::from_static("eng"),
     );
     sanitize_headers_for_policy(
         &state,
         &policy,
-        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
-        &mut headers,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+        &mut from_a,
     )
-    .expect("strip");
-    assert!(!headers.contains_key(&header_name("x-user")));
-    assert!(!headers.contains_key(&header_name("x-groups")));
+    .expect("sanitize provider A request");
+    assert!(from_a.contains_key(&header_name("x-user")));
+    assert!(!from_a.contains_key(&header_name("x-groups")));
+
+    let policy_a = EffectivePolicyContext {
+        identity_sources: vec!["provider-a".into()],
+        decision_service: None,
+    };
+    let identity_a = resolve_identity(
+        &state,
+        &policy_a,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+        Some(&from_a),
+        None,
+    )
+    .expect("provider A identity");
+    assert_eq!(identity_a.user.as_deref(), Some("alice"));
+
+    let policy_b = EffectivePolicyContext {
+        identity_sources: vec!["provider-b".into()],
+        decision_service: None,
+    };
+    let identity_b = resolve_identity(
+        &state,
+        &policy_b,
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+        Some(&from_a),
+        None,
+    )
+    .expect("provider B identity");
+    assert!(identity_b.user.is_none());
+
+    let mut from_untrusted = Headers::new();
+    from_untrusted.append(
+        header_name("x-user"),
+        http::HeaderValue::from_static("spoofed"),
+    );
+    sanitize_headers_for_policy(
+        &state,
+        &policy,
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)),
+        &mut from_untrusted,
+    )
+    .expect("sanitize untrusted request");
+    assert!(!from_untrusted.contains_key(&header_name("x-user")));
+
+    let preserve_state = runtime_with_identity_sources(
+        r#"- name: preserve
+  type: trusted_headers
+  from:
+    trusted_peers: [10.0.0.0/8]
+  headers:
+    user: x-user
+  strip_from_untrusted: false
+"#,
+    );
+    from_untrusted.append(
+        header_name("x-user"),
+        http::HeaderValue::from_static("ordinary"),
+    );
+    sanitize_headers_for_policy(
+        &preserve_state,
+        &policy,
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)),
+        &mut from_untrusted,
+    )
+    .expect("preserve configured ordinary header");
+    assert!(from_untrusted.contains_key(&header_name("x-user")));
+    let preserve_policy = EffectivePolicyContext {
+        identity_sources: vec!["preserve".into()],
+        decision_service: None,
+    };
+    let untrusted_identity = resolve_identity(
+        &preserve_state,
+        &preserve_policy,
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)),
+        Some(&from_untrusted),
+        None,
+    )
+    .expect("no identity from untrusted peer");
+    assert!(untrusted_identity.user.is_none());
 }
 
 #[cfg(feature = "tls-rustls")]

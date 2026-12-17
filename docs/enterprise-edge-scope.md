@@ -35,9 +35,11 @@ client certificates; optional local Basic authentication is a separate source.
 A `trusted_headers` source requires `from.trusted_peers` CIDRs and explicit
 header-to-field mappings. Trust is based on the immediate peer address, not a
 forwarded client address. By default (`strip_from_untrusted: true`), qpx removes
-configured identity headers from requests from peers outside those CIDRs before
-routing or forwarding. Setting it to `false` preserves such headers as ordinary
-application headers, but does not make them trusted identity. Credential and
+a mapped header before routing or forwarding when no source trusts the direct
+peer for that header. If multiple sources map the same header, one source cannot
+veto a peer trusted by another; identity resolution still checks the selected
+source against its own CIDRs. Setting `strip_from_untrusted: false` preserves a
+header as ordinary application data even for untrusted peers. Credential and
 framing headers cannot be mapped as identity fields.
 
 An `mtls_subject` source maps the suffix after a matching URI subjectAltName

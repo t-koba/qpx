@@ -71,8 +71,9 @@ apply to new connections.
 subjects from verified reverse-edge client certificates. Select sources with
 `policy_context.identity_sources` on an edge or reverse route. When a
 `decision_service` is selected, qpx passes the mapped context to it; qpx does
-not make local user-identity decisions. Untrusted mapped headers are stripped by default
-and remain untrusted even if preserved for an origin. Token validation,
+not make local user-identity decisions. Mapped headers are stripped when no
+source trusts the direct peer for that header; each selected source still maps
+identity only when its own CIDRs match. Token validation,
 introspection, DPoP, signed assertions, and user/session authority are not
 currently provided by these mappings. See
 [`docs/enterprise-edge-scope.md`](../docs/enterprise-edge-scope.md#identity-context-at-the-edge)

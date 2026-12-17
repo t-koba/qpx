@@ -1,4 +1,7 @@
-use crate::policy_context::{CompiledDecisionService, CompiledIdentitySource};
+use crate::policy_context::{
+    CompiledDecisionService, CompiledHeaderSanitization, CompiledIdentitySource,
+    compile_header_sanitization,
+};
 use crate::runtime::auth::Authenticator;
 use anyhow::Result;
 use qpx_core::config::UpstreamTlsTrustConfig;
@@ -37,6 +40,7 @@ impl Deref for AuthRuntime {
 #[derive(Clone)]
 pub struct IdentitySourceRuntime {
     pub(crate) sources: HashMap<String, Arc<CompiledIdentitySource>>,
+    pub(crate) header_sanitization: Vec<CompiledHeaderSanitization>,
 }
 
 #[derive(Clone)]
@@ -72,6 +76,7 @@ impl SecurityRuntime {
                 ))
             })
             .collect::<Result<HashMap<_, _>>>()?;
+        let header_sanitization = compile_header_sanitization(&identity_sources);
         let decision_service_trust_profiles = decision_service_trust_profiles(config);
         let services = config
             .operational
@@ -149,6 +154,7 @@ impl SecurityRuntime {
             auth,
             identity_sources: IdentitySourceRuntime {
                 sources: identity_sources,
+                header_sanitization,
             },
             decisions: DecisionRuntime { services },
             destination: DestinationPolicyRuntime { tls },

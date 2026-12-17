@@ -72,9 +72,10 @@
   Incoming Bearer/JWT verification, JWKS, introspection, DPoP, and signed assertions are not
   currently implemented; qid remains responsible for identity issuance, sessions, tokens, and
   user-level decisions.
-- Mapped identity headers are stripped from untrusted peers by default; setting
-  `strip_from_untrusted: false` preserves them as ordinary request headers without trusting them as
-  identity. qpxd's reverse WebDAV route still does not authenticate users or apply per-user ACLs;
+- By default, mapped identity headers are stripped when no configured source trusts the direct
+  peer; shared headers remain available to a source that trusts the peer, while identity mapping
+  still checks the selected source. `strip_from_untrusted: false` preserves headers as ordinary
+  request data. qpxd's reverse WebDAV route still does not authenticate users or apply per-user ACLs;
   use an identity-aware WebDAV backend or gateway for those policies.
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.

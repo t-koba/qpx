@@ -56,9 +56,11 @@ local user-identity allow/deny decisions.
 
 - `trusted_headers` requires `from.trusted_peers` CIDRs and a `headers` mapping.
   Only the immediate peer address is used for trust. Credential and framing
-  headers cannot be mapped. `strip_from_untrusted` defaults to `true`, removing
-  the mapped headers from untrusted requests before routing and forwarding; set
-  it to `false` only when those headers must remain ordinary application data.
+  headers cannot be mapped. `strip_from_untrusted` defaults to `true`. For a
+  header mapped by multiple sources, qpx preserves it when any source trusts the
+  direct peer for that header; identity resolution still checks each selected
+  source against its own CIDRs. Set `strip_from_untrusted: false` only when a
+  mapped header must remain ordinary application data even for untrusted peers.
 - `mtls_subject` maps the suffix after a configured URI SAN prefix to `user`,
   with optional subject-CN fallback and static `auth_strength`/`idp` labels.
   It is valid only

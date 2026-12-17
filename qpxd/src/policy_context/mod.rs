@@ -12,8 +12,8 @@ pub(crate) use decision_service::{
     prepare_decision_service_allow,
 };
 pub(crate) use identity::{
-    CompiledIdentitySource, EffectivePolicyContext, ResolvedIdentity, resolve_identity,
-    sanitize_headers_for_policy,
+    CompiledHeaderSanitization, CompiledIdentitySource, EffectivePolicyContext, ResolvedIdentity,
+    compile_header_sanitization, resolve_identity, sanitize_headers_for_policy,
 };
 
 pub(crate) fn attach_log_context<R: crate::http::response_carrier::ResponseCarrier>(

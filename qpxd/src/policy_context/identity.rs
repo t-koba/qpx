@@ -7,8 +7,9 @@ use qpx_core::config::{
 };
 use qpx_core::http_message::{Headers, OrdinaryHeaderName};
 use qpx_observability::access_log::RequestLogContext;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 
 #[cfg(feature = "tls-rustls")]
 use x509_parser::certificate::X509Certificate;
@@ -139,6 +140,13 @@ pub(crate) struct CompiledIdentitySource {
     kind: CompiledIdentitySourceKind,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledHeaderSanitization {
+    name: OrdinaryHeaderName,
+    trusted_peers: Vec<cidr::IpCidr>,
+    preserve_for_all_peers: bool,
+}
+
 #[derive(Debug)]
 enum CompiledIdentitySourceKind {
     TrustedHeaders(Box<CompiledTrustedHeaders>),
@@ -173,6 +181,37 @@ struct CompiledMtlsIdentityMap {
     user_from_subject_cn: bool,
     auth_strength: Option<String>,
     idp: Option<String>,
+}
+
+// Shared names are kept when any source trusts the direct peer for that header;
+// identity extraction remains scoped to each selected source's own CIDRs.
+pub(crate) fn compile_header_sanitization(
+    sources: &HashMap<String, Arc<CompiledIdentitySource>>,
+) -> Vec<CompiledHeaderSanitization> {
+    let mut policies = HashMap::new();
+    for source in sources.values() {
+        let CompiledIdentitySourceKind::TrustedHeaders(cfg) = &source.kind else {
+            continue;
+        };
+        for name in cfg.headers.all_names() {
+            let policy =
+                policies
+                    .entry(name.clone())
+                    .or_insert_with(|| CompiledHeaderSanitization {
+                        name: name.clone(),
+                        trusted_peers: Vec::new(),
+                        preserve_for_all_peers: false,
+                    });
+            if cfg.strip_from_untrusted {
+                policy
+                    .trusted_peers
+                    .extend(cfg.trusted_peers.iter().cloned());
+            } else {
+                policy.preserve_for_all_peers = true;
+            }
+        }
+    }
+    policies.into_values().collect()
 }
 
 impl CompiledIdentitySource {
@@ -323,14 +362,9 @@ pub(crate) fn sanitize_headers_for_policy(
             .get(source_name)
             .ok_or_else(|| anyhow!("identity source missing at runtime: {source_name}"))?;
     }
-    for source in state.security.identity_sources.sources.values() {
-        if let CompiledIdentitySourceKind::TrustedHeaders(cfg) = &source.kind
-            && cfg.strip_from_untrusted
-            && !peer_matches(direct_peer_ip, &cfg.trusted_peers)
-        {
-            for name in cfg.headers.all_names() {
-                headers.remove(name);
-            }
+    for policy in &state.security.identity_sources.header_sanitization {
+        if !policy.preserve_for_all_peers && !peer_matches(direct_peer_ip, &policy.trusted_peers) {
+            headers.remove(&policy.name);
         }
     }
     Ok(())
