@@ -75,6 +75,7 @@ use rcgen::generate_simple_self_signed;
 #[cfg(feature = "auth-basic")]
 mod auth;
 mod connect;
+mod decision_service;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 mod h3;
 #[cfg(feature = "auth-basic")]
