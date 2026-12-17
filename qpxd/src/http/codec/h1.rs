@@ -1,6 +1,6 @@
 use super::conn_age::ConnectionAgeLimit;
 use crate::http::codec::h1_common::{
-    MAX_HEADER_BYTES, has_only_chunked_transfer_encoding, http1_keep_alive,
+    Http1ReadLimits, has_only_chunked_transfer_encoding, http1_keep_alive,
     parse_header_map_recycled, parse_version,
 };
 use crate::http::codec::h1_request_body::{
@@ -97,7 +97,7 @@ where
 }
 
 struct ServeHttp1PartsOptions<U> {
-    header_read_timeout: Duration,
+    read_limits: Http1ReadLimits,
     write_timeout: Duration,
     body_channel_capacity: usize,
     zero_copy: Option<ZeroCopySocket>,
@@ -121,7 +121,10 @@ where
     serve_http1_with_interim_and_capacity(
         io,
         service,
-        header_read_timeout,
+        Http1ReadLimits::new(
+            header_read_timeout,
+            qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+        ),
         Duration::from_secs(30),
         16,
         None,
@@ -132,7 +135,7 @@ where
 pub(crate) async fn serve_http1_with_interim_and_capacity<I, S>(
     io: I,
     service: S,
-    header_read_timeout: Duration,
+    read_limits: Http1ReadLimits,
     write_timeout: Duration,
     body_channel_capacity: usize,
     age_limit: Option<ConnectionAgeLimit>,
@@ -151,7 +154,7 @@ where
         BytesMut::new(),
         service,
         ServeHttp1PartsOptions {
-            header_read_timeout,
+            read_limits,
             write_timeout,
             body_channel_capacity,
             zero_copy: None,
@@ -168,7 +171,7 @@ pub(crate) async fn serve_http1_tcp_with_interim_and_capacity<S>(
     io: TcpStream,
     prefix: Bytes,
     service: S,
-    header_read_timeout: Duration,
+    read_limits: Http1ReadLimits,
     write_timeout: Duration,
     body_channel_capacity: usize,
     age_limit: Option<ConnectionAgeLimit>,
@@ -190,7 +193,7 @@ where
         read_buf,
         service,
         ServeHttp1PartsOptions {
-            header_read_timeout,
+            read_limits,
             write_timeout,
             body_channel_capacity,
             zero_copy,
@@ -224,7 +227,7 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let ServeHttp1PartsOptions {
-        header_read_timeout,
+        read_limits,
         write_timeout,
         body_channel_capacity,
         zero_copy,
@@ -248,7 +251,7 @@ where
         let head_result = if let Some(limit) = age_limit {
             match tokio::time::timeout(
                 limit.remaining(),
-                read_http1_request_head(&mut read_half, &mut read_buf, header_read_timeout),
+                read_http1_request_head(&mut read_half, &mut read_buf, read_limits),
             )
             .await
             {
@@ -261,7 +264,7 @@ where
                 }
             }
         } else {
-            read_http1_request_head(&mut read_half, &mut read_buf, header_read_timeout).await
+            read_http1_request_head(&mut read_half, &mut read_buf, read_limits).await
         };
         let parsed = match head_result {
             Ok(Some(parsed)) => parsed,
@@ -343,7 +346,7 @@ where
                 response,
                 &interim,
                 parsed.keep_alive,
-                header_read_timeout,
+                read_limits.timeout,
                 write_timeout,
                 &mut response_head_buf,
             )
@@ -375,7 +378,7 @@ where
             read_half,
             body_prefix,
             parsed.body_kind,
-            header_read_timeout,
+            read_limits,
             body_channel_capacity,
         );
         *request.body_mut() = body;
@@ -395,7 +398,7 @@ where
             response,
             &interim,
             parsed.keep_alive,
-            header_read_timeout,
+            read_limits.timeout,
             write_timeout,
             &mut response_head_buf,
             zero_copy.as_ref(),
@@ -436,7 +439,7 @@ fn prepare_request_body<R>(
     read_half: R,
     read_buf: BytesMut,
     kind: RequestBodyKind,
-    read_timeout: Duration,
+    read_limits: Http1ReadLimits,
     body_channel_capacity: usize,
 ) -> (Body, RequestBodyRead<R>)
 where
@@ -458,7 +461,7 @@ where
                     read_buf,
                     length,
                     sender,
-                    read_timeout,
+                    read_limits.timeout,
                 )
                 .await
             });
@@ -467,7 +470,7 @@ where
         RequestBodyKind::Chunked => {
             let (sender, body) = Body::channel_with_capacity(body_channel_capacity.max(1));
             let task = tokio::spawn(async move {
-                forward_chunked_request_body(read_half, read_buf, sender, read_timeout).await
+                forward_chunked_request_body(read_half, read_buf, sender, read_limits).await
             });
             (body, RequestBodyRead::Spawned(task))
         }
@@ -477,20 +480,20 @@ where
 async fn read_http1_request_head(
     reader: &mut (dyn AsyncRead + Unpin + Send),
     buf: &mut BytesMut,
-    header_read_timeout: Duration,
+    read_limits: Http1ReadLimits,
 ) -> Result<Option<ParsedRequestHead>> {
     loop {
-        match try_parse_http1_request_head(buf.as_ref())? {
+        match try_parse_http1_request_head(read_limits.max_header_bytes, buf.as_ref())? {
             Some(parsed) => return Ok(Some(parsed)),
             None => {
                 // With a partial parse, every buffered byte still belongs to the head.
-                if buf.len() >= MAX_HEADER_BYTES {
+                if buf.len() >= read_limits.max_header_bytes {
                     return Err(RequestHeaderFieldsTooLarge.into());
                 }
-                let remaining = MAX_HEADER_BYTES - buf.len();
+                let remaining = read_limits.max_header_bytes - buf.len();
                 let read_result = {
                     let mut limited_reader = (&mut *reader).take(remaining as u64);
-                    timeout_after_pending(header_read_timeout, limited_reader.read_buf(buf)).await
+                    timeout_after_pending(read_limits.timeout, limited_reader.read_buf(buf)).await
                 };
                 let n = match read_result {
                     Ok(Ok(n)) => n,
@@ -511,7 +514,10 @@ async fn read_http1_request_head(
 const COMMON_HTTP1_REQUEST_HEADERS: usize = 32;
 const MAX_HTTP1_REQUEST_HEADERS: usize = 128;
 
-fn try_parse_http1_request_head(buf: &[u8]) -> Result<Option<ParsedRequestHead>> {
+fn try_parse_http1_request_head(
+    max_header_bytes: usize,
+    buf: &[u8],
+) -> Result<Option<ParsedRequestHead>> {
     let mut common_headers =
         [const { std::mem::MaybeUninit::uninit() }; COMMON_HTTP1_REQUEST_HEADERS];
     let mut request = httparse::Request::new(&mut []);
@@ -521,7 +527,8 @@ fn try_parse_http1_request_head(buf: &[u8]) -> Result<Option<ParsedRequestHead>>
         &mut common_headers,
     ) {
         Ok(httparse::Status::Complete(consumed)) => {
-            return finish_parsed_http1_request(buf, &request, consumed).map(Some);
+            return finish_parsed_http1_request(max_header_bytes, buf, &request, consumed)
+                .map(Some);
         }
         Ok(httparse::Status::Partial) => return Ok(None),
         Err(httparse::Error::TooManyHeaders) => {}
@@ -537,7 +544,7 @@ fn try_parse_http1_request_head(buf: &[u8]) -> Result<Option<ParsedRequestHead>>
         &mut maximum_headers,
     ) {
         Ok(httparse::Status::Complete(consumed)) => {
-            finish_parsed_http1_request(buf, &request, consumed).map(Some)
+            finish_parsed_http1_request(max_header_bytes, buf, &request, consumed).map(Some)
         }
         Ok(httparse::Status::Partial) => Ok(None),
         Err(httparse::Error::TooManyHeaders) => Err(RequestHeaderFieldsTooLarge.into()),
@@ -546,12 +553,13 @@ fn try_parse_http1_request_head(buf: &[u8]) -> Result<Option<ParsedRequestHead>>
 }
 
 fn finish_parsed_http1_request(
+    max_header_bytes: usize,
     buf: &[u8],
     request: &httparse::Request<'_, '_>,
     consumed: usize,
 ) -> Result<ParsedRequestHead> {
     // `buf` may also contain a body or pipelined request; cap only the parsed head.
-    if consumed > MAX_HEADER_BYTES {
+    if consumed > max_header_bytes {
         return Err(RequestHeaderFieldsTooLarge.into());
     }
     // httparse tolerates bare LF as a line terminator. Refuse it in the head
@@ -629,7 +637,7 @@ struct RequestHeaderFieldsTooLarge;
 
 #[doc(hidden)]
 pub(crate) fn fuzz_parse_http1_request_head(bytes: &[u8]) {
-    let _ = try_parse_http1_request_head(bytes);
+    let _ = try_parse_http1_request_head(qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES, bytes);
 }
 
 fn request_has_upgrade(headers: &HeaderMap) -> bool {

@@ -25,7 +25,9 @@ mod response;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use crate::http::codec::h1_common::MAX_HEADER_BYTES;
+use crate::http::codec::h1_common::Http1ReadLimits;
+#[cfg(test)]
+use crate::http::codec::h1_common::MAX_HEADER_BYTES;
 pub(crate) use request::{
     BodylessHttp1Request, classify_bodyless_http1_request, serialize_bodyless_http1_request,
 };
@@ -62,6 +64,7 @@ pub(crate) struct Http1ResponseWithInterim {
 pub(crate) struct RawHttp1ResponseRelay<S> {
     pub(crate) interim: Vec<InterimResponseHead>,
     pub(crate) raw: Arc<RawHttp1ResponseHead>,
+    pub(crate) max_header_bytes: usize,
     pub(crate) response_body_read_timeout: tokio::time::Duration,
     pub(crate) stream: Option<S>,
     pub(crate) read_buf: BytesMut,
@@ -75,6 +78,7 @@ pub(crate) struct RawHttp1ResponseContext<'a> {
     request_method: &'a http::Method,
     request_version: http::Version,
     proxy_name: &'a str,
+    max_header_bytes: usize,
 }
 
 impl<'a> RawHttp1ResponseContext<'a> {
@@ -82,11 +86,13 @@ impl<'a> RawHttp1ResponseContext<'a> {
         request_method: &'a http::Method,
         request_version: http::Version,
         proxy_name: &'a str,
+        max_header_bytes: usize,
     ) -> Self {
         Self {
             request_method,
             request_version,
             proxy_name,
+            max_header_bytes,
         }
     }
 }
@@ -204,6 +210,7 @@ where
             interim,
             raw,
             response_body_read_timeout,
+            max_header_bytes,
             stream,
             read_buf,
             write_buf,
@@ -223,7 +230,7 @@ where
             response::RawResponseBuildOptions {
                 materialized_headers: headers,
                 max_body_frame_size,
-                response_body_read_timeout,
+                read_limits: Http1ReadLimits::new(response_body_read_timeout, max_header_bytes),
             },
         );
         retain_active_permit(response.body_mut(), active_permit);
@@ -280,7 +287,7 @@ impl<S> Http1ConnectionRecycler<S> {
 struct Http1ExchangeTimeouts {
     head_idle: tokio::time::Duration,
     request_write_idle: tokio::time::Duration,
-    response_body_idle: tokio::time::Duration,
+    response_body: Http1ReadLimits,
 }
 
 pub(crate) async fn idle_connection_closed_or_dirty<S>(stream: &mut S) -> bool
@@ -302,6 +309,7 @@ where
 }
 
 pub(crate) async fn send_http1_request_with_interim<S>(
+    max_header_bytes: usize,
     stream: S,
     req: Request<Body>,
     head_idle_timeout: tokio::time::Duration,
@@ -317,7 +325,10 @@ where
         Http1ExchangeTimeouts {
             head_idle: head_idle_timeout,
             request_write_idle: head_idle_timeout,
-            response_body_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            response_body: Http1ReadLimits::new(
+                RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                max_header_bytes,
+            ),
         },
         None,
     )
@@ -331,7 +342,7 @@ pub(crate) async fn send_http1_request_with_interim_reusable_with_response_body_
     req: Request<Body>,
     recycler: Http1ConnectionRecycler<S>,
     request_write_idle_timeout: tokio::time::Duration,
-    response_body_read_timeout: tokio::time::Duration,
+    response_body: Http1ReadLimits,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -344,7 +355,7 @@ where
         Http1ExchangeTimeouts {
             head_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
             request_write_idle: request_write_idle_timeout,
-            response_body_idle: response_body_read_timeout,
+            response_body,
         },
         Some(recycler),
     )
@@ -372,9 +383,7 @@ where
         response::read_finalized_raw_response_head_with_interim(
             &mut stream,
             read_buf,
-            response_context.request_method,
-            response_context.request_version,
-            response_context.proxy_name,
+            response_context,
             response::RawResponseHeadDeadline::CallerManaged,
             interim_sink,
         )
@@ -382,6 +391,7 @@ where
     Ok(RawHttp1ResponseRelay {
         interim,
         raw: final_head,
+        max_header_bytes: response_context.max_header_bytes,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(stream),
         read_buf: buffered_body,
@@ -395,9 +405,7 @@ pub(crate) async fn send_serialized_http1_head_with_interim_reusable_raw_respons
     mut stream: S,
     read_buf: BytesMut,
     mut write_buf: BytesMut,
-    request_method: &http::Method,
-    request_version: http::Version,
-    proxy_name: &str,
+    response_context: RawHttp1ResponseContext<'_>,
     recycler: Http1ConnectionRecycler<S>,
 ) -> std::result::Result<RawHttp1ResponseRelay<S>, SerializedHttp1HeadSendError>
 where
@@ -414,9 +422,7 @@ where
     let result = response::read_finalized_raw_response_head_with_interim(
         &mut stream,
         read_buf,
-        request_method,
-        request_version,
-        proxy_name,
+        response_context,
         response::RawResponseHeadDeadline::CallerManaged,
         None,
     )
@@ -431,6 +437,7 @@ where
     Ok(RawHttp1ResponseRelay {
         interim,
         raw: final_head,
+        max_header_bytes: response_context.max_header_bytes,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(stream),
         read_buf: buffered_body,
@@ -469,6 +476,7 @@ where
             read_buf,
             &request_method,
             timeouts.head_idle,
+            timeouts.response_body.max_header_bytes,
             Some(request_write_complete_rx),
         );
         tokio::pin!(write_request);
@@ -507,7 +515,7 @@ where
         buffered_body,
         write_buf,
         recycler,
-        timeouts.response_body_idle,
+        timeouts.response_body,
     );
     Ok(Http1ResponseWithInterim {
         interim,
@@ -524,6 +532,7 @@ pub(crate) async fn send_http1_request_with_interim_reusable_raw_response<S>(
     req: Request<Body>,
     request_context: RawHttp1RequestContext<'_>,
     recycler: Http1ConnectionRecycler<S>,
+    max_header_bytes: usize,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -540,15 +549,24 @@ where
         response::read_finalized_raw_response_head_with_interim(
             &mut stream,
             read_buf,
-            &request_method,
-            request_context.request_version,
-            request_context.proxy_name,
+            RawHttp1ResponseContext::new(
+                &request_method,
+                request_context.request_version,
+                request_context.proxy_name,
+                max_header_bytes,
+            ),
             response::RawResponseHeadDeadline::PerReadIdleTimeout,
             None,
         )
         .await?;
-    let response =
-        response::build_raw_response(stream, final_head, buffered_body, write_buf, Some(recycler));
+    let response = response::build_raw_response(
+        max_header_bytes,
+        stream,
+        final_head,
+        buffered_body,
+        write_buf,
+        Some(recycler),
+    );
     Ok(Http1ResponseWithInterim {
         interim,
         response: OwnerResponse::from_http(response),

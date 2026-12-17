@@ -82,7 +82,10 @@ where
         serve_http1_with_interim_and_capacity(
             io,
             service,
-            header_read_timeout,
+            crate::http::codec::h1_common::Http1ReadLimits::new(
+                header_read_timeout,
+                limits.http1_max_header_bytes,
+            ),
             limits.timeouts.idle_timeout(),
             reverse_body_channel_capacity(reverse),
             age_limit,

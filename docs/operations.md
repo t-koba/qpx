@@ -213,6 +213,11 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   for periodically refreshing origin connections (e.g. after DNS changes
   move the origin); use `runtime.max_connection_duration_ms` when the goal is
   instead to redistribute downstream clients.
+- `runtime.http1_max_header_bytes` (positive, default `131072` bytes) caps each
+  HTTP/1 request or response head parsed by qpxd, including the start line and
+  terminating blank line. Each trailer block has the same independent limit.
+  Bodies and subsequent messages do not count. Hyper, HTTP/2 and HTTP/3 limits
+  are separate.
 - `runtime.upstream_max_idle_connections_per_origin` caps reusable direct
   HTTP/1 origin connections per origin. Raise it for high-concurrency reverse
   routes that concentrate traffic on a small upstream set.

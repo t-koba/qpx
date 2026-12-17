@@ -88,6 +88,7 @@ pub(super) struct HttpsOriginPoolKey {
 
 pub(super) struct PlainHttpOriginSlot {
     idle: Http1IdleShards<PlainHttp1OriginConnection>,
+    max_header_bytes: Arc<AtomicUsize>,
     max_http1_idle: Arc<AtomicUsize>,
     max_connection_age: Arc<AtomicU64>,
     active: Arc<Semaphore>,
@@ -223,6 +224,7 @@ struct H2PoolState {
 
 pub(super) struct HttpsOriginSlot {
     http1_idle: Http1IdleShards<TlsHttp1OriginConnection>,
+    max_header_bytes: Arc<AtomicUsize>,
     max_http1_idle: Arc<AtomicUsize>,
     max_connection_age: Arc<AtomicU64>,
     h2: Mutex<H2PoolState>,
@@ -344,6 +346,10 @@ pub(super) struct H2ConnectionReservation<'a> {
 }
 
 impl HttpsOriginSlot {
+    pub(super) fn max_header_bytes(&self) -> usize {
+        self.max_header_bytes.load(Ordering::Relaxed)
+    }
+
     pub(super) fn max_connection_age(&self) -> Option<Duration> {
         max_connection_age_from_millis(&self.max_connection_age)
     }
@@ -449,6 +455,10 @@ impl HttpsOriginSlot {
 }
 
 impl PlainHttpOriginSlot {
+    pub(super) fn max_header_bytes(&self) -> usize {
+        self.max_header_bytes.load(Ordering::Relaxed)
+    }
+
     pub(super) async fn acquire_active(&self) -> Result<OwnedSemaphorePermit> {
         match self.active.clone().try_acquire_owned() {
             Ok(permit) => Ok(permit),
@@ -572,6 +582,7 @@ pub(crate) struct DirectOriginPools {
     generation: AtomicU64,
     plain: Vec<PlainHttpOriginPoolShard>,
     https: Vec<HttpsOriginPoolShard>,
+    http1_max_header_bytes: Arc<AtomicUsize>,
     http1_max_idle_per_origin: Arc<AtomicUsize>,
     max_connection_age: Arc<AtomicU64>,
     h2_tuning: Arc<Mutex<H2TransportTuning>>,
@@ -592,6 +603,9 @@ impl DirectOriginPools {
             generation: AtomicU64::new(0),
             plain: init_sharded_pool(),
             https: init_sharded_pool(),
+            http1_max_header_bytes: Arc::new(AtomicUsize::new(
+                qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+            )),
             http1_max_idle_per_origin,
             max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
             h2_tuning: Arc::new(Mutex::new(H2TransportTuning::default())),
@@ -607,6 +621,7 @@ impl DirectOriginPools {
     pub(super) fn plain_slot(&self, key: PlainHttpOriginPoolKey) -> Arc<PlainHttpOriginSlot> {
         typed_pool_slot(&self.plain, key, || PlainHttpOriginSlot {
             idle: Http1IdleShards::new(),
+            max_header_bytes: self.http1_max_header_bytes.clone(),
             max_http1_idle: self.http1_max_idle_per_origin.clone(),
             max_connection_age: self.max_connection_age.clone(),
             active: Arc::new(Semaphore::new(MAX_ACTIVE_HTTP1_CONNECTIONS_PER_ORIGIN)),
@@ -659,6 +674,7 @@ impl DirectOriginPools {
     pub(super) fn https_slot(&self, key: HttpsOriginPoolKey) -> Arc<HttpsOriginSlot> {
         typed_pool_slot(&self.https, key, || HttpsOriginSlot {
             http1_idle: Http1IdleShards::new(),
+            max_header_bytes: self.http1_max_header_bytes.clone(),
             max_http1_idle: self.http1_max_idle_per_origin.clone(),
             max_connection_age: self.max_connection_age.clone(),
             h2: Mutex::new(H2PoolState::default()),
@@ -667,6 +683,12 @@ impl DirectOriginPools {
         })
     }
 
+    pub(crate) fn set_http1_max_header_bytes(&self, bytes: usize) {
+        self.http1_max_header_bytes.store(bytes, Ordering::Relaxed);
+    }
+    pub(crate) fn http1_max_header_bytes(&self) -> usize {
+        self.http1_max_header_bytes.load(Ordering::Relaxed)
+    }
     pub(crate) fn set_http1_max_idle_per_origin(&self, max: usize) {
         let max = max.max(1);
         self.http1_max_idle_per_origin.store(max, Ordering::Relaxed);

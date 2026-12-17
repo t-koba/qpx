@@ -453,6 +453,7 @@ pub(crate) async fn proxy_http1_request_with_interim(
             upstream,
             timeout_dur,
             head_idle_timeout,
+            pools.direct_origin.http1_max_header_bytes(),
         )
         .await;
     }

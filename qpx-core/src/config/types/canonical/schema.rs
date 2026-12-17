@@ -102,6 +102,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                     "h2_initial_stream_window_size_bytes": {"type": "integer", "minimum": 1, "maximum": (1_u32 << 31) - 1},
                     "h2_initial_connection_window_size_bytes": {"type": "integer", "minimum": 1, "maximum": (1_u32 << 31) - 1},
                     "tls_peek_timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
+                    "http1_max_header_bytes": {"type": "integer", "minimum": 1, "maximum": usize::MAX},
                     "http_header_read_timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
                     "upgrade_wait_timeout_ms": {"type": "integer", "minimum": 1, "maximum": u64::MAX},
                     "upgrade_drain_deadline_secs": {"type": ["integer", "null"], "minimum": 1, "maximum": u64::MAX},

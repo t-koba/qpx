@@ -33,6 +33,7 @@ pub(crate) struct PoolRegistry {
 #[derive(Clone, Copy)]
 pub(crate) struct PoolLimits {
     pub(crate) upstream_proxy_max_concurrent_per_endpoint: usize,
+    pub(crate) http1_max_header_bytes: usize,
     pub(crate) direct_origin_http1_max_idle_per_origin: usize,
     pub(crate) direct_origin_h2_tuning: H2TransportTuning,
     pub(crate) upstream_max_connection_age: Option<std::time::Duration>,
@@ -64,6 +65,8 @@ impl PoolRegistry {
     pub(crate) fn apply_limits(&self, limits: PoolLimits) {
         self.upstream_proxy
             .set_max_concurrent_per_endpoint(limits.upstream_proxy_max_concurrent_per_endpoint);
+        self.direct_origin
+            .set_http1_max_header_bytes(limits.http1_max_header_bytes);
         self.direct_origin
             .set_http1_max_idle_per_origin(limits.direct_origin_http1_max_idle_per_origin);
         self.direct_origin
@@ -98,6 +101,8 @@ impl PoolRegistry {
     pub(crate) fn copy_limits_from(&self, other: &PoolRegistry) {
         self.upstream_proxy
             .set_max_concurrent_per_endpoint(other.upstream_proxy.max_concurrent_per_endpoint());
+        self.direct_origin
+            .set_http1_max_header_bytes(other.direct_origin.http1_max_header_bytes());
         self.direct_origin
             .set_http1_max_idle_per_origin(other.direct_origin.http1_max_idle_per_origin());
         self.direct_origin

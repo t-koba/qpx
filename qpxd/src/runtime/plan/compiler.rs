@@ -350,6 +350,7 @@ fn compile_reverse_edge(
 fn compile_runtime_limits(config: &RuntimeResources) -> CompiledRuntimeLimits {
     let runtime = &config.operational.runtime;
     CompiledRuntimeLimits {
+        http1_max_header_bytes: runtime.http1_max_header_bytes,
         general: GeneralLimits {
             reuse_port: runtime.reuse_port,
             trace_enabled: runtime.trace_enabled,

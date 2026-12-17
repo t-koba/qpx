@@ -33,6 +33,7 @@ runtime:
   cache_writeback_concurrency: 16
   max_reverse_retry_template_body_bytes: 8388608
   upstream_http_timeout_ms: 30000
+  http1_max_header_bytes: 131072
   upstream_max_idle_connections_per_origin: 128
   # Downstream H2 only; nonzero u32 SETTINGS values (1..4294967295).
   h2_server_max_header_list_size_bytes: 131072

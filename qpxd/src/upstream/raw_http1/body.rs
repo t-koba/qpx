@@ -1,16 +1,13 @@
 use super::response::ResponseBodyKind;
-use super::{
-    Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_EMITTED_BODY_FRAME_SIZE, MAX_HEADER_BYTES,
-    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-};
-use crate::http::codec::h1_common::{parse_header_map, take_crlf_line};
+use super::{Http1ConnectionRecycler, Http1ReadLimits, INITIAL_READ_BUF_SIZE};
+use crate::http::codec::h1_common::{MAX_CHUNK_LINE_BYTES, parse_header_map, take_crlf_line};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http_body::Frame;
 use qpx_http::body::BodyError;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::time::{Duration, Sleep};
+use tokio::time::Sleep;
 
 enum BodyState {
     ContentLength { remaining: u64 },
@@ -33,7 +30,7 @@ pub(super) struct Http1ResponseBody<S> {
     state: BodyState,
     recycler: Option<Http1ConnectionRecycler<S>>,
     max_frame_size: usize,
-    read_timeout: Duration,
+    read_limits: Http1ReadLimits,
     read_timer: Option<Pin<Box<Sleep>>>,
     read_timer_armed: bool,
 }
@@ -45,24 +42,8 @@ impl<S> Http1ResponseBody<S> {
         kind: ResponseBodyKind,
         write_buf: BytesMut,
         recycler: Option<Http1ConnectionRecycler<S>>,
-    ) -> Self {
-        Self::new_with_max_frame_size(
-            stream,
-            prefix,
-            kind,
-            write_buf,
-            recycler,
-            MAX_EMITTED_BODY_FRAME_SIZE,
-        )
-    }
-
-    pub(super) fn new_with_max_frame_size(
-        stream: S,
-        prefix: BytesMut,
-        kind: ResponseBodyKind,
-        write_buf: BytesMut,
-        recycler: Option<Http1ConnectionRecycler<S>>,
         max_frame_size: usize,
+        read_limits: Http1ReadLimits,
     ) -> Self {
         let state = match kind {
             ResponseBodyKind::Empty => BodyState::Done,
@@ -79,14 +60,10 @@ impl<S> Http1ResponseBody<S> {
             state,
             recycler,
             max_frame_size: max_frame_size.max(1),
-            read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            read_limits,
             read_timer: None,
             read_timer_armed: false,
         }
-    }
-
-    pub(super) fn set_read_timeout(&mut self, timeout: Duration) {
-        self.read_timeout = timeout;
     }
 
     fn finish(&mut self) {
@@ -221,7 +198,7 @@ where
                             };
                             continue;
                         }
-                        if this.buf.len() >= MAX_HEADER_BYTES {
+                        if this.buf.len() >= MAX_CHUNK_LINE_BYTES {
                             this.state = BodyState::Done;
                             this.discard();
                             return Poll::Ready(Some(Err(Self::body_error(
@@ -296,7 +273,11 @@ where
                     }
                     ChunkState::Trailers => {
                         let mut headers = [httparse::EMPTY_HEADER; 128];
-                        match httparse::parse_headers(this.buf.as_ref(), &mut headers) {
+                        let limit = this.read_limits.max_header_bytes;
+                        match httparse::parse_headers(
+                            &this.buf[..this.buf.len().min(limit)],
+                            &mut headers,
+                        ) {
                             Ok(httparse::Status::Complete((consumed, parsed))) => {
                                 let trailers = if parsed.is_empty() {
                                     None
@@ -331,14 +312,18 @@ where
                                 return Poll::Ready(None);
                             }
                             Ok(httparse::Status::Partial) => {
-                                if this.buf.len() >= MAX_HEADER_BYTES {
+                                if this.buf.len() >= limit {
                                     this.state = BodyState::Done;
                                     this.discard();
                                     return Poll::Ready(Some(Err(Self::body_error(
                                         "HTTP/1 trailer block exceeded configured limit",
                                     ))));
                                 }
-                                match poll_read_with_timeout(this, cx, INITIAL_READ_BUF_SIZE) {
+                                match poll_read_with_timeout(
+                                    this,
+                                    cx,
+                                    INITIAL_READ_BUF_SIZE.min(limit - this.buf.len()),
+                                ) {
                                     Poll::Ready(Ok(0)) => {
                                         this.state = BodyState::Done;
                                         this.discard();
@@ -404,7 +389,7 @@ where
         }
         Poll::Pending => {
             if !body.read_timer_armed {
-                let deadline = tokio::time::Instant::now() + body.read_timeout;
+                let deadline = tokio::time::Instant::now() + body.read_limits.timeout;
                 if let Some(timer) = body.read_timer.as_mut() {
                     timer.as_mut().reset(deadline);
                 } else {
@@ -439,6 +424,9 @@ fn parse_chunk_size(line: &[u8]) -> Result<usize, BodyError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        MAX_EMITTED_BODY_FRAME_SIZE, MAX_HEADER_BYTES, RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    };
     use super::*;
     use crate::http::codec::h1_common::large_chunked_fixture::{
         DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE, LargeChunkedFixture,
@@ -447,6 +435,10 @@ mod tests {
     use http_body_util::BodyExt as _;
     use std::future::poll_fn;
     use tokio::io::AsyncWriteExt as _;
+
+    fn read_limits() -> Http1ReadLimits {
+        Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, MAX_HEADER_BYTES)
+    }
 
     #[tokio::test]
     async fn immediately_ready_body_read_does_not_allocate_timeout_timer() {
@@ -458,6 +450,8 @@ mod tests {
             ResponseBodyKind::ContentLength(4),
             BytesMut::new(),
             None,
+            MAX_EMITTED_BODY_FRAME_SIZE,
+            read_limits(),
         );
 
         let frame = body
@@ -481,6 +475,8 @@ mod tests {
             ResponseBodyKind::ContentLength(body_bytes as u64),
             BytesMut::new(),
             None,
+            MAX_EMITTED_BODY_FRAME_SIZE,
+            read_limits(),
         );
 
         for expected in [MAX_EMITTED_BODY_FRAME_SIZE, MAX_EMITTED_BODY_FRAME_SIZE, 7] {
@@ -510,13 +506,14 @@ mod tests {
             .expect("write body");
         let mut prefix = BytesMut::with_capacity(body_bytes * 2);
         prefix.clear();
-        let mut body = Http1ResponseBody::new_with_max_frame_size(
+        let mut body = Http1ResponseBody::new(
             proxy,
             prefix,
             ResponseBodyKind::ContentLength(body_bytes as u64),
             BytesMut::new(),
             None,
             FRAME_LIMIT,
+            read_limits(),
         );
 
         for _ in 0..3 {
@@ -541,6 +538,8 @@ mod tests {
             ResponseBodyKind::ContentLength(4),
             BytesMut::new(),
             None,
+            MAX_EMITTED_BODY_FRAME_SIZE,
+            read_limits(),
         );
 
         poll_fn(|cx| {
@@ -561,6 +560,8 @@ mod tests {
             ResponseBodyKind::ContentLength(8),
             BytesMut::new(),
             None,
+            MAX_EMITTED_BODY_FRAME_SIZE,
+            read_limits(),
         );
 
         poll_fn(|cx| {
@@ -601,6 +602,8 @@ mod tests {
             ResponseBodyKind::Chunked,
             BytesMut::new(),
             None,
+            MAX_EMITTED_BODY_FRAME_SIZE,
+            read_limits(),
         );
         let mut total = 0u64;
         let mut frames = 0u32;

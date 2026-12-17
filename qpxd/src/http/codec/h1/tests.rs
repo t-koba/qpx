@@ -1,3 +1,4 @@
+use super::super::h1_common::MAX_HEADER_BYTES;
 use super::*;
 use crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT;
 use bytes::Bytes;
@@ -131,7 +132,7 @@ fn request_head_parser_marks_empty_path_absolute_form_options() {
         ("OPTIONS * HTTP/1.1", false),
     ] {
         let raw = format!("{request_line}\r\nHost: example.test\r\n\r\n");
-        let parsed = try_parse_http1_request_head(raw.as_bytes())
+        let parsed = try_parse_http1_request_head(MAX_HEADER_BYTES, raw.as_bytes())
             .expect("parse")
             .expect("complete");
         assert_eq!(
@@ -149,18 +150,18 @@ fn request_head_parser_promotes_storage_for_many_headers() {
     }
     raw.extend_from_slice(b"\r\n");
 
-    let parsed = try_parse_http1_request_head(&raw)
+    let parsed = try_parse_http1_request_head(MAX_HEADER_BYTES, &raw)
         .expect("parse")
         .expect("complete");
     assert_eq!(parsed.headers.len(), 41);
 
     let exact = request_head_with_total_bytes(MAX_HEADER_BYTES);
-    let parsed = try_parse_http1_request_head(&exact)
+    let parsed = try_parse_http1_request_head(MAX_HEADER_BYTES, &exact)
         .expect("parse exact limit")
         .expect("complete exact limit");
     assert_eq!(parsed.consumed, MAX_HEADER_BYTES);
     let oversized = request_head_with_total_bytes(MAX_HEADER_BYTES + 1);
-    let error = try_parse_http1_request_head(&oversized).expect_err("byte limit");
+    let error = try_parse_http1_request_head(MAX_HEADER_BYTES, &oversized).expect_err("byte limit");
     assert!(
         error
             .downcast_ref::<RequestHeaderFieldsTooLarge>()
@@ -179,14 +180,17 @@ fn request_head_parser_rejects_bare_lf_line_endings() {
         b"POST / HTTP/1.1\r\nHost: example.test\r\n\n",
     ] {
         assert!(
-            try_parse_http1_request_head(raw).is_err(),
+            try_parse_http1_request_head(MAX_HEADER_BYTES, raw).is_err(),
             "bare LF must not parse as a head: {raw:?}"
         );
     }
 
-    let parsed = try_parse_http1_request_head(b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-        .expect("valid CRLF head")
-        .expect("complete");
+    let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
+        b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+    )
+    .expect("valid CRLF head")
+    .expect("complete");
     assert_eq!(parsed.consumed, 39);
 }
 
@@ -200,14 +204,17 @@ fn request_head_parser_rejects_whitespace_before_field_name_colon() {
         b"POST / HTTP/1.1\r\nHost\t: example.test\r\n\r\n",
     ] {
         assert!(
-            try_parse_http1_request_head(raw).is_err(),
+            try_parse_http1_request_head(MAX_HEADER_BYTES, raw).is_err(),
             "whitespace before colon must not parse: {raw:?}"
         );
     }
 
-    let parsed = try_parse_http1_request_head(b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-        .expect("valid field line")
-        .expect("complete");
+    let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
+        b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+    )
+    .expect("valid field line")
+    .expect("complete");
     assert_eq!(parsed.headers.len(), 1);
 }
 
@@ -219,7 +226,7 @@ fn request_head_parser_rejects_more_than_maximum_headers() {
     }
     raw.extend_from_slice(b"\r\n");
 
-    let error = try_parse_http1_request_head(&raw).expect_err("header limit");
+    let error = try_parse_http1_request_head(MAX_HEADER_BYTES, &raw).expect_err("header limit");
     assert!(
         error
             .downcast_ref::<RequestHeaderFieldsTooLarge>()
@@ -379,7 +386,7 @@ async fn tcp_owned_halves_serve_prefetched_http1_request() {
                 b"GET /asset HTTP/1.1\r\nHost: reverse_edges.test\r\nConnection: close\r\n\r\n",
             ),
             StaticInterimService,
-            Duration::from_secs(1),
+            Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
             None,
@@ -476,40 +483,35 @@ async fn request_header_reader_enforces_count_and_byte_limits() {
     request.push_str("\r\n");
     let mut reader = tokio::io::empty();
     let mut buffer = BytesMut::from(request.as_bytes());
-    let error = read_http1_request_head(&mut reader, &mut buffer, Duration::from_secs(1))
-        .await
-        .expect_err("header count must be capped");
+    let error = read_http1_request_head(
+        &mut reader,
+        &mut buffer,
+        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
+    )
+    .await
+    .expect_err("header count must be capped");
     assert!(
         error
             .downcast_ref::<RequestHeaderFieldsTooLarge>()
             .is_some()
     );
 
-    let exact_request = request_head_with_total_bytes(MAX_HEADER_BYTES);
-    let mut exact_reader =
-        tokio::io::BufReader::with_capacity(4093, std::io::Cursor::new(exact_request));
-    let mut buffer = BytesMut::with_capacity(MAX_HEADER_BYTES * 2);
-    let parsed = read_http1_request_head(&mut exact_reader, &mut buffer, Duration::from_secs(5))
-        .await
-        .expect("read exact-limit head")
-        .expect("complete head");
-    assert_eq!(parsed.consumed, MAX_HEADER_BYTES);
-    assert_eq!(buffer.len(), MAX_HEADER_BYTES);
-
-    let oversized_request = request_head_with_total_bytes(MAX_HEADER_BYTES + 1);
-    let mut oversized_reader =
-        tokio::io::BufReader::with_capacity(4093, std::io::Cursor::new(oversized_request));
-    let mut buffer = BytesMut::with_capacity(MAX_HEADER_BYTES * 2);
-    let error = read_http1_request_head(&mut oversized_reader, &mut buffer, Duration::from_secs(5))
-        .await
-        .expect_err("oversized head");
-    assert!(
-        error
-            .downcast_ref::<RequestHeaderFieldsTooLarge>()
-            .is_some()
-    );
-    assert_eq!(buffer.len(), MAX_HEADER_BYTES);
-
+    for limit in [1024, MAX_HEADER_BYTES, MAX_HEADER_BYTES + 1] {
+        let limits = Http1ReadLimits::new(Duration::from_secs(5), limit);
+        for len in [limit, limit + 1] {
+            let request = request_head_with_total_bytes(len);
+            let mut reader =
+                tokio::io::BufReader::with_capacity(4093, std::io::Cursor::new(request));
+            let mut buffer = BytesMut::with_capacity(limit * 2);
+            let result = read_http1_request_head(&mut reader, &mut buffer, limits).await;
+            if len == limit {
+                assert_eq!(result.unwrap().unwrap().consumed, limit);
+            } else {
+                assert!(result.unwrap_err().is::<RequestHeaderFieldsTooLarge>());
+            }
+            assert_eq!(buffer.len(), limit);
+        }
+    }
     let body = vec![b'b'; MAX_HEADER_BYTES + 1];
     let head = format!(
         "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: {}\r\n\r\n",
@@ -520,10 +522,14 @@ async fn request_header_reader_enforces_count_and_byte_limits() {
     buffer.extend_from_slice(head.as_bytes());
     buffer.extend_from_slice(&body);
     let mut reader = tokio::io::empty();
-    let parsed = read_http1_request_head(&mut reader, &mut buffer, Duration::from_secs(1))
-        .await
-        .expect("read head with buffered body")
-        .expect("complete head");
+    let parsed = read_http1_request_head(
+        &mut reader,
+        &mut buffer,
+        Http1ReadLimits::new(Duration::from_secs(1), head_len),
+    )
+    .await
+    .expect("read head with buffered body")
+    .expect("complete head");
     assert_eq!(parsed.consumed, head_len);
     assert_eq!(
         parsed.body_kind,
@@ -803,6 +809,7 @@ async fn direct_content_length_relay_reports_upstream_underflow_after_forwarding
     let relay = crate::upstream::raw_http1::RawHttp1ResponseRelay {
         interim: Vec::new(),
         raw: Arc::new(raw_head),
+        max_header_bytes: MAX_HEADER_BYTES,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(upstream),
         read_buf: BytesMut::from(&b"O"[..]),
@@ -892,6 +899,7 @@ async fn direct_content_length_relay_honors_configured_body_read_timeout() {
         let relay = crate::upstream::raw_http1::RawHttp1ResponseRelay {
             interim: Vec::new(),
             raw: Arc::new(raw_head),
+            max_header_bytes: MAX_HEADER_BYTES,
             response_body_read_timeout: Duration::from_millis(100),
             stream: Some(upstream.expect("connect upstream")),
             read_buf: BytesMut::new(),
@@ -977,6 +985,7 @@ async fn check_raw_relay_with_interim(with_interim: bool) {
             Vec::new()
         },
         raw: Arc::new(raw_head),
+        max_header_bytes: MAX_HEADER_BYTES,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(upstream),
         read_buf: BytesMut::new(),
@@ -1561,7 +1570,7 @@ fn request_transfer_encoding_without_single_chunked_is_faulty_framing() {
         "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n",
         "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
     ] {
-        let error = try_parse_http1_request_head(head.as_bytes())
+        let error = try_parse_http1_request_head(MAX_HEADER_BYTES, head.as_bytes())
             .expect_err("request with undeterminable body length must be rejected");
         assert!(
             error.to_string().contains("transfer-encoding"),
@@ -1571,12 +1580,16 @@ fn request_transfer_encoding_without_single_chunked_is_faulty_framing() {
 
     // Controls: absent Transfer-Encoding keeps its prior framing, and a single
     // chunked coding remains valid.
-    let parsed = try_parse_http1_request_head(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-        .expect("request without transfer-encoding")
-        .expect("complete");
+    let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
+        b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+    )
+    .expect("request without transfer-encoding")
+    .expect("complete");
     assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
 
     let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
         b"GET / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n",
     )
     .expect("request with zero content-length")
@@ -1584,6 +1597,7 @@ fn request_transfer_encoding_without_single_chunked_is_faulty_framing() {
     assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
 
     let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
         b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
     )
     .expect("single chunked coding")
@@ -1597,10 +1611,14 @@ async fn unsupported_expect_with_100_continue_does_not_send_interim_continue() {
     let mut buf = BytesMut::from(
         &b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue, x-qpx-unknown\r\nContent-Length: 1\r\n\r\n"[..],
     );
-    let parsed = read_http1_request_head(&mut reader, &mut buf, Duration::from_secs(1))
-        .await
-        .expect("parse")
-        .expect("head");
+    let parsed = read_http1_request_head(
+        &mut reader,
+        &mut buf,
+        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
+    )
+    .await
+    .expect("parse")
+    .expect("head");
     assert!(!parsed.send_continue);
     let owner = {
         let mut snapshot = http::Request::builder()
@@ -1730,8 +1748,8 @@ fn http10_with_any_transfer_encoding_is_faulty_framing() {
         "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
         "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n",
     ] {
-        let error =
-            try_parse_http1_request_head(raw.as_bytes()).expect_err("HTTP/1.0 + TE must fail");
+        let error = try_parse_http1_request_head(MAX_HEADER_BYTES, raw.as_bytes())
+            .expect_err("HTTP/1.0 + TE must fail");
         assert!(
             error.to_string().contains("transfer-encoding"),
             "unexpected error for {raw:?}: {error}"
@@ -1739,12 +1757,16 @@ fn http10_with_any_transfer_encoding_is_faulty_framing() {
     }
 
     // Controls: valid HTTP/1.0 without TE and valid HTTP/1.1 chunked still parse.
-    let parsed = try_parse_http1_request_head(b"GET / HTTP/1.0\r\nHost: example.test\r\n\r\n")
-        .expect("valid HTTP/1.0")
-        .expect("complete");
+    let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
+        b"GET / HTTP/1.0\r\nHost: example.test\r\n\r\n",
+    )
+    .expect("valid HTTP/1.0")
+    .expect("complete");
     assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
 
     let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
         b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
     )
     .expect("valid HTTP/1.1 chunked")
@@ -1873,7 +1895,7 @@ async fn framing_rejected_h1_request_never_recycles_upstream_connection() {
         request,
         recycler,
         crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,MAX_HEADER_BYTES),
     )
     .await
     .err()
@@ -2634,6 +2656,7 @@ async fn direct_raw_http1_connection_nominated_content_length_closes_downstream(
         let relay = crate::upstream::raw_http1::RawHttp1ResponseRelay {
             interim: Vec::new(),
             raw: Arc::new(raw_head),
+            max_header_bytes: MAX_HEADER_BYTES,
             response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
             stream: Some(upstream),
             read_buf: BytesMut::new(),
@@ -2730,6 +2753,7 @@ async fn raw_http1_zero_length_with_chunked_transfer_encoding_uses_chunked_fallb
     let mut relay = crate::upstream::raw_http1::RawHttp1ResponseRelay {
         interim: Vec::new(),
         raw: Arc::new(raw),
+        max_header_bytes: MAX_HEADER_BYTES,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(upstream),
         read_buf: BytesMut::new(),
@@ -2858,7 +2882,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
             socket,
             Bytes::new(),
             PlainOkService,
-            Duration::from_secs(1),
+            Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
@@ -2901,7 +2925,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
             socket,
             Bytes::new(),
             PlainOkService,
-            Duration::from_secs(1),
+            Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
@@ -2958,7 +2982,7 @@ async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
             socket,
             Bytes::new(),
             PlainOkService,
-            Duration::from_secs(30),
+            Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {
@@ -3030,7 +3054,7 @@ async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
             socket,
             Bytes::new(),
             CountingOkService { hits: service_hits },
-            Duration::from_secs(30),
+            Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
             Some(ConnectionAgeLimit {

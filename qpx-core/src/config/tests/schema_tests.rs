@@ -202,6 +202,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
         "h3_origin_pool_max_inflight_streams_per_connection",
         "h3_read_timeout_ms",
         "h3_send_window_bytes",
+        "http1_max_header_bytes",
         "http_header_read_timeout_ms",
         "max_blocking_threads",
         "max_concurrent_connections",

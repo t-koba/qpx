@@ -38,7 +38,7 @@ async fn start_reverse(origin: &TcpListener) -> (TcpStream, tokio::task::JoinHan
     // This regression must exercise Prepared, not the generic fallback codec.
     let mut cache = RawHttp1ConnectionCache::default();
     assert!(matches!(
-        try_prepare_request(REQUEST, &reverse, &conn, &mut cache),
+        try_prepare_request(MAX_HEADER_BYTES, REQUEST, &reverse, &conn, &mut cache),
         FastParse::Prepared { .. }
     ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -520,7 +520,10 @@ async fn proxy_direct_plain_http1_with_interim_inner(
         hyper_req,
         recycler,
         request_write_idle_timeout,
-        response_body_read_timeout,
+        crate::http::codec::h1_common::Http1ReadLimits::new(
+            response_body_read_timeout,
+            pools.direct_origin.http1_max_header_bytes(),
+        ),
     )
     .await?;
     retain_active_permit(response.response.body_mut(), Some(active_permit));
@@ -581,6 +584,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
         req,
         request_context,
         recycler,
+        slot.max_header_bytes(),
     )
     .await?;
     retain_active_permit(response.response.body_mut(), Some(active_permit));
@@ -626,13 +630,17 @@ async fn proxy_bodyless_plain_http1_raw_response_with_interim(
         connection.birth,
     );
     let request_method = serialize_bodyless_http1_request(req, &mut connection.write_buf)?;
+    let response_context = RawHttp1ResponseContext::new(
+        &request_method,
+        request_version,
+        proxy_name,
+        slot.max_header_bytes(),
+    );
     let response = send_serialized_http1_head_with_interim_reusable_raw_response(
         connection.stream,
         connection.read_buf,
         connection.write_buf,
-        &request_method,
-        request_version,
-        proxy_name,
+        response_context,
         recycler.clone(),
     )
     .await;
@@ -649,9 +657,7 @@ async fn proxy_bodyless_plain_http1_raw_response_with_interim(
                 connection.stream,
                 connection.read_buf,
                 connection.write_buf,
-                &request_method,
-                request_version,
-                proxy_name,
+                response_context,
                 recycler,
             )
             .await
@@ -694,13 +700,19 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
         ),
     };
     session.set_pending_birth(connection.birth);
+    let response_context = RawHttp1ResponseContext::new(
+        request_method,
+        request_version,
+        proxy_name,
+        origin.slot.max_header_bytes(),
+    );
     let response =
         send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
             connection.stream,
             connection.read_buf,
             connection.write_buf,
             request_head,
-            RawHttp1ResponseContext::new(request_method, request_version, proxy_name),
+            response_context,
             None,
             interim_sink.as_mut(),
         )
@@ -722,7 +734,7 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
         connection.read_buf,
         connection.write_buf,
         request_head,
-        RawHttp1ResponseContext::new(request_method, request_version, proxy_name),
+        response_context,
         None,
         interim_sink.as_mut(),
     )

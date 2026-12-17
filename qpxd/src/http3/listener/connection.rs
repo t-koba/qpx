@@ -12,10 +12,10 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-// Bound pre-decode field-section buffering at the transport, aligned with the
-// HTTP/1 edge cap (h1_common::MAX_HEADER_BYTES) and the H2 cap
-// (http::codec::h2::H2_MAX_HEADER_LIST_SIZE). The h3 crate defaults to
-// VarInt::MAX when unset, so an explicit cap is the fail-closed default.
+// Bound pre-decode field-section buffering at the transport. Keep the HTTP/3
+// default aligned with the HTTP/1 default and HTTP/2 cap; HTTP/1 runtime
+// overrides do not affect HTTP/3. The h3 crate defaults to VarInt::MAX when
+// unset, so keep an explicit HTTP/3 cap.
 pub(crate) const H3_MAX_FIELD_SECTION_SIZE: u64 = 128 * 1024;
 
 pub(crate) async fn serve_endpoint<H: H3RequestHandler>(

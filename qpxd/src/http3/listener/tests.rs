@@ -296,7 +296,7 @@ fn h3_field_section_cap_matches_edge_caps() {
     assert_eq!(
         super::connection::H3_MAX_FIELD_SECTION_SIZE as usize,
         crate::http::codec::h1_common::MAX_HEADER_BYTES,
-        "H3 pre-decode cap must stay aligned with the H1 edge cap",
+        "H3 default must stay aligned with the H1 default",
     );
     assert_eq!(
         super::connection::H3_MAX_FIELD_SECTION_SIZE,

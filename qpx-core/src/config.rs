@@ -9,6 +9,9 @@ const MAX_CACHE_WRITEBACK_CONCURRENCY: usize = usize::MAX >> 3;
 #[cfg(feature = "ipc-support")]
 const _: () = assert!(MAX_CACHE_WRITEBACK_CONCURRENCY == tokio::sync::Semaphore::MAX_PERMITS);
 
+/// Default wire byte limit for each HTTP/1 head or trailer block.
+pub const DEFAULT_HTTP1_MAX_HEADER_BYTES: usize = 128 * 1024;
+
 pub use defaults::{
     DEFAULT_HEALTH_CHECK_COOLDOWN_MS, DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD,
     DEFAULT_HEALTH_CHECK_INTERVAL_MS, DEFAULT_HEALTH_CHECK_TIMEOUT_MS,

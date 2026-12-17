@@ -261,12 +261,16 @@ pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<
         // The CONNECT hijack ends the outer H3 session's accept loop, so the
         // decrypted inner chain enforces the outer connection's age limit
         // and expires at the outer cap. Opaque CONNECT relays stay exempt.
+        let limits = runtime.state().plan.limits;
         serve_http1_with_interim_and_capacity(
             client_tls,
             service,
-            header_read_timeout,
-            runtime.state().plan.limits.timeouts.idle_timeout(),
-            runtime.state().plan.limits.body.body_channel_capacity,
+            crate::http::codec::h1_common::Http1ReadLimits::new(
+                header_read_timeout,
+                limits.http1_max_header_bytes,
+            ),
+            limits.timeouts.idle_timeout(),
+            limits.body.body_channel_capacity,
             connection_age_limit,
         )
         .await?;

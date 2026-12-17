@@ -122,7 +122,10 @@ pub(super) async fn send_tls_http1_with_recycle_with_response_body_timeout(
             }
         }),
         request_write_idle_timeout,
-        response_body_read_timeout,
+        crate::http::codec::h1_common::Http1ReadLimits::new(
+            response_body_read_timeout,
+            slot.max_header_bytes(),
+        ),
     )
     .await?;
     proxied.upstream_cert = Some(entry.upstream_cert);

@@ -24,6 +24,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 
+fn get_context(proxy_name: &str) -> super::RawHttp1ResponseContext<'_> {
+    super::RawHttp1ResponseContext::new(
+        &Method::GET,
+        Version::HTTP_11,
+        proxy_name,
+        MAX_HEADER_BYTES,
+    )
+}
+
 fn build_response<S>(
     stream: S,
     head: ParsedResponseHead,
@@ -40,7 +49,7 @@ where
         prefix,
         write_buf,
         recycler,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        super::Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, MAX_HEADER_BYTES),
     )
 }
 
@@ -64,7 +73,7 @@ async fn streaming_connect_closes_origin_hop_and_never_recycles_rejection() {
         request,
         recycler,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        super::Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, MAX_HEADER_BYTES),
     )
     .await
     .unwrap();
@@ -97,6 +106,7 @@ async fn send_http1_request_with_interim_preserves_absolute_form_target() {
 
     let stream = TcpStream::connect(addr).await.expect("connect");
     let response = send_http1_request_with_interim(
+        MAX_HEADER_BYTES,
         stream,
         Request::builder()
             .method(Method::GET)
@@ -165,7 +175,12 @@ async fn response_head_idle_timeout_starts_after_request_upload() {
 
     let response = tokio::time::timeout(
         Duration::from_secs(2),
-        send_http1_request_with_interim(stream, request, Duration::from_millis(25)),
+        send_http1_request_with_interim(
+            MAX_HEADER_BYTES,
+            stream,
+            request,
+            Duration::from_millis(25),
+        ),
     )
     .await
     .expect("upload and response must complete")
@@ -197,7 +212,12 @@ async fn response_head_idle_timeout_still_applies_after_request_upload() {
 
     let result = tokio::time::timeout(
         Duration::from_secs(1),
-        send_http1_request_with_interim(stream, request, Duration::from_millis(25)),
+        send_http1_request_with_interim(
+            MAX_HEADER_BYTES,
+            stream,
+            request,
+            Duration::from_millis(25),
+        ),
     )
     .await
     .expect("response-head idle timeout must be bounded");
@@ -243,7 +263,10 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
             super::Http1ExchangeTimeouts {
                 head_idle: idle_timeout,
                 request_write_idle: idle_timeout,
-                response_body_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                response_body: super::Http1ReadLimits::new(
+                    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                    MAX_HEADER_BYTES,
+                ),
             },
             Some(recycler),
         ),
@@ -297,7 +320,7 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(2),
-        send_http1_request_with_interim(stream, request, idle_timeout),
+        send_http1_request_with_interim(MAX_HEADER_BYTES, stream, request, idle_timeout),
     )
     .await
     .expect("progressing upload must complete")
@@ -334,6 +357,7 @@ async fn send_http1_request_with_interim_parses_early_hints() {
 
     let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
     let response = send_http1_request_with_interim(
+        MAX_HEADER_BYTES,
         stream,
         Request::builder()
             .method(Method::GET)
@@ -381,9 +405,7 @@ async fn raw_response_with_chunked_and_zero_length_relays_chunk_payload() {
     let (interim, head, prefix) = read_finalized_raw_response_head_with_interim(
         &mut proxy,
         BytesMut::new(),
-        &Method::GET,
-        Version::HTTP_11,
-        "qpx",
+        get_context("qpx"),
         RawResponseHeadDeadline::CallerManaged,
         None,
     )
@@ -391,7 +413,7 @@ async fn raw_response_with_chunked_and_zero_length_relays_chunk_payload() {
     .expect("parse raw response head");
     assert!(interim.is_empty());
 
-    let response = build_raw_response(proxy, head, prefix, BytesMut::new(), None);
+    let response = build_raw_response(MAX_HEADER_BYTES, proxy, head, prefix, BytesMut::new(), None);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         to_bytes(response.into_body()).await.expect("response body"),
@@ -404,12 +426,39 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
     let response_bytes = Bytes::from_static(
         b"HTTP/1.1 200 OK\r\nX-Partial: segmented\r\nContent-Length: 4\r\n\r\nBODY",
     );
+    let head_len = response_bytes.len() - 4;
+    for limit in [head_len, head_len - 1] {
+        let mut stream = RecordingStream::segmented(response_bytes.clone(), usize::MAX, false);
+        let result = read_finalized_raw_response_head_with_interim(
+            &mut stream,
+            BytesMut::new(),
+            super::RawHttp1ResponseContext::new(&Method::GET, Version::HTTP_11, "bounded", limit),
+            RawResponseHeadDeadline::CallerManaged,
+            None,
+        )
+        .await;
+        assert_eq!(result.is_ok(), limit == head_len);
+        assert_eq!(stream.offset, limit);
+        let mut stream = RecordingStream::segmented(response_bytes.clone(), usize::MAX, false);
+        let result = read_response_head_with_interim(
+            &mut stream,
+            BytesMut::new(),
+            &Method::GET,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            limit,
+            None,
+        )
+        .await;
+        assert_eq!(result.is_ok(), limit == head_len);
+        assert_eq!(stream.offset, limit);
+    }
     let mut parsed_reader = RecordingStream::segmented(response_bytes.clone(), 11, false);
     let (interim, parsed, remainder) = read_response_head_with_interim(
         &mut parsed_reader,
         BytesMut::new(),
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        MAX_HEADER_BYTES,
         None,
     )
     .await
@@ -427,9 +476,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
     let (interim, parsed, remainder) = read_finalized_raw_response_head_with_interim(
         &mut raw_reader,
         BytesMut::new(),
-        &Method::GET,
-        Version::HTTP_11,
-        "segmented-timed-test",
+        get_context("segmented-timed-test"),
         RawResponseHeadDeadline::PerReadIdleTimeout,
         None,
     )
@@ -450,6 +497,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         read_buf,
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        MAX_HEADER_BYTES,
         None,
     )
     .await
@@ -469,9 +517,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
     let error = match read_finalized_raw_response_head_with_interim(
         &mut raw_limited_reader,
         read_buf,
-        &Method::GET,
-        Version::HTTP_11,
-        "partial-at-limit-test",
+        get_context("partial-at-limit-test"),
         RawResponseHeadDeadline::PerReadIdleTimeout,
         None,
     )
@@ -494,6 +540,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         BytesMut::new(),
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        MAX_HEADER_BYTES,
         None,
     )
     .await
@@ -512,6 +559,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
             BytesMut::new(),
             &Method::GET,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            MAX_HEADER_BYTES,
             None,
         ),
     )
@@ -531,9 +579,7 @@ async fn raw_upstream_response_head_yields_on_stall_and_fails_closed() {
     let error = match read_finalized_raw_response_head_with_interim(
         &mut eof_reader,
         BytesMut::new(),
-        &Method::GET,
-        Version::HTTP_11,
-        "spin-raw-eof-test",
+        get_context("spin-raw-eof-test"),
         RawResponseHeadDeadline::PerReadIdleTimeout,
         None,
     )
@@ -551,9 +597,7 @@ async fn raw_upstream_response_head_yields_on_stall_and_fails_closed() {
         read_finalized_raw_response_head_with_interim(
             &mut stalled_reader,
             BytesMut::new(),
-            &Method::GET,
-            Version::HTTP_11,
-            "spin-raw-stall-test",
+            get_context("spin-raw-stall-test"),
             RawResponseHeadDeadline::PerReadIdleTimeout,
             None,
         ),
@@ -575,9 +619,7 @@ async fn external_deadline_raw_response_head_progresses_and_stays_bounded() {
     let (interim, parsed, remainder) = read_finalized_raw_response_head_with_interim(
         &mut segmented_reader,
         BytesMut::new(),
-        &Method::GET,
-        Version::HTTP_11,
-        "spin-ext-segmented-test",
+        get_context("spin-ext-segmented-test"),
         RawResponseHeadDeadline::CallerManaged,
         None,
     )
@@ -595,9 +637,7 @@ async fn external_deadline_raw_response_head_progresses_and_stays_bounded() {
         read_finalized_raw_response_head_with_interim(
             &mut stalled_reader,
             BytesMut::new(),
-            &Method::GET,
-            Version::HTTP_11,
-            "spin-ext-stall-test",
+            get_context("spin-ext-stall-test"),
             RawResponseHeadDeadline::CallerManaged,
             None,
         ),
@@ -616,9 +656,7 @@ async fn external_deadline_raw_response_head_progresses_and_stays_bounded() {
     let error = match read_finalized_raw_response_head_with_interim(
         &mut limited_reader,
         BytesMut::with_capacity(MAX_HEADER_BYTES * 2),
-        &Method::GET,
-        Version::HTTP_11,
-        "spin-ext-cap-test",
+        get_context("spin-ext-cap-test"),
         RawResponseHeadDeadline::CallerManaged,
         None,
     )
@@ -638,9 +676,7 @@ async fn external_deadline_raw_response_head_progresses_and_stays_bounded() {
     let error = match read_finalized_raw_response_head_with_interim(
         &mut eof_reader,
         BytesMut::new(),
-        &Method::GET,
-        Version::HTTP_11,
-        "spin-ext-eof-test",
+        get_context("spin-ext-eof-test"),
         RawResponseHeadDeadline::CallerManaged,
         None,
     )
@@ -670,6 +706,7 @@ async fn upstream_response_rejects_non_http_status_class() {
 
     let stream = TcpStream::connect(addr).await.expect("connect");
     let result = send_http1_request_with_interim(
+        MAX_HEADER_BYTES,
         stream,
         Request::builder()
             .method(Method::GET)
@@ -707,6 +744,7 @@ async fn switching_protocols_is_not_parsed_as_interim() {
 
     let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
     let response = send_http1_request_with_interim(
+        MAX_HEADER_BYTES,
         stream,
         Request::builder()
             .method(Method::GET)
@@ -884,6 +922,7 @@ async fn raw_reset_content_recycles_only_after_explicit_zero_length_framing() {
         let recycled = Arc::new(AtomicUsize::new(0));
         let recycled_in_closure = recycled.clone();
         let response = build_raw_response(
+            MAX_HEADER_BYTES,
             stream,
             Arc::new(raw),
             BytesMut::new(),
@@ -986,6 +1025,7 @@ async fn raw_chunked_response_with_conflicting_content_length_is_not_recycled() 
     let recycled = Arc::new(AtomicUsize::new(0));
     let recycled_in_closure = recycled.clone();
     let response = build_raw_response(
+        MAX_HEADER_BYTES,
         stream,
         Arc::new(raw),
         BytesMut::from(&b"4\r\nBODY\r\n0\r\n\r\n"[..]),
@@ -1059,6 +1099,7 @@ async fn inline_raw_content_length_response_recycles_before_body_release() {
             .expect("raw response head");
     raw.finalize("qpx");
     let response = build_raw_response(
+        MAX_HEADER_BYTES,
         stream,
         Arc::new(raw),
         prefix,
@@ -1206,22 +1247,27 @@ async fn pull_content_length_response_does_not_recycle_with_leftover_bytes() {
 
 #[tokio::test]
 async fn chunked_response_reader_sanitizes_trailers_before_exposure() {
-    let (proxy, origin) = tokio::io::duplex(64);
-    drop(origin);
-    let response = build_response(
-        proxy,
-        ParsedResponseHead {
-            version: Version::HTTP_11,
-            status: StatusCode::OK,
-            headers: HeaderMap::new(),
-            body_kind: ResponseBodyKind::Chunked,
-        },
-        BytesMut::from(&b"0\r\nContent-Length: 9\r\nX-Checksum: valid\r\n\r\n"[..]),
-        BytesMut::new(),
-        None,
-    );
-    let mut body = response.into_body();
-
+    let trailers = b"Content-Length: 9\r\nX-Checksum: valid\r\n\r\n";
+    let mut prefix = BytesMut::from(&b"0\r\n"[..]);
+    prefix.extend_from_slice(trailers);
+    let response = |limit| {
+        build_response_with_timeout(
+            tokio::io::empty(),
+            ParsedResponseHead {
+                version: Version::HTTP_11,
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body_kind: ResponseBodyKind::Chunked,
+            },
+            prefix.clone(),
+            BytesMut::new(),
+            None,
+            super::Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, limit),
+        )
+    };
+    let mut oversized = response(trailers.len() - 1).into_body();
+    assert!(oversized.frame().await.expect("trailer error").is_err());
+    let mut body = response(trailers.len()).into_body();
     let frame = body
         .frame()
         .await
@@ -1353,8 +1399,13 @@ async fn write_http1_request_announces_chunked_request_trailers() {
         .header("host", "origin.test")
         .body(body)
         .expect("request");
-    let _ = send_http1_request_with_interim(stream, request, RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT)
-        .await;
+    let _ = send_http1_request_with_interim(
+        MAX_HEADER_BYTES,
+        stream,
+        request,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await;
     let raw = server.await.expect("server");
     let text = String::from_utf8(raw).expect("utf8");
     assert!(text.contains("trailer: x-checksum\r\n"));
@@ -1448,16 +1499,20 @@ async fn finalized_raw_head_cache_preserves_upstream_via_protocol() {
                 "1.1 via-cache-test",
             ),
         ] {
+            let context = super::RawHttp1ResponseContext::new(
+                &Method::GET,
+                downstream_version,
+                "via-cache-test",
+                MAX_HEADER_BYTES,
+            );
             let mut stream = wire;
             let (interim, parsed, remainder) = read_finalized_raw_response_head_with_interim(
                 &mut stream,
                 BytesMut::new(),
-                &Method::GET,
-                downstream_version,
-                "via-cache-test",
+                context,
                 RawResponseHeadDeadline::PerReadIdleTimeout,
-            None,
-)
+                None,
+            )
             .await
             .expect("read finalized upstream head");
             assert!(interim.is_empty());
@@ -1478,12 +1533,10 @@ async fn finalized_raw_head_cache_preserves_upstream_via_protocol() {
                 super::response::read_finalized_raw_response_head_with_interim(
                     &mut stream,
                     BytesMut::new(),
-                    &Method::GET,
-                    downstream_version,
-                    "via-cache-test",
+                    context,
                     RawResponseHeadDeadline::CallerManaged,
-                None,
-)
+                    None,
+                )
                 .await
                 .expect("read cached upstream head");
             assert!(Arc::ptr_eq(&parsed, &cached), "finalized cache hit");
@@ -1514,6 +1567,7 @@ async fn raw_direct_relay_finalization_preserves_upstream_via_protocol() {
     let mut relay = super::RawHttp1ResponseRelay {
         interim: Vec::new(),
         raw: raw.clone(),
+        max_header_bytes: MAX_HEADER_BYTES,
         response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         stream: Some(stream),
         read_buf: BytesMut::new(),
@@ -1545,9 +1599,12 @@ async fn finalized_raw_head_cache_key_coheres_across_versions() {
         let (_, parsed, _) = read_finalized_raw_response_head_with_interim(
             &mut stream,
             BytesMut::new(),
-            &Method::GET,
-            downstream,
-            "via-coherence",
+            super::RawHttp1ResponseContext::new(
+                &Method::GET,
+                downstream,
+                "via-coherence",
+                MAX_HEADER_BYTES,
+            ),
             RawResponseHeadDeadline::PerReadIdleTimeout,
             None,
         )
@@ -1631,7 +1688,7 @@ async fn assert_short_request_body_never_recycles(make_body: impl FnOnce() -> Bo
             request,
             recycler,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            super::Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, MAX_HEADER_BYTES),
         ),
     )
     .await
@@ -1715,7 +1772,7 @@ async fn complete_request_body_still_recycles_upstream_connection() {
             request,
             recycler,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            super::Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, MAX_HEADER_BYTES),
         ),
     )
     .await
@@ -1773,6 +1830,7 @@ async fn raw_relay_generic_conversion_honors_configured_body_read_timeout() {
     let relay = super::RawHttp1ResponseRelay {
         interim: Vec::new(),
         raw: Arc::new(raw),
+        max_header_bytes: MAX_HEADER_BYTES,
         response_body_read_timeout: Duration::from_millis(50),
         stream: Some(proxy),
         read_buf: BytesMut::new(),

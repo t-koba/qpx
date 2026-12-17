@@ -248,6 +248,10 @@ cargo build -p qpxd -p qpxf
 - `http.guard_profiles` is the reusable lightweight HTTP guard surface. Attach a profile with `edges[].http_guard_profile` or `edges[kind=reverse].routes[].http_guard_profile` to enable smuggling/framing checks and bounded path/query/header/body parsing.
 - Reverse-route CORS lives at `edges[kind=reverse].routes[].http.cors`. qpx answers matching preflights before the target and makes the configured policy authoritative over target response fields. See `reverse-cors-origin.yaml` and [`docs/cors.md`](../docs/cors.md).
 - Browser-origin request and response enforcement lives under `routes[].http.fetch_metadata`, `browser_security`, `cookies`, `reporting_collector`, and `client_certificate`. See [`docs/browser-origin-security.md`](../docs/browser-origin-security.md).
+- `runtime.http1_max_header_bytes` (positive, default `131072` bytes) caps each
+  qpxd-parsed HTTP/1 request/response head and trailer block. Bodies and read-ahead
+  bytes after a complete block do not count; HTTP/2, HTTP/3 and Hyper handshake
+  limits are separate.
 - Downstream HTTP/2 servers (forward, transparent, and reverse plaintext/TLS) use
   `runtime.h2_server_max_header_list_size_bytes` (default `131072`, 128 KiB) and
   `runtime.h2_server_max_concurrent_streams` (default `256`). Both accept integers

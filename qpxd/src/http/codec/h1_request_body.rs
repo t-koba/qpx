@@ -1,4 +1,6 @@
-use crate::http::codec::h1_common::{MAX_HEADER_BYTES, parse_header_map, take_crlf_line};
+use crate::http::codec::h1_common::{
+    Http1ReadLimits, MAX_CHUNK_LINE_BYTES, parse_header_map, take_crlf_line,
+};
 use crate::http::codec::lazy_timeout::timeout_after_pending;
 use anyhow::{Result, anyhow};
 use bytes::{Buf, BytesMut};
@@ -60,13 +62,12 @@ pub(crate) async fn forward_chunked_request_body<R>(
     read_half: R,
     read_buf: BytesMut,
     mut sender: Sender,
-    read_timeout: Duration,
+    limits: Http1ReadLimits,
 ) -> Result<(R, BytesMut)>
 where
     R: AsyncRead + Unpin,
 {
-    let result =
-        forward_chunked_request_body_inner(read_half, read_buf, &mut sender, read_timeout).await;
+    let result = forward_chunked_request_body_inner(read_half, read_buf, &mut sender, limits).await;
     if result.is_err() {
         sender.abort();
     }
@@ -77,11 +78,12 @@ async fn forward_chunked_request_body_inner<R>(
     mut read_half: R,
     mut read_buf: BytesMut,
     sender: &mut Sender,
-    read_timeout: Duration,
+    limits: Http1ReadLimits,
 ) -> Result<(R, BytesMut)>
 where
     R: AsyncRead + Unpin,
 {
+    let read_timeout = limits.timeout;
     let mut deliver = true;
     loop {
         let line = read_crlf_line(&mut read_half, &mut read_buf, read_timeout).await?;
@@ -110,8 +112,7 @@ where
         let size = usize::from_str_radix(size_str, 16)
             .map_err(|_| anyhow!("invalid chunk-size: {}", size_str))?;
         if size == 0 {
-            let trailers =
-                read_trailer_headers(&mut read_half, &mut read_buf, read_timeout).await?;
+            let trailers = read_trailer_headers(&mut read_half, &mut read_buf, limits).await?;
             if let Some(trailers) = trailers {
                 validate_request_trailers(&trailers)
                     .map_err(|err| anyhow!("invalid HTTP/1 request trailers: {err:?}"))?;
@@ -249,21 +250,22 @@ where
         // Require one more byte than already buffered so an incomplete line
         // cannot return without polling the transport (and its timeout).
         let need = buf.len().saturating_add(1);
-        fill_buffer_capped(reader, buf, need, MAX_HEADER_BYTES, read_timeout).await?;
+        fill_buffer_capped(reader, buf, need, MAX_CHUNK_LINE_BYTES, read_timeout).await?;
     }
 }
 
 async fn read_trailer_headers<R>(
     reader: &mut R,
     buf: &mut BytesMut,
-    read_timeout: Duration,
+    limits: Http1ReadLimits,
 ) -> Result<Option<HeaderMap>>
 where
     R: AsyncRead + Unpin,
 {
     loop {
         let mut headers = [httparse::EMPTY_HEADER; 128];
-        match httparse::parse_headers(buf.as_ref(), &mut headers)? {
+        match httparse::parse_headers(&buf[..buf.len().min(limits.max_header_bytes)], &mut headers)?
+        {
             httparse::Status::Complete((consumed, parsed)) => {
                 // Only the consumed block is trailers; later bytes may belong
                 // to the next pipelined request.
@@ -281,7 +283,8 @@ where
                 // part of it and must use CRLF line endings.
                 reject_bare_lf_trailers(buf.as_ref())?;
                 let need = buf.len().saturating_add(1);
-                fill_buffer_capped(reader, buf, need, MAX_HEADER_BYTES, read_timeout).await?
+                fill_buffer_capped(reader, buf, need, limits.max_header_bytes, limits.timeout)
+                    .await?
             }
         }
     }
@@ -364,6 +367,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::http::codec::h1_common::MAX_HEADER_BYTES;
     use crate::http::codec::h1_common::large_chunked_fixture::{
         DEFAULT_CHUNK_COUNT, DEFAULT_CHUNK_SIZE, LargeChunkedFixture,
     };
@@ -393,10 +397,14 @@ mod tests {
         let reader = LargeChunkedFixture::new();
         let (sender, body) = Body::channel();
         drop(body);
-        let (reader, _) =
-            forward_chunked_request_body(reader, BytesMut::new(), sender, Duration::from_secs(30))
-                .await
-                .expect("chunked body past 1GiB must stream without framing cap");
+        let (reader, _) = forward_chunked_request_body(
+            reader,
+            BytesMut::new(),
+            sender,
+            Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
+        )
+        .await
+        .expect("chunked body past 1GiB must stream without framing cap");
         assert!(reader.is_complete(), "all chunked bytes must be consumed");
     }
 
@@ -407,7 +415,7 @@ mod tests {
             tokio::io::empty(),
             BytesMut::from(&b"2\r\nx"[..]),
             sender,
-            Duration::from_secs(1),
+            Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
         )
         .await;
 
@@ -504,7 +512,7 @@ mod tests {
                     read_half,
                     BytesMut::new(),
                     sender,
-                    Duration::from_millis(20),
+                    Http1ReadLimits::new(Duration::from_millis(20), MAX_HEADER_BYTES),
                 )
                 .await
                 .expect_err("partial chunk-size must time out");
@@ -539,7 +547,7 @@ mod tests {
                     read_half,
                     BytesMut::new(),
                     sender,
-                    Duration::from_millis(20),
+                    Http1ReadLimits::new(Duration::from_millis(20), MAX_HEADER_BYTES),
                 )
                 .await
                 .expect_err("partial trailers must time out");
@@ -564,7 +572,10 @@ mod tests {
                 let (mut read_half, write_half) = tokio::io::split(server);
                 drop(write_half);
                 let mut buf = BytesMut::new();
-                buf.extend_from_slice(&vec![b'A'; super::super::h1_common::MAX_HEADER_BYTES + 1]);
+                buf.extend_from_slice(&vec![
+                    b'A';
+                    super::super::h1_common::MAX_CHUNK_LINE_BYTES + 1
+                ]);
                 let err =
                     super::read_crlf_line(&mut read_half, &mut buf, Duration::from_millis(20))
                         .await
@@ -589,7 +600,7 @@ mod tests {
                 tokio::io::empty(),
                 BytesMut::from(bytes),
                 sender,
-                Duration::from_millis(50),
+                Http1ReadLimits::new(Duration::from_millis(50), b"X: y\r\n\r\n".len()),
             ),
         )
         .await
@@ -721,6 +732,7 @@ mod tests {
 
         let (_, leftover) = result.expect("CRLF trailers");
         assert!(leftover.is_empty());
+        assert!(forward_buffered(b"0\r\nX: yy\r\n\r\n").await.0.is_err());
         let trailers = body
             .trailers()
             .await

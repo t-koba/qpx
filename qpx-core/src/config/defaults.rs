@@ -376,6 +376,10 @@ pub(super) fn default_runtime_tls_peek_timeout_ms() -> u64 {
     1_000
 }
 
+pub(super) fn default_runtime_http1_max_header_bytes() -> usize {
+    super::DEFAULT_HTTP1_MAX_HEADER_BYTES
+}
+
 pub(super) fn default_runtime_http_header_read_timeout_ms() -> u64 {
     10_000
 }

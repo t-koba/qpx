@@ -35,6 +35,7 @@ pub struct CompiledRuntimeLimits {
     pub timeouts: TimeoutLimits,
     pub body: BodyLimits,
     pub grpc: GrpcLimits,
+    pub http1_max_header_bytes: usize,
     pub h2: H2TransportLimits,
     pub h3: H3ChannelLimits,
     pub upstream: UpstreamLimits,

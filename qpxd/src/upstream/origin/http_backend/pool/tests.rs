@@ -5,6 +5,9 @@ use tokio::io::duplex;
 fn test_https_origin_slot() -> HttpsOriginSlot {
     HttpsOriginSlot {
         http1_idle: Http1IdleShards::new(),
+        max_header_bytes: Arc::new(AtomicUsize::new(
+            qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+        )),
         max_http1_idle: Arc::new(AtomicUsize::new(MAX_POOLED_HTTP1_CONNECTIONS_PER_ORIGIN)),
         max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
         h2: Mutex::new(H2PoolState::default()),

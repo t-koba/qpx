@@ -111,7 +111,10 @@ where
         serve_http1_with_interim_and_capacity(
             stream,
             service,
-            header_read_timeout,
+            crate::http::codec::h1_common::Http1ReadLimits::new(
+                header_read_timeout,
+                state.plan.limits.http1_max_header_bytes,
+            ),
             idle_timeout,
             body_channel_capacity,
             age_limit,

@@ -24,6 +24,7 @@ where
         if buf.len() >= max_len {
             return Err(anyhow!("HTTP/1 header block exceeded configured limit"));
         }
+        let mut limited = (&mut *stream).take((max_len - buf.len()) as u64);
         // While the upload is active, wait for response bytes or writer completion
         // without charging upload time against the response-head idle timeout.
         let n = if request_write_complete.is_some() {
@@ -32,7 +33,7 @@ where
                     .as_mut()
                     .expect("request-write completion receiver exists");
                 tokio::select! {
-                    result = stream.read_buf(buf) => Some(result?),
+                    result = limited.read_buf(buf) => Some(result?),
                     result = completion => {
                         result.map_err(|_| anyhow!("HTTP/1 request writer completion signal closed"))?;
                         None
@@ -45,7 +46,7 @@ where
             };
             n
         } else {
-            read_buf_with_timeout(stream, buf, read_timeout).await?
+            read_buf_with_timeout(&mut limited, buf, read_timeout).await?
         };
         if n == 0 {
             return Err(UpstreamConnectionClosed.into());

@@ -242,7 +242,10 @@ async fn run_forward_acceptor(
                     stream,
                     preface,
                     service,
-                    header_read_timeout,
+                    crate::http::codec::h1_common::Http1ReadLimits::new(
+                        header_read_timeout,
+                        limits.http1_max_header_bytes,
+                    ),
                     idle_timeout,
                     body_channel_capacity,
                     age_limit,

@@ -297,7 +297,10 @@ where
                 crate::http::codec::h1::serve_http1_with_interim_and_capacity(
                     client_tls,
                     service,
-                    header_read_timeout,
+                    crate::http::codec::h1_common::Http1ReadLimits::new(
+                        header_read_timeout,
+                        state.plan.limits.http1_max_header_bytes,
+                    ),
                     state.plan.limits.timeouts.idle_timeout(),
                     body_channel_capacity,
                     connection_age_limit,

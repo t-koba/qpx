@@ -5,6 +5,7 @@ use crate::http::codec::h1::{
     send_raw_http1_response_relay_with_interim, send_static_http1_response,
     serve_http1_tcp_with_interim_and_capacity,
 };
+#[cfg(test)]
 use crate::http::codec::h1_common::MAX_HEADER_BYTES;
 use crate::http::codec::lazy_timeout::ReusablePendingTimeout;
 use crate::http::dispatcher::InterimList;
@@ -56,7 +57,9 @@ pub(super) async fn serve_raw_or_fallback(
     header_read_timeout: Duration,
     age_limit: Option<ConnectionAgeLimit>,
 ) -> Result<()> {
-    let write_timeout = reverse.runtime.state().plan.limits.timeouts.idle_timeout();
+    let limits = reverse.runtime.state().plan.limits;
+    let max_header_bytes = limits.http1_max_header_bytes;
+    let write_timeout = limits.timeouts.idle_timeout();
     let mut read_buf = prefix
         .try_into_mut()
         .unwrap_or_else(|prefix| BytesMut::from(prefix.as_ref()));
@@ -97,7 +100,7 @@ pub(super) async fn serve_raw_or_fallback(
                 Some(limit) => header_read_timeout.min(limit.remaining()),
                 None => header_read_timeout,
             };
-            let mut limited_reader = (&mut stream).take(MAX_HEADER_BYTES as u64);
+            let mut limited_reader = (&mut stream).take(max_header_bytes as u64);
             let read = match pending_timeout
                 .timeout_after_pending_with(
                     effective_header_timeout,
@@ -120,7 +123,13 @@ pub(super) async fn serve_raw_or_fallback(
             }
         }
 
-        match try_prepare_request(read_buf.as_ref(), &reverse, &conn, &mut request_cache) {
+        match try_prepare_request(
+            max_header_bytes,
+            read_buf.as_ref(),
+            &reverse,
+            &conn,
+            &mut request_cache,
+        ) {
             FastParse::Prepared { consumed, request } => {
                 read_buf.advance(consumed);
                 if age_limit.is_some_and(|limit| limit.expired()) {
@@ -332,8 +341,8 @@ pub(super) async fn serve_raw_or_fallback(
                     return Ok(());
                 }
             }
-            FastParse::Partial if read_buf.len() < MAX_HEADER_BYTES => {
-                let remaining = MAX_HEADER_BYTES - read_buf.len();
+            FastParse::Partial if read_buf.len() < max_header_bytes => {
+                let remaining = max_header_bytes - read_buf.len();
                 let mut limited_reader = (&mut stream).take(remaining as u64);
                 // Same age bound as the idle wait: expiry while completing
                 // the next head closes the connection.
@@ -362,13 +371,17 @@ pub(super) async fn serve_raw_or_fallback(
                 }
             }
             FastParse::Partial | FastParse::Fallback => {
+                let read_limits = crate::http::codec::h1_common::Http1ReadLimits::new(
+                    header_read_timeout,
+                    max_header_bytes,
+                );
                 let body_channel_capacity = reverse_body_channel_capacity(&reverse);
                 return if let Some(service) = access_service {
                     serve_http1_tcp_with_interim_and_capacity(
                         stream,
                         read_buf.freeze(),
                         service,
-                        header_read_timeout,
+                        read_limits,
                         write_timeout,
                         body_channel_capacity,
                         age_limit,
@@ -379,7 +392,7 @@ pub(super) async fn serve_raw_or_fallback(
                         stream,
                         read_buf.freeze(),
                         ReverseInterimService::new(reverse.clone(), conn),
-                        header_read_timeout,
+                        read_limits,
                         write_timeout,
                         body_channel_capacity,
                         age_limit,
@@ -420,13 +433,14 @@ fn has_bare_lf(bytes: &[u8]) -> bool {
 }
 
 fn try_prepare_request<'a>(
+    max_header_bytes: usize,
     bytes: &[u8],
     reverse: &ReloadableReverse,
     conn: &ReverseConnInfo,
     cache: &'a mut RawHttp1ConnectionCache,
 ) -> FastParse<'a> {
     if let Some(consumed) = cache.cached_prefix_len(reverse, bytes) {
-        if consumed > MAX_HEADER_BYTES || has_bare_lf(&bytes[..consumed]) {
+        if consumed > max_header_bytes || has_bare_lf(&bytes[..consumed]) {
             return FastParse::Fallback;
         }
         let Some(request) = cache.prepared_request_ref_unchecked() else {
@@ -443,7 +457,15 @@ fn try_prepare_request<'a>(
         &mut common_headers,
     ) {
         Ok(httparse::Status::Complete(consumed)) if !has_bare_lf(&bytes[..consumed]) => {
-            return prepare_complete_request(&parsed, consumed, bytes, reverse, conn, cache);
+            return prepare_complete_request(
+                max_header_bytes,
+                &parsed,
+                consumed,
+                bytes,
+                reverse,
+                conn,
+                cache,
+            );
         }
         Ok(httparse::Status::Complete(_)) => return FastParse::Fallback,
         Ok(httparse::Status::Partial) => return FastParse::Partial,
@@ -460,7 +482,15 @@ fn try_prepare_request<'a>(
         &mut maximum_headers,
     ) {
         Ok(httparse::Status::Complete(consumed)) if !has_bare_lf(&bytes[..consumed]) => {
-            prepare_complete_request(&parsed, consumed, bytes, reverse, conn, cache)
+            prepare_complete_request(
+                max_header_bytes,
+                &parsed,
+                consumed,
+                bytes,
+                reverse,
+                conn,
+                cache,
+            )
         }
         Ok(httparse::Status::Complete(_)) => FastParse::Fallback,
         Ok(httparse::Status::Partial) => FastParse::Partial,
@@ -469,6 +499,7 @@ fn try_prepare_request<'a>(
 }
 
 fn prepare_complete_request<'a>(
+    max_header_bytes: usize,
     parsed: &httparse::Request<'_, '_>,
     consumed: usize,
     bytes: &[u8],
@@ -478,7 +509,7 @@ fn prepare_complete_request<'a>(
 ) -> FastParse<'a> {
     // Limit the parsed head, not any body or pipelined bytes already buffered.
     // The generic codec owns the canonical oversized-head error response.
-    if consumed > MAX_HEADER_BYTES {
+    if consumed > max_header_bytes {
         return FastParse::Fallback;
     }
     let (Some(method), Some(target), Some(version)) = (parsed.method, parsed.path, parsed.version)
@@ -600,25 +631,26 @@ mod tests {
         let reverse = super::super::tests::build_reloadable_reverse(([127, 0, 0, 1], 8080).into());
         let conn = ReverseConnInfo::plain(([127, 0, 0, 1], 12345).into(), 80);
         // Exercise both the common-header parser and its larger-header retry.
-        for extra_headers in [0, COMMON_HTTP1_REQUEST_HEADERS] {
-            for len in [MAX_HEADER_BYTES, MAX_HEADER_BYTES + 1] {
+        for (extra_headers, limit) in [(0, MAX_HEADER_BYTES), (COMMON_HTTP1_REQUEST_HEADERS, 1024)]
+        {
+            for len in [limit, limit + 1] {
                 let head = padded_request_head(len, extra_headers);
                 let mut cache = RawHttp1ConnectionCache::default();
                 for fragmented in [false, true] {
                     let mut buffered = BytesMut::new();
                     if fragmented {
-                        buffered.extend_from_slice(&head[..MAX_HEADER_BYTES - 2]);
+                        buffered.extend_from_slice(&head[..limit - 2]);
                         assert!(matches!(
-                            try_prepare_request(&buffered, &reverse, &conn, &mut cache),
+                            try_prepare_request(limit, &buffered, &reverse, &conn, &mut cache),
                             FastParse::Partial
                         ));
                         // One additional buffer append crosses the limit and completes the head.
-                        buffered.extend_from_slice(&head[MAX_HEADER_BYTES - 2..]);
+                        buffered.extend_from_slice(&head[limit - 2..]);
                     } else {
                         buffered.extend_from_slice(&head);
                     }
-                    let parsed = try_prepare_request(&buffered, &reverse, &conn, &mut cache);
-                    if len == MAX_HEADER_BYTES {
+                    let parsed = try_prepare_request(limit, &buffered, &reverse, &conn, &mut cache);
+                    if len == limit {
                         assert!(
                             matches!(parsed, FastParse::Prepared { consumed, .. } if consumed == len)
                         );
@@ -651,7 +683,7 @@ mod tests {
             );
             assert!(
                 matches!(
-                    try_prepare_request(head, &reverse, &conn, &mut cache),
+                    try_prepare_request(MAX_HEADER_BYTES, head, &reverse, &conn, &mut cache),
                     FastParse::Fallback
                 ),
                 "bare LF head must not be prepared: {head:?}"
@@ -664,7 +696,7 @@ mod tests {
         // An LF in the body is not a head line ending and must not be refused.
         buffered.extend_from_slice(b"line\nnext");
         let FastParse::Prepared { consumed, .. } =
-            try_prepare_request(&buffered, &reverse, &conn, &mut cache)
+            try_prepare_request(MAX_HEADER_BYTES, &buffered, &reverse, &conn, &mut cache)
         else {
             panic!("CRLF head with an LF-bearing body must be prepared");
         };
@@ -702,7 +734,7 @@ mod tests {
         );
         assert_eq!(cache.cached_prefix_len(&reverse, &head), Some(head.len()));
         assert!(matches!(
-            try_prepare_request(&head, &reverse, &conn, &mut cache),
+            try_prepare_request(MAX_HEADER_BYTES, &head, &reverse, &conn, &mut cache),
             FastParse::Fallback
         ));
     }
@@ -719,7 +751,7 @@ mod tests {
             let mut buffered = BytesMut::from(head.as_slice());
             buffered.extend_from_slice(&trailing);
             let FastParse::Prepared { consumed, .. } =
-                try_prepare_request(&buffered, &reverse, &conn, &mut cache)
+                try_prepare_request(MAX_HEADER_BYTES, &buffered, &reverse, &conn, &mut cache)
             else {
                 panic!("legal head with trailing pipeline must be prepared");
             };

@@ -253,6 +253,7 @@ impl RuntimeState {
                 .operational
                 .runtime
                 .upstream_proxy_max_concurrent_per_endpoint,
+            http1_max_header_bytes: resources.operational.runtime.http1_max_header_bytes,
             direct_origin_http1_max_idle_per_origin: resources
                 .operational
                 .runtime

@@ -9,7 +9,26 @@ use hyper::{StatusCode, Version};
 use memchr::memchr;
 use std::cell::RefCell;
 
-pub(crate) const MAX_HEADER_BYTES: usize = 128 * 1024;
+#[cfg(test)]
+pub(crate) use qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES as MAX_HEADER_BYTES;
+
+// Chunk-size lines are body framing, independent of the head and trailer budget.
+pub(crate) const MAX_CHUNK_LINE_BYTES: usize = 128 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Http1ReadLimits {
+    pub(crate) timeout: std::time::Duration,
+    pub(crate) max_header_bytes: usize,
+}
+
+impl Http1ReadLimits {
+    pub(crate) fn new(timeout: std::time::Duration, max_header_bytes: usize) -> Self {
+        Self {
+            timeout,
+            max_header_bytes,
+        }
+    }
+}
 
 pub(crate) fn serialize_status_line(head: &mut BytesMut, version: Version, status: StatusCode) {
     let version = match version {
