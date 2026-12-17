@@ -186,7 +186,10 @@ edges:
             front_state_yaml = front_state_yaml
         ),
     )?;
-    let _front = spawn_qpxd_without_ready_check(&front_cfg, front_log.clone())?;
+    let _front = QpxdHandle::new(common::spawn_qpxd_without_ready_check(
+        &front_cfg,
+        front_log.clone(),
+    )?);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let mut endpoint = build_quinn_client_endpoint()?;

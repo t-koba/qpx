@@ -6,7 +6,6 @@ use http::StatusCode;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -16,7 +15,10 @@ mod h3_client_support;
 mod yaml_support;
 
 use cert_support::write_self_signed_cert;
-use common::{QpxdHandle, pick_free_tcp_port, spawn_qpxd_on_random_tcp_udp_port, temp_dir};
+use common::{
+    QpxdHandle, pick_free_tcp_port, spawn_qpxd_on_random_tcp_udp_port,
+    spawn_qpxd_without_ready_check, temp_dir,
+};
 use h3_client_support::{build_h3_test_client_config, build_quinn_client_endpoint};
 use yaml_support::yaml_quote_path;
 
@@ -184,27 +186,4 @@ async fn request_h3(
     })
     .await
     .context("timed out waiting for reverse H3 responses")?
-}
-
-fn spawn_qpxd_without_ready_check(config_path: &Path, log_path: PathBuf) -> Result<QpxdHandle> {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_qpxd"));
-    let log = fs::File::create(&log_path).context("create qpxd log")?;
-    let log_err = log.try_clone().context("clone qpxd log")?;
-
-    let mut cmd = Command::new(bin);
-    cmd.arg("run")
-        .arg("--config")
-        .arg(config_path)
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log_err));
-    let mut child = cmd.spawn().context("spawn qpxd")?;
-    std::thread::sleep(Duration::from_millis(200));
-    if child.try_wait()?.is_some() {
-        return Err(anyhow!(
-            "qpxd exited early while starting UDP/QUIC-only config (log: {})",
-            log_path.display()
-        ));
-    }
-    Ok(QpxdHandle::new(child))
 }

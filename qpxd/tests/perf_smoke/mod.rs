@@ -39,8 +39,6 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-#[cfg(all(feature = "http3", feature = "tls-rustls"))]
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 use test_client_support::test_client;
@@ -464,31 +462,6 @@ fn frame_grpc_message(bytes: Bytes) -> Vec<u8> {
     out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     out.extend_from_slice(&bytes);
     out
-}
-
-#[cfg(all(feature = "http3", feature = "tls-rustls"))]
-#[cfg(all(feature = "http3", feature = "tls-rustls"))]
-fn spawn_qpxd_without_ready_check(config_path: &Path, log_path: PathBuf) -> Result<QpxdHandle> {
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_qpxd"));
-    let log = fs::File::create(&log_path).context("create qpxd log")?;
-    let log_err = log.try_clone().context("clone qpxd log")?;
-
-    let mut cmd = Command::new(bin);
-    cmd.arg("run")
-        .arg("--config")
-        .arg(config_path)
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log_err));
-    let mut child = cmd.spawn().context("spawn qpxd")?;
-    std::thread::sleep(Duration::from_millis(200));
-    if child.try_wait()?.is_some() {
-        return Err(anyhow!(
-            "qpxd exited early while starting UDP/QUIC-only config (log: {})",
-            log_path.display()
-        ));
-    }
-    Ok(QpxdHandle::new(common::QpxdHandle::new(child)))
 }
 
 async fn serve_tcp_echo_loop() -> Result<SocketAddr> {
