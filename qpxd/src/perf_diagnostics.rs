@@ -3,12 +3,22 @@ use std::time::Instant;
 use std::{sync::Arc, task::Wake};
 
 const SAMPLE_INTERVAL: u64 = 1024;
+const NATIVE_IO_SAMPLE_INTERVAL: u64 = 64;
 static H2_CONNECTION_IDS: AtomicU64 = AtomicU64::new(1);
 static TCP_TIMELINE_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     std::env::var_os("QPX_PERF_NATIVE_IO_TIMELINE").as_deref() == Some(std::ffi::OsStr::new("1"))
 });
 #[cfg(target_os = "linux")]
 static IO_SAMPLE_IDS: AtomicU64 = AtomicU64::new(1);
+
+fn phase_sample_interval(phase: &str) -> u64 {
+    // Correlating read wakeups with CPU samples needs denser diagnostic coverage.
+    if *TCP_TIMELINE_ENABLED && phase == "plain_origin_read" {
+        NATIVE_IO_SAMPLE_INTERVAL
+    } else {
+        SAMPLE_INTERVAL
+    }
+}
 
 pub(crate) struct PhaseTimer {
     phase: &'static str,
@@ -119,7 +129,7 @@ impl PhaseTimer {
         let sampled = tracing::enabled!(target: "qpx_perf_phase", tracing::Level::DEBUG)
             && samples
                 .fetch_add(1, Ordering::Relaxed)
-                .is_multiple_of(SAMPLE_INTERVAL);
+                .is_multiple_of(phase_sample_interval(phase));
         Self::begin_sampled(phase, sampled)
     }
 
@@ -399,7 +409,7 @@ impl Drop for PhaseTimer {
             let resumed_h2 = started.first_h2_resumption.as_ref().and_then(|r| r.resumed);
             tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
                 elapsed_ns = started.at.elapsed().as_nanos() as u64,
-                sample_interval = if self.phase == "h2_connection_poll" { 1 } else { SAMPLE_INTERVAL },
+                sample_interval = if self.phase == "h2_connection_poll" { 1 } else { phase_sample_interval(self.phase) },
                 started_thread = ?started.thread,
                 migrated = started.thread != completed_thread,
                 polls = started.polls, pending_polls = started.pending_polls,

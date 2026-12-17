@@ -24,7 +24,7 @@ fi
 mkdir -p "$ROOT_DIR/target/perf/profiles"
 PROFILE_DIR="$(mktemp -d "$ROOT_DIR/target/perf/profiles/http2-events.XXXXXX")"
 EVENTS=""
-for syscall in epoll_wait epoll_pwait connect read readv recvfrom recvmsg; do
+for syscall in epoll_wait epoll_pwait connect recvfrom; do
   for phase in enter exit; do
     event="sys_${phase}_${syscall}"
     if [ ! -r "/sys/kernel/tracing/events/syscalls/$event/id" ]; then
@@ -51,7 +51,6 @@ fi
   -o "$PROFILE_DIR/probe.data" -- python3 - "$PROFILE_DIR/probe.tcp.json" <<'PY_PROBE'
 import json
 import errno
-import os
 from pathlib import Path
 import selectors
 import socket
@@ -68,48 +67,32 @@ try:
         selector.register(reader, selectors.EVENT_READ)
         if selector.select(0.02):
             raise SystemExit("real socket probe became unexpectedly readable")
+        writer.sendall(b"kernel-wait-probe")
+        if not selector.select(1):
+            raise SystemExit("real socket probe did not become readable")
         expected = b"kernel-wait-probe"
+        received = b""
+        while len(received) < len(expected):
+            chunk = reader.recv(len(expected) - len(received))
+            if not chunk:
+                raise SystemExit("real TCP probe ended before the response")
+            received += chunk
+        if received != expected:
+            raise SystemExit("real socket probe response mismatch")
         reader.setblocking(False)
-
-        def readv_socket(size):
-            buffer = bytearray(size)
-            count = os.readv(reader.fileno(), [buffer])
-            return bytes(buffer[:count])
-
-        read_api_checks = {}
-        for name, receive in (
-            ("recvfrom", reader.recv),
-            ("read", lambda size: os.read(reader.fileno(), size)),
-            ("readv", readv_socket),
-            ("recvmsg", lambda size: reader.recvmsg(size)[0]),
-        ):
-            writer.sendall(expected)
-            received = b""
-            while len(received) < len(expected):
-                if not selector.select(1):
-                    raise SystemExit(f"real TCP {name} probe did not become readable")
-                chunk = receive(len(expected) - len(received))
-                if not chunk:
-                    raise SystemExit(f"real TCP {name} probe ended before the response")
-                received += chunk
-            if received != expected:
-                raise SystemExit(f"real TCP {name} probe response mismatch")
-            try:
-                receive(1)
-            except BlockingIOError as error:
-                if error.errno != errno.EAGAIN:
-                    raise
-                would_block_errno = error.errno
-            else:
-                raise SystemExit(f"drained real TCP {name} probe did not report EAGAIN")
-            read_api_checks[name] = len(received)
+        try:
+            reader.recv(1)
+        except BlockingIOError as error:
+            if error.errno != errno.EAGAIN:
+                raise
+            would_block_errno = error.errno
+        else:
+            raise SystemExit("drained real TCP probe did not report EAGAIN")
         Path(sys.argv[1]).write_text(json.dumps({
             "local": "%s:%d" % reader.getsockname(),
             "peer": "%s:%d" % reader.getpeername(),
-            "reader_fd": reader.fileno(),
             "payload_bytes": len(expected),
             "would_block_errno": would_block_errno,
-            "read_api_payload_bytes": read_api_checks,
         }) + "\n")
 finally:
     reader.close()
@@ -122,12 +105,10 @@ if ! rg -q 'syscalls:sys_exit_epoll_wait' "$PROFILE_DIR/probe.events.txt"; then
   echo "real socket probe produced no kernel wait events" >&2
   exit 1
 fi
-for syscall in read readv recvfrom recvmsg; do
-  if ! rg -q "syscalls:sys_exit_$syscall:" "$PROFILE_DIR/probe.events.txt"; then
-    echo "real socket probe produced no $syscall return events" >&2
-    exit 1
-  fi
-done
+if ! rg -q 'syscalls:sys_exit_recvfrom' "$PROFILE_DIR/probe.events.txt"; then
+  echo "real socket probe produced no receive return events" >&2
+  exit 1
+fi
 if [ "${QPX_PERF_NATIVE_IO_TIMELINE:-0}" = 1 ]; then
   python3 "$ROOT_DIR/scripts/summarize-http2-io-timeline.py" --probe \
     "$PROFILE_DIR/probe.tcp.json" "$PROFILE_DIR/probe.events.txt"
@@ -254,7 +235,7 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 (root / "manifest.json").write_text(json.dumps({
-    "measurement": "http2_kernel_wait_events_v4", "clock": "CLOCK_MONOTONIC",
+    "measurement": "http2_kernel_wait_events_v3", "clock": "CLOCK_MONOTONIC",
     "diagnostic_instrumentation": True, "payload_capture": False,
     "events": sys.argv[3].split(","), "benchmark_exit_status": int(sys.argv[2]),
     "tcp_filter": sys.argv[4],

@@ -78,12 +78,13 @@ for before_path in sorted(root.glob("http2.qpxd.1024.m100.round-*.attempt-1.sche
     windows.append((lower, upper))
     for phase in sorted(phases):
         selected = [fields for epoch, fields in samples if lower <= epoch <= upper and fields["phase"] == phase]
-        if len(selected) < 16 or any(fields["sample_interval"] != 1024 for fields in selected):
-            raise SystemExit(f"HTTP/2 phase window {match[1]} / {phase} lacks sufficient 1-in-1024 samples")
+        interval = 64 if phase == "plain_origin_read" else 1024
+        if len(selected) < 16 or any(fields["sample_interval"] != interval for fields in selected):
+            raise SystemExit(f"HTTP/2 phase window {match[1]} / {phase} lacks sufficient 1-in-{interval} samples")
         values = sorted(fields["elapsed_ns"] for fields in selected)
         records.append({"body_bytes": 1024, "max_concurrent_streams": 100,
                         "round": int(match[1]), "phase": phase, "samples": len(values),
-                        "sample_interval": 1024, "median_ns": statistics.median(values),
+                        "sample_interval": interval, "median_ns": statistics.median(values),
                         "p99_ns": values[min(len(values) - 1, (99 * len(values)) // 100)],
                         "max_ns": values[-1], "window_start_epoch_ns": lower,
                         "window_end_epoch_ns": upper, "clock_tolerance_ns": clock_tolerance_ns})
