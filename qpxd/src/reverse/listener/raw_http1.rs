@@ -9,7 +9,7 @@ use crate::http::dispatcher::InterimList;
 use crate::reverse::ReloadableReverse;
 use crate::reverse::transport::{
     PreparedRawHttp1Response, RawHttp1ConnectionCache, RawHttp1RequestView, ReverseConnInfo,
-    dispatch_prepared_raw_http1_request, prepare_raw_http1_request, take_in_memory_body,
+    dispatch_prepared_raw_http1_request, prepare_raw_http1_request,
 };
 use crate::upstream::origin::PreparedPlainHttp1Session;
 use anyhow::{Result, anyhow};
@@ -260,7 +260,10 @@ pub(super) async fn serve_raw_or_fallback(
                         .await?
                     }
                     PreparedRawHttp1Response::Generic(interim, mut response) => {
-                        if let Some(body) = take_in_memory_body(&interim, &mut response) {
+                        if interim.is_empty()
+                            && let Some(body) =
+                                response.body_mut().take_single_frame_without_trailers()
+                        {
                             let (parts, _) = response.into_parts();
                             send_static_http1_response(
                                 &mut stream,

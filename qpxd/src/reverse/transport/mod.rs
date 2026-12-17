@@ -28,7 +28,6 @@ pub(super) use self::mirrors::prune_mirror_permits;
 pub(in crate::reverse) use self::raw_http1::{
     PreparedRawHttp1Request, PreparedRawHttp1Response, RawHttp1ConnectionCache,
     RawHttp1RequestView, dispatch_prepared_raw_http1_request, prepare_raw_http1_request,
-    take_in_memory_body,
 };
 
 #[derive(Debug, Clone)]

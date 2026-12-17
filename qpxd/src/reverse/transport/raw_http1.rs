@@ -835,7 +835,7 @@ pub(in crate::reverse) async fn dispatch_prepared_raw_http1_request(
     Ok(PreparedRawHttp1Response::Generic(proxied.interim, response))
 }
 
-pub(in crate::reverse) fn take_in_memory_body(
+fn take_in_memory_body(
     interim: &[crate::upstream::raw_http1::InterimResponseHead],
     response: &mut Response<Body>,
 ) -> Option<Bytes> {
