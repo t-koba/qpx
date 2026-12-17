@@ -17,6 +17,7 @@
   H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
+- qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
   incomplete connections.
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.

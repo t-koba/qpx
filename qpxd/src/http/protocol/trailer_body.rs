@@ -14,8 +14,12 @@ tokio::task_local! {
 
 // Scope only dispatch, not body consumption: a body can outlive the handler
 // and be polled by a different task. Capture the request's limit at construction.
-pub(crate) async fn with_trailer_idle_timeout<F: Future>(idle: Duration, dispatch: F) -> F::Output {
-    TRAILER_IDLE_TIMEOUT.scope(idle, dispatch).await
+pub(crate) fn with_trailer_idle_timeout<F: Future>(
+    idle: Duration,
+    dispatch: F,
+) -> impl Future<Output = F::Output> {
+    // Avoid an extra nested poll frame in the qpx-H3 request handler.
+    TRAILER_IDLE_TIMEOUT.scope(idle, dispatch)
 }
 
 #[derive(Clone, Copy)]
