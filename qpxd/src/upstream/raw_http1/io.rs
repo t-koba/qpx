@@ -27,17 +27,12 @@ where
         let mut limited = (&mut *stream).take((max_len - buf.len()) as u64);
         // While the upload is active, wait for response bytes or writer completion
         // without charging upload time against the response-head idle timeout.
-        let n = if request_write_complete.is_some() {
-            let read = {
-                let completion = request_write_complete
-                    .as_mut()
-                    .expect("request-write completion receiver exists");
-                tokio::select! {
-                    result = limited.read_buf(buf) => Some(result?),
-                    result = completion => {
-                        result.map_err(|_| anyhow!("HTTP/1 request writer completion signal closed"))?;
-                        None
-                    }
+        let n = if let Some(completion) = request_write_complete.as_mut() {
+            let read = tokio::select! {
+                result = limited.read_buf(buf) => Some(result?),
+                result = completion => {
+                    result.map_err(|_| anyhow!("HTTP/1 request writer completion signal closed"))?;
+                    None
                 }
             };
             let Some(n) = read else {
