@@ -83,13 +83,12 @@ impl Drop for H2PollScope {
     }
 }
 
-fn instant_offset_ns(at: Instant, origin: Instant) -> i64 {
-    if let Some(offset) = at.checked_duration_since(origin) {
-        i64::try_from(offset.as_nanos()).expect("diagnostic instant offset exceeds i64")
-    } else {
-        -i64::try_from(origin.duration_since(at).as_nanos())
-            .expect("diagnostic instant offset exceeds i64")
-    }
+fn instant_offset_ns(at: Instant, origin: Instant) -> i128 {
+    let (offset, sign) = match at.checked_duration_since(origin) {
+        Some(offset) => (offset, 1),
+        None => (origin.duration_since(at), -1),
+    };
+    sign * (i128::from(offset.as_secs()) * 1_000_000_000 + i128::from(offset.subsec_nanos()))
 }
 
 impl Wake for RecordedWake {
@@ -415,7 +414,7 @@ impl Drop for PhaseTimer {
                 first_pending_h2_poll = pending_h2.map(|p| p.sequence),
                 first_resumed_h2_connection_id = resumed_h2.map(|p| p.connection_id),
                 first_resumed_h2_poll = resumed_h2.map(|p| p.sequence),
-                first_resumed_h2_poll_start_offset_ns = resumed_h2.map(|p| instant_offset_ns(p.at, started.at)),
+                first_resumed_h2_poll_start_offset_ns = resumed_h2.map(|p| instant_offset_ns(p.at, started.at).to_string()),
                 native_completed_tid,
                 poll_cpu_enabled = started.poll_cpu.is_some(),
                 poll_cpu_samples = started.poll_cpu.as_ref().map_or(0, |cpu| cpu.polls),
@@ -541,7 +540,9 @@ mod tests {
             );
             assert!(resumed.sequence > pending.sequence);
             assert!(resumed.at >= pending.at);
-            assert!(instant_offset_ns(resumed.at, sample.at) <= sample.first_resumption_ns as i64);
+            assert!(
+                instant_offset_ns(resumed.at, sample.at) <= i128::from(sample.first_resumption_ns)
+            );
         }
         #[cfg(target_os = "linux")]
         {
