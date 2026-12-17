@@ -553,12 +553,18 @@ mod tests {
             assert!(
                 std::path::Path::new(&format!("/proc/self/task/{}", native_thread_id())).is_dir()
             );
-            let cpu = sample.poll_cpu.as_ref().expect("thread CPU evidence");
-            assert_eq!(cpu.polls, sample.polls);
+            let cpu_sample = if phase == "plain_origin_read" {
+                assert!(sample.poll_cpu.is_none());
+                parent.started.as_ref().unwrap()
+            } else {
+                sample
+            };
+            let cpu = cpu_sample.poll_cpu.as_ref().expect("thread CPU evidence");
+            assert_eq!(cpu.polls, cpu_sample.polls);
             assert_eq!(cpu.errors, 0);
             assert!(cpu.active_ns > 0);
-            assert!(cpu.max_ns <= sample.max_active_poll_ns);
-            assert!(cpu.active_ns <= sample.active_poll_ns);
+            assert!(cpu.max_ns <= cpu_sample.max_active_poll_ns);
+            assert!(cpu.active_ns <= cpu_sample.active_poll_ns);
         }
         assert!(
             sample.active_poll_ns
