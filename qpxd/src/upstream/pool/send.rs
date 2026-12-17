@@ -129,6 +129,7 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
     upstream: &ResolvedUpstreamProxy,
     timeout_dur: Duration,
     head_idle_timeout: tokio::time::Duration,
+    response_body_read_timeout: tokio::time::Duration,
     max_header_bytes: usize,
 ) -> Result<Http1ResponseWithInterim> {
     let endpoint = upstream.endpoint().clone();
@@ -155,7 +156,13 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
 
     match timeout(
         timeout_dur,
-        send_http1_request_with_interim(max_header_bytes, stream, hyper_req, head_idle_timeout),
+        send_http1_request_with_interim(
+            max_header_bytes,
+            stream,
+            hyper_req,
+            head_idle_timeout,
+            response_body_read_timeout,
+        ),
     )
     .await
     {

@@ -313,6 +313,7 @@ pub(crate) async fn send_http1_request_with_interim<S>(
     stream: S,
     req: Request<Body>,
     head_idle_timeout: tokio::time::Duration,
+    response_body_read_timeout: tokio::time::Duration,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -325,10 +326,7 @@ where
         Http1ExchangeTimeouts {
             head_idle: head_idle_timeout,
             request_write_idle: head_idle_timeout,
-            response_body: Http1ReadLimits::new(
-                RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-                max_header_bytes,
-            ),
+            response_body: Http1ReadLimits::new(response_body_read_timeout, max_header_bytes),
         },
         None,
     )

@@ -454,6 +454,7 @@ pub(crate) async fn proxy_http1_request_with_interim(
             upstream,
             timeout_dur,
             head_idle_timeout,
+            response_body_read_timeout,
             pools.direct_origin.http1_max_header_bytes(),
         )
         .await;
@@ -686,52 +687,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_interim_exchange_uses_configured_response_body_timeout() {
-        let listener = match TcpListener::bind("127.0.0.1:0").await {
-            Ok(listener) => listener,
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
-            Err(err) => panic!("bind: {err}"),
-        };
-        let addr = listener.local_addr().expect("local addr");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut buf = [0_u8; 256];
-            let _ = stream.read(&mut buf).await;
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
-                .await
-                .expect("write response head");
-            std::future::pending::<()>().await;
-        });
+    async fn forward_interim_exchange_uses_configured_response_body_timeout() {
+        for via_proxy in [false, true] {
+            let listener = match TcpListener::bind("127.0.0.1:0").await {
+                Ok(listener) => listener,
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return,
+                Err(err) => panic!("bind: {err}"),
+            };
+            let addr = listener.local_addr().expect("local addr");
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut buf = [0_u8; 256];
+                let _ = stream.read(&mut buf).await;
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+                    .await
+                    .expect("write response head");
+                std::future::pending::<()>().await;
+            });
+            let proxy = via_proxy.then(|| {
+                crate::upstream::pool::ResolvedUpstreamProxy::direct(&format!("http://{addr}"))
+                    .expect("upstream proxy")
+            });
+            let direct_authority = if via_proxy {
+                "origin.example.test".to_owned()
+            } else {
+                addr.to_string()
+            };
 
-        let hyper_req = http::Request::builder()
-            .method(http::Method::GET)
-            .uri("/")
-            .body(Body::empty())
-            .expect("request");
-        let req = OwnerRequest::from_http(hyper_req);
-        let authority = addr.to_string();
-        let response = proxy_http1_request_with_interim(
-            req,
-            None,
-            authority.as_str(),
-            Duration::from_secs(2),
-            Duration::from_secs(2),
-            Duration::from_millis(50),
-            &crate::pool::PoolRegistry::new(),
-        )
-        .await
-        .expect("response head");
-        let body = response.response.into_head_and_body().1;
-        let err = tokio::time::timeout(Duration::from_secs(2), to_bytes(body))
+            let hyper_req = http::Request::builder()
+                .method(http::Method::GET)
+                .uri("/")
+                .body(Body::empty())
+                .expect("request");
+            let req = OwnerRequest::from_http(hyper_req);
+            let response = proxy_http1_request_with_interim(
+                req,
+                proxy.as_ref(),
+                direct_authority.as_str(),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+                Duration::from_millis(50),
+                &crate::pool::PoolRegistry::new(),
+            )
             .await
-            .expect("body read must finish")
-            .expect_err("idle response body must time out");
-        assert!(
-            err.to_string().contains("timed out"),
-            "unexpected body error: {err}"
-        );
-        server.abort();
-        let _ = server.await;
+            .expect("response head");
+            let body = response.response.into_head_and_body().1;
+            let err = tokio::time::timeout(Duration::from_secs(2), to_bytes(body))
+                .await
+                .expect("body read must finish")
+                .expect_err("idle response body must time out");
+            assert!(
+                err.to_string().contains("timed out"),
+                "via_proxy={via_proxy}: unexpected body error: {err}"
+            );
+            server.abort();
+            let _ = server.await;
+        }
     }
 }

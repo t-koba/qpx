@@ -115,6 +115,7 @@ async fn send_http1_request_with_interim_preserves_absolute_form_target() {
             .body(Body::empty())
             .expect("request"),
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .expect("proxy response");
@@ -180,6 +181,7 @@ async fn response_head_idle_timeout_starts_after_request_upload() {
             stream,
             request,
             Duration::from_millis(25),
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )
     .await
@@ -217,6 +219,7 @@ async fn response_head_idle_timeout_still_applies_after_request_upload() {
             stream,
             request,
             Duration::from_millis(25),
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )
     .await
@@ -320,7 +323,13 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(2),
-        send_http1_request_with_interim(MAX_HEADER_BYTES, stream, request, idle_timeout),
+        send_http1_request_with_interim(
+            MAX_HEADER_BYTES,
+            stream,
+            request,
+            idle_timeout,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        ),
     )
     .await
     .expect("progressing upload must complete")
@@ -365,6 +374,7 @@ async fn send_http1_request_with_interim_parses_early_hints() {
             .header("host", "origin.test")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
@@ -715,6 +725,7 @@ async fn upstream_response_rejects_non_http_status_class() {
             .body(Body::empty())
             .expect("request"),
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await;
     let err = match result {
@@ -754,6 +765,7 @@ async fn switching_protocols_is_not_parsed_as_interim() {
             .header("upgrade", "websocket")
             .body(Body::empty())
             .expect("request"),
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
@@ -1403,6 +1415,7 @@ async fn write_http1_request_announces_chunked_request_trailers() {
         MAX_HEADER_BYTES,
         stream,
         request,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await;
