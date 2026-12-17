@@ -18,8 +18,6 @@ pub mod config;
 pub mod constant_time;
 /// Cross-Origin Resource Sharing policy compilation and request semantics.
 pub mod cors;
-/// Demonstrating Proof-of-Possession validation primitives.
-pub mod dpop;
 /// Environment-variable substitution helpers for configuration loading.
 pub mod envsubst;
 /// Closed CGI and WASI execution metadata and final environments.

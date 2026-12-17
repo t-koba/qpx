@@ -65,9 +65,9 @@
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.
   The decision-service init template forwards requests the policy service allows; denials remain
   blocked. Incoming Bearer/JWT validation, JWKS, introspection, DPoP, signed identity assertions,
-  trusted-header and certificate-to-user mapping, and user-identity rules now belong in qid
-  or another identity authority; legacy `security.identity_sources` and `match.identity` config
-  is rejected.
+  trusted-header and certificate-to-user mapping, and user-identity rules belong in qid or another
+  identity authority; qpx no longer exposes its unused DPoP/credential-selection helpers, and
+  legacy `security.identity_sources` and `match.identity` config is rejected.
 - qpx forwards identity-shaped request headers according to the configured header policy and
   does not sanitize them by default. Remove or overwrite them before an origin trusts them.
   qpxd's reverse WebDAV route does not authenticate users; use an identity-aware WebDAV

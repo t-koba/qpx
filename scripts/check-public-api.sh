@@ -94,13 +94,13 @@ check_crate() {
 # UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
 # qpx-core exposes constant_time::constant_time_eq, the shared hashed constant-time
-# byte equality replacing local copies in qpxr token checks and DPoP thumbprints.
+# byte equality used by qpxr token checks.
 # Its text_pattern primitives share exactness, DNS suffix boundaries, and
 # ASCII-case-insensitive regex prefixes across prefilter, TLS trust, and destination;
 # callers retain their own normalization and the prefilter's case-sensitive parser.
 # The qpx auth boundary removes Digest/LDAP settings, identity-source configuration, and
 # local identity-group matching; qid owns identity and user-policy decisions.
-check_crate qpx-core 9d614851364380aaa6ae4a25bce92b0c4657fae5f8fd382539dcbd3a252c4d47
+check_crate qpx-core eb744e5918a8ff8c4bdcda47c22c5cb9ff669b3424060e7fb529735782f131a1
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

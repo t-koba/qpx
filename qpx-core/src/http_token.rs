@@ -1,11 +1,7 @@
 //! The HTTP token vocabulary.
 //!
-//! The RFC 9110 token grammar and the comma-separated header token search
-//! have one owner, so the Forwarded element names, the Prefer field names,
-//! the Content-Disposition parameter names, the WebSocket subprotocol names,
-//! the Connection tokens, the configuration's header names, the CORS and
-//! browser-policy Vary dimensions and the DPoP method claim cannot drift
-//! apart.
+//! The RFC 9110 token grammar and comma-separated header token search have
+//! one owner, so protocol parsing and policy consumers agree on token boundaries.
 
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
@@ -97,9 +93,8 @@ mod tests {
     }
 
     #[test]
-    fn http_token_rejects_the_characters_a_drifted_copy_accepted() {
-        // The copy that used to live in the DPoP claim validation accepted
-        // these characters; the RFC 9110 token grammar does not.
+    fn http_token_rejects_separator_characters() {
+        // RFC 9110 tokens exclude separators such as comma, slash, and braces.
         for value in ["GET,", "a/b", "x{y", "x}y"] {
             assert!(!is_http_token(value), "{value}");
         }
