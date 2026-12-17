@@ -36,7 +36,7 @@ use qpx_http::body::to_bytes;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
@@ -130,6 +130,55 @@ async fn proxy_http_keeps_owned_response_and_ordered_early_hints() -> Result<()>
     );
     assert_eq!(to_bytes(response.into_body()).await?, "OK");
     server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_http_forwards_early_rejection_while_upload_remains_open() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let origin_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut head = Vec::new();
+        let mut buf = [0; 1024];
+        crate::test_util::read_request_head(&mut stream, &mut head, &mut buf).await;
+        stream
+            .write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .expect("write early rejection");
+        let mut body = [0; 1024];
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if stream.read(&mut body).await.expect("read request body") == 0 {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("incomplete origin connection must be retired");
+    });
+
+    let (mut sender, body) = Body::channel();
+    sender
+        .send_data(Bytes::from_static(b"partial upload"))
+        .await?;
+    let mut request = OwnerRequest::new(body);
+    *request.uri_mut() = format!("http://{addr}/upload").parse()?;
+    let pools = crate::pool::PoolRegistry::default();
+    let origin = OriginEndpoint::direct(format!("http://{addr}"));
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        proxy_http_with_interim(&pools, request, &origin, "qpx-test", None),
+    )
+    .await
+    .expect("origin rejection must not wait for upload EOF")?;
+    assert_eq!(response.response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        sender.is_closed(),
+        "the unfinished request body must be cancelled"
+    );
+    origin_task.await?;
     Ok(())
 }
 

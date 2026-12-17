@@ -406,7 +406,7 @@ where
 }
 
 async fn send_http1_request_with_interim_inner<S>(
-    mut stream: S,
+    stream: S,
     read_buf: BytesMut,
     mut write_buf: BytesMut,
     req: Request<Body>,
@@ -418,15 +418,43 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let request_method = req.method().clone();
-    request::write_http1_request(&mut stream, req, &mut write_buf).await?;
-    let (interim, final_head, buffered_body) = response::read_response_head_with_interim(
-        &mut stream,
-        read_buf,
-        &request_method,
-        head_idle_timeout,
-    )
-    .await?;
-    let recycler = recycler.filter(|_| request_method != http::Method::CONNECT);
+    let (mut read_stream, mut write_stream) = tokio::io::split(stream);
+    let (interim, final_head, buffered_body, request_write_completed) = {
+        let write_request = request::write_http1_request(&mut write_stream, req, &mut write_buf);
+        let read_response = response::read_response_head_with_interim(
+            &mut read_stream,
+            read_buf,
+            &request_method,
+            head_idle_timeout,
+        );
+        tokio::pin!(write_request);
+        tokio::pin!(read_response);
+        tokio::select! {
+            biased;
+            write_result = &mut write_request => match write_result {
+                Ok(()) => {
+                    let (interim, final_head, buffered_body) = read_response.await?;
+                    (interim, final_head, buffered_body, true)
+                }
+                Err(write_error) if write_error.is::<std::io::Error>() => {
+                    match read_response.await {
+                        Ok((interim, final_head, buffered_body)) => {
+                            (interim, final_head, buffered_body, false)
+                        }
+                        Err(_) => return Err(write_error),
+                    }
+                }
+                Err(write_error) => return Err(write_error),
+            },
+            response_result = &mut read_response => {
+                let (interim, final_head, buffered_body) = response_result?;
+                (interim, final_head, buffered_body, false)
+            }
+        }
+    };
+    let stream = read_stream.unsplit(write_stream);
+    let recycler =
+        recycler.filter(|_| request_write_completed && request_method != http::Method::CONNECT);
     let response = response::build_response_with_timeout(
         stream,
         final_head,

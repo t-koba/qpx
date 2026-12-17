@@ -48,8 +48,6 @@ where
         .as_ref()
         .and_then(announced_request_trailer_names);
 
-    // RFC 9931 §6.3: this writer sends the entire stream before reading
-    // the response, unlike the dedicated CONNECT tunnel handshake.
     if parts.method == Method::CONNECT {
         headers.insert(CONNECTION, HeaderValue::from_static("close"));
     } else {
