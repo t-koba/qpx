@@ -1,15 +1,6 @@
 use super::*;
 
 #[test]
-fn canonical_schema_accepts_null_for_optional_root_state_dir() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({"state_dir": null, "edges": []});
-    assert!(validator.is_valid(&config));
-    assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
-}
-
-#[test]
 fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
@@ -858,276 +849,278 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
 }
 
 #[test]
-fn canonical_schema_accepts_null_for_optional_acme_fields() {
+fn canonical_schema_accepts_null_for_optional_fields() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [],
-        "acme": {
-            "enabled": false,
-            "directory_url": null,
-            "email": null,
-            "http01_listen": null,
-            "dns_hook": null
-        }
-    });
-    assert!(validator.is_valid(&config));
-    assert!(validator.is_valid(&serde_json::json!({"edges": [], "acme": null})));
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_api_metadata_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [{
-            "kind": "forward",
-            "name": "front",
-            "listen": "127.0.0.1:0",
-            "default_action": {},
-            "http": {
-                "api_metadata": {
-                    "deprecation_unix_seconds": null,
-                    "sunset_unix_seconds": null,
-                    "links": [{
-                        "target": "/docs",
-                        "relation": "describedby",
-                        "media_type": null
-                    }]
+    let cases = [
+        (
+            "root state directory",
+            serde_json::json!({"state_dir": null, "edges": []}),
+            true,
+        ),
+        (
+            "ACME fields",
+            serde_json::json!({
+                "edges": [],
+                "acme": {
+                    "enabled": false,
+                    "directory_url": null,
+                    "email": null,
+                    "http01_listen": null,
+                    "dns_hook": null
                 }
-            }
-        }]
-    });
-    assert!(validator.is_valid(&config));
-
-    let null_container = serde_json::json!({
-        "edges": [{
-            "kind": "forward",
-            "name": "front",
-            "listen": "127.0.0.1:0",
-            "default_action": {},
-            "http": {"api_metadata": null}
-        }]
-    });
-    assert!(validator.is_valid(&null_container));
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_http_policy_containers() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [
-            {
-                "kind": "forward",
-                "name": "front-null-http",
-                "listen": "127.0.0.1:0",
-                "default_action": {},
-                "http": null
-            },
-            {
-                "kind": "forward",
-                "name": "front-null-settings",
-                "listen": "127.0.0.1:1",
-                "default_action": {},
-                "http": {
-                    "forwarded": null,
-                    "hsts": null,
-                    "cors": null,
-                    "client_certificate": null,
-                    "cookies": null,
-                    "fetch_metadata": null,
-                    "browser_security": null,
-                    "reporting_collector": null
-                }
-            },
-            {
-                "kind": "reverse",
-                "name": "reverse-null-route-http",
-                "listen": "127.0.0.1:2",
-                "routes": [{
-                    "match": {},
-                    "target": {"type": "upstream", "upstreams": []},
-                    "http": null
+            }),
+            false,
+        ),
+        (
+            "ACME container",
+            serde_json::json!({"edges": [], "acme": null}),
+            false,
+        ),
+        (
+            "API metadata fields",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "front",
+                    "listen": "127.0.0.1:0",
+                    "default_action": {},
+                    "http": {
+                        "api_metadata": {
+                            "deprecation_unix_seconds": null,
+                            "sunset_unix_seconds": null,
+                            "links": [{
+                                "target": "/docs",
+                                "relation": "describedby",
+                                "media_type": null
+                            }]
+                        }
+                    }
                 }]
-            }
-        ]
-    });
-    assert!(validator.is_valid(&config));
-}
+            }),
+            false,
+        ),
+        (
+            "API metadata container",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "front",
+                    "listen": "127.0.0.1:0",
+                    "default_action": {},
+                    "http": {"api_metadata": null}
+                }]
+            }),
+            false,
+        ),
+        (
+            "HTTP policy containers",
+            serde_json::json!({
+                "edges": [
+                    {
+                        "kind": "forward",
+                        "name": "front-null-http",
+                        "listen": "127.0.0.1:0",
+                        "default_action": {},
+                        "http": null
+                    },
+                    {
+                        "kind": "forward",
+                        "name": "front-null-settings",
+                        "listen": "127.0.0.1:1",
+                        "default_action": {},
+                        "http": {
+                            "forwarded": null,
+                            "hsts": null,
+                            "cors": null,
+                            "client_certificate": null,
+                            "cookies": null,
+                            "fetch_metadata": null,
+                            "browser_security": null,
+                            "reporting_collector": null
+                        }
+                    },
+                    {
+                        "kind": "reverse",
+                        "name": "reverse-null-route-http",
+                        "listen": "127.0.0.1:2",
+                        "routes": [{
+                            "match": {},
+                            "target": {"type": "upstream", "upstreams": []},
+                            "http": null
+                        }]
+                    }
+                ]
+            }),
+            false,
+        ),
+        (
+            "HTTP policy scalar fields",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "front",
+                    "listen": "127.0.0.1:0",
+                    "default_action": {},
+                    "http": {
+                        "cookies": {"same_site": null},
+                        "browser_security": {
+                            "content_security_policy": null,
+                            "content_security_policy_report_only": null,
+                            "referrer_policy": null,
+                            "permissions_policy": null,
+                            "permissions_policy_report_only": null,
+                            "cross_origin_opener_policy": null,
+                            "cross_origin_opener_policy_report_only": null,
+                            "cross_origin_embedder_policy": null,
+                            "cross_origin_embedder_policy_report_only": null,
+                            "cross_origin_resource_policy": null,
+                            "x_content_type_options": null,
+                            "origin_agent_cluster": null,
+                            "clear_site_data": null,
+                            "reporting_endpoints": null,
+                            "timing_allow_origin": null,
+                            "accept_ch": null,
+                            "critical_ch": null
+                        }
+                    }
+                }]
+            }),
+            false,
+        ),
+        (
+            "reverse edge fields",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "reverse",
+                    "name": "back",
+                    "listen": "127.0.0.1:2",
+                    "tls": null,
+                    "http3": null,
+                    "xdp": null,
+                    "policy_context": null,
+                    "destination_resolution": null,
+                    "streaming": null,
+                    "grpc": null,
+                    "sse": null
+                }]
+            }),
+            true,
+        ),
+        (
+            "reverse route fields",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "reverse",
+                    "name": "back",
+                    "listen": "127.0.0.1:2",
+                    "routes": [{
+                        "match": {},
+                        "target": {"type": "upstream", "upstreams": ["origin"]},
+                        "name": null,
+                        "headers": null,
+                        "timeout_ms": null,
+                        "health_check": null,
+                        "resilience": null,
+                        "cache": null,
+                        "capture": null,
+                        "rate_limit": null,
+                        "path_rewrite": null,
+                        "upstream_trust_profile": null,
+                        "upstream_trust": null,
+                        "lifecycle": null,
+                        "affinity": null,
+                        "policy_context": null,
+                        "destination_resolution": null,
+                        "http": null,
+                        "http_guard_profile": null,
+                        "streaming": null,
+                        "grpc": null,
+                        "sse": null,
+                        "streaming_requirement": null
+                    }]
+                }]
+            }),
+            true,
+        ),
+        (
+            "ingress edge fields",
+            serde_json::json!({
+                "edges": [
+                    {
+                        "kind": "forward",
+                        "name": "front",
+                        "listen": "127.0.0.1:0",
+                        "default_action": {"type": "inspect"},
+                        "upstream_proxy": null,
+                        "tls_inspection": null,
+                        "http3": null,
+                        "xdp": null,
+                        "cache": null,
+                        "capture": null,
+                        "rate_limit": null,
+                        "policy_context": null,
+                        "destination_resolution": null,
+                        "http_guard_profile": null,
+                        "streaming": null,
+                        "grpc": null,
+                        "sse": null,
+                        "streaming_requirement": null
+                    },
+                    {
+                        "kind": "transparent",
+                        "name": "intercept",
+                        "listen": "127.0.0.1:1",
+                        "default_action": {"type": "inspect"},
+                        "original_dst": null,
+                        "tls_inspection": null,
+                        "http3": null,
+                        "xdp": null,
+                        "cache": null,
+                        "capture": null,
+                        "rate_limit": null,
+                        "policy_context": null,
+                        "destination_resolution": null,
+                        "http_guard_profile": null,
+                        "streaming": null,
+                        "grpc": null,
+                        "sse": null,
+                        "streaming_requirement": null
+                    }
+                ]
+            }),
+            true,
+        ),
+        (
+            "HTTP module metadata",
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "front",
+                    "listen": "127.0.0.1:0",
+                    "default_action": {},
+                    "http_modules": [{
+                        "type": "response_compression",
+                        "id": null,
+                        "order": null,
+                        "settings": {}
+                    }]
+                }]
+            }),
+            false,
+        ),
+    ];
 
-#[test]
-fn canonical_schema_accepts_null_for_optional_http_policy_scalar_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [{
-            "kind": "forward",
-            "name": "front",
-            "listen": "127.0.0.1:0",
-            "default_action": {},
-            "http": {
-                "cookies": {"same_site": null},
-                "browser_security": {
-                    "content_security_policy": null,
-                    "content_security_policy_report_only": null,
-                    "referrer_policy": null,
-                    "permissions_policy": null,
-                    "permissions_policy_report_only": null,
-                    "cross_origin_opener_policy": null,
-                    "cross_origin_opener_policy_report_only": null,
-                    "cross_origin_embedder_policy": null,
-                    "cross_origin_embedder_policy_report_only": null,
-                    "cross_origin_resource_policy": null,
-                    "x_content_type_options": null,
-                    "origin_agent_cluster": null,
-                    "clear_site_data": null,
-                    "reporting_endpoints": null,
-                    "timing_allow_origin": null,
-                    "accept_ch": null,
-                    "critical_ch": null
-                }
-            }
-        }]
-    });
-    assert!(validator.is_valid(&config));
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_reverse_edge_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [{
-            "kind": "reverse",
-            "name": "back",
-            "listen": "127.0.0.1:2",
-            "tls": null,
-            "http3": null,
-            "xdp": null,
-            "policy_context": null,
-            "destination_resolution": null,
-            "streaming": null,
-            "grpc": null,
-            "sse": null
-        }]
-    });
-    assert!(validator.is_valid(&config));
-    assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_reverse_route_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [{
-            "kind": "reverse",
-            "name": "back",
-            "listen": "127.0.0.1:2",
-            "routes": [{
-                "match": {},
-                "target": {"type": "upstream", "upstreams": ["origin"]},
-                "name": null,
-                "headers": null,
-                "timeout_ms": null,
-                "health_check": null,
-                "resilience": null,
-                "cache": null,
-                "capture": null,
-                "rate_limit": null,
-                "path_rewrite": null,
-                "upstream_trust_profile": null,
-                "upstream_trust": null,
-                "lifecycle": null,
-                "affinity": null,
-                "policy_context": null,
-                "destination_resolution": null,
-                "http": null,
-                "http_guard_profile": null,
-                "streaming": null,
-                "grpc": null,
-                "sse": null,
-                "streaming_requirement": null
-            }]
-        }]
-    });
-    assert!(validator.is_valid(&config));
-    assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_ingress_edge_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [
-            {
-                "kind": "forward",
-                "name": "front",
-                "listen": "127.0.0.1:0",
-                "default_action": {"type": "inspect"},
-                "upstream_proxy": null,
-                "tls_inspection": null,
-                "http3": null,
-                "xdp": null,
-                "cache": null,
-                "capture": null,
-                "rate_limit": null,
-                "policy_context": null,
-                "destination_resolution": null,
-                "http_guard_profile": null,
-                "streaming": null,
-                "grpc": null,
-                "sse": null,
-                "streaming_requirement": null
-            },
-            {
-                "kind": "transparent",
-                "name": "intercept",
-                "listen": "127.0.0.1:1",
-                "default_action": {"type": "inspect"},
-                "original_dst": null,
-                "tls_inspection": null,
-                "http3": null,
-                "xdp": null,
-                "cache": null,
-                "capture": null,
-                "rate_limit": null,
-                "policy_context": null,
-                "destination_resolution": null,
-                "http_guard_profile": null,
-                "streaming": null,
-                "grpc": null,
-                "sse": null,
-                "streaming_requirement": null
-            }
-        ]
-    });
-    assert!(validator.is_valid(&config));
-    let parsed = serde_json::from_value::<crate::config::Config>(config.clone());
-    assert!(parsed.is_ok(), "serde rejected explicit nulls: {parsed:?}");
-}
-
-#[test]
-fn canonical_schema_accepts_null_for_optional_http_module_metadata() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
-    let config = serde_json::json!({
-        "edges": [{
-            "kind": "forward",
-            "name": "front",
-            "listen": "127.0.0.1:0",
-            "default_action": {},
-            "http_modules": [{
-                "type": "response_compression",
-                "id": null,
-                "order": null,
-                "settings": {}
-            }]
-        }]
-    });
-    assert!(validator.is_valid(&config));
+    let mut failures = Vec::new();
+    for (name, config, check_serde) in cases {
+        if !validator.is_valid(&config) {
+            failures.push(format!("schema rejected {name}: {config}"));
+        }
+        if check_serde && let Err(error) = serde_json::from_value::<crate::config::Config>(config) {
+            failures.push(format!("Serde rejected {name}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
