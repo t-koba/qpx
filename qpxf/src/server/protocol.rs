@@ -727,7 +727,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn rejected_tcp_response_closes_write_half_before_stdin_drain() {
+    async fn rejected_tcp_response_completes_after_bounded_stdin_drain() {
         let config = serde_json::from_str::<crate::config::QpxfConfig>("{}").expect("config");
         let router = Arc::new(crate::router::Router::new(&config).expect("router"));
         let meta: qpx_core::ipc::meta::IpcRequestMeta = serde_json::from_value(serde_json::json!({
@@ -744,10 +744,14 @@ mod tests {
             input_idle: Duration::from_secs(60),
             output_idle: Duration::from_secs(1),
             max_params_bytes: 1024,
-            max_stdin_bytes: 1024,
+            max_stdin_bytes: 8,
         };
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let task = tokio::spawn(handle_one_request_tcp(server, meta, ctx));
+        client
+            .write_all(&[7; 4096])
+            .await
+            .expect("oversized rejected request body");
 
         let mut response = Vec::new();
         timeout(Duration::from_secs(1), client.read_to_end(&mut response))
@@ -758,7 +762,9 @@ mod tests {
             String::from_utf8_lossy(&response).contains("no handler matched"),
             "unexpected response: {response:?}"
         );
-        task.abort();
+        task.await
+            .expect("handler task")
+            .expect("bounded rejected-request drain");
     }
 
     #[test]
@@ -856,6 +862,261 @@ mod tests {
         assert!(!path.exists(), "reusable=false must release the SHM file");
         let _ = ring.unlink_doorbells();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    struct TestIpcRings {
+        req_path: std::path::PathBuf,
+        res_path: std::path::PathBuf,
+        req_ring: ShmRingBuffer,
+        res_ring: ShmRingBuffer,
+    }
+
+    #[cfg(unix)]
+    impl Drop for TestIpcRings {
+        fn drop(&mut self) {
+            let _ = self.req_ring.unlink_doorbells();
+            let _ = self.res_ring.unlink_doorbells();
+            let _ = std::fs::remove_file(&self.req_path);
+            let _ = std::fs::remove_file(&self.res_path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shm_rejection_overload_and_startup_error_bound_request_drain() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = tempfile::tempdir().expect("CGI root");
+        let denied_script = root.path().join("denied.sh");
+        std::fs::write(&denied_script, b"#!/bin/sh\n").expect("write non-executable script");
+        std::fs::set_permissions(&denied_script, std::fs::Permissions::from_mode(0o600))
+            .expect("make script non-executable");
+        let handler_config = serde_yaml::from_str::<crate::config::QpxfConfig>(&format!(
+            r#"handlers:
+  - match:
+      path_prefix: "/"
+    backend:
+      type: cgi
+      root: "{}"
+      timeout_ms: 5000
+      env_passthrough: []
+"#,
+            root.path().display()
+        ))
+        .expect("handler config");
+        let empty_config =
+            serde_json::from_str::<crate::config::QpxfConfig>("{}").expect("empty config");
+        let ring_size = 64 * 1024;
+        let max_stdin_bytes = 8;
+
+        for (name, uri, expected_status, use_handler, permits) in [
+            ("rejected", "/missing", 404, false, 1),
+            ("overloaded", "/denied.sh", 503, true, 0),
+            ("startup", "/denied.sh", 502, true, 1),
+        ] {
+            let config = if use_handler {
+                &handler_config
+            } else {
+                &empty_config
+            };
+            let router = Arc::new(crate::router::Router::new(config).expect("router"));
+            let semaphore = Arc::new(Semaphore::new(permits));
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let suffix = format!("test_{}_{}", std::process::id(), id);
+            let req_token = format!("ipc_req_{suffix}.shm");
+            let res_token = format!("ipc_res_{suffix}.shm");
+            let (req_path, req_ring) =
+                qpx_core::ipc::shm::create_or_open_ipc_ring(&req_token, "ipc_req_", ring_size)
+                    .expect("request ring");
+            let (res_path, res_ring) =
+                qpx_core::ipc::shm::create_or_open_ipc_ring(&res_token, "ipc_res_", ring_size)
+                    .expect("response ring");
+            let mut rings = TestIpcRings {
+                req_path: req_path.clone(),
+                res_path: res_path.clone(),
+                req_ring,
+                res_ring,
+            };
+            let chunk = [7u8; 8];
+            for _ in 0..8 {
+                assert!(
+                    rings.req_ring.try_push(&chunk).expect("request body push"),
+                    "request ring must accept body"
+                );
+            }
+            let mut meta: IpcRequestMeta = serde_json::from_value(serde_json::json!({
+                "method": "POST",
+                "uri": uri,
+                "server_protocol": "HTTP/2",
+                "headers": [],
+                "params": {}
+            }))
+            .expect("request meta");
+            meta.req_body_shm_path = Some(req_token);
+            meta.req_body_shm_size_bytes = Some(ring_size);
+            meta.res_body_shm_path = Some(res_token);
+            meta.res_body_shm_size_bytes = Some(ring_size);
+
+            let (mut client, mut server) = tokio::io::duplex(64 * 1024);
+            let task = tokio::spawn(async move {
+                handle_one_request_shm(
+                    &mut server,
+                    meta,
+                    ShmRequestContext {
+                        router: &router,
+                        semaphore: &semaphore,
+                        input_idle: Duration::from_millis(50),
+                        max_params_bytes: 1024,
+                        max_stdin_bytes,
+                        allow_shm_reuse: false,
+                    },
+                )
+                .await
+            });
+            timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap_or_else(|_| panic!("{name} handler must respect the drain ceiling"))
+                .expect("handler task")
+                .expect("handler success");
+            let response: IpcResponseMeta = qpx_core::ipc::protocol::read_frame(&mut client)
+                .await
+                .expect("response metadata");
+            assert_eq!(response.status, expected_status, "{name} status");
+            let mut remaining_bytes = 0;
+            loop {
+                let mut chunk = Vec::new();
+                if !rings
+                    .req_ring
+                    .try_pop_into(&mut chunk)
+                    .expect("remaining data")
+                {
+                    break;
+                }
+                remaining_bytes += chunk.len();
+            }
+            assert!(
+                remaining_bytes >= 48,
+                "{name} drain exceeded the configured byte ceiling: {remaining_bytes} bytes remain"
+            );
+            assert!(!req_path.exists(), "{name} request ring must be released");
+            assert!(!res_path.exists(), "{name} response ring must be released");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shm_response_push_failure_releases_rings_and_aborts_executor() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = tempfile::tempdir().expect("CGI root");
+        let script = root.path().join("long-response.sh");
+        std::fs::write(
+            &script,
+            b"#!/bin/sh\nprintf 'Status: 200 OK\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n'\nhead -c 8192 /dev/zero\nexec sleep 30\n",
+        )
+        .expect("write CGI script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make CGI script executable");
+        let config = serde_yaml::from_str::<crate::config::QpxfConfig>(&format!(
+            r#"handlers:
+  - match:
+      path_prefix: "/"
+    backend:
+      type: cgi
+      root: "{}"
+      timeout_ms: 5000
+      env_passthrough: []
+"#,
+            root.path().display()
+        ))
+        .expect("handler config");
+        let router = Arc::new(crate::router::Router::new(&config).expect("router"));
+        let semaphore = Arc::new(Semaphore::new(1));
+        let ring_size = 64 * 1024;
+        let suffix = format!(
+            "test_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let req_token = format!("ipc_req_{suffix}.shm");
+        let res_token = format!("ipc_res_{suffix}.shm");
+        let (req_path, req_ring) =
+            qpx_core::ipc::shm::create_or_open_ipc_ring(&req_token, "ipc_req_", ring_size)
+                .expect("request ring");
+        let (res_path, res_ring) =
+            qpx_core::ipc::shm::create_or_open_ipc_ring(&res_token, "ipc_res_", ring_size)
+                .expect("response ring");
+        let mut rings = TestIpcRings {
+            req_path: req_path.clone(),
+            res_path: res_path.clone(),
+            req_ring,
+            res_ring,
+        };
+        let fill_chunk = [0u8; 1024];
+        let mut filled_bytes = 0;
+        while rings
+            .res_ring
+            .try_push(&fill_chunk)
+            .expect("fill response ring")
+        {
+            filled_bytes += fill_chunk.len();
+        }
+        assert!(filled_bytes > 0, "response ring must have been filled");
+
+        let mut meta: IpcRequestMeta = serde_json::from_value(serde_json::json!({
+            "method": "GET",
+            "uri": "/long-response.sh",
+            "server_protocol": "HTTP/2",
+            "headers": [["Content-Length", "0"]],
+            "params": {}
+        }))
+        .expect("request meta");
+        meta.req_body_shm_path = Some(req_token);
+        meta.req_body_shm_size_bytes = Some(ring_size);
+        meta.res_body_shm_path = Some(res_token);
+        meta.res_body_shm_size_bytes = Some(ring_size);
+
+        let (mut client, mut server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            handle_one_request_shm(
+                &mut server,
+                meta,
+                ShmRequestContext {
+                    router: &router,
+                    semaphore: &semaphore,
+                    input_idle: Duration::from_millis(50),
+                    max_params_bytes: 1024,
+                    max_stdin_bytes: 1024,
+                    allow_shm_reuse: false,
+                },
+            )
+            .await
+        });
+        let result = timeout(Duration::from_secs(5), task)
+            .await
+            .expect("blocked SHM response push must time out")
+            .expect("handler task");
+        assert!(
+            result.is_err(),
+            "response-ring backpressure must fail the request"
+        );
+        let response: IpcResponseMeta = qpx_core::ipc::protocol::read_frame(&mut client)
+            .await
+            .expect("response metadata");
+        assert_eq!(
+            response.status, 200,
+            "CGI must start before the SHM push fails"
+        );
+        assert!(!req_path.exists(), "request ring must be released");
+        assert!(
+            !res_path.exists(),
+            "response ring must be released after push failure"
+        );
     }
 
     #[cfg(unix)]

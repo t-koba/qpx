@@ -656,6 +656,51 @@ handlers:
     }
 
     #[tokio::test]
+    async fn tcp_invalid_cgi_headers_abort_executor_and_release_worker() {
+        let tmp = tempdir("qpxf-regression-invalid-cgi");
+        write_script(
+            &tmp,
+            "invalid.sh",
+            r#"#!/bin/sh
+printf 'not-a-header\r\n\r\n'
+exec sleep 30
+"#,
+        );
+        write_script(
+            &tmp,
+            "fast.sh",
+            r#"#!/bin/sh
+printf 'Status: 200 OK\r\n'
+printf 'Content-Type: text/plain\r\n'
+printf 'Content-Length: 2\r\n\r\n'
+printf 'OK'
+"#,
+        );
+        let (addr, server_task, _) = spawn_qpxf(&tmp, 1, 1024, 1000).await;
+
+        let (status, body) = timeout(
+            Duration::from_secs(3),
+            send_tcp_body(&addr, "/invalid.sh", b"", Some(0)),
+        )
+        .await
+        .expect("invalid CGI response timeout")
+        .expect("invalid CGI request");
+        assert_eq!(status, 502);
+        assert_eq!(body, b"bad gateway (no output)");
+
+        let (status, body) = timeout(
+            Duration::from_secs(2),
+            send_tcp_ipc_request(&addr, "/fast.sh", "GET"),
+        )
+        .await
+        .expect("released worker request timeout")
+        .expect("released worker request");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"OK");
+        server_task.abort();
+    }
+
+    #[tokio::test]
     async fn tcp_large_cgi_duplex_completes() {
         large_cgi_duplex(false, false).await;
     }
