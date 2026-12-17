@@ -354,6 +354,11 @@ impl CompiledIdentityClaims {
 pub(super) fn load_hmac_secret_from_env(env_name: &str) -> Result<Zeroizing<Vec<u8>>> {
     let value =
         std::env::var(env_name).map_err(|_| anyhow!("missing environment variable {env_name}"))?;
+    if value.is_empty() {
+        return Err(anyhow!(
+            "signed assertion secret in environment variable {env_name} is empty"
+        ));
+    }
     Ok(Zeroizing::new(value.into_bytes()))
 }
 

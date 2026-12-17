@@ -264,6 +264,7 @@ fn compiles_env_keys_derives_default_algorithms_and_redacts_debug() {
     assert_eq!(identity.user.as_deref(), Some("alice"));
 
     let missing_env = test_env_name("MISSING");
+    let empty_secret_env = TestEnv::set("EMPTY_SECRET", "");
     let invalid_key_env = TestEnv::set("INVALID_PUBLIC_KEY", "not-valid-base64!!");
     let cases = [
         (
@@ -274,6 +275,15 @@ fn compiles_env_keys_derives_default_algorithms_and_redacts_debug() {
                 ..Default::default()
             },
             "missing environment variable",
+        ),
+        (
+            SignedAssertionConfig {
+                header: "x-assertion".to_string(),
+                secret_env: Some(empty_secret_env.name.clone()),
+                claims: claims.clone(),
+                ..Default::default()
+            },
+            "signed assertion secret in environment variable",
         ),
         (
             SignedAssertionConfig {
