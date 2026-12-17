@@ -1,4 +1,8 @@
 use super::identity::{IdentityRequestContext, ResolvedIdentity};
+use super::jwt::{
+    CompiledIdentityClaims, JwtAlgorithm, decode_jwt_payload, decode_jwt_segment, json_i64_claim,
+    parse_jwt_header, split_jwt, unix_seconds, validate_claims_with_skew,
+};
 use crate::runtime::RuntimeState;
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
@@ -7,9 +11,7 @@ use http_body_util::BodyExt as _;
 use hyper::Request;
 use lru::LruCache;
 use parking_lot::Mutex;
-use qpx_core::config::{
-    BearerClaimsConfig, BearerIdentityConfig, BearerIdentitySourceConfig, DpopConfig,
-};
+use qpx_core::config::{BearerIdentityConfig, BearerIdentitySourceConfig, DpopConfig};
 use qpx_core::dpop::{
     DpopAlgorithm, DpopError, DpopJwk, DpopPolicy, DpopReplayError, DpopReplayKey, DpopReplayStore,
     DpopSignatureError, DpopSignatureVerifier, DpopValidationContext, access_token_jkt,
@@ -141,6 +143,12 @@ pub(crate) fn identity_response_for_error(
     if error.downcast_ref::<BearerAuthorityError>().is_some() {
         return Some(authority_response(method, version, proxy_name));
     }
+    if error
+        .downcast_ref::<super::signed_assertion::SignedAssertionAuthenticationError>()
+        .is_some()
+    {
+        return Some(signed_assertion_response(method, version, proxy_name));
+    }
     None
 }
 
@@ -177,6 +185,22 @@ fn authentication_response(
             .insert(OrdinaryHeaderName::try_from("dpop-nonce")?, nonce.parse()?);
     }
     Ok(response)
+}
+
+fn signed_assertion_response(
+    method: &http::Method,
+    version: http::Version,
+    proxy_name: &str,
+) -> Result<OwnerResponse<Body>> {
+    problem_response(
+        method,
+        version,
+        proxy_name,
+        http::StatusCode::UNAUTHORIZED,
+        "Signed assertion authentication required",
+        "The signed assertion is invalid.".to_string(),
+        None,
+    )
 }
 
 fn authority_response(
@@ -226,7 +250,7 @@ fn problem_response(
 #[derive(Debug)]
 pub(super) struct CompiledBearerIdentity {
     name: String,
-    claims: CompiledBearerClaims,
+    claims: CompiledIdentityClaims,
     source: BearerSource,
     dpop: Option<DpopRuntime>,
 }
@@ -513,70 +537,6 @@ struct CachedIntrospection {
     expires_at: Instant,
 }
 
-#[derive(Debug, Clone)]
-struct CompiledBearerClaims {
-    user: Option<String>,
-    groups: Option<String>,
-    roles: Option<String>,
-    entitlements: Option<String>,
-    device_id: Option<String>,
-    posture: Option<String>,
-    tenant: Option<String>,
-    auth_strength: Option<String>,
-    idp: Option<String>,
-    user_from_sub: bool,
-    groups_separator: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JwtHeader {
-    alg: String,
-    #[serde(default)]
-    kid: Option<String>,
-    #[serde(default)]
-    crit: Option<Vec<String>>,
-    #[serde(default)]
-    b64: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JwtAlgorithm {
-    Rs256,
-    Rs384,
-    Rs512,
-    Es256,
-    Es384,
-    Ed25519,
-}
-
-impl JwtAlgorithm {
-    fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_uppercase().as_str() {
-            "RS256" => Ok(Self::Rs256),
-            "RS384" => Ok(Self::Rs384),
-            "RS512" => Ok(Self::Rs512),
-            "ES256" => Ok(Self::Es256),
-            "ES384" => Ok(Self::Es384),
-            "EDDSA" => Ok(Self::Ed25519),
-            other => Err(anyhow!("unsupported JWT algorithm: {other}")),
-        }
-    }
-
-    fn verify(self, public_key: &[u8], data: &[u8], signature_bytes: &[u8]) -> Result<()> {
-        let verification_algorithm: &'static dyn signature::VerificationAlgorithm = match self {
-            Self::Rs256 => &signature::RSA_PKCS1_2048_8192_SHA256,
-            Self::Rs384 => &signature::RSA_PKCS1_2048_8192_SHA384,
-            Self::Rs512 => &signature::RSA_PKCS1_2048_8192_SHA512,
-            Self::Es256 => &signature::ECDSA_P256_SHA256_FIXED,
-            Self::Es384 => &signature::ECDSA_P384_SHA384_FIXED,
-            Self::Ed25519 => &signature::ED25519,
-        };
-        signature::UnparsedPublicKey::new(verification_algorithm, public_key)
-            .verify(data, signature_bytes)
-            .map_err(|_| anyhow!("JWT signature verification failed"))
-    }
-}
-
 impl CompiledBearerIdentity {
     pub(super) fn from_config(name: &str, config: &BearerIdentityConfig) -> Result<Self> {
         if config.authority_timeout_ms == 0 {
@@ -605,7 +565,7 @@ impl CompiledBearerIdentity {
                 } else {
                     algorithms
                         .iter()
-                        .map(|value| JwtAlgorithm::parse(value))
+                        .map(|value| JwtAlgorithm::parse_asymmetric(value))
                         .collect::<Result<Vec<_>>>()?
                 };
                 let url = parse_authority_url(jwks_url, "bearer.jwks_url")?;
@@ -669,7 +629,7 @@ impl CompiledBearerIdentity {
             .transpose()?;
         Ok(Self {
             name: name.to_string(),
-            claims: CompiledBearerClaims::from_config(&config.claims),
+            claims: CompiledIdentityClaims::from_config(&config.claims),
             source,
             dpop,
         })
@@ -848,24 +808,9 @@ fn authorization_token(
 
 impl JwtSource {
     async fn verify(&self, state: &RuntimeState, token: &str) -> Result<Value> {
-        let mut segments = token.split('.');
-        let header_segment = segments
-            .next()
-            .ok_or_else(|| anyhow!("missing JWT header"))?;
-        let payload_segment = segments
-            .next()
-            .ok_or_else(|| anyhow!("missing JWT payload"))?;
-        let signature_segment = segments
-            .next()
-            .ok_or_else(|| anyhow!("missing JWT signature"))?;
-        if segments.next().is_some() {
-            return Err(anyhow!("JWT must contain exactly three segments"));
-        }
-        let header: JwtHeader = serde_json::from_slice(&decode_jwt_segment(header_segment)?)?;
-        if header.crit.is_some() || header.b64 == Some(false) {
-            return Err(anyhow!("JWT critical header parameters are unsupported"));
-        }
-        let algorithm = JwtAlgorithm::parse(&header.alg)?;
+        let segments = split_jwt(token)?;
+        let header = parse_jwt_header(segments.header)?;
+        let algorithm = JwtAlgorithm::parse_asymmetric(&header.alg)?;
         if !self.algorithms.contains(&algorithm) {
             return Err(anyhow!("JWT algorithm is not allowed"));
         }
@@ -873,14 +818,14 @@ impl JwtSource {
             .jwks
             .verification_key(state, header.kid.as_deref(), algorithm)
             .await?;
-        let signed = format!("{header_segment}.{payload_segment}");
-        let signature = decode_jwt_segment(signature_segment)?;
-        algorithm.verify(&key, signed.as_bytes(), &signature)?;
-        let payload: Value = serde_json::from_slice(&decode_jwt_segment(payload_segment)?)?;
+        let signed = format!("{}.{}", segments.header, segments.payload);
+        let signature = decode_jwt_segment(segments.signature)?;
+        algorithm.verify_asymmetric(&key, signed.as_bytes(), &signature)?;
+        let payload = decode_jwt_payload(segments.payload)?;
         validate_claims_with_skew(
             &payload,
-            &self.issuer,
-            &self.audience,
+            Some(&self.issuer),
+            Some(&self.audience),
             self.clock_skew_seconds,
         )?;
         Ok(payload)
@@ -1138,48 +1083,6 @@ async fn authority_request(
     }
 }
 
-fn validate_claims_with_skew(
-    payload: &Value,
-    issuer: &str,
-    audience: &str,
-    skew: u64,
-) -> Result<()> {
-    if payload.get("iss").and_then(Value::as_str) != Some(issuer) {
-        return Err(anyhow!("JWT issuer mismatch"));
-    }
-    let audience_matches = match payload.get("aud") {
-        Some(Value::String(value)) => value == audience,
-        Some(Value::Array(values)) => values.iter().any(|value| value.as_str() == Some(audience)),
-        _ => false,
-    };
-    if !audience_matches {
-        return Err(anyhow!("JWT audience mismatch"));
-    }
-    let now = i128::from(unix_seconds());
-    let skew = i128::from(skew);
-    let exp =
-        i128::from(json_i64_claim(payload, "exp").ok_or_else(|| anyhow!("JWT exp is missing"))?);
-    if now - skew >= exp {
-        return Err(anyhow!("JWT is expired"));
-    }
-    if let Some(value) = payload.get("nbf") {
-        let nbf = value
-            .as_i64()
-            .ok_or_else(|| anyhow!("JWT nbf is invalid"))?;
-        if now + skew < i128::from(nbf) {
-            return Err(anyhow!("JWT is not yet valid"));
-        }
-    }
-    Ok(())
-}
-
-fn unix_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
 fn is_active(payload: &Value) -> Result<bool> {
     payload
         .get("active")
@@ -1219,138 +1122,6 @@ fn cache_max_age(headers: &impl OrdinaryHeaderMut) -> Option<u64> {
             .or_else(|| directive_age("max-age"))
             .unwrap_or(DEFAULT_JWKS_MAX_AGE_SECONDS),
     )
-}
-
-fn decode_jwt_segment(segment: &str) -> Result<Vec<u8>> {
-    if segment.is_empty() {
-        return Err(anyhow!("empty JWT segment"));
-    }
-    URL_SAFE_NO_PAD
-        .decode(segment.as_bytes())
-        .map_err(|error| anyhow!("invalid base64url segment: {error}"))
-}
-
-fn json_i64_claim(payload: &Value, claim: &str) -> Option<i64> {
-    payload.get(claim)?.as_i64()
-}
-
-fn json_string_claim(payload: &Value, claim: &str) -> Option<String> {
-    payload
-        .get(claim)?
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn json_list_claim(payload: &Value, claim: &str, separator: Option<&str>) -> Vec<String> {
-    let Some(value) = payload.get(claim) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    match value {
-        Value::String(raw) => {
-            let separator = separator.unwrap_or(",");
-            for item in raw.split(separator) {
-                let item = item.trim();
-                if !item.is_empty() && !out.iter().any(|existing| existing == item) {
-                    out.push(item.to_string());
-                }
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                if let Some(item) = value.as_str().map(str::trim)
-                    && !item.is_empty()
-                    && !out.iter().any(|existing| existing == item)
-                {
-                    out.push(item.to_string());
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-impl CompiledBearerClaims {
-    fn from_config(config: &BearerClaimsConfig) -> Self {
-        Self {
-            user: config.user.clone(),
-            groups: config.groups.clone(),
-            roles: config.roles.clone(),
-            entitlements: config.entitlements.clone(),
-            device_id: config.device_id.clone(),
-            posture: config.posture.clone(),
-            tenant: config.tenant.clone(),
-            auth_strength: config.auth_strength.clone(),
-            idp: config.idp.clone(),
-            user_from_sub: config.user_from_sub,
-            groups_separator: config.groups_separator.clone(),
-        }
-    }
-
-    fn extract(&self, source_name: &str, payload: &Value) -> ResolvedIdentity {
-        let mut identity = ResolvedIdentity::default();
-        if self.user_from_sub {
-            identity.user = json_string_claim(payload, "sub");
-        }
-        if identity.user.is_none() {
-            identity.user = self
-                .user
-                .as_deref()
-                .and_then(|claim| json_string_claim(payload, claim));
-        }
-        identity.groups = self
-            .groups
-            .as_deref()
-            .map(|claim| json_list_claim(payload, claim, self.groups_separator.as_deref()))
-            .unwrap_or_default();
-        identity.roles = self
-            .roles
-            .as_deref()
-            .map(|claim| json_list_claim(payload, claim, None))
-            .unwrap_or_default();
-        identity.entitlements = self
-            .entitlements
-            .as_deref()
-            .map(|claim| json_list_claim(payload, claim, None))
-            .unwrap_or_default();
-        identity.device_id = self
-            .device_id
-            .as_deref()
-            .and_then(|claim| json_string_claim(payload, claim));
-        identity.posture = self
-            .posture
-            .as_deref()
-            .map(|claim| json_list_claim(payload, claim, None))
-            .unwrap_or_default();
-        identity.tenant = self
-            .tenant
-            .as_deref()
-            .and_then(|claim| json_string_claim(payload, claim));
-        identity.auth_strength = self
-            .auth_strength
-            .as_deref()
-            .and_then(|claim| json_string_claim(payload, claim));
-        identity.idp = self
-            .idp
-            .as_deref()
-            .and_then(|claim| json_string_claim(payload, claim));
-        if identity.user.is_some()
-            || !identity.groups.is_empty()
-            || !identity.roles.is_empty()
-            || !identity.entitlements.is_empty()
-            || identity.device_id.is_some()
-            || !identity.posture.is_empty()
-            || identity.tenant.is_some()
-            || identity.auth_strength.is_some()
-            || identity.idp.is_some()
-        {
-            identity.identity_source = Some(source_name.to_string());
-        }
-        identity
-    }
 }
 
 #[derive(Deserialize)]
@@ -1479,7 +1250,11 @@ impl JwkVerificationKey {
                 if n.is_empty() || e.is_empty() {
                     return Err(anyhow!("RSA JWK modulus or exponent is empty"));
                 }
-                let algorithm = jwk.alg.as_deref().map(JwtAlgorithm::parse).transpose()?;
+                let algorithm = jwk
+                    .alg
+                    .as_deref()
+                    .map(JwtAlgorithm::parse_asymmetric)
+                    .transpose()?;
                 Ok(Some(Self {
                     kid: jwk.kid,
                     algorithm,
@@ -2663,8 +2438,13 @@ security:
             "exp": now() - 1800
         });
         assert!(
-            validate_claims_with_skew(&expired_payload, "https://issuer.example", "api", 3600,)
-                .is_ok()
+            validate_claims_with_skew(
+                &expired_payload,
+                Some("https://issuer.example"),
+                Some("api"),
+                3600,
+            )
+            .is_ok()
         );
     }
 
@@ -2789,6 +2569,7 @@ security:
             ("ES256", true),
             ("ES384", true),
             ("EdDSA", true),
+            ("eddsa", false),
             ("none", false),
             ("HS256", false),
             ("HS384", false),
@@ -2796,7 +2577,11 @@ security:
             ("PS256", false),
             ("", false),
         ] {
-            assert_eq!(JwtAlgorithm::parse(raw).is_ok(), expected, "{raw}");
+            assert_eq!(
+                JwtAlgorithm::parse_asymmetric(raw).is_ok(),
+                expected,
+                "{raw}"
+            );
         }
 
         let config: BearerIdentityConfig = serde_json::from_value(json!({
@@ -2844,9 +2629,13 @@ security:
             .expect("select")
             .expect("key");
         JwtAlgorithm::Ed25519
-            .verify(&key, input, signature_bytes.as_ref())
+            .verify_asymmetric(&key, input, signature_bytes.as_ref())
             .expect("EdDSA verify");
-        assert!(JwtAlgorithm::Ed25519.verify(&key, input, &[0; 64]).is_err());
+        assert!(
+            JwtAlgorithm::Ed25519
+                .verify_asymmetric(&key, input, &[0; 64])
+                .is_err()
+        );
 
         let document: JwksDocument = serde_json::from_value(json!({"keys": [
             {"kty": "RSA", "kid": "enc", "use": "enc", "alg": "RSA-OAEP", "n": "AQ", "e": "AQAB"},

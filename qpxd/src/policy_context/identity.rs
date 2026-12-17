@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use super::bearer::CompiledBearerIdentity;
+use super::signed_assertion::CompiledSignedAssertion;
 
 #[cfg(feature = "tls-rustls")]
 use x509_parser::certificate::X509Certificate;
@@ -107,8 +108,9 @@ impl IdentityRequestContext {
 }
 
 /// Identity data qpx can report after its optional local Basic check and
-/// configured trusted-header or verified client-certificate mapping.
-/// Other identity validation and policy decisions belong to qid.
+/// configured trusted-header, verified client-certificate, external Bearer, or
+/// signed-assertion mapping. Other identity validation and policy decisions
+/// belong to qid.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedIdentity {
     pub(crate) user: Option<String>,
@@ -206,6 +208,7 @@ enum CompiledIdentitySourceKind {
     Bearer(Box<CompiledBearerIdentity>),
     TrustedHeaders(Box<CompiledTrustedHeaders>),
     MtlsSubject(CompiledMtlsIdentityMap),
+    SignedAssertion(Box<CompiledSignedAssertion>),
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +312,15 @@ impl CompiledIdentitySource {
                 CompiledIdentitySourceKind::MtlsSubject(CompiledMtlsIdentityMap::from_config(
                     &config.name,
                     map,
+                ))
+            }
+            IdentitySourceKind::SignedAssertion => {
+                let assertion = config
+                    .assertion
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("signed_assertion source requires assertion"))?;
+                CompiledIdentitySourceKind::SignedAssertion(Box::new(
+                    CompiledSignedAssertion::from_config(&config.name, assertion)?,
                 ))
             }
         };
@@ -465,6 +477,10 @@ pub(crate) async fn resolve_identity(
             CompiledIdentitySourceKind::MtlsSubject(cfg) => {
                 extract_mtls_identity(cfg, peer_certificates).unwrap_or_default()
             }
+            CompiledIdentitySourceKind::SignedAssertion(cfg) => match headers {
+                Some(headers) => cfg.extract(headers)?,
+                None => ResolvedIdentity::default(),
+            },
         };
         resolved.merge(extracted);
     }

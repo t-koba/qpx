@@ -1004,6 +1004,33 @@ fn canonical_schema_identity_sources_match_loader() {
                             "groups_separator": ","
                         }
                     }
+                },
+                {
+                    "name": "signed",
+                    "type": "signed_assertion",
+                    "assertion": {
+                        "header": "x-assertion",
+                        "prefix": "Bearer ",
+                        "algorithms": ["HS256", "RS256", "ES256", "EdDSA"],
+                        "issuer": "https://issuer.example",
+                        "audience": "api",
+                        "secret_env": "QPX_TEST_ASSERTION_SECRET",
+                        "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+                        "clock_skew_seconds": 30,
+                        "claims": {
+                            "user_from_sub": true,
+                            "user": "user_claim",
+                            "groups": "groups",
+                            "groups_separator": ",",
+                            "roles": "roles",
+                            "entitlements": "entitlements",
+                            "device_id": "device",
+                            "posture": "posture",
+                            "tenant": "tenant",
+                            "auth_strength": "amr",
+                            "idp": "idp"
+                        }
+                    }
                 }
             ]
         }
@@ -1033,7 +1060,19 @@ fn canonical_schema_identity_sources_match_loader() {
             "edges": [],
             "security": {"identity_sources": [{
                 "name": "assertion", "type": "signed_assertion",
-                "assertion": {"header": "x-assertion"}
+                "assertion": {"secret_env": "SECRET", "claims": {"user_from_sub": true}}
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "assertion", "type": "signed_assertion",
+                "assertion": {
+                    "header": "x-assertion",
+                    "secret_env": "SECRET",
+                    "claims": {"user_from_sub": true},
+                    "typo": true
+                }
             }]}
         }),
         serde_json::json!({
@@ -1062,6 +1101,119 @@ fn canonical_schema_identity_sources_match_loader() {
     assert!(
         !validator.is_valid(&invalid_algorithm),
         "schema accepted {invalid_algorithm}"
+    );
+}
+
+#[test]
+fn canonical_schema_signed_assertion_matches_loader() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let config = |assertion: serde_json::Value| {
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "signed",
+                "type": "signed_assertion",
+                "assertion": assertion
+            }]}
+        })
+    };
+    let valid = config(serde_json::json!({
+        "header": "x-assertion",
+        "prefix": "Bearer ",
+        "algorithms": [
+            "HS256", "HS384", "HS512", "RS256", "RS384", "RS512",
+            "ES256", "ES384", "EdDSA"
+        ],
+        "issuer": "https://issuer.example",
+        "audience": "api",
+        "secret_env": "QPX_TEST_ASSERTION_SECRET",
+        "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+        "clock_skew_seconds": 3600,
+        "claims": {
+            "user_from_sub": true,
+            "user": "user_claim",
+            "groups": "groups",
+            "groups_separator": ",",
+            "roles": "roles",
+            "entitlements": "entitlements",
+            "device_id": "device",
+            "posture": "posture",
+            "tenant": "tenant",
+            "auth_strength": "amr",
+            "idp": "idp"
+        }
+    }));
+    assert!(validator.is_valid(&valid), "schema rejected {valid}");
+    assert!(load_via_loader(&valid).is_ok(), "loader rejected {valid}");
+
+    let mut zero_skew = valid.clone();
+    zero_skew["security"]["identity_sources"][0]["assertion"]["clock_skew_seconds"] =
+        serde_json::json!(0);
+    assert!(
+        validator.is_valid(&zero_skew),
+        "schema rejected {zero_skew}"
+    );
+    assert!(
+        load_via_loader(&zero_skew).is_ok(),
+        "loader rejected {zero_skew}"
+    );
+
+    for invalid in [
+        config(serde_json::json!({
+            "secret_env": "SECRET",
+            "claims": {"user_from_sub": true}
+        })),
+        config(serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "SECRET",
+            "clock_skew_seconds": -1,
+            "claims": {"user_from_sub": true}
+        })),
+        config(serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "SECRET",
+            "prefix": "",
+            "claims": {"user_from_sub": true}
+        })),
+        config(serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "SECRET",
+            "issuer": " ",
+            "claims": {"user_from_sub": true}
+        })),
+        config(serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "SECRET",
+            "claims": {"user_from_sub": true},
+            "claims_typo": "x"
+        })),
+        config(serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "SECRET",
+            "claims": {"user_from_sub": true, "unknown_claim": "x"}
+        })),
+    ] {
+        assert!(!validator.is_valid(&invalid), "schema accepted {invalid}");
+        assert!(
+            load_via_loader(&invalid).is_err(),
+            "loader accepted {invalid}"
+        );
+    }
+
+    let invalid_algorithm = config(serde_json::json!({
+        "header": "x-assertion",
+        "secret_env": "SECRET",
+        "algorithms": ["PS256"],
+        "claims": {"user_from_sub": true}
+    }));
+    assert!(
+        !validator.is_valid(&invalid_algorithm),
+        "schema accepted {invalid_algorithm}"
+    );
+    assert!(
+        load_via_loader(&invalid_algorithm).is_err(),
+        "loader accepted {invalid_algorithm}"
     );
 }
 

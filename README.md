@@ -7,14 +7,15 @@ executor for CGI / WASM / FastCGI / SCGI workloads.
 
 qpx is a traffic-processing edge and policy enforcement point, not an identity
 or user-policy authority. It can map explicitly trusted upstream headers,
-verified reverse-proxy client certificates, and configured external Bearer
+verified reverse-proxy client certificates, configured external Bearer
 credentials (JWT validated through JWKS or opaque-token OAuth introspection,
-with optional RFC 9449 DPoP proof verification) into identity context for
-external decisions. qid owns identity-provider and directory authentication,
-sessions, token issuance, user-level policy decisions, and identity audit. qpx
-retains optional local Basic authentication and can call a provider-neutral
-external decision service; it does not implement signed identity assertions or
-token/session issuance.
+with optional RFC 9449 DPoP proof verification), and explicitly configured
+signed JWT assertions verified from static HMAC or public-key material into
+identity context for external decisions. qid owns identity-provider and
+directory authentication, sessions, token issuance, user-level policy
+decisions, and identity audit. qpx retains optional local Basic authentication
+and can call a provider-neutral external decision service; it does not issue or
+manage tokens/sessions or make local user-identity policy decisions.
 
 qpx uses bounded, backpressure-aware body streams for HTTP/3 request and response relay. Streaming-aware policies cover gRPC, gRPC-Web, Connect, and SSE without requiring qpx to become an application authentication authority. Buffering modules must opt in explicitly and can be rejected by route-level streaming requirements.
 
@@ -48,11 +49,13 @@ qpx runs continuous performance regression tests. These CI results are used to d
 - **Policy inputs**: traffic and protocol facts, provider-neutral external
   authorization, named sets/external feeds, destination intelligence, and
   HTTP/TLS/certificate/RPC matchers. Configured trusted-header, verified
-  reverse-mTLS, and external Bearer verification sources (JWKS-validated JWT
+  reverse-mTLS, external Bearer verification sources (JWKS-validated JWT
   access tokens, OAuth token introspection, and optional RFC 9449 DPoP proof
-  validation) can populate external decision identity context; qpx does not
-  make local user-identity allow/deny decisions or implement signed assertions
-  or token/session issuance.
+  validation), and configured signed assertions (compact JWTs verified from
+  static HMAC/public-key environment material with optional issuer/audience,
+  required `exp`, optional `nbf`, configured clock skew, and claim mapping)
+  can populate external decision identity context; qpx does not make local
+  user-identity allow/deny decisions or issue tokens/sessions.
 - **Streaming-aware HTTP policy**: bounded body streams, explicit buffering
   opt-in, gRPC / gRPC-Web / Connect observation, SSE low-latency defaults, and
   `qpxd explain` visibility into buffering cost.
@@ -217,8 +220,9 @@ The schema is edge-oriented:
 - `runtime`: process and protocol limits
 - `telemetry`: logs, metrics, OpenTelemetry, ACME, capture exporter
 - `security`: Basic auth, identity sources (trusted headers, reverse mTLS,
-  external JWT/introspection Bearer verification), TLS trust, named sets,
-  destination intelligence, trust profiles, and external authorization decisions
+  external JWT/introspection Bearer verification, configured signed JWT
+  assertions), TLS trust, named sets, destination intelligence, trust profiles,
+  and external authorization decisions
 - `http`: reusable HTTP policy, guard profiles, and module chains
 - `traffic`: reusable rate-limit profiles
 - `caches`: cache backend definitions

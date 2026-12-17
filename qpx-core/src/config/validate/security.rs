@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use super::super::types::{
     AuthConfig, BearerIdentitySourceConfig, DecisionServiceConfig, DecisionServiceDriver,
     DecisionServiceMappingTargetDocument, DestinationResolutionConfig,
-    DestinationResolutionOverrideConfig, DpopConfig, HttpGuardProfileConfig, IdentitySourceConfig,
-    IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod, RateLimitProfileConfig,
-    UpstreamTlsTrustProfileConfig,
+    DestinationResolutionOverrideConfig, DpopConfig, HttpGuardProfileConfig, IdentityClaimsConfig,
+    IdentitySourceConfig, IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod,
+    RateLimitProfileConfig, UpstreamTlsTrustProfileConfig,
 };
 use super::rules::{validate_header_name, validate_rate_limit_config};
 use super::upstreams::validate_upstream_tls_trust_config;
@@ -69,6 +69,7 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                 if !source.from.trusted_peers.is_empty()
                     || source.headers.is_some()
                     || source.map.is_some()
+                    || source.assertion.is_some()
                     || source.strip_from_untrusted.is_some()
                 {
                     return Err(anyhow!(
@@ -161,46 +162,10 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                         )?;
                     }
                 }
-                let claims = &bearer.claims;
-                if let Some(separator) = claims.groups_separator.as_deref()
-                    && separator.is_empty()
-                {
-                    return Err(anyhow!(
-                        "identity_sources {} bearer.claims.groups_separator must not be empty when set",
-                        source.name
-                    ));
-                }
-                let mut any = claims.user_from_sub;
-                for (label, claim) in [
-                    ("user", claims.user.as_deref()),
-                    ("groups", claims.groups.as_deref()),
-                    ("roles", claims.roles.as_deref()),
-                    ("entitlements", claims.entitlements.as_deref()),
-                    ("device_id", claims.device_id.as_deref()),
-                    ("posture", claims.posture.as_deref()),
-                    ("tenant", claims.tenant.as_deref()),
-                    ("auth_strength", claims.auth_strength.as_deref()),
-                    ("idp", claims.idp.as_deref()),
-                ] {
-                    if let Some(claim) = claim {
-                        if claim.trim().is_empty() {
-                            return Err(anyhow!(
-                                "identity_sources {} bearer.claims.{label} must not be empty when set",
-                                source.name
-                            ));
-                        }
-                        any = true;
-                    }
-                }
-                if !any {
-                    return Err(anyhow!(
-                        "identity_sources {} bearer requires at least one claim mapping",
-                        source.name
-                    ));
-                }
+                validate_identity_claims(&bearer.claims, &source.name, "bearer")?;
             }
             IdentitySourceKind::TrustedHeaders => {
-                if source.bearer.is_some() || source.map.is_some() {
+                if source.bearer.is_some() || source.map.is_some() || source.assertion.is_some() {
                     return Err(anyhow!(
                         "identity_sources {} type=trusted_headers contains fields for another identity source type",
                         source.name
@@ -264,6 +229,12 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                 if source.bearer.is_some() {
                     return Err(anyhow!(
                         "identity_sources {} type=mtls_subject does not support bearer configuration",
+                        source.name
+                    ));
+                }
+                if source.assertion.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=mtls_subject does not support assertion configuration",
                         source.name
                     ));
                 }
@@ -336,7 +307,170 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                     }
                 }
             }
+            IdentitySourceKind::SignedAssertion => {
+                if source.bearer.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=signed_assertion does not support bearer configuration",
+                        source.name
+                    ));
+                }
+                if !source.from.trusted_peers.is_empty() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=signed_assertion does not support from.trusted_peers",
+                        source.name
+                    ));
+                }
+                if source.headers.is_some() || source.map.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=signed_assertion must use assertion config instead of headers/map",
+                        source.name
+                    ));
+                }
+                if source.strip_from_untrusted.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=signed_assertion does not support strip_from_untrusted",
+                        source.name
+                    ));
+                }
+                let assertion = source.assertion.as_ref().ok_or_else(|| {
+                    anyhow!(
+                        "identity_sources {} type=signed_assertion requires assertion",
+                        source.name
+                    )
+                })?;
+                validate_header_name(
+                    &assertion.header,
+                    &format!("identity_sources {} assertion.header", source.name),
+                )?;
+                if let Some(prefix) = assertion.prefix.as_deref()
+                    && prefix.trim().is_empty()
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} assertion.prefix must not be empty when set",
+                        source.name
+                    ));
+                }
+                if let Some(issuer) = assertion.issuer.as_deref()
+                    && issuer.trim().is_empty()
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} assertion.issuer must not be empty when set",
+                        source.name
+                    ));
+                }
+                if let Some(audience) = assertion.audience.as_deref()
+                    && audience.trim().is_empty()
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} assertion.audience must not be empty when set",
+                        source.name
+                    ));
+                }
+                let has_secret = assertion
+                    .secret_env
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty());
+                let has_public_key = assertion
+                    .public_key_env
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty());
+                if !has_secret && !has_public_key {
+                    return Err(anyhow!(
+                        "identity_sources {} type=signed_assertion requires assertion.secret_env or assertion.public_key_env",
+                        source.name
+                    ));
+                }
+                let algorithms = if assertion.algorithms.is_empty() {
+                    let mut derived = Vec::new();
+                    if has_secret {
+                        derived.push("HS256".to_string());
+                    }
+                    if has_public_key {
+                        derived.extend(
+                            ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"]
+                                .into_iter()
+                                .map(str::to_string),
+                        );
+                    }
+                    derived
+                } else {
+                    assertion.algorithms.clone()
+                };
+                let mut needs_secret = false;
+                let mut needs_public_key = false;
+                for algorithm in &algorithms {
+                    match algorithm.as_str() {
+                        "HS256" | "HS384" | "HS512" => needs_secret = true,
+                        "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "EdDSA" => {
+                            needs_public_key = true;
+                        }
+                        _ => {
+                            return Err(anyhow!(
+                                "identity_sources {} assertion.algorithms has unsupported algorithm: {}",
+                                source.name,
+                                algorithm
+                            ));
+                        }
+                    }
+                }
+                if needs_secret && !has_secret {
+                    return Err(anyhow!(
+                        "identity_sources {} signed_assertion HMAC algorithms require assertion.secret_env",
+                        source.name
+                    ));
+                }
+                if needs_public_key && !has_public_key {
+                    return Err(anyhow!(
+                        "identity_sources {} signed_assertion public-key algorithms require assertion.public_key_env",
+                        source.name
+                    ));
+                }
+                validate_identity_claims(&assertion.claims, &source.name, "assertion")?;
+            }
         }
+    }
+    Ok(())
+}
+
+fn validate_identity_claims(
+    claims: &IdentityClaimsConfig,
+    source_name: &str,
+    label: &str,
+) -> Result<()> {
+    if let Some(separator) = claims.groups_separator.as_deref()
+        && separator.is_empty()
+    {
+        return Err(anyhow!(
+            "identity_sources {source_name} {label}.claims.groups_separator must not be empty when set"
+        ));
+    }
+    let mut any = claims.user_from_sub;
+    for (claim_label, claim) in [
+        ("user", claims.user.as_deref()),
+        ("groups", claims.groups.as_deref()),
+        ("roles", claims.roles.as_deref()),
+        ("entitlements", claims.entitlements.as_deref()),
+        ("device_id", claims.device_id.as_deref()),
+        ("posture", claims.posture.as_deref()),
+        ("tenant", claims.tenant.as_deref()),
+        ("auth_strength", claims.auth_strength.as_deref()),
+        ("idp", claims.idp.as_deref()),
+    ] {
+        if let Some(claim) = claim {
+            if claim.trim().is_empty() {
+                return Err(anyhow!(
+                    "identity_sources {source_name} {label}.claims.{claim_label} must not be empty when set"
+                ));
+            }
+            any = true;
+        }
+    }
+    if !any {
+        return Err(anyhow!(
+            "identity_sources {source_name} {label} requires at least one claim mapping"
+        ));
     }
     Ok(())
 }

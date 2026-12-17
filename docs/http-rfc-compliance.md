@@ -37,10 +37,11 @@ or enabled in a release build.
 External product names are not part of the production domain model. Policy
 integration is expressed through AuthZEN, explicit schema mapping, and configured
 service authentication. qpx currently supports trusted-header and verified
-reverse-mTLS identity mapping; incoming token and assertion verification are not
-yet implemented. qpx owns proxy-edge verification, while identity issuance,
-login, session/token lifecycle, MFA, and user-level policy authority remain
-external.
+reverse-mTLS identity mapping, configured external Bearer JWT/JWKS and OAuth
+introspection verification with optional RFC 9449 DPoP, and configured signed
+JWT assertion verification from static key material. qpx owns proxy-edge
+verification, while identity issuance, login, session/token lifecycle, MFA, and
+user-level policy authority remain external.
 
 ## Product-role applicability
 
@@ -211,16 +212,22 @@ failing closed as `401` with
 `502`. Optional RFC 9449 DPoP resource-server validation verifies the `DPoP`
 authorization/proof relationship, embedded public-key signature, actual
 method/URI, `ath`/`cnf.jkt` token binding, nonce, and bounded replay state,
-returning `DPoP` 401 challenges without exposing credentials. Signed identity
-assertions are not implemented by qpx. qpx also supports explicitly configured trusted-header and
-verified reverse-mTLS subject mapping into configured external decision
-context; those mappings are not a local user-policy decision. qid remains
-responsible for identity issuance, sessions, tokens, user-level policy, and
-identity audit. qpx excludes incoming `Authorization`, `Proxy-Authorization`,
-and `Cookie` values from external decision-service signals, logs, audit records,
-and QPX-IPC metadata; a bearer source contributes only mapped claims to identity
-context and does not strip a verified request's `Authorization` before
-forwarding.
+returning `DPoP` 401 challenges without exposing credentials. Configured
+`signed_assertion` sources verify compact JWT assertions from an explicit header
+using static HMAC or public-key material from environment variables
+(HS256/384/512, RS256/384/512, ES256/384, EdDSA), with optional
+issuer/audience, required `exp`, optional `nbf`, configured clock skew, and
+claim mapping; an invalid present assertion fails closed as generic `401`
+ProblemDetails without exposing token or claim details, and the configured
+assertion header is not stripped by trusted-header sanitization. qpx also
+supports explicitly configured trusted-header and verified reverse-mTLS subject
+mapping into configured external decision context; those mappings are not a
+local user-policy decision. qid remains responsible for identity issuance,
+sessions, tokens, user-level policy, and identity audit. qpx excludes incoming
+`Authorization`, `Proxy-Authorization`, and `Cookie` values from external
+decision-service signals, logs, audit records, and QPX-IPC metadata; a bearer
+source contributes only mapped claims to identity context and does not strip a
+verified request's `Authorization` before forwarding.
 
 External authorization supports the provider-neutral `authzen` and
 `schema_mapped_http` drivers. Effects are mapped to `QpxEnforceableEffectV1`,

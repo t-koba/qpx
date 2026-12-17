@@ -197,6 +197,22 @@ security:
   #       groups: groups
   #       roles: roles
   #       groups_separator: ","
+  # Configured signed JWT assertion alternative using static key material from env:
+  # - name: edge-signed-assertion
+  #   type: signed_assertion
+  #   assertion:
+  #     header: x-verified-jwt
+  #     prefix: "Bearer "
+  #     algorithms: [HS256]
+  #     issuer: "https://idp.example"
+  #     audience: "https://proxy.example"
+  #     secret_env: QPX_SIGNED_ASSERTION_HMAC_SECRET
+  #     # public_key_env: QPX_SIGNED_ASSERTION_PUBLIC_KEY
+  #     clock_skew_seconds: 60
+  #     claims:
+  #       user_from_sub: true
+  #       groups: groups
+  #       groups_separator: ","
   destination:
     defaults:
       precedence:

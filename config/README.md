@@ -68,8 +68,9 @@ apply to new connections.
 ## Identity context for external decisions
 
 `security.identity_sources` can map headers from configured `trusted_peers`,
-subjects from verified reverse-edge client certificates, or claims from
-verified external Bearer credentials. Select sources with
+subjects from verified reverse-edge client certificates, claims from verified
+external Bearer credentials, or claims from verified signed JWT assertions.
+Select sources with
 `policy_context.identity_sources` on an edge or reverse route. When a
 `decision_service` is selected, qpx passes the mapped context to it; qpx does
 not make local user-identity decisions. Mapped trusted headers are stripped when
@@ -105,9 +106,27 @@ schemes are ignored by this source and missing credentials produce no identity.
 A valid request's `Authorization` header is not stripped
 before forwarding. JWKS/introspection caches hold token/key state in memory
 with bounded TTLs (introspection caches are bounded LRU keyed only by token
-digest and configured maximum entries). Signed assertions, static-key alternatives,
-custom token headers, token issuance, and local user/session authority remain
-outside qpx; see
+digest and configured maximum entries).
+
+A `signed_assertion` source verifies a compact JWT assertion from the configured
+`assertion.header` (with optional case-sensitive `prefix`) using static key
+material read from environment variables: `secret_env` for HMAC HS256/384/512
+and/or `public_key_env` for RS256/384/512, ES256/384, or EdDSA (PEM PUBLIC KEY,
+PEM CERTIFICATE, or base64 raw/SPKI public key). `assertion.algorithms` is
+optional; defaults derive from configured keys (HMAC secret to `HS256`, public
+key to `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`, both to their
+union), and every configured algorithm requires its key. It validates optional
+`issuer`/`audience`, required `exp`, optional `nbf`, and nonnegative
+`clock_skew_seconds` (default `60`, with no arbitrary upper bound), then maps
+only configured `claims` into identity context. Header occurrences are inspected
+in order, skipping non-textual, empty, and non-matching-prefix values; the first
+eligible value is selected, and an invalid selected assertion fails closed as
+generic `401` ProblemDetails without exposing token or claim details. An absent
+header yields no identity, and the configured assertion header is not stripped
+by trusted-header sanitization. Bearer sources use JWKS/introspection and the
+standard `Authorization` header, so static-key Bearer tokens and custom Bearer
+token headers remain outside qpx; token/session issuance, local user/session
+authority, directory authentication, and identity audit remain outside qpx. See
 [`docs/enterprise-edge-scope.md`](../docs/enterprise-edge-scope.md#identity-context-at-the-edge)
 and the `forward-decision-service.yaml` and `reverse-mtls-client-auth.yaml`
 examples.
@@ -359,8 +378,12 @@ cargo build -p qpxd -p qpxf
 - Configured `bearer` sources validate JWT access tokens through JWKS (with bounded unknown-key
   refresh and shared-cache directive handling) or opaque tokens through OAuth introspection (with a configurable
   LRU entry limit), optionally enforce RFC 9449 DPoP proofs with bounded expiring per-source replay
-  state, and map only configured claims into identity context; signed assertions, token/session
-  issuance, and static-key alternatives are not supported. The generic
+  state, and map only configured claims into identity context. Configured `signed_assertion` sources
+  verify JWT assertions from configured headers using static HMAC/public-key environment material,
+  enforce configured algorithms/issuer/audience/`exp`/`nbf`/clock skew, and map only configured claims
+  into identity context; failures are generic `401` without token details. Bearer static-key
+  alternatives and custom Bearer token headers, token/session issuance, and local user-identity
+  decisions are not supported. The generic
   decision service excludes incoming `Authorization`, `Proxy-Authorization`, and `Cookie` values;
   selected headers remain caller-supplied facts unless they are mapped by a configured
   trusted-header source.

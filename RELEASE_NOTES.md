@@ -79,10 +79,22 @@
   `401` with `WWW-Authenticate: Bearer error="invalid_token"`; DPoP failures return generic `401`
   `DPoP` challenges (`invalid_dpop_proof`, `invalid_token`, or `use_dpop_nonce` plus `DPoP-Nonce`)
   without exposing token or proof material; JWKS or introspection authority failures fail closed as
-  `502`. Verified `Authorization` headers are not stripped before forwarding. These values can feed
-  configured external decision context, not local user-identity rules. Signed assertions, static-key
-  alternatives, custom token headers, token/session issuance, and identity audit remain outside qpx;
-  qid remains responsible for identity issuance, sessions, tokens, and user-level decisions.
+  `502`. Verified `Authorization` headers are not stripped before forwarding. A
+  `signed_assertion` source verifies compact JWT assertions from an explicitly configured header
+  (with optional case-sensitive prefix) using static HMAC secret or public-key material read from
+  configured environment variables (HMAC secret; PEM PUBLIC KEY, PEM CERTIFICATE, or base64
+  raw/SPKI public key). It enforces the configured algorithm allow-list (HS256/384/512 and
+  RS256/384/512, ES256/384, EdDSA; defaults derive from configured keys), optional
+  issuer/audience, required `exp`, optional `nbf`, and nonnegative clock skew (default 60 seconds),
+  then maps configured claims into the existing identity context. The first eligible header
+  occurrence is selected in order; an invalid present assertion fails closed as generic `401`
+  ProblemDetails without exposing token or claim details, and the configured assertion header is
+  not stripped by trusted-header sanitization. These values can feed configured external decision
+  context, not local user-identity rules. Bearer sources use JWKS/introspection and the standard
+  `Authorization` header, so static-key Bearer tokens and custom Bearer token headers remain
+  outside qpx; token/session issuance, local identity allow/deny rules, directory authentication,
+  and identity audit remain outside qpx. qid remains responsible for identity issuance, sessions,
+  tokens, and user-level decisions.
 - By default, mapped identity headers are stripped when no configured source trusts the direct
   peer; shared headers remain available to a source that trusts the peer, while identity mapping
   still checks the selected source. `strip_from_untrusted: false` preserves headers as ordinary

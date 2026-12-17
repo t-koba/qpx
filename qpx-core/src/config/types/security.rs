@@ -47,6 +47,8 @@ pub struct IdentitySourceConfig {
     #[serde(default)]
     pub map: Option<MtlsIdentityMapConfig>,
     #[serde(default)]
+    pub assertion: Option<SignedAssertionConfig>,
+    #[serde(default)]
     pub bearer: Option<BearerIdentityConfig>,
     #[serde(default)]
     pub strip_from_untrusted: Option<bool>,
@@ -58,6 +60,7 @@ pub enum IdentitySourceKind {
     TrustedHeaders,
     MtlsSubject,
     Bearer,
+    SignedAssertion,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -67,7 +70,7 @@ pub struct BearerIdentityConfig {
     pub authority_timeout_ms: u64,
     pub source: BearerIdentitySourceConfig,
     #[serde(default)]
-    pub claims: BearerClaimsConfig,
+    pub claims: IdentityClaimsConfig,
     /// Enables RFC 9449 Demonstrating Proof of Possession validation.
     #[serde(default)]
     pub dpop: Option<DpopConfig>,
@@ -146,7 +149,7 @@ pub enum BearerIdentitySourceConfig {
         #[serde(default)]
         algorithms: Vec<String>,
         jwks_url: String,
-        #[serde(default = "default_bearer_clock_skew_seconds")]
+        #[serde(default = "default_clock_skew_seconds")]
         clock_skew_seconds: u64,
         #[serde(default = "default_jwks_refresh_cooldown_seconds")]
         jwks_refresh_cooldown_seconds: u64,
@@ -164,7 +167,7 @@ pub enum BearerIdentitySourceConfig {
     },
 }
 
-fn default_bearer_clock_skew_seconds() -> u64 {
+fn default_clock_skew_seconds() -> u64 {
     60
 }
 
@@ -186,7 +189,7 @@ fn default_introspection_cache_max_entries() -> usize {
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct BearerClaimsConfig {
+pub struct IdentityClaimsConfig {
     #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
@@ -209,6 +212,44 @@ pub struct BearerClaimsConfig {
     pub user_from_sub: bool,
     #[serde(default)]
     pub groups_separator: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SignedAssertionConfig {
+    pub header: String,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub algorithms: Vec<String>,
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub audience: Option<String>,
+    #[serde(default)]
+    pub secret_env: Option<String>,
+    #[serde(default)]
+    pub public_key_env: Option<String>,
+    #[serde(default = "default_clock_skew_seconds")]
+    pub clock_skew_seconds: u64,
+    #[serde(default)]
+    pub claims: IdentityClaimsConfig,
+}
+
+impl Default for SignedAssertionConfig {
+    fn default() -> Self {
+        Self {
+            header: String::new(),
+            prefix: None,
+            algorithms: Vec::new(),
+            issuer: None,
+            audience: None,
+            secret_env: None,
+            public_key_env: None,
+            clock_skew_seconds: default_clock_skew_seconds(),
+            claims: IdentityClaimsConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]

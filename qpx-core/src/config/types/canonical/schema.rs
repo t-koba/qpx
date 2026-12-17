@@ -22,6 +22,23 @@ pub fn canonical_schema_value() -> serde_json::Value {
             "require": {"type": "array", "items": {"const": "local"}}
         }
     }));
+    let identity_claims_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "user": {"type": ["string", "null"]},
+            "groups": {"type": ["string", "null"]},
+            "roles": {"type": ["string", "null"]},
+            "entitlements": {"type": ["string", "null"]},
+            "device_id": {"type": ["string", "null"]},
+            "posture": {"type": ["string", "null"]},
+            "tenant": {"type": ["string", "null"]},
+            "auth_strength": {"type": ["string", "null"]},
+            "idp": {"type": ["string", "null"]},
+            "user_from_sub": {"type": "boolean"},
+            "groups_separator": {"type": ["string", "null"]}
+        }
+    });
     let reverse_route_schema = json!({
         "type": "object",
         "required": ["match", "target"],
@@ -903,9 +920,11 @@ pub fn canonical_schema_value() -> serde_json::Value {
                         }
                     },
                     // Loader (validate/security.rs validate_identity_sources)
-                    // accepts trusted_headers, mtls_subject and bearer sources
-                    // and validates peers, headers, map outputs, bearer
-                    // authority URLs and claim mappings in the loader.
+                    // accepts trusted_headers, mtls_subject, bearer and
+                    // signed_assertion sources and validates peers, headers,
+                    // map outputs, bearer authority URLs, signed-assertion key
+                    // env requirements/algorithm-key matching, claim mappings
+                    // and type-specific configuration conflicts in the loader.
                     "identity_sources": {
                         "type": "array",
                         "items": {
@@ -914,7 +933,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                             "required": ["name", "type"],
                             "properties": {
                                 "name": {"type": "string"},
-                                "type": {"enum": ["trusted_headers", "mtls_subject", "bearer"]},
+                                "type": {"enum": ["trusted_headers", "mtls_subject", "bearer", "signed_assertion"]},
                                 "from": {
                                     "type": "object",
                                     "additionalProperties": false,
@@ -945,6 +964,25 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                         "user_from_subject_cn": {"type": "boolean"},
                                         "auth_strength": {"type": ["string", "null"]},
                                         "idp": {"type": ["string", "null"]}
+                                    }
+                                },
+                                "assertion": {
+                                    "type": ["object", "null"],
+                                    "additionalProperties": false,
+                                    "required": ["header"],
+                                    "properties": {
+                                        "header": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                                        "prefix": {"type": ["string", "null"], "minLength": 1, "pattern": "\\S"},
+                                        "algorithms": {
+                                            "type": "array",
+                                            "items": {"enum": ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"]}
+                                        },
+                                        "issuer": {"type": ["string", "null"], "minLength": 1, "pattern": "\\S"},
+                                        "audience": {"type": ["string", "null"], "minLength": 1, "pattern": "\\S"},
+                                        "secret_env": {"type": ["string", "null"]},
+                                        "public_key_env": {"type": ["string", "null"]},
+                                        "clock_skew_seconds": {"type": "integer", "minimum": 0, "default": 60},
+                                        "claims": identity_claims_schema.clone()
                                     }
                                 },
                                 "bearer": {
@@ -1004,23 +1042,7 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                                 }
                                             }
                                         },
-                                        "claims": {
-                                            "type": "object",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                                "user": {"type": ["string", "null"]},
-                                                "groups": {"type": ["string", "null"]},
-                                                "roles": {"type": ["string", "null"]},
-                                                "entitlements": {"type": ["string", "null"]},
-                                                "device_id": {"type": ["string", "null"]},
-                                                "posture": {"type": ["string", "null"]},
-                                                "tenant": {"type": ["string", "null"]},
-                                                "auth_strength": {"type": ["string", "null"]},
-                                                "idp": {"type": ["string", "null"]},
-                                                "user_from_sub": {"type": "boolean"},
-                                                "groups_separator": {"type": ["string", "null"]}
-                                            }
-                                        }
+                                        "claims": identity_claims_schema.clone()
                                     }
                                 },
                                 "strip_from_untrusted": {"type": ["boolean", "null"], "default": true}

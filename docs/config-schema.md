@@ -105,11 +105,28 @@ local user-identity allow/deny decisions.
   stripped when forwarded. Authority response bodies and total request time are
   bounded; introspection caches are bounded LRU keyed only by token digest, and
   neither cache holds a lock across network awaits.
+- `signed_assertion` verifies a compact JWT assertion from an explicit
+  `assertion.header` (with optional case-sensitive `prefix`) using static key
+  material from `secret_env` (HMAC HS256/384/512) and/or `public_key_env`
+  (RS256/384/512, ES256/384, EdDSA; PEM PUBLIC KEY, PEM CERTIFICATE, or base64
+  raw/SPKI public key). `assertion.algorithms` is optional; defaults derive from
+  configured keys (secret to `HS256`, public key to `RS256`, `RS384`, `RS512`,
+  `ES256`, `ES384`, `EdDSA`, both to their union), and every configured algorithm
+  must have its required key. Validation checks configured `issuer`/`audience`,
+  required `exp`, optional `nbf`, and nonnegative `clock_skew_seconds` (default
+  `60`, with no arbitrary upper bound), then maps configured `claims`. The first
+  eligible header occurrence in order is selected; non-textual/empty values and
+  non-matching prefixes are skipped, an invalid selected assertion fails closed
+  as generic `401` ProblemDetails without exposing token or claim details, and an
+  absent header yields no identity. The configured assertion header is not
+  stripped by trusted-header sanitization.
 - An absent or unrecognized header/certificate claim produces no corresponding
-  identity value. These mappings do not authenticate directory accounts,
-  implement signed assertions, or issue tokens/sessions; qid or another
-  authority remains responsible for identity issuance, sessions, tokens, and
-  user-level policy decisions.
+  identity value. These mappings do not authenticate directory accounts or issue
+  tokens/sessions; qid or another authority remains responsible for identity
+  issuance, sessions, tokens, user-level policy decisions, and identity audit.
+  Bearer sources use JWKS/introspection and the standard `Authorization` header,
+  so static-key Bearer tokens and custom Bearer token headers remain outside
+  qpx.
 
 Example trusted-header configuration:
 
@@ -173,6 +190,28 @@ security:
 
 For opaque tokens, use `mode: introspection` with `endpoint`, `client_id`,
 `client_secret_env`, and the positive/negative cache TTL settings.
+
+Example configured signed JWT assertion source:
+
+```yaml
+security:
+  identity_sources:
+    - name: edge-signed-assertion
+      type: signed_assertion
+      assertion:
+        header: x-verified-jwt
+        prefix: "Bearer "
+        algorithms: ["HS256"]
+        issuer: "https://idp.example"
+        audience: "https://proxy.example"
+        secret_env: QPX_SIGNED_ASSERTION_HMAC_SECRET
+        # Or use public_key_env with PEM PUBLIC KEY/CERTIFICATE or base64 raw/SPKI.
+        clock_skew_seconds: 60
+        claims:
+          user_from_sub: true
+          groups: groups
+          groups_separator: ","
+```
 
 Cache backends support `redis`, `http`, and `disk` kinds. `disk` backends use
 `path`, `max_bytes`, and optional `sweep_interval_secs`; the path is created as

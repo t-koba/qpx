@@ -2,8 +2,10 @@ mod audit;
 mod bearer;
 mod decision_service;
 mod identity;
+mod jwt;
 mod metrics;
 mod oauth;
+mod signed_assertion;
 mod util;
 
 pub(crate) use audit::{AuditRecord, emit_audit_log};

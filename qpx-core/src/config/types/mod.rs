@@ -80,19 +80,19 @@ pub use self::rules::{
     TlsFingerprintMatchConfig,
 };
 pub use self::security::{
-    AuthConfig, BearerClaimsConfig, BearerIdentityConfig, BearerIdentitySourceConfig,
-    DecisionServiceAuthConfig, DecisionServiceAuthorityConfig, DecisionServiceCacheConfig,
-    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceConstraintsConfig,
-    DecisionServiceContractConfig, DecisionServiceDriver,
-    DecisionServiceHttpMessageSignaturesConfig, DecisionServiceMappingRuleConfig,
-    DecisionServiceMappingTargetDocument, DecisionServiceMtlsConfig,
-    DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
+    AuthConfig, BearerIdentityConfig, BearerIdentitySourceConfig, DecisionServiceAuthConfig,
+    DecisionServiceAuthorityConfig, DecisionServiceCacheConfig, DecisionServiceCapabilityConfig,
+    DecisionServiceConfig, DecisionServiceConstraintsConfig, DecisionServiceContractConfig,
+    DecisionServiceDriver, DecisionServiceHttpMessageSignaturesConfig,
+    DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
+    DecisionServiceMtlsConfig, DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
     DecisionServiceRemoteSchemasConfig, DecisionServiceSchemaRefConfig,
     DecisionServiceSchemaResolutionConfig, DecisionServiceSchemasConfig,
-    DecisionServiceSignatureAlgorithm, DpopConfig, IdentitySourceConfig, IdentitySourceFromConfig,
-    IdentitySourceHeadersConfig, IdentitySourceKind, LocalUser, MtlsIdentityMapConfig,
-    NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig,
-    PolicyContextConfig, UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
+    DecisionServiceSignatureAlgorithm, DpopConfig, IdentityClaimsConfig, IdentitySourceConfig,
+    IdentitySourceFromConfig, IdentitySourceHeadersConfig, IdentitySourceKind, LocalUser,
+    MtlsIdentityMapConfig, NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod,
+    OAuth2ClientCredentialsConfig, PolicyContextConfig, SignedAssertionConfig,
+    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
 };
 pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
 

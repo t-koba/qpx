@@ -1,40 +1,28 @@
 use super::*;
 
 #[test]
-fn load_config_rejects_removed_identity_features() {
-    let configs = [
-        serde_json::json!({
-            "edges": [],
-            "security": {"identity_sources": [{
-                "name": "assertion",
-                "type": "signed_assertion",
-                "assertion": {"header": "x-assertion"}
-            }]}
-        }),
-        serde_json::json!({
-            "edges": [{
-                "kind": "forward",
-                "name": "forward",
-                "listen": "127.0.0.1:18080",
-                "default_action": {"type": "direct"},
-                "rules": [{
-                    "name": "identity-rule",
-                    "match": {"identity": {"user": ["alice"]}},
-                    "action": {"type": "direct"}
-                }]
+fn load_config_rejects_removed_identity_match_rules() {
+    let config = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"},
+            "rules": [{
+                "name": "identity-rule",
+                "match": {"identity": {"user": ["alice"]}},
+                "action": {"type": "direct"}
             }]
-        }),
-    ];
-    for config in configs {
-        let error = serde_json::from_value::<crate::config::Config>(config)
-            .expect_err("qpx accepts only identity mappings and external bearer verification");
-        assert!(
-            error.to_string().contains("unknown field")
-                || error.to_string().contains("unknown variant")
-                || error.to_string().contains("did not match any variant"),
-            "unexpected error: {error}"
-        );
-    }
+        }]
+    });
+    let error = serde_json::from_value::<crate::config::Config>(config)
+        .expect_err("qpx accepts only configured identity mappings, not local identity rules");
+    assert!(
+        error.to_string().contains("unknown field")
+            || error.to_string().contains("unknown variant")
+            || error.to_string().contains("did not match any variant"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]
@@ -299,6 +287,327 @@ fn load_config_validates_bearer_identity_sources() {
             "expected {expected:?} in {err}"
         );
     }
+}
+
+#[test]
+fn load_config_validates_signed_assertion_identity_sources() {
+    let config = |assertion: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "signed",
+                "type": "signed_assertion",
+                "assertion": assertion
+            }]}
+        })
+    };
+    let valid = [
+        serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "QPX_TEST_ASSERTION_SECRET",
+            "claims": {"user_from_sub": true}
+        }),
+        serde_json::json!({
+            "header": "x-assertion",
+            "prefix": "Bearer ",
+            "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+            "algorithms": ["ES256", "EdDSA"],
+            "issuer": "https://issuer.example",
+            "audience": "api",
+            "clock_skew_seconds": 3600,
+            "claims": {"roles": "roles"}
+        }),
+        serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "QPX_TEST_ASSERTION_SECRET",
+            "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+            "algorithms": ["HS512", "RS256"],
+            "clock_skew_seconds": 0,
+            "claims": {"entitlements": "entitlements"}
+        }),
+        serde_json::json!({
+            "header": "x-assertion",
+            "secret_env": "QPX_TEST_ASSERTION_SECRET",
+            "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+            "claims": {"user_from_sub": true}
+        }),
+        serde_json::json!({
+            "header": "x-assertion",
+            "public_key_env": "QPX_TEST_ASSERTION_PUBLIC_KEY",
+            "claims": {"groups": "groups", "groups_separator": ","}
+        }),
+    ];
+    for assertion in valid {
+        let case = config(assertion.clone());
+        load_config_value(
+            serde_yaml::to_value(case).expect("yaml"),
+            "signed_assertion",
+        )
+        .unwrap_or_else(|error| panic!("valid signed_assertion rejected: {assertion}: {error}"));
+    }
+
+    let invalid = [
+        (
+            serde_json::json!({"header": "x-assertion"}),
+            "requires assertion.secret_env or assertion.public_key_env",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "  ",
+                "claims": {"user_from_sub": true}
+            }),
+            "requires assertion.secret_env or assertion.public_key_env",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "public_key_env": "KEY",
+                "algorithms": ["HS256"],
+                "claims": {"user_from_sub": true}
+            }),
+            "HMAC algorithms require assertion.secret_env",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "algorithms": ["ES256"],
+                "claims": {"user_from_sub": true}
+            }),
+            "public-key algorithms require assertion.public_key_env",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "algorithms": ["none"],
+                "claims": {"user_from_sub": true}
+            }),
+            "unsupported algorithm",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "algorithms": ["es256"],
+                "claims": {"user_from_sub": true}
+            }),
+            "unsupported algorithm",
+        ),
+        (
+            serde_json::json!({
+                "header": "bad header",
+                "secret_env": "SECRET",
+                "claims": {"user_from_sub": true}
+            }),
+            "invalid header name",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "prefix": " ",
+                "claims": {"user_from_sub": true}
+            }),
+            "assertion.prefix must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "issuer": " ",
+                "claims": {"user_from_sub": true}
+            }),
+            "assertion.issuer must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "audience": " ",
+                "claims": {"user_from_sub": true}
+            }),
+            "assertion.audience must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {"groups_separator": ""}
+            }),
+            "groups_separator must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {"roles": " "}
+            }),
+            "assertion.claims.roles must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {"entitlements": " "}
+            }),
+            "assertion.claims.entitlements must not be empty",
+        ),
+        (
+            serde_json::json!({
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {}
+            }),
+            "requires at least one claim mapping",
+        ),
+        (
+            serde_json::json!({"header": "x-assertion", "secret_env": "SECRET"}),
+            "requires at least one claim mapping",
+        ),
+    ];
+    for (assertion, expected) in invalid {
+        let err = load_config_value(
+            serde_yaml::to_value(config(assertion)).expect("yaml"),
+            "signed_assertion",
+        )
+        .expect_err("invalid signed_assertion configuration must fail");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
+    }
+
+    let missing_assertion = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"}
+        }],
+        "security": {"identity_sources": [{
+            "name": "signed",
+            "type": "signed_assertion"
+        }]}
+    });
+    let err = load_config_value(
+        serde_yaml::to_value(missing_assertion).expect("yaml"),
+        "signed_assertion",
+    )
+    .expect_err("missing assertion configuration must fail");
+    assert!(
+        err.to_string().contains("requires assertion"),
+        "unexpected error: {err}"
+    );
+
+    let conflict = |extra: serde_json::Value| {
+        let mut source = serde_json::json!({
+            "name": "signed",
+            "type": "signed_assertion",
+            "assertion": {
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {"user_from_sub": true}
+            }
+        });
+        source
+            .as_object_mut()
+            .expect("source object")
+            .extend(extra.as_object().expect("conflict object").clone());
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [source]}
+        })
+    };
+    let conflicts = [
+        (
+            serde_json::json!({"bearer": {
+                "source": {
+                    "mode": "jwt",
+                    "issuer": "https://issuer.example",
+                    "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks"
+                },
+                "claims": {"user_from_sub": true}
+            }}),
+            "does not support bearer configuration",
+        ),
+        (
+            serde_json::json!({"headers": {"user": "x-user"}}),
+            "must use assertion config instead of headers/map",
+        ),
+        (
+            serde_json::json!({"map": {"user_from_subject_cn": true}}),
+            "must use assertion config instead of headers/map",
+        ),
+        (
+            serde_json::json!({"from": {"trusted_peers": ["10.0.0.0/8"]}}),
+            "does not support from.trusted_peers",
+        ),
+        (
+            serde_json::json!({"strip_from_untrusted": false}),
+            "does not support strip_from_untrusted",
+        ),
+    ];
+    for (extra, expected) in conflicts {
+        let err = load_config_value(
+            serde_yaml::to_value(conflict(extra)).expect("yaml"),
+            "signed_assertion conflict",
+        )
+        .expect_err("conflicting signed_assertion configuration must fail");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
+    }
+
+    let bearer_with_assertion = serde_json::json!({
+        "edges": [{
+            "kind": "forward",
+            "name": "forward",
+            "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"}
+        }],
+        "security": {"identity_sources": [{
+            "name": "jwt",
+            "type": "bearer",
+            "bearer": {
+                "source": {
+                    "mode": "jwt",
+                    "issuer": "https://issuer.example",
+                    "audience": "api",
+                    "jwks_url": "https://issuer.example/jwks"
+                },
+                "claims": {"user_from_sub": true}
+            },
+            "assertion": {
+                "header": "x-assertion",
+                "secret_env": "SECRET",
+                "claims": {"user_from_sub": true}
+            }
+        }]}
+    });
+    let err = load_config_value(
+        serde_yaml::to_value(bearer_with_assertion).expect("yaml"),
+        "bearer conflict",
+    )
+    .expect_err("bearer source must reject assertion configuration");
+    assert!(
+        err.to_string()
+            .contains("only supports bearer configuration"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

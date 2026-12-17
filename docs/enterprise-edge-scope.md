@@ -13,16 +13,18 @@ TLS termination, passthrough, and inspection; routing, caching, header control,
 rate limits, and traffic telemetry.
 
 qpx can map identity context supplied by a trusted upstream, established by
-verified TLS client authentication, or verified from an external Bearer
-credential. It does not issue identities, sessions, or tokens, run user
+verified TLS client authentication, verified from an external Bearer
+credential, or verified from an explicitly configured signed identity
+assertion. It does not issue identities, sessions, or tokens, run user
 directories, or decide user policy locally. The current configuration supports
 trusted-header mapping, reverse-edge mTLS subject mapping, JWT access-token
-verification with configured JWKS, opaque-token OAuth introspection, and
-optional RFC 9449 DPoP proof verification. Signed identity assertions,
-token/session issuance, local identity-based allow/deny rules, directory
-authentication, and identity audit remain outside qpx. Optional local Basic
-authentication remains available for small standalone deployments and tests; it
-is disabled unless qpxd is built with `auth-basic`.
+verification with configured JWKS, opaque-token OAuth introspection, optional
+RFC 9449 DPoP proof verification, and configured signed JWT assertion
+verification from static HMAC or public-key material. Token/session issuance,
+local identity-based allow/deny rules, directory authentication, and identity
+audit remain outside qpx. Optional local Basic authentication remains available
+for small standalone deployments and tests; it is disabled unless qpxd is built
+with `auth-basic`.
 
 ## Identity context at the edge
 
@@ -32,8 +34,8 @@ Identity sources are opt-in under `security.identity_sources` and selected by
 through its existing signal; qpx does not use it for local identity-based
 allow/deny rules. A
 selected and usable source is required to derive identity from headers, client
-certificates, or a verified Bearer credential; optional local Basic
-authentication is a separate source.
+certificates, a verified Bearer credential, or a verified signed assertion;
+optional local Basic authentication is a separate source.
 
 A `trusted_headers` source requires `from.trusted_peers` CIDRs and explicit
 header-to-field mappings. Trust is based on the immediate peer address, not a
@@ -95,9 +97,28 @@ is rejected even in optional mode. DPoP failures return `401` with generic
 `WWW-Authenticate: DPoP` challenges (`invalid_dpop_proof`, `invalid_token`, or
 `use_dpop_nonce` with `DPoP-Nonce` where configured) without exposing token or
 proof bytes. A valid request's `Authorization` header is not stripped before
-forwarding. Signed assertions, static-key alternatives, custom token headers,
-token/session issuance, local identity allow/deny rules, directory
-authentication, and identity audit remain out of scope.
+forwarding. Bearer sources use JWKS/introspection and the standard
+`Authorization` header, so static-key Bearer tokens and custom Bearer token
+headers remain out of scope.
+
+A `signed_assertion` source verifies a compact JWT assertion from the configured
+header (with optional case-sensitive prefix) using static key material read from
+environment variables: `secret_env` for HMAC HS256/384/512 and/or
+`public_key_env` for RS256/384/512, ES256/384, or EdDSA (PEM PUBLIC KEY, PEM
+CERTIFICATE, or base64 raw/SPKI public key). `algorithms` is optional; defaults
+derive from the configured keys (HMAC secret to `HS256`, public key to
+`RS256/384/512`, `ES256/384`, `EdDSA`, both to their union), and every
+configured algorithm requires its key. It validates configured `issuer` and
+`audience`, required `exp`, optional `nbf`, and nonnegative configured
+`clock_skew_seconds` (default 60 seconds, without an arbitrary upper bound),
+then maps only configured claims into `ResolvedIdentity`. Header occurrences are
+inspected in order, skipping non-textual, empty, and non-matching-prefix values;
+the first eligible value is selected, and a selected invalid assertion fails
+closed as generic `401` ProblemDetails without exposing token or claim details.
+An absent header yields no identity, and the configured assertion header is not
+stripped by trusted-header sanitization. Token/session issuance, local identity
+allow/deny rules, directory authentication, and identity audit remain out of
+scope.
 
 Mapped identity fields are part of qpx's existing request context and may be
 included in structured access logs. Audit output remains the existing
@@ -198,6 +219,28 @@ For opaque tokens, configure `mode: introspection` with `endpoint`,
 `client_id`, `client_secret_env`, `positive_cache_seconds`, and
 `negative_cache_seconds` instead of the JWT fields.
 
+Example configured signed JWT assertion source:
+
+```yaml
+security:
+  identity_sources:
+    - name: edge-signed-assertion
+      type: signed_assertion
+      assertion:
+        header: x-verified-jwt
+        prefix: "Bearer "
+        algorithms: ["HS256"]
+        issuer: "https://idp.example"
+        audience: "https://proxy.example"
+        secret_env: QPX_SIGNED_ASSERTION_HMAC_SECRET
+        # Or use public_key_env with PEM PUBLIC KEY/CERTIFICATE or base64 raw/SPKI.
+        clock_skew_seconds: 60
+        claims:
+          user_from_sub: true
+          groups: groups
+          groups_separator: ","
+```
+
 The examples select an external decision service named `edge-policy`; configure
 its endpoint, contract, and response mapping under
 `security.decisions.services`. The service remains the policy decision point.
@@ -215,8 +258,9 @@ the service's supported result. Service-to-service authentication under
 `security.decisions.services[].auth` authenticates qpx to the decision service;
 it is not validation of the requesting user's credentials. Incoming
 `Authorization`, `Proxy-Authorization`, and `Cookie` values are excluded from
-the signal; a configured `bearer` source validates the credential and exposes
-only the mapped claims in identity context. Selected headers remain
+the signal; a configured `bearer` source validates the credential, and a
+configured `signed_assertion` source validates its configured header; both
+expose only mapped claims in identity context. Selected headers remain
 caller-supplied facts unless configured as a trusted identity source.
 
 The external service can be qid or another policy authority. qpx verifies only

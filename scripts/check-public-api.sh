@@ -99,10 +99,13 @@ check_crate() {
 # ASCII-case-insensitive regex prefixes across prefilter, TLS trust, and destination;
 # callers retain their own normalization and the prefilter's case-sensitive parser.
 # qpx-core exposes edge identity-source configuration for trusted headers, verified mTLS,
-# external Bearer JWT/JWKS and introspection, plus optional RFC 9449 DPoP proof primitives and
-# DpopConfig. qpx verifies external credentials and maps them into its decision-service
-# context; qid retains identity issuance, sessions and user policy.
-check_crate qpx-core 5fa49efeb1a0b0244f6263141fbdf52ee20ccdf2a6bfbd8c5c2a9912b7e253c2
+# external Bearer JWT/JWKS and introspection, and configured signed JWT assertions, plus
+# optional RFC 9449 DPoP proof primitives and DpopConfig. SignedAssertionConfig adds the
+# assertion config for IdentitySourceKind::SignedAssertion, and IdentityClaimsConfig is the
+# shared public claim-mapping type used by both Bearer and signed assertions (replacing the
+# Bearer-only claims name). qpx verifies external credentials/assertions and maps them into
+# its decision-service context; qid retains identity issuance, sessions and user policy.
+check_crate qpx-core e2c1136835a92adbf89412391f9d1cb75c53805a2f85575a5abe26ad2473ac4e
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
