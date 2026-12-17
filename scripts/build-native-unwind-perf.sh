@@ -16,8 +16,8 @@ make -C "$source_dir/tools/perf" -j2 >"$evidence/baseline-build.log" 2>&1
 cp "$source_dir/tools/perf/perf" "$destination/baseline-perf"
 "$destination/baseline-perf" version --build-options >"$evidence/baseline-build-options.txt"
 grep -Eq 'libdw-dwarf-unwind: \[ on  \]' "$evidence/baseline-build-options.txt"
-git -C "$source_dir" apply --check "$ROOT_DIR/scripts/lib/perf-libdw-elf-base.patch"
-git -C "$source_dir" apply "$ROOT_DIR/scripts/lib/perf-libdw-elf-base.patch"
+git -C "$source_dir" apply --check "$ROOT_DIR/scripts/lib/perf-libdw-recorded-context.patch"
+git -C "$source_dir" apply "$ROOT_DIR/scripts/lib/perf-libdw-recorded-context.patch"
 git -C "$source_dir" diff >"$evidence/source.patch"
 make -C "$source_dir/tools/perf" -j2 >"$evidence/fixed-build.log" 2>&1
 cp "$source_dir/tools/perf/perf" "$destination/fixed-perf"

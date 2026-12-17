@@ -1,0 +1,34 @@
+diff --git a/tools/perf/util/unwind-libdw.c b/tools/perf/util/unwind-libdw.c
+--- a/tools/perf/util/unwind-libdw.c
++++ b/tools/perf/util/unwind-libdw.c
+@@ -94,7 +94,9 @@ static int __report_module(struct addr_location *al, u64 ip,
+ 	if (!strncmp(dso__long_name(dso), "/tmp/jitted-", 12))
+ 		base = map__start(al->map);
+ 	else
+-		base = map__start(al->map) - map__pgoff(al->map);
++		/* File offsets and ELF virtual addresses can differ between segments. */
++		base = ip - map__rip_2objdump(al->map,
++					    map__map_ip(al->map, ip));
+ 
+ 	mod = dwfl_addrmodule(ui->dwfl, ip);
+ 	if (mod) {
+@@ -173,14 +175,16 @@ static int entry(u64 ip, struct unwind_info *ui)
+ 	return 0;
+ }
+ 
+-static pid_t next_thread(Dwfl *dwfl, void *arg, void **thread_argp)
++static pid_t next_thread(Dwfl *dwfl __maybe_unused, void *arg, void **thread_argp)
+ {
+-	/* We want only single thread to be processed. */
++	struct dwfl_ui_thread_info *dwfl_ui_ti = arg;
++
++	/* Enumerate only the thread owning the current recorded register state. */
+ 	if (*thread_argp != NULL)
+ 		return 0;
+ 
+ 	*thread_argp = arg;
+-	return dwfl_pid(dwfl);
++	return thread__tid(dwfl_ui_ti->ui->thread);
+ }
+ 
+ static int access_dso_mem(struct unwind_info *ui, Dwarf_Addr addr,

@@ -542,10 +542,10 @@ jobs:
             fi
             probe="${selections[0]%.unwind-probe-selection.txt}"
             evidence=target/perf/native-unwind-comparison
-            cp "$probe.unwind-probe.txt" "$evidence/baseline-sample.txt"
-            cp "$probe.unwind-debug.txt" "$evidence/baseline-debug.txt"
-            cp "${selections[0]}" "$evidence/sample-selection.txt"
-            read -r tid window <"${selections[0]}"
+            mv "$probe.unwind-probe.txt" "$evidence/baseline-sample.txt"
+            mv "$probe.unwind-debug.txt" "$evidence/baseline-debug.txt"
+            mv "${selections[0]}" "$evidence/sample-selection.txt"
+            read -r tid window <"$evidence/sample-selection.txt"
             timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_FIXED_PERF_BIN" script -vv \
               --kallsyms "${profiles[0]}/qpxd-h2.kallsyms" --no-inline --ns \
               --fields comm,pid,tid,time,ip,sym,symoff,dso --tid "$tid" --time "$window" \
@@ -569,6 +569,29 @@ jobs:
           PY
             QPX_NATIVE_PERF_BIN="$QPX_NATIVE_FIXED_PERF_BIN" bash scripts/perf-report-proxy-native.sh \
               "$workload" "${profiles[0]}" "$GITHUB_WORKSPACE/target/perf/$logs"
+            python3 - "$GITHUB_WORKSPACE/target/perf/$logs" "$evidence" <<'PY'
+          import json
+          from pathlib import Path
+          import re
+          import sys
+          header = re.compile(r"\s(\d+)/(\d+)\s+\d+\.\d{9}:")
+          coverage = []
+          for full in sorted(Path(sys.argv[1]).glob("*.callchains.txt")):
+              leaf = full.with_name(full.name.replace(".callchains.txt", ".callchains.leaf.txt"))
+              required = {header.search(line).groups() for line in leaf.read_text().splitlines()
+                          if line.rstrip().endswith("/target/callgrind/qpxd)")}
+              decoded = set()
+              for block in full.read_text().split("\n\n"):
+                  match = header.search(block)
+                  if match and sum(line.rstrip().endswith("/target/callgrind/qpxd)") for line in block.splitlines()) >= 2:
+                      decoded.add(match.groups())
+              coverage.append({"window": full.name, "required_threads": sorted(required),
+                               "decoded_threads": sorted(decoded), "missing_threads": sorted(required - decoded)})
+          (Path(sys.argv[2]) / "per-thread-coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
+          if len(coverage) != 3 or any(not row["required_threads"] or row["missing_threads"] for row in coverage):
+              raise SystemExit("native decoder lacks qpx callers for a recorded workload thread")
+          print("Native decoder caller coverage verified for every recorded workload thread")
+          PY
           fi
           if [ "$workload" = streaming ]; then
             python3 scripts/summarize-splice-batches.py target/perf/streaming-compare-logs/qpxd.log \
