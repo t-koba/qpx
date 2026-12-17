@@ -10,25 +10,47 @@ import re
 import sys
 import tempfile
 
-profile, workspace, source_path = map(Path, sys.argv[1:])
+profile, workspace, source_path = map(Path, sys.argv[1:4])
+workload = sys.argv[4]
 workspace = workspace.resolve()
 metadata = json.loads((profile / "binary.json").read_text())
 source = json.loads(source_path.read_text())
 if (source.get("status") != "completed"
         or re.fullmatch(r"[0-9a-f]{40}", source.get("head_sha", "")) is None):
     raise SystemExit("native profile source requires a completed exact revision")
-logs = workspace / "target/perf/streaming-compare-logs"
-for role in ("qpxd", "lighttpd"):
-    for mode in ("fast", "slow"):
-        transfers = 64 if mode == "fast" else 1
+if workload == "http2-timeline":
+    logs = workspace / "target/perf/http2-compare-logs"
+    for role in ("qpxd", "nginx", "direct-backend"):
         for round_number in range(1, 4):
-            path = logs / f"streaming.{role}.{mode}.round-{round_number}.valid-samples.jsonl"
+            path = logs / f"http2.{role}.1024.m100.round-{round_number}.valid-samples.jsonl"
             records = [json.loads(line) for line in path.read_text().splitlines()]
-            if (len(records) != 1 or records[0].get("valid") is not True
-                    or records[0].get("proxy") != role or records[0].get("read_mode") != mode
-                    or records[0].get("transfers") != transfers
-                    or records[0].get("bytes") != transfers * 104857600):
+            if len(records) != 1:
                 raise SystemExit(f"native source lacks a complete owned workload: {path}")
+            record = records[0]
+            requests = record.get("requests")
+            if (type(requests) is not int or requests <= 0
+                    or any(record.get(field) != requests for field in (
+                        "started_requests", "complete_requests", "succeeded_requests"))
+                    or any(record.get(field) != 0 for field in (
+                        "failed_requests", "non_2xx_responses", "process_request_failures"))
+                    or record.get("diagnostic_instrumentation") is not True
+                    or not 8 <= record.get("duration_seconds", 0) <= 12.5):
+                raise SystemExit(f"native source lacks a complete owned workload: {path}")
+elif workload == "streaming":
+    logs = workspace / "target/perf/streaming-compare-logs"
+    for role in ("qpxd", "lighttpd"):
+        for mode in ("fast", "slow"):
+            transfers = 64 if mode == "fast" else 1
+            for round_number in range(1, 4):
+                path = logs / f"streaming.{role}.{mode}.round-{round_number}.valid-samples.jsonl"
+                records = [json.loads(line) for line in path.read_text().splitlines()]
+                if (len(records) != 1 or records[0].get("valid") is not True
+                        or records[0].get("proxy") != role or records[0].get("read_mode") != mode
+                        or records[0].get("transfers") != transfers
+                        or records[0].get("bytes") != transfers * 104857600):
+                    raise SystemExit(f"native source lacks a complete owned workload: {path}")
+else:
+    raise SystemExit("unsupported retained native workload")
 destination = workspace / "target/callgrind/qpxd"
 if (metadata.get("artifact") != "qpxd.elf.gz"
         or metadata.get("format") != "ELF" or metadata.get("compression") != "gzip"

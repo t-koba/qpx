@@ -504,12 +504,13 @@ jobs:
             exit 1
           fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > target/perf/native-source-run.json
-          python3 scripts/restore-native-profile-binary.py "${profiles[0]}" "$GITHUB_WORKSPACE" target/perf/native-source-run.json
           status=0
           case "$CATEGORY" in
             http2-timeline-native) workload=http2-timeline; logs=http2-compare-logs ;;
             streaming-native) workload=streaming; logs=streaming-compare-logs ;;
           esac
+          python3 scripts/restore-native-profile-binary.py "${profiles[0]}" "$GITHUB_WORKSPACE" \
+            target/perf/native-source-run.json "$workload"
           bash scripts/perf-report-proxy-native.sh "$workload" "${profiles[0]}" \
             "$GITHUB_WORKSPACE/target/perf/$logs" || status=1
           if [ "$workload" = streaming ]; then
