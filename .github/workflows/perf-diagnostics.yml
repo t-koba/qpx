@@ -349,7 +349,9 @@ jobs:
               jq -e 'any(.[]; .phase == "h2_connection_poll" and .observed_future_samples > 0 and .max_active_poll_ns.max > 0)' target/perf/http2-poll-summary.json
               ;;
             http2-native)
-              QPX_NATIVE_WORKLOAD=http2 QPX_PERF_PROCESS_IO_COUNTERS=1 QPX_PERF_NATIVE_FD_TARGETS=1 python3 scripts/perf-evaluate.py "native HTTP/2 CPU diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-proxy-native.sh
+              # Match the fixed-count matrix budget: all 36 windows include calibration.
+              # Keep per-window duration and quality enforcement in the harness.
+              QPX_NATIVE_WORKLOAD=http2 QPX_PERF_PROCESS_IO_COUNTERS=1 QPX_PERF_NATIVE_FD_TARGETS=1 python3 scripts/perf-evaluate.py "native HTTP/2 CPU diagnostics" -- timeout --signal=TERM --kill-after=40s 30m bash scripts/perf-diagnose-proxy-native.sh
               python3 - <<'IO_COUNTERS'
           import json
           from pathlib import Path
