@@ -591,21 +591,11 @@ async fn static_response_recycles_header_storage() {
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("2"));
     let expected_capacity = headers.capacity();
 
-    let (listener, address) = bind_loopback().await;
-    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-    let mut client = client.expect("connect");
-    let (mut server, _) = accepted.expect("accept");
-    let mut head_buf = BytesMut::new();
-    let keep_alive = send_static_http1_response(
-        &mut server,
+    let (raw, keep_alive) = send_static_response_wire(
         &Method::GET,
         owned_static_response(StatusCode::OK, headers, Bytes::from_static(b"OK")),
-        true,
-        Duration::from_secs(30),
-        &mut head_buf,
     )
-    .await
-    .expect("send static response");
+    .await;
     assert!(keep_alive);
 
     let recycled = qpx_http::header_pool::take(1);
@@ -615,8 +605,6 @@ async fn static_response_recycles_header_storage() {
         qpx_http::header_pool::recycle(map);
     }
 
-    let mut raw = vec![0; head_buf.len() + 2];
-    client.read_exact(&mut raw).await.expect("read response");
     assert!(raw.ends_with(b"OK"));
 }
 
@@ -630,6 +618,30 @@ fn owned_static_response(
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     OwnerResponse::from_http(response)
+}
+
+async fn send_static_response_wire(
+    method: &Method,
+    response: OwnerResponse<Bytes>,
+) -> (Vec<u8>, bool) {
+    let (listener, address) = bind_loopback().await;
+    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+    let mut client = client.expect("connect");
+    let (mut server, _) = accepted.expect("accept");
+    let keep_alive = send_static_http1_response(
+        &mut server,
+        method,
+        response,
+        true,
+        Duration::from_secs(30),
+        &mut BytesMut::new(),
+    )
+    .await
+    .expect("send static response");
+    drop(server);
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).await.expect("read response");
+    (wire, keep_alive)
 }
 
 /// The content-length field lines of a response head.
@@ -655,24 +667,11 @@ async fn static_response_writes_one_canonical_content_length_line() {
             headers.append(CONTENT_LENGTH, HeaderValue::from_str(value).expect("value"));
         }
 
-        let (listener, address) = bind_loopback().await;
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut client = client.expect("connect");
-        let (mut server, _) = accepted.expect("accept");
-        let mut head_buf = BytesMut::new();
-        send_static_http1_response(
-            &mut server,
+        let (raw, _) = send_static_response_wire(
             &Method::GET,
             owned_static_response(StatusCode::OK, headers, Bytes::from_static(&[b'x'; 42])),
-            true,
-            Duration::from_secs(30),
-            &mut head_buf,
         )
-        .await
-        .expect("send static response");
-
-        let mut raw = vec![0; head_buf.len() + 42];
-        client.read_exact(&mut raw).await.expect("read response");
+        .await;
         assert_eq!(content_length_lines(&raw), vec!["content-length: 42"]);
     }
 }
@@ -1262,33 +1261,16 @@ async fn static_205_sanitizes_length_and_zero_frames_persistent_response() {
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("invalid"));
     headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
     headers.insert(TRAILER, HeaderValue::from_static("x-end"));
-    let (listener, address) = bind_loopback().await;
-    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-    let mut client = client.expect("connect");
-    let (mut server, _) = accepted.expect("accept");
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_static_http1_response(
-        &mut server,
+    let (raw, keep_alive) = send_static_response_wire(
         &Method::GET,
         owned_static_response(
             StatusCode::RESET_CONTENT,
             headers,
             Bytes::from_static(b"must not be sent"),
         ),
-        true,
-        Duration::from_secs(30),
-        &mut head_buf,
     )
-    .await
-    .expect("send reset-content response");
+    .await;
     assert!(keep_alive);
-
-    let mut raw = vec![0; head_buf.len()];
-    client
-        .read_exact(&mut raw)
-        .await
-        .expect("read response head");
     assert!(raw.starts_with(b"HTTP/1.1 205"));
     assert_eq!(content_length_lines(&raw), ["content-length: 0"]);
     assert!(
@@ -1303,26 +1285,12 @@ async fn static_205_sanitizes_length_and_zero_frames_persistent_response() {
 async fn static_successful_connect_205_omits_content_length() {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_LENGTH, HeaderValue::from_static("7"));
-    let (listener, address) = bind_loopback().await;
-    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-    let mut client = client.expect("connect");
-    let (mut server, _) = accepted.expect("accept");
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_static_http1_response(
-        &mut server,
+    let (raw, keep_alive) = send_static_response_wire(
         &Method::CONNECT,
         owned_static_response(StatusCode::RESET_CONTENT, headers, Bytes::new()),
-        true,
-        Duration::from_secs(30),
-        &mut head_buf,
     )
-    .await
-    .expect("send CONNECT response");
+    .await;
     assert!(!keep_alive);
-
-    let mut raw = vec![0; head_buf.len()];
-    client.read_exact(&mut raw).await.expect("read response");
     assert!(raw.starts_with(b"HTTP/1.1 205"));
     assert!(content_length_lines(&raw).is_empty());
     assert!(raw.ends_with(b"\r\n\r\n"));
@@ -1338,25 +1306,11 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
             .into_http_for_codec()
             .expect("codec response");
         let (parts, _body) = response.into_parts();
-        let (listener, address) = bind_loopback().await;
-        let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut client = client.expect("connect");
-        let (mut server, _) = accepted.expect("accept");
-        let mut head_buf = BytesMut::new();
-
-        send_static_http1_response(
-            &mut server,
+        let (raw, _) = send_static_response_wire(
             &Method::HEAD,
             owned_static_response(parts.status, parts.headers, Bytes::new()),
-            true,
-            Duration::from_secs(30),
-            &mut head_buf,
         )
-        .await
-        .expect("send static response");
-
-        let mut raw = vec![0; head_buf.len()];
-        client.read_exact(&mut raw).await.expect("read response");
+        .await;
         let expected = expected_length
             .into_iter()
             .map(str::to_owned)
@@ -1387,25 +1341,11 @@ async fn static_finalized_get_304_preserves_content_length() {
         .into_http_for_codec()
         .expect("codec response");
     let (parts, _body) = response.into_parts();
-    let (listener, address) = bind_loopback().await;
-    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-    let mut client = client.expect("connect");
-    let (mut server, _) = accepted.expect("accept");
-    let mut head_buf = BytesMut::new();
-
-    send_static_http1_response(
-        &mut server,
+    let (raw, _) = send_static_response_wire(
         &Method::GET,
         owned_static_response(parts.status, parts.headers, Bytes::new()),
-        true,
-        Duration::from_secs(30),
-        &mut head_buf,
     )
-    .await
-    .expect("send static 304 response");
-
-    let mut raw = vec![0; head_buf.len()];
-    client.read_exact(&mut raw).await.expect("read response");
+    .await;
     assert_eq!(content_length_lines(&raw), ["content-length: 7"]);
     assert!(
         !raw.windows(b"Trailer:".len())
