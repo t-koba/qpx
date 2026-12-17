@@ -161,7 +161,8 @@ pub(crate) fn h2_request_to_hyper(
     let declared_length = parse_declared_content_length(&parts.headers)?;
     let connect = parts.method == http::Method::CONNECT;
     let extended_connect = connect && parts.extensions.get::<h2::ext::Protocol>().is_some();
-    let tunnel = connect && !extended_connect;
+    // Both CONNECT forms carry tunnel data after handoff, not ordinary HTTP bodies.
+    let tunnel = connect;
     if connect && declared_length.is_some() {
         let form = if extended_connect {
             "extended"
@@ -1082,8 +1083,8 @@ async fn drain_abandoned_h2_request(mut body: RecvStream, idle_timeout: Duration
 }
 
 fn ensure_h2_read_timer(body: &mut H2RecvBody) {
-    // Classic CONNECT uses the shared bidirectional tunnel idle policy, not
-    // a separate HTTP-body deadline that could close an active download.
+    // CONNECT tunnels use their shared bidirectional idle policy, not a separate
+    // HTTP-body deadline that could close an active tunnel.
     if !matches!(body.kind, H2RecvBodyKind::Request { tunnel: true, .. })
         && body.read_timer.is_none()
     {

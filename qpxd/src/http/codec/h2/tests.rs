@@ -1219,6 +1219,86 @@ async fn h2_request_body_uses_configured_idle_timeout() {
     .expect("configured HTTP/2 request-body idle timeout must fire");
 }
 
+#[tokio::test]
+async fn h2_extended_connect_body_uses_tunnel_idle_policy() {
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut builder = h2::server::Builder::new();
+        builder.enable_connect_protocol();
+        let mut conn = builder.handshake(server_io).await.expect("handshake");
+        let request = conn.accept().await.expect("request").expect("request");
+        request_tx.send(request).expect("deliver request");
+        let _ = conn.accept().await;
+    });
+
+    let (mut client, connection) = h2::client::handshake(client_io).await.expect("handshake");
+    let client_driver = tokio::spawn(connection);
+    client = client.ready().await.expect("client ready");
+    for _ in 0..20 {
+        if client.is_extended_connect_protocol_enabled() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(client.is_extended_connect_protocol_enabled());
+
+    let mut request = ::http::Request::builder()
+        .method("CONNECT")
+        .uri("https://example.test/chat")
+        .body(())
+        .expect("extended CONNECT request");
+    request
+        .extensions_mut()
+        .insert(h2::ext::Protocol::from("websocket"));
+    let (response, mut send_stream) = client
+        .send_request(request, false)
+        .expect("send extended CONNECT");
+    let (request, mut respond) = request_rx.await.expect("receive request");
+    assert!(
+        request.extensions().get::<h2::ext::Protocol>().is_some(),
+        "the server must decode the extended CONNECT protocol"
+    );
+    let mut body = h2_request_to_hyper(request, Duration::from_millis(25))
+        .expect("convert request")
+        .into_body();
+    let mut response_stream = respond
+        .send_response(
+            ::http::Response::builder()
+                .status(StatusCode::OK)
+                .body(())
+                .expect("tunnel response"),
+            false,
+        )
+        .expect("accept extended CONNECT");
+    assert_eq!(
+        response.await.expect("extended response").status(),
+        StatusCode::OK
+    );
+
+    let idle_read = tokio::time::timeout(Duration::from_millis(60), body.data()).await;
+    assert!(
+        idle_read.is_err(),
+        "an established tunnel must not inherit the HTTP request-body timeout"
+    );
+    send_stream
+        .send_data(Bytes::from_static(b"ws-frame"), true)
+        .expect("send tunnel data after idle gap");
+    assert_eq!(
+        body.data()
+            .await
+            .expect("tunnel data")
+            .expect("tunnel body stays open"),
+        "ws-frame"
+    );
+    response_stream
+        .send_data(Bytes::new(), true)
+        .expect("finish tunnel response");
+
+    server.abort();
+    client_driver.abort();
+}
+
 #[test]
 fn h2_response_owner_import_preserves_other_headers_and_message_metadata() {
     use http::header::{CONTENT_LENGTH, COOKIE, SET_COOKIE};
