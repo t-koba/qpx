@@ -224,7 +224,7 @@ jobs:
         if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'webdav-native'
         timeout-minutes: 20
         run: |
-          bash scripts/install-ubuntu-packages.sh build-essential flex bison libelf-dev libdw-dev libslang2-dev libtraceevent-dev libnuma-dev libcap-dev libzstd-dev zlib1g-dev pkg-config
+          bash scripts/install-ubuntu-packages.sh build-essential flex bison libelf-dev libdw-dev libslang2-dev libtraceevent-dev libnuma-dev libcap-dev libzstd-dev zlib1g-dev pkg-config ripgrep
           bash scripts/build-native-unwind-perf.sh "$RUNNER_TEMP/qpx-unwind-perf" target/perf/native-decoder
       - name: diagnostic comparison
         if: inputs.profile_source_run == ''
