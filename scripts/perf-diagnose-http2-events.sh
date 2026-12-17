@@ -150,9 +150,12 @@ tcp_record_args=(-e tcp:tcp_retransmit_skb --filter "$TCP_FILTER")
 if [ "${QPX_PERF_NATIVE_IO_TIMELINE:-0}" = 1 ]; then
   tcp_record_args+=(-e tcp:tcp_probe --filter "$TCP_FILTER")
 fi
+body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"
+stream_values="${QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES:-100}"
+sample_attempts="${QPX_HTTP2_COMPARE_SAMPLE_ATTEMPTS:-3}"
 QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS=1 \
-  QPX_HTTP2_COMPARE_BODY_SIZES="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}" \
-  QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES=100 \
+  QPX_HTTP2_COMPARE_BODY_SIZES="$body_sizes" \
+  QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES="$stream_values" \
   "$PERF_BIN" record --no-buildid --clockid CLOCK_MONOTONIC -a -m 8M -e "$EVENTS" \
     "${tcp_record_args[@]}" \
     -o "$PROFILE_DIR/measurement.data" -- bash "$ROOT_DIR/scripts/perf-audit-http2-compare.sh" "$output" \
@@ -160,6 +163,29 @@ QPX_HTTP2_COMPARE_NATIVE_DIAGNOSTICS=1 \
 touch "$STOP_FILE"
 wait "$sampler_pid"
 trap - EXIT
+python3 - "$ROOT_DIR/target/perf/http2-compare-logs" "$body_sizes" "$stream_values" "$sample_attempts" <<'PY_SCOPE'
+import json
+from pathlib import Path
+import re
+import sys
+expected = {(proxy, int(body), int(streams), index)
+            for proxy in ("direct-backend", "qpxd", "nginx")
+            for body in sys.argv[2].split() for streams in sys.argv[3].split()
+            for index in range(1, int(sys.argv[4]) + 1)}
+actual = set()
+pattern = re.compile(r"http2\.(direct-backend|qpxd|nginx)\.(\d+)\.m(\d+)\.round-(\d+)\.valid-samples\.jsonl")
+for path in Path(sys.argv[1]).glob("*.valid-samples.jsonl"):
+    match = pattern.fullmatch(path.name)
+    if match is None:
+        raise SystemExit(f"Unexpected HTTP/2 diagnostic sample: {path.name}")
+    record = json.loads(path.read_text())
+    if not record["requests"] == record["complete_requests"] == record["succeeded_requests"] > 0:
+        raise SystemExit(f"Incomplete HTTP/2 diagnostic sample: {path.name}")
+    actual.add((match[1], *map(int, match.groups()[1:])))
+if not expected or actual != expected:
+    raise SystemExit(f"HTTP/2 diagnostic scope mismatch: missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}")
+print(f"HTTP/2 diagnostic scope verified: {len(actual)} actual windows")
+PY_SCOPE
 "$PERF_BIN" script --ns --show-lost-events -F trace:comm,pid,tid,time,event,trace \
   -i "$PROFILE_DIR/measurement.data" > "$PROFILE_DIR/measurement.events.txt"
 if rg -q 'PERF_RECORD_LOST|LOST [1-9]' "$PROFILE_DIR/measurement.events.txt"; then
