@@ -10,7 +10,7 @@ git clone --filter=blob:none --depth=1 --branch v7.0 --no-checkout \
 source_dir="$destination/source"
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 git -C "$source_dir" sparse-checkout init --cone
-git -C "$source_dir" sparse-checkout set tools/perf tools/build tools/include tools/lib tools/arch tools/scripts include scripts arch/x86 arch/arm64
+git -C "$source_dir" sparse-checkout set tools/perf tools/bpf tools/build tools/include tools/lib tools/arch tools/scripts include scripts arch/x86 arch/arm64
 git -C "$source_dir" checkout --detach "$revision"
 make -C "$source_dir/tools/perf" -j2 >"$evidence/baseline-build.log" 2>&1
 cp "$source_dir/tools/perf/perf" "$destination/baseline-perf"
