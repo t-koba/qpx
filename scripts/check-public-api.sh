@@ -81,6 +81,8 @@ check_crate() {
 # graceful drain) for the opt-in seamless-upgrade drain deadline.
 # RuntimeConfig also exposes max_connection_duration_ms (default unset =
 # unlimited downstream connection age).
+# RuntimeConfig exposes http1_max_header_bytes (default 131072) to bound
+# HTTP/1 request and raw-origin response header parsing.
 # RuntimeConfig also exposes max_upstream_connection_duration_ms (default
 # unset = pooled upstream connections reused indefinitely), independent of
 # the downstream cap. RuntimeConfig also exposes dns_query_timeout_ms
@@ -95,7 +97,7 @@ check_crate() {
 # byte equality replacing local copies in qpxr token checks and DPoP thumbprints.
 # The qpx auth boundary removes Digest/LDAP settings, identity-source configuration, and
 # local identity-group matching; qid owns identity and user-policy decisions.
-check_crate qpx-core 369a7f20792f6f48cd0f7d77bc11f2bc4ccdebbb58e62f6a7439e334188fb41d
+check_crate qpx-core 00c2824480495752f81e693e6daf06b09cd064e52c509280816359dc2bd35946
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
