@@ -24,7 +24,7 @@ fi
 mkdir -p "$ROOT_DIR/target/perf/profiles"
 PROFILE_DIR="$(mktemp -d "$ROOT_DIR/target/perf/profiles/http2-events.XXXXXX")"
 EVENTS=""
-for syscall in epoll_wait epoll_pwait connect; do
+for syscall in epoll_wait epoll_pwait connect recvfrom; do
   for phase in enter exit; do
     event="sys_${phase}_${syscall}"
     if [ ! -r "/sys/kernel/tracing/events/syscalls/$event/id" ]; then
@@ -50,6 +50,7 @@ fi
 "$PERF_BIN" record -v --no-buildid --clockid CLOCK_MONOTONIC -e "$EVENTS,$TCP_EVENTS" \
   -o "$PROFILE_DIR/probe.data" -- python3 - "$PROFILE_DIR/probe.tcp.json" <<'PY_PROBE'
 import json
+import errno
 from pathlib import Path
 import selectors
 import socket
@@ -78,10 +79,20 @@ try:
             received += chunk
         if received != expected:
             raise SystemExit("real socket probe response mismatch")
+        reader.setblocking(False)
+        try:
+            reader.recv(1)
+        except BlockingIOError as error:
+            if error.errno != errno.EAGAIN:
+                raise
+            would_block_errno = error.errno
+        else:
+            raise SystemExit("drained real TCP probe did not report EAGAIN")
         Path(sys.argv[1]).write_text(json.dumps({
             "local": "%s:%d" % reader.getsockname(),
             "peer": "%s:%d" % reader.getpeername(),
             "payload_bytes": len(expected),
+            "would_block_errno": would_block_errno,
         }) + "\n")
 finally:
     reader.close()
@@ -92,6 +103,10 @@ PY_PROBE
   > "$PROFILE_DIR/probe.events.txt"
 if ! rg -q 'syscalls:sys_exit_epoll_wait' "$PROFILE_DIR/probe.events.txt"; then
   echo "real socket probe produced no kernel wait events" >&2
+  exit 1
+fi
+if ! rg -q 'syscalls:sys_exit_recvfrom' "$PROFILE_DIR/probe.events.txt"; then
+  echo "real socket probe produced no receive return events" >&2
   exit 1
 fi
 if [ "${QPX_PERF_NATIVE_IO_TIMELINE:-0}" = 1 ]; then

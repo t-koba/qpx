@@ -13,7 +13,7 @@ if [ "${1:-}" != --inside ]; then
   fi
   # The unprivileged measurement must own a newly created output directory.
   mkdir -p "$(dirname "${!#}")"
-  exec sudo --preserve-env=QPXD_BIN,GITHUB_SHA,QPX_HTTP2_COMPARE_LOG_DIR,QPXD_REAL_BIN,QPX_NATIVE_PROFILE_DIR,QPX_NATIVE_PERF_BIN,QPX_NATIVE_WRAPPER_SOURCE,QPX_PERF_NATIVE_IO_TIMELINE,QPX_PERF_MEMORY_MAP_DIAGNOSTICS,QPX_PERF_PROCESS_IO_COUNTERS,QPX_PERF_NATIVE_FD_TARGETS,QPX_HTTP2_COMPARE_BODY_SIZES,QPX_HTTP2_COMPARE_DRAIN_DIRECTORY \
+  exec sudo --preserve-env=QPXD_BIN,GITHUB_SHA,QPX_HTTP2_COMPARE_LOG_DIR,QPXD_REAL_BIN,QPX_NATIVE_PROFILE_DIR,QPX_NATIVE_PERF_BIN,QPX_NATIVE_WRAPPER_SOURCE,QPX_PERF_NATIVE_IO_TIMELINE,QPX_PERF_MEMORY_MAP_DIAGNOSTICS,QPX_PERF_PROCESS_IO_COUNTERS,QPX_PERF_NATIVE_FD_TARGETS,QPX_HTTP2_COMPARE_BODY_SIZES,QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES,QPX_HTTP2_COMPARE_DRAIN_DIRECTORY \
     unshare --net bash "$ROOT_DIR/scripts/perf-audit-http2-isolated.sh" --inside "$@"
 fi
 shift
@@ -27,7 +27,7 @@ case "${1:-}" in
   --pinned-count) native=1; export QPX_HTTP2_COMPARE_REQUEST_MODE=fixed_count QPX_HTTP2_COMPARE_PINNED_CLIENT=1; shift ;;
   --native) native=1; shift ;;
   --phases) native=1; phases=1; shift ;;
-  --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values=100; shift ;;
+  --events) native=1; events=1; body_sizes="${QPX_HTTP2_COMPARE_BODY_SIZES:-1048576}"; stream_values="${QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES:-100}"; shift ;;
   --connections) native=1; body_sizes=1048576; stream_values=1; export QPX_HTTP2_COMPARE_CONNECTION_DIAGNOSTICS=1; shift ;;
 esac
 if [ "$phases" = 1 ]; then

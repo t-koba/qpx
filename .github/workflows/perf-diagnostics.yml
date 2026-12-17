@@ -381,7 +381,8 @@ jobs:
                 python3 scripts/perf-evaluate.py "HTTP/2 real TCP arrival and notification timeline" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-events.sh
               ;;
             http2-events)
-              python3 scripts/perf-evaluate.py "HTTP/2 kernel wait events" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-events.sh
+              QPX_HTTP2_COMPARE_BODY_SIZES=1024 QPX_HTTP2_COMPARE_MAX_CONCURRENT_STREAMS_VALUES="1 100" \
+                python3 scripts/perf-evaluate.py "HTTP/2 receive return and wait events" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-events.sh
               ;;
             http2-mtu)
               python3 scripts/perf-evaluate.py "HTTP/2 isolated MTU diagnostics" -- timeout --signal=TERM --kill-after=40s 20m bash scripts/perf-diagnose-http2-mtu.sh
