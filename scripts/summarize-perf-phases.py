@@ -8,6 +8,15 @@ from pathlib import Path
 import statistics
 import sys
 
+def distribution(values):
+    values = sorted(values)
+    return {
+        "median": statistics.median(values),
+        "p99": values[min(len(values) - 1, (99 * len(values)) // 100)],
+        "max": values[-1],
+    }
+
+
 args = sys.argv[1:]
 owned_cache_misses = args[-1:] == ["--cache-miss-windows"]
 if owned_cache_misses:
@@ -42,6 +51,7 @@ poll_samples = collections.defaultdict(list)
 socket_samples = collections.defaultdict(list)
 sync_cpu_samples = collections.defaultdict(list)
 sync_identity_samples = collections.Counter()
+sync_work_samples = collections.defaultdict(list)
 for path in sorted(root.rglob("*.log")):
     for line in path.open(errors="strict"):
         try:
@@ -90,6 +100,7 @@ for path in sorted(root.rglob("*.log")):
                 if not 0 < work <= wall:
                     raise SystemExit(f"synchronous phase work exceeds its enclosing wall interval in {path}")
                 sync_identity_samples[key] += 1
+                sync_work_samples[key].append((work, wall - work))
             sync_cpu_samples[key].append((wall, cpu, wall - cpu))
             continue
         if message == "file socket queue sampled":
@@ -170,22 +181,18 @@ for (source, phase, interval), values in sorted(samples.items()):
         record["observed_sync_cpu_samples"] = len(synchronous)
         record["observed_identified_sync_samples"] = sync_identity_samples[(source, phase, interval)]
         for index, metric in enumerate(("sync_wall_ns", "sync_cpu_ns", "sync_non_cpu_ns")):
-            measurements = sorted(value[index] for value in synchronous)
-            record[metric] = {
-                "median": statistics.median(measurements),
-                "p99": measurements[min(len(measurements) - 1, (99 * len(measurements)) // 100)],
-                "max": measurements[-1],
-            }
+            record[metric] = distribution(value[index] for value in synchronous)
+    # CPU probes surround the narrower work interval; their CPU delta cannot
+    # be subtracted from work wall time to infer work CPU or blocking time.
+    identified_work = sync_work_samples[(source, phase, interval)]
+    if identified_work:
+        for index, metric in enumerate(("sync_work_wall_ns", "sync_observer_wall_ns")):
+            record[metric] = distribution(value[index] for value in identified_work)
     observed = poll_samples[(source, phase, interval)]
     if observed:
         record["observed_future_samples"] = len(observed)
         for metric in observed[0]:
-            measurements = sorted(sample[metric] for sample in observed)
-            record[metric] = {
-                "median": statistics.median(measurements),
-                "p99": measurements[min(len(measurements) - 1, (99 * len(measurements)) // 100)],
-                "max": measurements[-1],
-            }
+            record[metric] = distribution(sample[metric] for sample in observed)
     records.append(record)
 if owned_cache_misses:
     required = {"cache_writer_execution", "cache_directory_validation",
@@ -208,10 +215,7 @@ socket_records = []
 for (source, body_bytes, interval), values in sorted(socket_samples.items()):
     record = {"source": source, "body_bytes": body_bytes, "sample_interval": interval, "samples": len(values)}
     for index, metric in enumerate(("queued_bytes", "unsent_bytes", "io_pending_polls", "explicit_yields")):
-        measurements = sorted(value[index] for value in values)
-        record[metric] = {"median": statistics.median(measurements),
-                          "p99": measurements[min(len(measurements) - 1, (99 * len(measurements)) // 100)],
-                          "max": measurements[-1]}
+        record[metric] = distribution(value[index] for value in values)
     socket_records.append(record)
 output.with_name("socket-queue-summary.json").write_text(json.dumps(socket_records, indent=2, sort_keys=True) + "\n")
 for record in records:

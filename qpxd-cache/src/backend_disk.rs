@@ -903,8 +903,7 @@ impl DiskCacheBackend {
         let path = self.path_for(namespace, body_key.as_str());
         // Read the header and trailer without a separate task handoff for
         // each lookup stage; independent measurements reject that dispatch cost.
-        let phase = crate::perf_diagnostics::phase_timer!("cache_metadata_read");
-        phase.measure_sync(|| read_metadata_trailer_sync(&path))
+        read_metadata_trailer_sync(&path)
     }
 
     async fn put_object_path(
