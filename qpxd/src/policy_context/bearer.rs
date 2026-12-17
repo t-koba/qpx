@@ -282,13 +282,10 @@ impl CompiledBearerIdentity {
                 if issuer.trim().is_empty() || audience.trim().is_empty() {
                     return Err(anyhow!("bearer JWT issuer and audience are required"));
                 }
-                if *jwks_refresh_cooldown_seconds == 0 || *jwks_refresh_cooldown_seconds > 300 {
+                if *jwks_refresh_cooldown_seconds == 0 {
                     return Err(anyhow!(
-                        "bearer jwks_refresh_cooldown_seconds must be between 1 and 300"
+                        "bearer jwks_refresh_cooldown_seconds must be positive"
                     ));
-                }
-                if *clock_skew_seconds > 300 {
-                    return Err(anyhow!("bearer clock_skew_seconds must not exceed 300"));
                 }
                 let algorithms = if algorithms.is_empty() {
                     vec![JwtAlgorithm::Rs256, JwtAlgorithm::Es256]
@@ -761,17 +758,18 @@ fn validate_claims_with_skew(
     if !audience_matches {
         return Err(anyhow!("JWT audience mismatch"));
     }
-    let now = unix_seconds();
-    let skew = i64::try_from(skew).unwrap_or(i64::MAX);
-    let exp = json_i64_claim(payload, "exp").ok_or_else(|| anyhow!("JWT exp is missing"))?;
-    if now.saturating_sub(skew) >= exp {
+    let now = i128::from(unix_seconds());
+    let skew = i128::from(skew);
+    let exp =
+        i128::from(json_i64_claim(payload, "exp").ok_or_else(|| anyhow!("JWT exp is missing"))?);
+    if now - skew >= exp {
         return Err(anyhow!("JWT is expired"));
     }
     if let Some(value) = payload.get("nbf") {
         let nbf = value
             .as_i64()
             .ok_or_else(|| anyhow!("JWT nbf is invalid"))?;
-        if now.saturating_add(skew) < nbf {
+        if now + skew < i128::from(nbf) {
             return Err(anyhow!("JWT is not yet valid"));
         }
     }
@@ -1533,6 +1531,25 @@ mod tests {
             .await
             .expect_err("duplicate authorization must fail");
         assert_invalid_token(&error);
+    }
+
+    #[test]
+    fn bearer_timing_policy_accepts_values_above_five_minutes() {
+        let _identity = jwt_identity_with_refresh_cooldown(
+            "https://issuer.example/jwks",
+            &["ES256"],
+            3600,
+            3600,
+        );
+        let expired_payload = json!({
+            "iss": "https://issuer.example",
+            "aud": "api",
+            "exp": now() - 1800
+        });
+        assert!(
+            validate_claims_with_skew(&expired_payload, "https://issuer.example", "api", 3600,)
+                .is_ok()
+        );
     }
 
     #[tokio::test]

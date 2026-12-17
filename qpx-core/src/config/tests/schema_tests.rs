@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn canonical_schema_bounds_bearer_cache_and_refresh_settings() {
+fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
     let bearer = |cache_max_entries| {
@@ -49,17 +49,8 @@ fn canonical_schema_bounds_bearer_cache_and_refresh_settings() {
         }]}
     });
     assert!(validator.is_valid(&jwt), "schema rejected {jwt}");
-    for invalid_policy in [
-        serde_json::json!({
-            "clock_skew_seconds": 301,
-            "jwks_refresh_cooldown_seconds": 12
-        }),
-        serde_json::json!({
-            "clock_skew_seconds": 60,
-            "jwks_refresh_cooldown_seconds": 301
-        }),
-    ] {
-        let invalid_jwt = serde_json::json!({
+    for seconds in [301, 3600] {
+        let config = serde_json::json!({
             "edges": [],
             "security": {"identity_sources": [{
                 "name": "signed",
@@ -70,18 +61,23 @@ fn canonical_schema_bounds_bearer_cache_and_refresh_settings() {
                         "issuer": "https://issuer.example",
                         "audience": "qpx",
                         "jwks_url": "https://issuer.example/jwks",
-                        "clock_skew_seconds": invalid_policy["clock_skew_seconds"],
-                        "jwks_refresh_cooldown_seconds": invalid_policy["jwks_refresh_cooldown_seconds"]
+                        "clock_skew_seconds": seconds,
+                        "jwks_refresh_cooldown_seconds": seconds
                     },
                     "claims": {"user_from_sub": true}
                 }
             }]}
         });
-        assert!(
-            !validator.is_valid(&invalid_jwt),
-            "schema accepted {invalid_jwt}"
-        );
+        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
     }
+    let mut zero_refresh = jwt.clone();
+    zero_refresh["security"]["identity_sources"][0]["bearer"]["source"]["jwks_refresh_cooldown_seconds"] =
+        serde_json::json!(0);
+    assert!(
+        !validator.is_valid(&zero_refresh),
+        "schema accepted zero JWKS refresh cooldown"
+    );
 }
 
 #[test]

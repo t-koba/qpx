@@ -77,6 +77,29 @@ fn load_config_validates_bearer_identity_sources() {
                 "default_action": {"type": "direct"}
             }],
             "security": {"identity_sources": [{
+                "name": "jwt-long-timing-policy",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "api",
+                        "jwks_url": "https://issuer.example/jwks",
+                        "clock_skew_seconds": 3600,
+                        "jwks_refresh_cooldown_seconds": 3600
+                    },
+                    "claims": {"user_from_sub": true}
+                }
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
                 "name": "opaque",
                 "type": "bearer",
                 "bearer": {
@@ -188,29 +211,7 @@ fn load_config_validates_bearer_identity_sources() {
                 }),
                 serde_json::json!({"user_from_sub": true}),
             ),
-            "jwks_refresh_cooldown_seconds must be between 1 and 300",
-        ),
-        (
-            jwt(
-                serde_json::json!({
-                    "mode": "jwt", "issuer": "iss", "audience": "api",
-                    "jwks_url": "https://issuer.example/jwks",
-                    "jwks_refresh_cooldown_seconds": 301
-                }),
-                serde_json::json!({"user_from_sub": true}),
-            ),
-            "jwks_refresh_cooldown_seconds must be between 1 and 300",
-        ),
-        (
-            jwt(
-                serde_json::json!({
-                    "mode": "jwt", "issuer": "iss", "audience": "api",
-                    "jwks_url": "https://issuer.example/jwks",
-                    "clock_skew_seconds": 301
-                }),
-                serde_json::json!({"user_from_sub": true}),
-            ),
-            "clock_skew_seconds must not exceed 300",
+            "jwks_refresh_cooldown_seconds must be positive",
         ),
         (
             jwt(jwt_source.clone(), serde_json::json!({})),

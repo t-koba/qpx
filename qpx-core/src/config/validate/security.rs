@@ -95,7 +95,6 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                         algorithms,
                         jwks_url,
                         jwks_refresh_cooldown_seconds,
-                        clock_skew_seconds,
                         ..
                     } => {
                         if issuer.trim().is_empty() || audience.trim().is_empty() {
@@ -104,15 +103,9 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                                 source.name
                             ));
                         }
-                        if !(1..=300).contains(jwks_refresh_cooldown_seconds) {
+                        if *jwks_refresh_cooldown_seconds == 0 {
                             return Err(anyhow!(
-                                "identity_sources {} bearer.jwks_refresh_cooldown_seconds must be between 1 and 300",
-                                source.name
-                            ));
-                        }
-                        if *clock_skew_seconds > 300 {
-                            return Err(anyhow!(
-                                "identity_sources {} bearer.clock_skew_seconds must not exceed 300",
+                                "identity_sources {} bearer.jwks_refresh_cooldown_seconds must be positive",
                                 source.name
                             ));
                         }

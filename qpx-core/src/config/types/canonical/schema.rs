@@ -968,8 +968,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                                             "items": {"enum": ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"]}
                                                         },
                                                         "jwks_url": {"type": "string", "minLength": 1},
-                                                        "clock_skew_seconds": {"type": "integer", "minimum": 0, "maximum": 300},
-                                                        "jwks_refresh_cooldown_seconds": {"type": "integer", "minimum": 1, "maximum": 300}
+                                                        "clock_skew_seconds": {"type": "integer", "minimum": 0},
+                                                        "jwks_refresh_cooldown_seconds": {"type": "integer", "minimum": 1}
                                                     }
                                                 },
                                                 {
