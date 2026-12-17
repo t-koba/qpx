@@ -112,7 +112,7 @@ jobs:
             bash scripts/install-ubuntu-packages.sh cmake curl g++-14 make libev-dev libssl-dev libnginx-mod-stream pkg-config
           fi
       - name: verify native CPU profiler before build
-        if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-phases' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'cache-writer-phases' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline')
+        if: (inputs.profile_source_run == '' || (env.CATEGORY != 'streaming-native' && env.CATEGORY != 'http2-timeline-native')) && (env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-phases' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'http2-client' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'streaming-scheduler' || env.CATEGORY == 'cache-writer-phases' || env.CATEGORY == 'webdav-native' || (env.CATEGORY == 'http2-events' || env.CATEGORY == 'http2-io-timeline'))
         run: |
           if [[ "${{ env.CATEGORY }}" = http2-phases || "${{ env.CATEGORY }}" = http2-events || "${{ env.CATEGORY }}" = http2-io-timeline || "${{ env.CATEGORY }}" = http2-timeline-native || "${{ env.CATEGORY }}" = streaming-scheduler || "${{ env.CATEGORY }}" = cache-writer-phases ]]; then
             bash scripts/install-ubuntu-packages.sh "linux-tools-$(uname -r)" ripgrep
@@ -220,6 +220,12 @@ jobs:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/fetch-native-profile-artifact.py "$SOURCE_RUN" target/perf
+      - name: build native CPU decoder
+        if: env.CATEGORY == 'proxy-native' || env.CATEGORY == 'feature-large-native' || env.CATEGORY == 'http1-native' || env.CATEGORY == 'http2-native' || env.CATEGORY == 'http2-timeline-native' || env.CATEGORY == 'streaming-native' || env.CATEGORY == 'webdav-native'
+        timeout-minutes: 20
+        run: |
+          bash scripts/install-ubuntu-packages.sh build-essential flex bison libelf-dev libdw-dev libslang2-dev libtraceevent-dev libnuma-dev libcap-dev libzstd-dev zlib1g-dev pkg-config
+          bash scripts/build-native-unwind-perf.sh "$RUNNER_TEMP/qpx-unwind-perf" target/perf/native-decoder
       - name: diagnostic comparison
         if: inputs.profile_source_run == ''
         env:
@@ -504,12 +510,6 @@ jobs:
             streaming-scheduler) mode=--replay-streaming ;;
           esac
           bash scripts/perf-record-scheduler.sh "$mode"
-      - name: build paired native CPU decoders
-        if: env.CATEGORY == 'http2-timeline-native' && inputs.profile_source_run != ''
-        timeout-minutes: 20
-        run: |
-          bash scripts/install-ubuntu-packages.sh build-essential flex bison libelf-dev libdw-dev libslang2-dev libtraceevent-dev libnuma-dev libcap-dev libzstd-dev zlib1g-dev pkg-config
-          bash scripts/build-native-unwind-perf.sh "$RUNNER_TEMP/qpx-unwind-perf" target/perf/native-unwind-comparison
       - name: decode retained native CPU profiles
         if: (env.CATEGORY == 'streaming-native' || env.CATEGORY == 'http2-timeline-native') && inputs.profile_source_run != ''
         env:
@@ -529,70 +529,8 @@ jobs:
           esac
           python3 scripts/restore-native-profile-binary.py "${profiles[0]}" "$GITHUB_WORKSPACE" \
             target/perf/native-source-run.json "$workload"
-          if [ "$workload" = http2-timeline ]; then
-            export QPX_NATIVE_PERF_BIN="$QPX_NATIVE_BASELINE_PERF_BIN"
-          fi
           bash scripts/perf-report-proxy-native.sh "$workload" "${profiles[0]}" \
             "$GITHUB_WORKSPACE/target/perf/$logs" || status=1
-          if [ "$workload" = http2-timeline ] && [ "$status" -eq 0 ]; then
-            selections=(target/perf/http2-compare-logs/*.unwind-probe-selection.txt)
-            if [ "${#selections[@]}" -ne 1 ] || [ ! -f "${selections[0]}" ]; then
-              echo "native decoder comparison lacks one recorded failing sample" >&2
-              exit 1
-            fi
-            probe="${selections[0]%.unwind-probe-selection.txt}"
-            evidence=target/perf/native-unwind-comparison
-            mv "$probe.unwind-probe.txt" "$evidence/baseline-sample.txt"
-            mv "$probe.unwind-debug.txt" "$evidence/baseline-debug.txt"
-            mv "${selections[0]}" "$evidence/sample-selection.txt"
-            read -r tid window <"$evidence/sample-selection.txt"
-            timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_FIXED_PERF_BIN" script -vv \
-              --kallsyms "${profiles[0]}/qpxd-h2.kallsyms" --no-inline --ns \
-              --fields comm,pid,tid,time,ip,sym,symoff,dso --tid "$tid" --time "$window" \
-              -i "${profiles[0]}/qpxd-h2.data" >"$evidence/fixed-sample.txt" 2>"$evidence/fixed-debug.txt"
-            python3 - "$evidence" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
-          root = Path(sys.argv[1])
-          def frames(name):
-              return re.findall(r"^\s+([0-9a-f]+) (.+) \((.+)\)$", (root / name).read_text(), re.MULTILINE)
-          before, after = frames("baseline-sample.txt"), frames("fixed-sample.txt")
-          identities = lambda name: re.findall(r"\s(\d+/\d+)\s+(\d+\.\d{9}):", (root / name).read_text())
-          if len(identities("baseline-sample.txt")) != 1 or identities("baseline-sample.txt") != identities("fixed-sample.txt"):
-              raise SystemExit("native decoder comparison changed the recorded sample identity")
-          if not before or len(after) < 2 or before[0][0] != after[0][0]:
-              raise SystemExit("native decoder comparison lacks the same original instruction pointer")
-          if not all(row[2].endswith("/target/callgrind/qpxd") for row in after[:2]) or before[:2] == after[:2]:
-              raise SystemExit("native decoder correction did not recover a different qpx caller")
-          print("Native ELF-base correction recovered the recorded qpx caller")
-          PY
-            QPX_NATIVE_PERF_BIN="$QPX_NATIVE_FIXED_PERF_BIN" bash scripts/perf-report-proxy-native.sh \
-              "$workload" "${profiles[0]}" "$GITHUB_WORKSPACE/target/perf/$logs"
-            python3 - "$GITHUB_WORKSPACE/target/perf/$logs" "$evidence" <<'PY'
-          import json
-          from pathlib import Path
-          import re
-          import sys
-          header = re.compile(r"\s(\d+)/(\d+)\s+\d+\.\d{9}:")
-          coverage = []
-          for full in sorted(Path(sys.argv[1]).glob("*.callchains.txt")):
-              leaf = full.with_name(full.name.replace(".callchains.txt", ".callchains.leaf.txt"))
-              required = {header.search(line).groups() for line in leaf.read_text().splitlines()
-                          if line.rstrip().endswith("/target/callgrind/qpxd)")}
-              decoded = set()
-              for block in full.read_text().split("\n\n"):
-                  match = header.search(block)
-                  if match and sum(line.rstrip().endswith("/target/callgrind/qpxd)") for line in block.splitlines()) >= 2:
-                      decoded.add(match.groups())
-              coverage.append({"window": full.name, "required_threads": sorted(required),
-                               "decoded_threads": sorted(decoded), "missing_threads": sorted(required - decoded)})
-          (Path(sys.argv[2]) / "per-thread-coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
-          if len(coverage) != 3 or any(not row["required_threads"] or row["missing_threads"] for row in coverage):
-              raise SystemExit("native decoder lacks qpx callers for a recorded workload thread")
-          print("Native decoder caller coverage verified for every recorded workload thread")
-          PY
-          fi
           if [ "$workload" = streaming ]; then
             python3 scripts/summarize-splice-batches.py target/perf/streaming-compare-logs/qpxd.log \
               target/perf/splice-counter-summary.json || status=1

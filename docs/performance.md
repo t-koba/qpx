@@ -3827,8 +3827,10 @@ does not replace any acceptance measurement or change a performance gate.
 Native CPU recording retains 48 KiB of user stack: independent replay of
 [recording 50102800129](https://github.com/t-koba/qpx/actions/runs/50102800129)
 found caller stack words beyond the old 16 KiB dump, reaching 42 KiB.
-This fixes a demonstrated capture limit; complete caller recovery still
-requires verification on a new recording.
+Reports use a pinned perf decoder corrected for ELF load bias and recorded
+thread selection. Each thread with a qpx ELF instruction sample must have
+recovered qpx callers, in addition to zero lost samples. These checks validate
+diagnostic evidence and do not establish performance acceptance.
 TCP arrival searches start immediately before the request write, because a
 response can reach the socket before the response-read phase begins. The read
 duration still excludes the write. An earlier arrival contributes zero network

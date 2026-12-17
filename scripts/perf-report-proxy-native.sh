@@ -3,7 +3,7 @@ set -euo pipefail
 workload="${1:?native workload is required}"
 export QPX_NATIVE_PROFILE_DIR="${2:?native profile directory is required}"
 log_directory="${3:?native workload log directory is required}"
-QPX_NATIVE_PERF_BIN="${QPX_NATIVE_PERF_BIN:?native perf executable is required}"
+QPX_NATIVE_PERF_BIN="${QPX_NATIVE_REPORT_PERF_BIN:?native DWARF decoder is required}"
 case "$workload" in
   http1) roles=qpxd; expected_profiles=1; minimum_reports=6 ;;
   proxy) roles="qpxd-cache qpxd-feature-rich"; expected_profiles=2; minimum_reports=11 ;;
@@ -129,15 +129,17 @@ PY
       timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --hide-call-graph --no-inline --ns \
         --fields comm,pid,tid,time,ip,sym,symoff,dso --time "$window" \
         -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.$callchain_suffix.leaf.txt"
-      python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" <<'PY_LEAF'
+      python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" "$QPX_NATIVE_PROFILE_DIR/binary.json" <<'PY_LEAF'
 import collections
+import json
 from pathlib import Path
 import re
 import sys
 header = re.compile(r"\s(\d+)/(\d+)\s+(\d+\.\d{9}):")
-def records(path, require_ip):
+full_text, leaf_text = (Path(path).read_text() for path in sys.argv[1:3])
+def records(path, text, require_ip):
     found = collections.Counter()
-    for line in Path(path).read_text().splitlines():
+    for line in text.splitlines():
         match = header.search(line)
         if not match:
             continue
@@ -147,53 +149,29 @@ def records(path, require_ip):
     if not found:
         raise SystemExit(f"native CPU decoding contains no sample identities: {path}")
     return found
-if records(sys.argv[1], False) != records(sys.argv[2], True):
+if records(sys.argv[1], full_text, False) != records(sys.argv[2], leaf_text, True):
     raise SystemExit("native CPU leaf and callchain sample identities differ")
+suffix = f"({json.loads(Path(sys.argv[3]).read_text())['source']})"
+required, decoded = set(), set()
+for line in leaf_text.splitlines():
+    if line.rstrip().endswith(suffix):
+        match = header.search(line)
+        if not match:
+            raise SystemExit("native qpx instruction sample has an unsupported identity")
+        required.add(match.groups()[:2])
+for block in full_text.split("\n\n"):
+    match = header.search(block)
+    if match and sum(line.rstrip().endswith(suffix) for line in block.splitlines()) >= 2:
+        decoded.add(match.groups()[:2])
+missing = sorted(required - decoded)
+Path(sys.argv[1] + ".quality.json").write_text(json.dumps({
+    "measurement": "native_cpu_caller_quality_v1", "valid": not missing,
+    "required_threads": sorted(required), "decoded_threads": sorted(decoded),
+    "missing_threads": missing,
+}, indent=2) + "\n")
 print("Native CPU sample instruction pointers verified independently of callchains")
 PY_LEAF
-      if [ "$workload" = http2-timeline ] && [[ "$sample" = *.round-1.* ]]; then
-        # Diagnose one real failed user unwind without repeating the workload.
-        unwind_probe="$(python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" <<'PY_PROBE'
-from pathlib import Path
-import re
-import sys
-header = re.compile(r"\s(\d+)/(\d+)\s+(\d+)\.(\d{9}):")
-empty = set()
-for block in Path(sys.argv[1]).read_text().split("\n\n"):
-    lines = [line for line in block.splitlines() if line.strip()]
-    if len(lines) == 1 and (match := header.search(lines[0])):
-        empty.add(match.groups())
-for line in Path(sys.argv[2]).read_text().splitlines():
-    match = header.search(line)
-    if match and match.groups() in empty and line.rstrip().endswith("/target/callgrind/qpxd)"):
-        _, tid, seconds, fraction = match.groups()
-        timestamp = int(seconds) * 1_000_000_000 + int(fraction)
-        end = timestamp + 1
-        print(f"{tid} {seconds}.{fraction},{end // 1_000_000_000}.{end % 1_000_000_000:09d}")
-        break
-PY_PROBE
-)"
-        if [ -n "$unwind_probe" ]; then
-          read -r unwind_tid unwind_window <<<"$unwind_probe"
-          printf '%s\n' "$unwind_probe" >"$sample.unwind-probe-selection.txt"
-          timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script -vv \
-            --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --no-inline --ns \
-            --fields comm,pid,tid,time,ip,sym,symoff,dso --tid "$unwind_tid" --time "$unwind_window" \
-            -i "$QPX_NATIVE_PROFILE_DIR/$role.data" \
-            >"$sample.unwind-probe.txt" 2>"$sample.unwind-debug.txt"
-          python3 - "$sample.unwind-probe.txt" "$unwind_tid" "$unwind_window" <<'PY_PROBE_ID'
-from pathlib import Path
-import re
-import sys
-rows = re.findall(r"\s\d+/(\d+)\s+(\d+\.\d{9}):", Path(sys.argv[1]).read_text())
-if rows != [(sys.argv[2], sys.argv[3].split(",")[0])]:
-    raise SystemExit("native unwind probe differs from the selected recorded sample")
-PY_PROBE_ID
-          echo "Native failed-unwind diagnostics retained: $sample"
-        else
-          echo "Native first workload window contains no empty qpx user unwind: $sample"
-        fi
-      fi
+
     fi
     reports=$((reports + 1))
   done
@@ -203,7 +181,7 @@ if [ "$reports" -lt "$minimum_reports" ]; then
   exit 1
 fi
 # Retain every report before rejecting incomplete sampling evidence.
-python3 - "$QPX_NATIVE_PROFILE_DIR" <<'PY_QUALITY'
+python3 - "$QPX_NATIVE_PROFILE_DIR" "$log_directory" <<'PY_QUALITY'
 import json
 from pathlib import Path
 import re
@@ -217,16 +195,24 @@ for report in sorted(root.glob("*.data.report.txt")):
     profiles.append({"report": report.name, "lost_samples": int(counts[0])})
 if not profiles:
     raise SystemExit("native CPU sampling quality lacks real profile reports")
-valid = all(profile["lost_samples"] == 0 for profile in profiles)
+callers = [json.loads(path.read_text()) for path in sorted(Path(sys.argv[2]).rglob("*callchains.txt.quality.json"))]
+if not callers:
+    raise SystemExit("native CPU caller quality lacks decoded workload records")
+reasons = []
+if any(profile["lost_samples"] != 0 for profile in profiles):
+    reasons.append("native CPU recording lost samples")
+if any(not record["valid"] for record in callers):
+    reasons.append("native CPU decoder lacks callers for a recorded workload thread")
+valid = not reasons
 (root / "sampling-quality.json").write_text(json.dumps({
-    "measurement": "native_cpu_sampling_quality_v1", "valid": valid,
+    "measurement": "native_cpu_sampling_quality_v2", "valid": valid,
     "maximum_lost_samples": 0, "profiles": profiles,
-    "reason": None if valid else "native CPU recording lost samples",
+    "caller_coverage": callers, "reason": "; ".join(reasons) if reasons else None,
 }, indent=2) + "\n")
 if not valid:
-    print("Invalid measurement: native CPU recording lost samples", file=sys.stderr)
+    print("Invalid measurement: " + "; ".join(reasons), file=sys.stderr)
     raise SystemExit(1)
-print("Native CPU sampling quality passed without lost samples")
+print("Native CPU sampling and caller quality passed")
 PY_QUALITY
 echo "Native CPU profiles: $profiles"
 echo "Native workload CPU reports: $reports"
