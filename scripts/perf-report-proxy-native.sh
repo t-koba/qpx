@@ -17,6 +17,7 @@ esac
 
 # Harness shutdown also closes perf's output before report generation.
 echo "Native CPU report generation started: $workload"
+"$QPX_NATIVE_PERF_BIN" version --build-options >"$QPX_NATIVE_PROFILE_DIR/perf-build-options.txt"
 python3 - "$QPX_NATIVE_PROFILE_DIR" "$roles" <<'PY'
 import hashlib
 import json
@@ -150,6 +151,49 @@ if records(sys.argv[1], False) != records(sys.argv[2], True):
     raise SystemExit("native CPU leaf and callchain sample identities differ")
 print("Native CPU sample instruction pointers verified independently of callchains")
 PY_LEAF
+      if [ "$workload" = http2-timeline ] && [[ "$sample" = *.round-1.* ]]; then
+        # Diagnose one real failed user unwind without repeating the workload.
+        unwind_probe="$(python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" <<'PY_PROBE'
+from pathlib import Path
+import re
+import sys
+header = re.compile(r"\s(\d+)/(\d+)\s+(\d+)\.(\d{9}):")
+empty = set()
+for block in Path(sys.argv[1]).read_text().split("\n\n"):
+    lines = [line for line in block.splitlines() if line.strip()]
+    if len(lines) == 1 and (match := header.search(lines[0])):
+        empty.add(match.groups())
+for line in Path(sys.argv[2]).read_text().splitlines():
+    match = header.search(line)
+    if match and match.groups() in empty and line.rstrip().endswith("/target/callgrind/qpxd)"):
+        _, tid, seconds, fraction = match.groups()
+        timestamp = int(seconds) * 1_000_000_000 + int(fraction)
+        end = timestamp + 1
+        print(f"{tid} {seconds}.{fraction},{end // 1_000_000_000}.{end % 1_000_000_000:09d}")
+        break
+PY_PROBE
+)"
+        if [ -n "$unwind_probe" ]; then
+          read -r unwind_tid unwind_window <<<"$unwind_probe"
+          printf '%s\n' "$unwind_probe" >"$sample.unwind-probe-selection.txt"
+          timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script -vv \
+            --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --no-inline --ns \
+            --fields comm,pid,tid,time,ip,sym,symoff,dso --tid "$unwind_tid" --time "$unwind_window" \
+            -i "$QPX_NATIVE_PROFILE_DIR/$role.data" \
+            >"$sample.unwind-probe.txt" 2>"$sample.unwind-debug.txt"
+          python3 - "$sample.unwind-probe.txt" "$unwind_tid" "$unwind_window" <<'PY_PROBE_ID'
+from pathlib import Path
+import re
+import sys
+rows = re.findall(r"\s\d+/(\d+)\s+(\d+\.\d{9}):", Path(sys.argv[1]).read_text())
+if rows != [(sys.argv[2], sys.argv[3].split(",")[0])]:
+    raise SystemExit("native unwind probe differs from the selected recorded sample")
+PY_PROBE_ID
+          echo "Native failed-unwind diagnostics retained: $sample"
+        else
+          echo "Native first workload window contains no empty qpx user unwind: $sample"
+        fi
+      fi
     fi
     reports=$((reports + 1))
   done
