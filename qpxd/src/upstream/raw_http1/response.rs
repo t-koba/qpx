@@ -51,9 +51,11 @@ pub(super) async fn read_response_head_with_interim(
     mut buf: BytesMut,
     request_method: &Method,
     head_idle_timeout: tokio::time::Duration,
+    request_write_complete: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<(Vec<InterimResponseHead>, ParsedResponseHead, BytesMut)> {
     buf.clear();
     buf.reserve(INITIAL_READ_BUF_SIZE);
+    let mut request_write_complete = request_write_complete;
     let mut interim = Vec::new();
     loop {
         let parsed = loop {
@@ -64,7 +66,7 @@ pub(super) async fn read_response_head_with_interim(
                     1,
                     MAX_HEADER_BYTES,
                     head_idle_timeout,
-                    None,
+                    &mut request_write_complete,
                 )
                 .await?;
             }
@@ -78,7 +80,7 @@ pub(super) async fn read_response_head_with_interim(
                         next_min_len,
                         MAX_HEADER_BYTES,
                         head_idle_timeout,
-                        None,
+                        &mut request_write_complete,
                     )
                     .await?;
                 }
@@ -205,7 +207,7 @@ async fn fill_raw_response_head_buffer(
             next_min_len,
             MAX_HEADER_BYTES,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-            None,
+            &mut None,
         )
         .await;
     }

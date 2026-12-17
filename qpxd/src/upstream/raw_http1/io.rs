@@ -15,7 +15,7 @@ pub(super) async fn fill_buffer_capped<S>(
     min_len: usize,
     max_len: usize,
     read_timeout: Duration,
-    sender: Option<&qpx_http::body::Sender>,
+    request_write_complete: &mut Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()>
 where
     S: AsyncRead + Unpin + ?Sized,
@@ -24,7 +24,29 @@ where
         if buf.len() >= max_len {
             return Err(anyhow!("HTTP/1 header block exceeded configured limit"));
         }
-        let n = read_buf_with_timeout(stream, buf, read_timeout, sender).await?;
+        // While the upload is active, wait for response bytes or writer completion
+        // without charging upload time against the response-head idle timeout.
+        let n = if request_write_complete.is_some() {
+            let read = {
+                let completion = request_write_complete
+                    .as_mut()
+                    .expect("request-write completion receiver exists");
+                tokio::select! {
+                    result = stream.read_buf(buf) => Some(result?),
+                    result = completion => {
+                        result.map_err(|_| anyhow!("HTTP/1 request writer completion signal closed"))?;
+                        None
+                    }
+                }
+            };
+            let Some(n) = read else {
+                *request_write_complete = None;
+                continue;
+            };
+            n
+        } else {
+            read_buf_with_timeout(stream, buf, read_timeout).await?
+        };
         if n == 0 {
             return Err(UpstreamConnectionClosed.into());
         }
@@ -36,26 +58,14 @@ pub(super) async fn read_buf_with_timeout<S>(
     stream: &mut S,
     buf: &mut BytesMut,
     read_timeout: Duration,
-    sender: Option<&qpx_http::body::Sender>,
 ) -> Result<usize>
 where
     S: AsyncRead + Unpin + ?Sized,
 {
-    if let Some(sender) = sender {
-        tokio::select! {
-            result = timeout_after_pending(read_timeout, stream.read_buf(buf)) => {
-                result
-                    .map_err(|_| anyhow!("raw HTTP/1 upstream body read timed out"))?
-                    .map_err(Into::into)
-            }
-            _ = sender.closed() => Err(anyhow!("downstream response body receiver closed")),
-        }
-    } else {
-        timeout_after_pending(read_timeout, stream.read_buf(buf))
-            .await
-            .map_err(|_| anyhow!("raw HTTP/1 upstream body read timed out"))?
-            .map_err(Into::into)
-    }
+    timeout_after_pending(read_timeout, stream.read_buf(buf))
+        .await
+        .map_err(|_| anyhow!("raw HTTP/1 upstream response head read timed out"))?
+        .map_err(Into::into)
 }
 
 pub(super) fn determine_response_body_kind(

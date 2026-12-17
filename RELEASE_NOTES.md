@@ -15,6 +15,8 @@
   H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
+- Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
+  incomplete connections.
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
 - Reverse upstream HTTP/1 and HTTP/2 response bodies now honor the route's configured `streaming.body_read_timeout_ms` idle timeout.
 - Reverse routing adds `target.lb: power_of_two`, gradual round-robin slow-start, retry budgets, and
@@ -46,7 +48,8 @@
 - `runtime.dns_query_timeout_ms` bounds each DNS query stage during discovery (default `2000` ms),
   and `runtime.dns_ttl_fallback_secs` sets the refresh delay when answers carry no usable TTL
   (default `30` seconds).
-- `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response head reads and HTTP/2 extended CONNECT error body reads (default `30000` ms).
+- `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response-head reads after uploads, and HTTP/2 extended CONNECT
+  error-body reads (default `30000` ms). Active HTTP/1 uploads do not consume the response-head idle timeout.
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.

@@ -118,6 +118,96 @@ async fn send_http1_request_with_interim_preserves_absolute_form_target() {
 }
 
 #[tokio::test]
+async fn response_head_idle_timeout_starts_after_request_upload() {
+    let (stream, mut origin) = tokio::io::duplex(4096);
+    let origin_task = tokio::spawn(async move {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(origin.read_u8().await.expect("read request head"));
+        }
+        assert!(
+            String::from_utf8_lossy(&head)
+                .to_ascii_lowercase()
+                .contains("content-length: 4")
+        );
+        let mut body = [0; 4];
+        origin
+            .read_exact(&mut body)
+            .await
+            .expect("read full upload");
+        assert_eq!(&body, b"ABCD");
+        origin
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write response after complete upload");
+    });
+
+    let (mut sender, body) = Body::channel();
+    let body_task = tokio::spawn(async move {
+        sender
+            .send_data(Bytes::from_static(b"AB"))
+            .await
+            .expect("send first upload chunk");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sender
+            .send_data(Bytes::from_static(b"CD"))
+            .await
+            .expect("send second upload chunk");
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.example.test")
+        .header(CONTENT_LENGTH, "4")
+        .body(body)
+        .expect("request");
+
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        send_http1_request_with_interim(stream, request, Duration::from_millis(25)),
+    )
+    .await
+    .expect("upload and response must complete")
+    .expect("response head timeout must not run during the upload");
+    assert_eq!(response.response.status(), StatusCode::NO_CONTENT);
+    body_task.await.expect("body task");
+    origin_task.await.expect("origin task");
+}
+
+#[tokio::test]
+async fn response_head_idle_timeout_still_applies_after_request_upload() {
+    let (stream, mut origin) = tokio::io::duplex(4096);
+    let origin_task = tokio::spawn(async move {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(origin.read_u8().await.expect("read request head"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = origin
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await;
+    });
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header("host", "origin.example.test")
+        .body(Body::empty())
+        .expect("request");
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        send_http1_request_with_interim(stream, request, Duration::from_millis(25)),
+    )
+    .await
+    .expect("response-head idle timeout must be bounded");
+    assert!(
+        result.is_err(),
+        "response-head idle timeout must remain active after the upload"
+    );
+    origin_task.await.expect("origin task");
+}
+
+#[tokio::test]
 async fn send_http1_request_with_interim_parses_early_hints() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
@@ -217,6 +307,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         BytesMut::new(),
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        None,
     )
     .await
     .expect("read fragmented response head");
@@ -256,6 +347,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         read_buf,
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        None,
     )
     .await
     {
@@ -299,6 +391,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         BytesMut::new(),
         &Method::GET,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        None,
     )
     .await
     {
@@ -316,6 +409,7 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
             BytesMut::new(),
             &Method::GET,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            None,
         ),
     )
     .await;

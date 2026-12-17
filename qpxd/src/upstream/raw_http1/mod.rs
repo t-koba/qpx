@@ -421,11 +421,16 @@ where
     let (mut read_stream, mut write_stream) = tokio::io::split(stream);
     let (interim, final_head, buffered_body, request_write_completed) = {
         let write_request = request::write_http1_request(&mut write_stream, req, &mut write_buf);
+        // The reader starts its per-read idle timeout only when this writer
+        // signals completion, while still observing any earlier final response.
+        let (request_write_complete_tx, request_write_complete_rx) =
+            tokio::sync::oneshot::channel();
         let read_response = response::read_response_head_with_interim(
             &mut read_stream,
             read_buf,
             &request_method,
             head_idle_timeout,
+            Some(request_write_complete_rx),
         );
         tokio::pin!(write_request);
         tokio::pin!(read_response);
@@ -433,10 +438,12 @@ where
             biased;
             write_result = &mut write_request => match write_result {
                 Ok(()) => {
+                    let _ = request_write_complete_tx.send(());
                     let (interim, final_head, buffered_body) = read_response.await?;
                     (interim, final_head, buffered_body, true)
                 }
                 Err(write_error) if write_error.is::<std::io::Error>() => {
+                    let _ = request_write_complete_tx.send(());
                     match read_response.await {
                         Ok((interim, final_head, buffered_body)) => {
                             (interim, final_head, buffered_body, false)
