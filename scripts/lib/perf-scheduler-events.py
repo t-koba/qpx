@@ -4,6 +4,12 @@ import json
 import sys
 
 
+def runnable_switch_state(state):
+    # sched_switch encodes preemption as TASK_REPORT_MAX (256), printed as R+.
+    # It is still runnable; the low eight bits encode blocked/exited states.
+    return state in (0, 256)
+
+
 def scheduler_event(event_name, fields):
     kinds = {
         "sched__sched_switch": ("prev_comm", "prev_pid", "prev_prio", "prev_state",
@@ -32,7 +38,7 @@ def scheduler_event(event_name, fields):
     }
     if event_name == "sched__sched_switch":
         chain = fields["common_callchain"] if (
-            fields["prev_state"] == 0 or fields["prev_comm"] == "qpx-sched-probe"
+            runnable_switch_state(fields["prev_state"]) or fields["prev_comm"] == "qpx-sched-probe"
         ) else []
         record["kernel_callchain"] = []
         for frame in chain:

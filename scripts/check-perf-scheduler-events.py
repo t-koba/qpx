@@ -32,6 +32,7 @@ for key, offset in (("prev_pid", 24), ("prev_prio", 28), ("next_pid", 56), ("nex
 fields["prev_state"] = struct.unpack_from("<q", payload, 32)[0]
 result = module.scheduler_event("sched__sched_switch", fields)
 assert result["prev_state"] == 256
+assert module.runnable_switch_state(result["prev_state"])
 assert (result["prev_pid"], result["next_pid"]) == (11209, 11208)
 assert result["timestamp_ns"] == struct.unpack_from("<Q", record, 32)[0]
 print("Real scheduler preemption state preserved")

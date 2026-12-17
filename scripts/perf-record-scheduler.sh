@@ -129,13 +129,17 @@ if [ "$replay" = 0 ] || [ -f "$prefix.kallsyms" ]; then
 fi
 "$PERF_BIN" script "${decode_args[@]}" -s "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" \
   -i "$prefix.data" > "$prefix.events.jsonl" 2> "$prefix.decode.log"
-python3 -B - "$prefix" "$status" "$name" "$additional_name" "$replay" <<'PY'
+python3 -B - "$prefix" "$status" "$name" "$additional_name" "$replay" "$ROOT_DIR/scripts/lib/perf-scheduler-events.py" <<'PY'
 import collections
+import importlib.util
 import json
 from pathlib import Path
 import sys
 
-prefix, status, name, additional_name, replay = sys.argv[1:]
+prefix, status, name, additional_name, replay, decoder_path = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("scheduler_events", decoder_path)
+decoder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(decoder)
 original = None
 if replay == "1":
     original = json.loads(Path(prefix + ".source-quality.json").read_text())
@@ -160,7 +164,7 @@ with Path(prefix + ".events.jsonl").open() as events:
             if type(record["prev_state"]) is not int or record["prev_state"] < 0:
                 raise SystemExit("Original scheduler state is missing")
             states[record["prev_state"]] += 1
-            if record["prev_comm"] in (name, additional_name) and (record["prev_state"] == 0 or identity is not None):
+            if record["prev_comm"] in (name, additional_name) and (decoder.runnable_switch_state(record["prev_state"]) or identity is not None):
                 chain = record["kernel_callchain"]
                 if require_callchains and not chain:
                     raise SystemExit("Selected switch-out kernel callchain is missing")
