@@ -88,9 +88,10 @@ pub use self::security::{
     DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
     DecisionServiceRemoteSchemasConfig, DecisionServiceSchemaRefConfig,
     DecisionServiceSchemaResolutionConfig, DecisionServiceSchemasConfig,
-    DecisionServiceSignatureAlgorithm, LocalUser, NamedSetConfig, NamedSetKind,
-    OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig, PolicyContextConfig,
-    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
+    DecisionServiceSignatureAlgorithm, IdentitySourceConfig, IdentitySourceFromConfig,
+    IdentitySourceHeadersConfig, IdentitySourceKind, LocalUser, MtlsIdentityMapConfig,
+    NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig,
+    PolicyContextConfig, UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
 };
 pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
 

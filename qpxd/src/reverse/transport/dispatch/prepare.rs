@@ -83,6 +83,12 @@ pub(super) async fn prepare_reverse_request(
     compiled: Arc<crate::reverse::CompiledReverse>,
     cors_request: Option<&qpx_core::cors::CorsRequest>,
 ) -> Result<std::result::Result<PreparedReverseRequest, (InterimList, Response<Body>)>> {
+    crate::policy_context::sanitize_headers_for_policy(
+        &state,
+        &crate::policy_context::EffectivePolicyContext::default(),
+        conn.direct_remote.ip(),
+        req.headers_mut(),
+    )?;
     let router = &compiled.router;
     match check_early_reverse_prepare(req, base, conn, &state, &compiled, cors_request).await? {
         EarlyReversePrepare::Settled(fast) => {

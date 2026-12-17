@@ -14,7 +14,8 @@ validate a concrete config file.
 - `runtime`: process/runtime protocol limits.
 - `telemetry`: logging, metrics, OpenTelemetry, ACME, and capture exporter.
 - `security`: optional local Basic auth, named sets, destination intelligence,
-  upstream trust profiles, and external decision-service contracts.
+  upstream trust profiles, identity sources, and external decision-service
+  contracts.
 - `http`: reusable HTTP policy, guard profiles, and module chains.
 - `traffic`: reusable `rate_limit_profiles`.
 - `caches`: cache backend definitions.
@@ -45,6 +46,57 @@ is built. See [`browser-origin-security.md`](browser-origin-security.md).
 `auth.require: [local]` requests Basic credentials. This capability is disabled
 by default and requires the qpxd `auth-basic` build feature. qpx provides no
 Digest or LDAP authentication provider.
+
+### Identity mapping for external decisions
+
+`security.identity_sources` defines explicit identity mappings; select them with
+`policy_context.identity_sources` on an edge or reverse route. When a
+`decision_service` is selected, qpx passes the result to it and does not make
+local user-identity allow/deny decisions.
+
+- `trusted_headers` requires `from.trusted_peers` CIDRs and a `headers` mapping.
+  Only the immediate peer address is used for trust. Credential and framing
+  headers cannot be mapped. `strip_from_untrusted` defaults to `true`, removing
+  the mapped headers from untrusted requests before routing and forwarding; set
+  it to `false` only when those headers must remain ordinary application data.
+- `mtls_subject` maps the suffix after a configured URI SAN prefix to `user`,
+  with optional subject-CN fallback and static `auth_strength`/`idp` labels.
+  It is valid only
+  when the reverse edge configures `tls.client_ca`, which verifies client
+  certificates before their subjects are used.
+- An absent or unrecognized header/certificate claim produces no corresponding
+  identity value. These mappings do not authenticate directory accounts or
+  validate incoming Bearer/JWT credentials, introspection responses, DPoP
+  proofs, or signed assertions. qid or another authority remains responsible for
+  identity issuance, sessions, tokens, and user-level policy decisions.
+
+Example trusted-header configuration:
+
+```yaml
+security:
+  identity_sources:
+    - name: partner-gateway
+      type: trusted_headers
+      from:
+        trusted_peers: ["10.20.0.0/16"]
+      headers:
+        user: x-authenticated-user
+        groups: x-authenticated-groups
+      strip_from_untrusted: true
+
+edges:
+  - kind: forward
+    name: egress
+    listen: "127.0.0.1:8080"
+    default_action: { type: block }
+    policy_context:
+      identity_sources: [partner-gateway]
+      decision_service: edge-policy
+```
+
+Define the referenced `edge-policy` service under
+`security.decisions.services`; the snippet shows the identity source and edge
+selection only.
 
 Cache backends support `redis`, `http`, and `disk` kinds. `disk` backends use
 `path`, `max_bytes`, and optional `sweep_interval_secs`; the path is created as

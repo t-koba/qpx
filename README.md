@@ -6,9 +6,13 @@ policy enforcement, observability, PCAPNG capture, and a separate function
 executor for CGI / WASM / FastCGI / SCGI workloads.
 
 qpx is a traffic-processing edge and policy enforcement point, not an identity
-or user-policy authority. qid owns user identity, sessions, tokens, and user-level
-policy decisions. qpx retains optional local Basic authentication for small
-standalone deployments and can call a provider-neutral external decision service.
+or user-policy authority. It can map explicitly trusted upstream headers and
+verified reverse-proxy client certificates into identity context for external
+decisions. qid owns identity-provider and directory authentication, sessions,
+token issuance, user-level policy decisions, and identity audit. qpx retains
+optional local Basic authentication and can call a provider-neutral external
+decision service; incoming Bearer/JWT, introspection, DPoP, and signed-assertion
+verification are not currently implemented.
 
 qpx uses bounded, backpressure-aware body streams for HTTP/3 request and response relay. Streaming-aware policies cover gRPC, gRPC-Web, Connect, and SSE without requiring qpx to become an application authentication authority. Buffering modules must opt in explicitly and can be rejected by route-level streaming requirements.
 
@@ -41,8 +45,10 @@ qpx runs continuous performance regression tests. These CI results are used to d
   routing, with optional TLS MITM inspection.
 - **Policy inputs**: traffic and protocol facts, provider-neutral external
   authorization, named sets/external feeds, destination intelligence, and
-  HTTP/TLS/certificate/RPC matchers. qpx does not validate incoming Bearer/JWT
-  credentials, trust identity headers, or map certificate subjects to users.
+  HTTP/TLS/certificate/RPC matchers. Configured trusted-header and verified
+  reverse-mTLS sources can populate external decision identity context; qpx does
+  not make local user-identity allow/deny decisions or validate incoming
+  Bearer/JWT credentials, introspection, DPoP proofs, or signed assertions.
 - **Streaming-aware HTTP policy**: bounded body streams, explicit buffering
   opt-in, gRPC / gRPC-Web / Connect observation, SSE low-latency defaults, and
   `qpxd explain` visibility into buffering cost.

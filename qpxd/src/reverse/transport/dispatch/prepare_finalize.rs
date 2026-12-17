@@ -33,6 +33,13 @@ pub(super) fn finalize_reverse_route_selection(
     let selected_route = router
         .route_at(selected_route_idx)
         .ok_or_else(|| anyhow!("selected reverse route is unavailable"))?;
+    let identity = crate::policy_context::resolve_identity(
+        state,
+        &selection.selected_policy,
+        conn.direct_remote.ip(),
+        Some(req.headers()),
+        conn.peer_certificates.as_deref().map(Vec::as_slice),
+    )?;
     let selected_resolution_override = selected_route.plan.destination_resolution.as_ref();
     let selected_override_key = super::destination_override_key(selected_resolution_override);
     if !selection
@@ -78,9 +85,7 @@ pub(super) fn finalize_reverse_route_selection(
         route: ReversePreparedRoute {
             route_idx: selected_route_idx,
             selected_policy: selection.selected_policy,
-            identity: selection
-                .selected_identity
-                .ok_or_else(|| anyhow!("identity missing for selected reverse route"))?,
+            identity,
             request_destination_cache: selection.request_destination_cache,
             max_observed_request_body_bytes: selection.max_observed_request_body_bytes,
         },

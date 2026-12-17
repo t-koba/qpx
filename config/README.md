@@ -10,7 +10,7 @@
 - Shared include fragments are in `config/fragments/`.
 - `qpxd run` / `qpxd check` can layer multiple files with repeated `--config`; later files override earlier ones.
 
-The YAML schema is canonical and edge-oriented. Use `telemetry` for logs/metrics/OTel/exporter settings, `security` for built-in Basic auth, TLS trust, and external decision services, `http` for reusable HTTP policy, `traffic` for reusable rate-limit profiles, `caches` for cache backends, and `edges[]` for forward / reverse / transparent entry points.
+The YAML schema is canonical and edge-oriented. Use `telemetry` for logs/metrics/OTel/exporter settings, `security` for built-in Basic auth, TLS trust, configured identity sources, and external decision services, `http` for reusable HTTP policy, `traffic` for reusable rate-limit profiles, `caches` for cache backends, and `edges[]` for forward / reverse / transparent entry points.
 
 Reverse route targets are:
 
@@ -65,6 +65,20 @@ CONNECT, WebTransport and control streams retain level 0. The incremental
 flag `i` and `PRIORITY_UPDATE` do not affect response scheduling. Settings
 apply to new connections.
 
+## Identity context for external decisions
+
+`security.identity_sources` can map headers from configured `trusted_peers` or
+subjects from verified reverse-edge client certificates. Select sources with
+`policy_context.identity_sources` on an edge or reverse route. When a
+`decision_service` is selected, qpx passes the mapped context to it; qpx does
+not make local user-identity decisions. Untrusted mapped headers are stripped by default
+and remain untrusted even if preserved for an origin. Token validation,
+introspection, DPoP, signed assertions, and user/session authority are not
+currently provided by these mappings. See
+[`docs/enterprise-edge-scope.md`](../docs/enterprise-edge-scope.md#identity-context-at-the-edge)
+and the `forward-decision-service.yaml` and `reverse-mtls-client-auth.yaml`
+examples.
+
 ## Security defaults (important)
 
 - Forward-proxy samples default to `default_action: block` and only allow traffic via explicit allow rules (typically `src_ip` allowlists and/or `auth`). This prevents accidental open-proxy deployments.
@@ -102,7 +116,7 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 ### 02-secure-egress (`config/usecases/02-secure-egress`)
 - `forward-upstream-chain.yaml`: forward proxy chained to upstream proxy.
 - `forward-local-auth-basic.yaml`: optional local Basic authentication for small standalone deployments; requires the `qpxd` `auth-basic` feature.
-- `forward-decision-service.yaml`: provider-neutral external policy decision callout.
+- `forward-decision-service.yaml`: provider-neutral external policy callout with trusted-header identity mapping.
 - `forward-tls-inspection-selective.yaml`: selective TLS inspection/tunnel/block.
 - `forward-adblock-privacy.yaml`: ad/tracker blocking profile.
 - `forward-firewall-style-policy.yaml`: firewall-style multi-condition rules.
@@ -119,7 +133,7 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 - `reverse-affinity-response-policy.yaml`: stickiness, response-aware local fallback, mirroring, and cache bypass policy.
 - `reverse-cert-and-size-aware-policy.yaml`: advanced reverse matchers for downstream `client_cert`, `request_size`, and response-side `response_size` / `upstream_cert`.
 - `reverse-discovery-srv.yaml`: SRV-backed upstream discovery with active/passive health and lifecycle controls.
-- `reverse-mtls-client-auth.yaml`: require downstream client certificates at the TLS edge without mapping certificates to qpx identities.
+- `reverse-mtls-client-auth.yaml`: require downstream client certificates and map verified subjects into qpx request identity context.
 - `reverse-sni-host-exceptions.yaml`: shared-edge publish profile that intentionally allows Host/SNI mismatch within an explicit wildcard allowlist.
 - `reverse-tls-termination.yaml`: HTTPS terminate and route to HTTP upstreams.
 - `reverse-tls-termination-native-pkcs12.yaml`: `tls-native`-only reverse TLS termination sample using PKCS#12 and `pkcs12_password_env`.
@@ -305,17 +319,16 @@ cargo build -p qpxd -p qpxf
 - Runtime knobs worth calling out explicitly: `runtime.max_h3_streams_per_connection`, `runtime.upstream_http_timeout_ms`, `runtime.upstream_max_idle_connections_per_origin`, `runtime.h2_initial_stream_window_size_bytes`, `runtime.h2_initial_connection_window_size_bytes`, `runtime.max_observed_request_body_bytes`, `runtime.max_observed_response_body_bytes`, `runtime.trace_enabled`, and `runtime.trace_reflect_all_headers`. See `runtime-multicore-scaling.yaml` and `config/qpx.example.yaml`.
 - `forward-trace-debug.yaml` is the dedicated loopback-only sample for TRACE diagnostics. Keep `trace_reflect_all_headers: false` unless you explicitly need full header echo for local troubleshooting.
 - Optional built-in authentication is local Basic only and is disabled unless qpxd is built
-  with `auth-basic`. See `forward-local-auth-basic.yaml`. Advanced identity validation and
-  mapping belong to qid.
-- qpx does not validate bearer/JWT credentials, map trusted identity headers or mTLS subjects,
-  or match policy on user identity. Its generic decision service receives traffic facts and
-  optional Basic-derived identity, not incoming `Authorization`, `Proxy-Authorization`, or
-  `Cookie` values. Selected headers remain caller-supplied facts, not verified identity. A
-  configured HTTP subrequest module may pass explicitly selected fields to
-  a chosen service, but qpx defines no identity-provider contract for it.
-- qpx does not classify or strip identity-shaped request headers by default; ordinary headers
-  follow the configured request-header policy. Remove or overwrite such headers at a trusted
-  boundary before an origin treats them as identity.
+  with `auth-basic`. See `forward-local-auth-basic.yaml`. qpx can also map trusted headers and
+  verified reverse-edge mTLS subjects into external decision context; those mappings do not
+  perform directory authentication or local user-identity decisions.
+- qpx currently does not validate incoming Bearer/JWT credentials, introspection responses, DPoP
+  proofs, or signed assertions. The generic decision service excludes incoming `Authorization`,
+  `Proxy-Authorization`, and `Cookie` values; selected headers remain caller-supplied facts unless
+  they are mapped by a configured trusted-header source.
+- Configured identity headers are stripped from untrusted peers by default. Other identity-shaped
+  headers follow the ordinary request-header policy; remove or overwrite them before an origin
+  treats them as identity.
 - Advanced rule matchers include `http_version`, `tls_version`, `tls_fingerprint`, `request_size`, `response_size`, destination `destination.<dimension>.source` / `destination.<dimension>.confidence`, `upstream_cert`, and reverse-TLS `client_cert`. See `forward-destination-intelligence-and-trust.yaml` and `config/qpx.example.yaml`.
 - `match.rpc.*` is the shared RPC-aware matcher family on HTTP rules and response rules. Use `protocol`, `service`, `method`, `status`, `message_size`, `message`, and `trailers` to write `gRPC` / `Connect` / `gRPC-Web` policy without a separate gateway DSL. See `reverse-rpc-aware-policy.yaml`.
 - `action.local_response.rpc` emits protocol-correct local responses for `grpc`, `connect`, and `grpc_web` on request rules. Response-stage policy uses the same payload shape under `http.response_rules[].effects.local_response.rpc`.

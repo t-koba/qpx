@@ -26,6 +26,7 @@ fn connect_config() -> Config {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -234,6 +235,7 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

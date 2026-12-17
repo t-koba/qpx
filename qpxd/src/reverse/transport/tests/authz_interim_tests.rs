@@ -46,6 +46,7 @@ async fn reverse_decision_service_rate_limit_profile_is_enforced() {
             lifecycle: None,
             affinity: None,
             policy_context: Some(PolicyContextConfig {
+                identity_sources: Vec::new(),
                 decision_service: Some("authz".to_string()),
             }),
             http: None,
@@ -75,6 +76,7 @@ async fn reverse_decision_service_rate_limit_profile_is_enforced() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: vec![test_decision_service_config(
                     "authz",
@@ -227,6 +229,7 @@ async fn handle_request_with_interim_returns_early_hints_for_h3_downstream() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

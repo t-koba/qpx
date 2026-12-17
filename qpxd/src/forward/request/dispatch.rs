@@ -218,6 +218,9 @@ async fn prepare_forward_request(
         request_version: request_version_for_observation,
         proxy_name,
         remote_ip: remote_addr.ip(),
+        state: &state,
+        effective_policy: &effective_policy,
+        direct_ip: direct_addr.ip(),
     })
     .await?
     {

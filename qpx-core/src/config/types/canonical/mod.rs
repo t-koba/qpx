@@ -3,9 +3,9 @@ use super::{
     CapturePolicyConfig, DecisionServiceConfig, DestinationResolutionConfig,
     DestinationResolutionOverrideConfig, EdgeConfig, ExporterConfig, FtpConfig, GrpcConfig,
     HeaderControl, HealthCheckConfig, Http3IngressEdgeConfig, HttpGuardProfileConfig,
-    HttpModuleConfig, HttpPolicyConfig, IdentityConfig, IngressEdgeConfig, IngressEdgeMode,
-    IpcBodyLimitConfig, IpcMode, IpcUpstreamConfig, LocalResponseConfig, MatchConfig,
-    MessagesConfig, NamedSetConfig, OriginConfig, OriginalDstConfig, RateLimitConfig,
+    HttpModuleConfig, HttpPolicyConfig, IdentityConfig, IdentitySourceConfig, IngressEdgeConfig,
+    IngressEdgeMode, IpcBodyLimitConfig, IpcMode, IpcUpstreamConfig, LocalResponseConfig,
+    MatchConfig, MessagesConfig, NamedSetConfig, OriginConfig, OriginalDstConfig, RateLimitConfig,
     RateLimitProfileConfig, ResilienceConfig, ReverseAffinityConfig, ReverseEdgeConfig,
     ReverseHttp3Config, ReverseRouteBackendConfig, ReverseRouteConfig, ReverseRouteMirrorConfig,
     ReverseRouteTargetConfig, ReverseTlsConfig, ReverseTlsPassthroughRouteConfig, RuleConfig,
@@ -161,6 +161,8 @@ pub struct TelemetryConfig {
 pub struct SecurityConfig {
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub identity_sources: Vec<IdentitySourceConfig>,
     #[serde(default)]
     pub decisions: DecisionConfig,
     #[serde(default)]

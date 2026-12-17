@@ -1,5 +1,14 @@
 identity:
   proxy_name: qpx-mtls-client-auth-example
+security:
+  identity_sources:
+  - name: partner-client
+    type: mtls_subject
+    map:
+      user_from_san_uri_prefix: "spiffe://partners.example/workload/"
+      user_from_subject_cn: true
+      auth_strength: mTLS
+      idp: partner-ca
 edges:
 - kind: reverse
   name: partner-api
@@ -10,6 +19,8 @@ edges:
     - sni: partner-api.example.com
       cert: "${QPX_TLS_CERT:-/etc/qpx/certs/partner-api.example.com.crt}"
       key: "${QPX_TLS_KEY:-/etc/qpx/certs/partner-api.example.com.key}"
+  policy_context:
+    identity_sources: [partner-client]
   routes:
   - name: partner-ingress
     match:

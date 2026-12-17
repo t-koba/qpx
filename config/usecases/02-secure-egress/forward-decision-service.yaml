@@ -1,6 +1,15 @@
 identity:
   proxy_name: qpx-decision-service-example
 security:
+  identity_sources:
+  - name: trusted-idp
+    type: trusted_headers
+    from:
+      trusted_peers: ["127.0.0.1/32"]
+    headers:
+      user: x-authenticated-user
+      groups: x-authenticated-groups
+    strip_from_untrusted: true
   decisions:
     services:
     - name: central-policy
@@ -20,6 +29,10 @@ security:
         source: $.pep_signal.identity.user
         optional: true
       - target_document: decision_request
+        target: /subject/groups
+        source: $.pep_signal.identity.groups
+        optional: true
+      - target_document: decision_request
         target: /resource/host
         source: $.pep_signal.request.host
         optional: true
@@ -37,6 +50,7 @@ edges:
   listen: 127.0.0.1:18088
   default_action: { type: block }
   policy_context:
+    identity_sources: [trusted-idp]
     decision_service: central-policy
   rules:
   - name: policy-controlled-web

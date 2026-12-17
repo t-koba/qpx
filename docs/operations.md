@@ -155,7 +155,9 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   filters, access logs, module `remote_ip` and generated `Forwarded for=`.
 - Inbound `Forwarded`/XFF chain trust (`forwarded.trusted_peers`) is evaluated
   against the direct physical TCP peer, never against the source asserted by a
-  trusted L4 sender. qpx does not interpret request headers as user identity.
+  trusted L4 sender. Identity headers are trusted only through explicit
+  `security.identity_sources` mappings whose CIDRs also match the direct peer;
+  this is separate from forwarded client-address trust.
 - `forwarded.trusted_peers` preserves the inbound `Forwarded`/XFF chain. It is
   safe only when every trusted proxy strips or rewrites client-supplied
   `Forwarded`/XFF headers before forwarding; block direct access to `qpxd`

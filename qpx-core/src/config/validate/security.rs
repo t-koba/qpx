@@ -1,13 +1,183 @@
 use anyhow::{Result, anyhow};
+use cidr::IpCidr;
 use std::collections::HashSet;
 
 use super::super::types::{
     AuthConfig, DecisionServiceConfig, DecisionServiceDriver, DecisionServiceMappingTargetDocument,
     DestinationResolutionConfig, DestinationResolutionOverrideConfig, HttpGuardProfileConfig,
-    NamedSetConfig, OAuth2ClientAuthMethod, RateLimitProfileConfig, UpstreamTlsTrustProfileConfig,
+    IdentitySourceConfig, IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod,
+    RateLimitProfileConfig, UpstreamTlsTrustProfileConfig,
 };
 use super::rules::{validate_header_name, validate_rate_limit_config};
 use super::upstreams::validate_upstream_tls_trust_config;
+
+pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig]) -> Result<()> {
+    let mut names = HashSet::new();
+    for source in identity_sources {
+        if source.name.trim().is_empty() {
+            return Err(anyhow!("identity_sources[].name must not be empty"));
+        }
+        if source.name != source.name.trim() {
+            return Err(anyhow!(
+                "identity_sources {} name must not have surrounding whitespace",
+                source.name
+            ));
+        }
+        if !names.insert(source.name.clone()) {
+            return Err(anyhow!("duplicate identity_sources name: {}", source.name));
+        }
+        for cidr in &source.from.trusted_peers {
+            if cidr.trim().is_empty() {
+                return Err(anyhow!(
+                    "identity_sources {} from.trusted_peers entries must not be empty",
+                    source.name
+                ));
+            }
+            let _: IpCidr = cidr.parse().map_err(|_| {
+                anyhow!(
+                    "identity_sources {} has invalid trusted peer CIDR: {}",
+                    source.name,
+                    cidr
+                )
+            })?;
+        }
+
+        match source.kind {
+            IdentitySourceKind::TrustedHeaders => {
+                if source.map.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=trusted_headers contains fields for another identity source type",
+                        source.name
+                    ));
+                }
+                if source.from.trusted_peers.is_empty() {
+                    return Err(anyhow!(
+                        "identity_sources {} type=trusted_headers requires from.trusted_peers",
+                        source.name
+                    ));
+                }
+                let headers = source.headers.as_ref().ok_or_else(|| {
+                    anyhow!(
+                        "identity_sources {} type=trusted_headers requires headers",
+                        source.name
+                    )
+                })?;
+                let mut any = false;
+                for header in [
+                    headers.user.as_deref(),
+                    headers.groups.as_deref(),
+                    headers.roles.as_deref(),
+                    headers.entitlements.as_deref(),
+                    headers.device_id.as_deref(),
+                    headers.posture.as_deref(),
+                    headers.tenant.as_deref(),
+                    headers.auth_strength.as_deref(),
+                    headers.idp.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    any = true;
+                    match header.trim().to_ascii_lowercase().as_str() {
+                        "authorization"
+                        | "proxy-authorization"
+                        | "cookie"
+                        | "host"
+                        | "content-length"
+                        | "transfer-encoding" => {
+                            return Err(anyhow!(
+                                "identity_sources {} cannot map credential or framing header {header}",
+                                source.name
+                            ));
+                        }
+                        _ => {}
+                    }
+                    validate_header_name(
+                        header,
+                        &format!("identity_sources {} headers", source.name),
+                    )?;
+                }
+                if !any {
+                    return Err(anyhow!(
+                        "identity_sources {} type=trusted_headers requires at least one mapped header",
+                        source.name
+                    ));
+                }
+            }
+            IdentitySourceKind::MtlsSubject => {
+                if source.strip_from_untrusted.is_some() {
+                    return Err(anyhow!(
+                        "identity_sources {} strip_from_untrusted applies only to trusted_headers",
+                        source.name
+                    ));
+                }
+                #[cfg(not(feature = "tls-rustls"))]
+                {
+                    return Err(anyhow!(
+                        "identity_sources {} type=mtls_subject requires tls-rustls build support",
+                        source.name
+                    ));
+                }
+                #[cfg(feature = "tls-rustls")]
+                {
+                    if !source.from.trusted_peers.is_empty() {
+                        return Err(anyhow!(
+                            "identity_sources {} type=mtls_subject does not support from.trusted_peers",
+                            source.name
+                        ));
+                    }
+                    if source.headers.is_some() {
+                        return Err(anyhow!(
+                            "identity_sources {} type=mtls_subject does not support headers",
+                            source.name
+                        ));
+                    }
+                    let map = source.map.as_ref().ok_or_else(|| {
+                        anyhow!(
+                            "identity_sources {} type=mtls_subject requires map",
+                            source.name
+                        )
+                    })?;
+                    if let Some(prefix) = map.user_from_san_uri_prefix.as_deref()
+                        && prefix.trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "identity_sources {} map.user_from_san_uri_prefix must not be empty when set",
+                            source.name
+                        ));
+                    }
+                    if let Some(auth_strength) = map.auth_strength.as_deref()
+                        && auth_strength.trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "identity_sources {} map.auth_strength must not be empty when set",
+                            source.name
+                        ));
+                    }
+                    if let Some(idp) = map.idp.as_deref()
+                        && idp.trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "identity_sources {} map.idp must not be empty when set",
+                            source.name
+                        ));
+                    }
+                    if map.user_from_san_uri_prefix.is_none()
+                        && !map.user_from_subject_cn
+                        && map.auth_strength.is_none()
+                        && map.idp.is_none()
+                    {
+                        return Err(anyhow!(
+                            "identity_sources {} type=mtls_subject must configure at least one map output",
+                            source.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn validate_named_sets(named_sets: &[NamedSetConfig]) -> Result<()> {
     let mut names = HashSet::new();

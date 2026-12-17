@@ -31,7 +31,8 @@ use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, enforce_decision_service, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use crate::rate_limit::RateLimitContext;
 use crate::runtime::Runtime;
@@ -96,8 +97,20 @@ pub(super) async fn handle_h2_extended_connect(
         parse_authority_host_port(authority.as_str(), default_port_for_scheme(&scheme))
             .ok_or_else(|| anyhow!("invalid extended CONNECT authority"))?;
     let original_incremental = incremental_enabled(req.headers());
-    let sanitized_headers = req.headers().clone();
-    let mut identity = ResolvedIdentity::default();
+    let mut sanitized_headers = req.headers().clone();
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        &mut sanitized_headers,
+    )?;
+    let mut identity = resolve_identity(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -435,7 +448,7 @@ async fn handle_h2_connect_tcp(
     runtime: Runtime,
     listener_name: &str,
     remote_addr: SocketAddr,
-    _direct_addr: SocketAddr,
+    direct_addr: SocketAddr,
 ) -> Result<OwnerResponse<Body>> {
     let state = runtime.state();
     let proxy_name = state.plan.identity.proxy_name.as_ref();
@@ -532,13 +545,25 @@ async fn handle_h2_connect_tcp(
     let effective_policy = base_plan.policy_context.clone();
 
     let original_incremental = incremental_enabled(req.headers());
-    let sanitized_headers = req.headers().clone();
+    let mut sanitized_headers = req.headers().clone();
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        &mut sanitized_headers,
+    )?;
     // Basic authentication remains handled by the proxy's configured authenticator.
     #[cfg(feature = "auth-basic")]
     let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
     #[cfg(not(feature = "auth-basic"))]
     let auth_headers = sanitized_headers.clone();
-    let mut identity = ResolvedIdentity::default();
+    let mut identity = resolve_identity(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(target_host.as_str()),

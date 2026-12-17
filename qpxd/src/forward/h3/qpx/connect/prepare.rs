@@ -10,7 +10,7 @@ use super::super::response::send_qpx_static_response;
 use super::ForwardQpxHandler;
 use crate::destination::DestinationInputs;
 use crate::http::protocol::incremental::incremental_enabled;
-use crate::policy_context::ResolvedIdentity;
+use crate::policy_context::{ResolvedIdentity, resolve_identity, sanitize_headers_for_policy};
 use crate::rate_limit::RateLimitContext;
 use anyhow::{Result, anyhow};
 use hyper::StatusCode;
@@ -618,8 +618,20 @@ async fn build_connect_policy_context(
         .ingress_edge_execution_plan(handler.listener_name.as_ref(), None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
-    let sanitized_headers = headers;
-    let identity = ResolvedIdentity::default();
+    let mut sanitized_headers = headers;
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        input.conn.remote_addr.ip(),
+        &mut sanitized_headers,
+    )?;
+    let identity = resolve_identity(
+        &state,
+        &effective_policy,
+        input.conn.remote_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),

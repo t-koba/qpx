@@ -514,6 +514,7 @@ mod tests {
             },
             security: qpx_core::config::SecurityConfig {
                 auth: Default::default(),
+                identity_sources: Vec::new(),
                 decisions: qpx_core::config::DecisionConfig {
                     services: Vec::new(),
                 },

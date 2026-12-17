@@ -361,6 +361,7 @@ mod tests {
                     route: MitmRouteContext {
                         listener_name: "test",
                         src_addr: "127.0.0.1:1234".parse().unwrap(),
+                        direct_remote: "127.0.0.1:1234".parse().unwrap(),
                         host: "selected.test",
                         dst_port: 443,
                         sni: "sni.test",

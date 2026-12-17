@@ -44,6 +44,7 @@ use tracing::warn;
 
 pub(super) struct TunnelConnectContext {
     pub remote_addr: SocketAddr,
+    pub direct_addr: SocketAddr,
     /// Outer downstream age limit for MITM inner re-serves. Opaque tunnel,
     /// direct and proxy relays ignore it and stay exempt.
     pub connection_age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
@@ -175,6 +176,7 @@ where
     .await?;
     let TunnelConnectContext {
         remote_addr,
+        direct_addr,
         connection_age_limit,
         listener_name,
         host,
@@ -189,7 +191,7 @@ where
         throttle,
     } = ctx;
     #[cfg(not(feature = "mitm"))]
-    let _ = (&host, port, &connection_age_limit);
+    let _ = (&host, port, direct_addr, &connection_age_limit);
 
     match action.kind {
         ActionKind::Block | ActionKind::Respond => Ok(()),
@@ -255,6 +257,7 @@ where
                         let route = MitmRouteContext {
                             listener_name: listener_name.as_str(),
                             src_addr: remote_addr,
+                            direct_remote: direct_addr,
                             dst_port: port,
                             host: connect_host.as_str(),
                             sni: connect_host.as_str(),

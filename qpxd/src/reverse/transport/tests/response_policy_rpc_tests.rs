@@ -273,6 +273,7 @@ async fn assert_reverse_response_rule_matches_streaming(
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

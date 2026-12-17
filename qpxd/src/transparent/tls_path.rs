@@ -54,7 +54,7 @@ impl TransparentTlsOutcome {
 
 pub(super) async fn handle_tls_connection<I>(
     stream: I,
-    remote_addr: SocketAddr,
+    (remote_addr, direct_remote): (SocketAddr, SocketAddr),
     original_target: Option<ConnectTarget>,
     listener_name: &str,
     runtime: Runtime,
@@ -65,7 +65,7 @@ where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     #[cfg(not(feature = "mitm"))]
-    let _ = connection_started;
+    let _ = (connection_started, direct_remote);
 
     let (connect_target, sni) = resolve_tls_connect_target(original_target, client_hello.as_ref())?;
 
@@ -350,6 +350,7 @@ where
                 runtime,
                 listener_name: listener_name.to_string(),
                 remote_addr,
+                direct_remote,
                 connection_started,
                 sni: sni_host,
                 mitm,

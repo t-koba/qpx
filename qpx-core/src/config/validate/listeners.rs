@@ -48,8 +48,10 @@ pub(super) fn validate_ingress_edge_configs(
         validate_sse_policy(edge.sse.as_ref(), &format!("edge {}", edge.name))?;
         validate_policy_context_refs(
             edge.policy_context.as_ref(),
+            &config.security.identity_sources,
             &config.security.decisions.services,
             &format!("edge {}", edge.name),
+            false,
         )?;
         validate_destination_resolution_override(
             edge.destination_resolution.as_ref(),

@@ -216,7 +216,10 @@ fn should_append_sequence(path: &[&str]) -> bool {
         ["edges" | "upstreams" | "caches"]
             | ["http", "guard_profiles" | "module_chains"]
             | ["traffic", "rate_limit_profiles"]
-            | ["security", "named_sets" | "upstream_trust_profiles"]
+            | [
+                "security",
+                "identity_sources" | "named_sets" | "upstream_trust_profiles"
+            ]
             | ["security", "decisions", "services"]
             | ["security", "auth", "users"]
     )

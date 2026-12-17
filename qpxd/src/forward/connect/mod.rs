@@ -17,7 +17,8 @@ use crate::http::protocol::l7::{
     finalize_response_for_request, finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, enforce_decision_service, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use crate::runtime::Runtime;
@@ -107,8 +108,20 @@ pub(super) async fn handle_connect(
         .ok_or_else(|| anyhow!("invalid connect authority"))?;
     let audit_host = host.clone();
     let original_incremental = incremental_enabled(req.headers());
-    let sanitized_headers = req.headers().clone();
-    let mut identity = ResolvedIdentity::default();
+    let mut sanitized_headers = req.headers().clone();
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        &mut sanitized_headers,
+    )?;
+    let mut identity = resolve_identity(
+        &state,
+        &effective_policy,
+        direct_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),
@@ -401,6 +414,7 @@ pub(super) async fn handle_connect(
                         runtime_for_mitm,
                         TunnelConnectContext {
                             remote_addr,
+                            direct_addr,
                             connection_age_limit,
                             listener_name: listener_name_owned,
                             host,
@@ -477,6 +491,7 @@ pub(super) async fn handle_connect(
                     runtime_for_tunnel,
                     TunnelConnectContext {
                         remote_addr,
+                        direct_addr,
                         // Only the MITM inner re-serve consumes this; opaque
                         // CONNECT tunnels ignore it and stay exempt.
                         connection_age_limit,

@@ -17,7 +17,8 @@ use crate::http3::server::{
     H3ServerRequestStream, h3_static_response_send_timeout, send_h3_static_response,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, ResolvedIdentity, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, enforce_decision_service, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::config::{ActionKind, ConnectUdpConfig};
@@ -104,8 +105,20 @@ pub(crate) async fn prepare_h3_connect_request(
         .ingress_edge_execution_plan(handler.listener_name.as_ref(), None)
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
-    let sanitized_headers = headers;
-    let mut identity = ResolvedIdentity::default();
+    let mut sanitized_headers = headers;
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        conn.remote_addr.ip(),
+        &mut sanitized_headers,
+    )?;
+    let mut identity = resolve_identity(
+        &state,
+        &effective_policy,
+        conn.remote_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &DestinationInputs {
             host: Some(host.as_str()),

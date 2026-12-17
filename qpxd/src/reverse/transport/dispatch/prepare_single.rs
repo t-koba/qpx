@@ -102,13 +102,14 @@ pub(super) fn try_prepare_single_http_reverse_request(
     cors_request: Option<&qpx_core::cors::CorsRequest>,
 ) -> Result<SingleHttpPrepare> {
     let router = &compiled.router;
-    if state.destination_trace_enabled() {
+    if state.destination_trace_enabled() || !state.security.identity_sources.sources.is_empty() {
         return Ok(SingleHttpPrepare::Miss(Box::new(req)));
     }
     let Some(route) = router.single_http_route() else {
         return Ok(SingleHttpPrepare::Miss(Box::new(req)));
     };
-    if route.response_rules.is_some()
+    if !route.plan.policy_context.identity_sources.is_empty()
+        || route.response_rules.is_some()
         || route.requires_destination_context()
         || route.requires_request_size()
         || route.requires_request_body_observation()

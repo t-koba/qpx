@@ -2,8 +2,8 @@ use anyhow::{Result, anyhow};
 use std::collections::HashSet;
 
 use crate::config::types::{
-    ActionKind, CachePolicyConfig, DecisionServiceConfig, MatchConfig, PolicyContextConfig,
-    RuleConfig,
+    ActionKind, CachePolicyConfig, DecisionServiceConfig, IdentitySourceConfig, IdentitySourceKind,
+    MatchConfig, PolicyContextConfig, RuleConfig,
 };
 
 mod action;
@@ -135,12 +135,42 @@ pub(crate) fn validate_lb_config(lb: &str, context: &str) -> Result<()> {
 }
 pub(crate) fn validate_policy_context_refs(
     policy: Option<&PolicyContextConfig>,
+    identity_sources: &[IdentitySourceConfig],
     decision_service: &[DecisionServiceConfig],
     context: &str,
+    allow_mtls_identity: bool,
 ) -> Result<()> {
     let Some(policy) = policy else {
         return Ok(());
     };
+    for source_name in &policy.identity_sources {
+        if source_name.trim().is_empty() {
+            return Err(anyhow!(
+                "{context} policy_context.identity_sources entries must not be empty"
+            ));
+        }
+        if source_name != source_name.trim() {
+            return Err(anyhow!(
+                "{context} policy_context.identity_sources entries must not have surrounding whitespace"
+            ));
+        }
+        let source_name = source_name.trim();
+        let source = identity_sources
+            .iter()
+            .find(|source| source.name == source_name)
+            .ok_or_else(|| {
+                anyhow!(
+                    "{context} policy_context references unknown identity source: {}",
+                    source_name
+                )
+            })?;
+        if matches!(source.kind, IdentitySourceKind::MtlsSubject) && !allow_mtls_identity {
+            return Err(anyhow!(
+                "{context} policy_context references mtls_subject identity source {}, but this scope has no verified client-certificate context",
+                source_name
+            ));
+        }
+    }
     if let Some(decision_service_name) = policy.decision_service.as_deref() {
         if decision_service_name.trim().is_empty() {
             return Err(anyhow!(

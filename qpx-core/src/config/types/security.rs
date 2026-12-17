@@ -6,6 +6,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub struct PolicyContextConfig {
     #[serde(default)]
+    pub identity_sources: Vec<String>,
+    #[serde(default)]
     pub decision_service: Option<String>,
 }
 
@@ -30,6 +32,72 @@ pub enum NamedSetKind {
     Category,
     Reputation,
     String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitySourceConfig {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: IdentitySourceKind,
+    #[serde(default)]
+    pub from: IdentitySourceFromConfig,
+    #[serde(default)]
+    pub headers: Option<IdentitySourceHeadersConfig>,
+    #[serde(default)]
+    pub map: Option<MtlsIdentityMapConfig>,
+    #[serde(default)]
+    pub strip_from_untrusted: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentitySourceKind {
+    TrustedHeaders,
+    MtlsSubject,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitySourceFromConfig {
+    #[serde(default)]
+    pub trusted_peers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IdentitySourceHeadersConfig {
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub groups: Option<String>,
+    #[serde(default)]
+    pub roles: Option<String>,
+    #[serde(default)]
+    pub entitlements: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub posture: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub auth_strength: Option<String>,
+    #[serde(default)]
+    pub idp: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MtlsIdentityMapConfig {
+    #[serde(default)]
+    pub user_from_san_uri_prefix: Option<String>,
+    #[serde(default)]
+    pub user_from_subject_cn: bool,
+    #[serde(default)]
+    pub auth_strength: Option<String>,
+    #[serde(default)]
+    pub idp: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

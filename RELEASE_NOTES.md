@@ -65,15 +65,17 @@
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.
-  The decision-service init template forwards requests the policy service allows; denials remain
-  blocked. Incoming Bearer/JWT validation, JWKS, introspection, DPoP, signed identity assertions,
-  trusted-header and certificate-to-user mapping, and user-identity rules belong in qid or another
-  identity authority; qpx no longer exposes its unused DPoP/credential-selection helpers, and
-  legacy `security.identity_sources` and `match.identity` config is rejected.
-- qpx forwards identity-shaped request headers according to the configured header policy and
-  does not sanitize them by default. Remove or overwrite them before an origin trusts them.
-  qpxd's reverse WebDAV route does not authenticate users; use an identity-aware WebDAV
-  backend or gateway for user-specific ACLs.
+  Configured `trusted_headers` sources map identity fields only from CIDR-trusted direct peers;
+  `mtls_subject` sources map verified client-certificate subjects on reverse edges configured with
+  `tls.client_ca`. These values can feed configured external decision context, not local
+  user-identity rules.
+  Incoming Bearer/JWT verification, JWKS, introspection, DPoP, and signed assertions are not
+  currently implemented; qid remains responsible for identity issuance, sessions, tokens, and
+  user-level decisions.
+- Mapped identity headers are stripped from untrusted peers by default; setting
+  `strip_from_untrusted: false` preserves them as ordinary request headers without trusting them as
+  identity. qpxd's reverse WebDAV route still does not authenticate users or apply per-user ACLs;
+  use an identity-aware WebDAV backend or gateway for those policies.
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
   directory; omitting it uses Let's Encrypt production.
 - ACME failure backoff is configurable via `acme.failure_backoff_initial_secs`

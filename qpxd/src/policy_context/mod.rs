@@ -11,7 +11,10 @@ pub(crate) use decision_service::{
     DecisionServiceInput, DecisionServiceMode, enforce_decision_service, merge_header_controls,
     prepare_decision_service_allow,
 };
-pub(crate) use identity::{EffectivePolicyContext, ResolvedIdentity};
+pub(crate) use identity::{
+    CompiledIdentitySource, EffectivePolicyContext, ResolvedIdentity, resolve_identity,
+    sanitize_headers_for_policy,
+};
 
 pub(crate) fn attach_log_context<R: crate::http::response_carrier::ResponseCarrier>(
     state: &crate::runtime::RuntimeState,

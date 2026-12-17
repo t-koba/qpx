@@ -107,6 +107,7 @@ fn runtime_plan_keeps_minimal_reverse_route_empty() {
 fn runtime_plan_marks_policy_context_features() {
     let mut route = reverse_route("default");
     route.policy_context = Some(PolicyContextConfig {
+        identity_sources: Vec::new(),
         decision_service: Some("opa".to_string()),
     });
     let mut config = base_config();

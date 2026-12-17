@@ -5,7 +5,26 @@ fn load_config_rejects_removed_identity_features() {
     let configs = [
         serde_json::json!({
             "edges": [],
-            "security": {"identity_sources": []}
+            "security": {"identity_sources": [{
+                "name": "oauth",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "api",
+                        "jwks_url": "https://issuer.example/jwks"
+                    }
+                }
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "assertion",
+                "type": "signed_assertion",
+                "assertion": {"header": "x-assertion"}
+            }]}
         }),
         serde_json::json!({
             "edges": [{
@@ -23,8 +42,237 @@ fn load_config_rejects_removed_identity_features() {
     ];
     for config in configs {
         let error = serde_json::from_value::<crate::config::Config>(config)
-            .expect_err("qpx no longer accepts identity-source or identity-match configuration");
-        assert!(error.to_string().contains("unknown field"));
+            .expect_err("qpx accepts only trusted-header and mTLS subject identity mapping");
+        assert!(
+            error.to_string().contains("unknown field")
+                || error.to_string().contains("unknown variant")
+                || error.to_string().contains("did not match any variant"),
+            "unexpected error: {error}"
+        );
+    }
+}
+
+#[cfg(feature = "tls-rustls")]
+#[test]
+fn load_config_validates_identity_sources_and_policy_context_refs() {
+    let valid = serde_json::json!({
+        "edges": [{
+            "kind": "reverse",
+            "name": "reverse",
+            "listen": "127.0.0.1:18443",
+            "tls": {
+                "client_ca": "/etc/qpx/client-ca.pem",
+                "certificates": [{
+                    "sni": "example.com",
+                    "cert": "/etc/qpx/cert.pem",
+                    "key": "/etc/qpx/key.pem"
+                }]
+            },
+            "policy_context": {"identity_sources": ["mtls"]},
+            "routes": [{
+                "match": {},
+                "target": {"type": "local_response", "response": {"status": 204}},
+                "policy_context": {"identity_sources": ["headers"]}
+            }]
+        }],
+        "security": {
+            "identity_sources": [
+                {
+                    "name": "headers",
+                    "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user", "groups": "x-groups"},
+                    "strip_from_untrusted": true
+                },
+                {
+                    "name": "mtls",
+                    "type": "mtls_subject",
+                    "map": {
+                        "user_from_san_uri_prefix": "spiffe://corp.example/user/",
+                        "user_from_subject_cn": true,
+                        "auth_strength": "mTLS",
+                        "idp": "corp"
+                    }
+                }
+            ]
+        }
+    });
+    let loaded = load_config_value(
+        serde_yaml::to_value(valid).expect("yaml value"),
+        "identity validation test",
+    )
+    .expect("valid identity configuration");
+    assert_eq!(loaded.security.identity_sources.len(), 2);
+
+    let invalid_cases: &[(serde_json::Value, &str)] = &[
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "Authorization"}
+                }]}
+            }),
+            "cannot map credential",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["not-a-cidr"]},
+                    "headers": {"user": "x-user"}
+                }]}
+            }),
+            "invalid trusted peer CIDR",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]}
+                }]}
+            }),
+            "requires headers",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "invalid header"}
+                }]}
+            }),
+            "invalid header name",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": " headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user"}
+                }]}
+            }),
+            "name must not have surrounding whitespace",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [
+                    {
+                        "name": "headers", "type": "trusted_headers",
+                        "from": {"trusted_peers": ["10.0.0.0/8"]},
+                        "headers": {"user": "x-user"}
+                    },
+                    {
+                        "name": "headers", "type": "trusted_headers",
+                        "from": {"trusted_peers": ["192.0.2.0/24"]},
+                        "headers": {"user": "x-user"}
+                    }
+                ]}
+            }),
+            "duplicate identity_sources name",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+                    "default_action": {"type": "direct"},
+                    "policy_context": {"identity_sources": [" headers "]}
+                }],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user"}
+                }]}
+            }),
+            "entries must not have surrounding whitespace",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "headers", "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user"},
+                    "map": {"user_from_subject_cn": true}
+                }]}
+            }),
+            "contains fields for another identity source type",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "mtls", "type": "mtls_subject",
+                    "map": {}
+                }]}
+            }),
+            "must configure at least one map output",
+        ),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"identity_sources": [{
+                    "name": "mtls", "type": "mtls_subject",
+                    "map": {"user_from_subject_cn": true},
+                    "strip_from_untrusted": true
+                }]}
+            }),
+            "applies only to trusted_headers",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+                    "default_action": {"type": "direct"},
+                    "policy_context": {"identity_sources": ["mtls"]}
+                }],
+                "security": {"identity_sources": [{
+                    "name": "mtls", "type": "mtls_subject",
+                    "map": {"user_from_subject_cn": true}
+                }]}
+            }),
+            "has no verified client-certificate context",
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+                    "default_action": {"type": "direct"},
+                    "policy_context": {"identity_sources": ["missing"]}
+                }],
+                "security": {"identity_sources": []}
+            }),
+            "unknown identity source",
+        ),
+    ];
+    for (config, expected) in invalid_cases {
+        let mut config = config.clone();
+        if config["edges"]
+            .as_array()
+            .is_some_and(|edges| edges.is_empty())
+        {
+            config["edges"] = serde_json::json!([{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }]);
+        }
+        let err = load_config_value(
+            serde_yaml::to_value(config).expect("yaml value"),
+            "identity validation test",
+        )
+        .expect_err("validation must fail");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
     }
 }
 

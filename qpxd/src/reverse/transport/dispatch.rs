@@ -144,6 +144,7 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     };
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
+        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,
@@ -182,6 +183,7 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     }
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
+        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,
@@ -215,6 +217,7 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     }
     if !state.destination_trace_enabled()
         && !qpx_observability::metrics_enabled()
+        && state.security.identity_sources.sources.is_empty()
         && base.method != http::Method::CONNECT
         && matches!(
             request_version,

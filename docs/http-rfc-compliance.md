@@ -36,15 +36,18 @@ or enabled in a release build.
 
 External product names are not part of the production domain model. Policy
 integration is expressed through AuthZEN, explicit schema mapping, and configured
-service authentication. qpx does not validate incoming user tokens; identity,
-login, session, MFA, and revocation authority are outside qpx.
+service authentication. qpx currently supports trusted-header and verified
+reverse-mTLS identity mapping; incoming token and assertion verification are not
+yet implemented. qpx owns proxy-edge verification, while identity issuance,
+login, session/token lifecycle, MFA, and user-level policy authority remain
+external.
 
 ## Product-role applicability
 
 | qpx role | Owned conformance scope | Explicitly outside the role |
 |---|---|---|
-| Forward proxy / PEP | request routing, policy enforcement, CONNECT, cache, forwarding metadata, protocol translation | identity and policy authority |
-| Reverse proxy / edge | TLS termination and client-certificate verification, external decision enforcement, cache, upstream selection, response policy | user-token validation, token issuance, login, session, MFA, revocation authority |
+| Forward proxy / PEP | request routing, policy enforcement, CONNECT, cache, forwarding metadata, protocol translation, trusted-header mapping | identity issuance, sessions/tokens, local user-policy authority |
+| Reverse proxy / edge | TLS termination and client-certificate verification/mapping, external decision enforcement, cache, upstream selection, response policy | identity issuance, sessions/tokens, local user-policy authority |
 | Origin server in qpxd | local responses, static and WebDAV resources, API metadata, HSTS, Problem Details | general identity-provider services |
 | Transparent proxy / MITM | applicable HTTP semantics after protocol identification or authorized TLS inspection | semantics unavailable without inspection |
 | Dynamic execution in qpxf | CGI, FastCGI, SCGI, and WASM execution with explicit verified-context opt-in | routing authority, WebDAV semantics, IdP/PDP integration |
@@ -199,11 +202,15 @@ assertions when configured, TLS, or mTLS. These credentials authenticate qpx
 to the token or decision-service endpoint; they do not validate the proxy
 caller's user credential.
 
-Incoming Bearer/JWT verification, JWKS discovery, token introspection, and DPoP
-resource-server checks are not implemented by qpx. An identity authority such
-as qid owns those mechanisms. qpx excludes incoming `Authorization`,
-`Proxy-Authorization`, and `Cookie` values from external decision-service
-signals, logs, audit records, and QPX-IPC metadata.
+Incoming Bearer/JWT verification, JWKS discovery, token introspection, DPoP
+resource-server checks, and signed identity assertions are not currently
+implemented by qpx. qpx does support explicitly configured trusted-header and
+verified reverse-mTLS subject mapping into configured external decision
+context; those mappings are not token validation or a local user-policy decision. qid remains
+responsible for identity issuance, sessions, tokens, user-level policy, and
+identity audit. qpx excludes incoming `Authorization`, `Proxy-Authorization`,
+and `Cookie` values from external decision-service signals, logs, audit records,
+and QPX-IPC metadata.
 
 External authorization supports the provider-neutral `authzen` and
 `schema_mapped_http` drivers. Effects are mapped to `QpxEnforceableEffectV1`,
@@ -262,10 +269,11 @@ configured CIDR is rejected.
 `qpx-webdav` is an origin service embedded by qpxd. qpxf is only the dynamic
 execution substrate for CGI, FastCGI, SCGI, and WASM. Neither component knows an
 IdP or PDP product name. qpx-webdav consumes a verified request context supplied
-by its caller but does not authenticate users. qpxd does not derive that context
-from incoming identity headers or other identity providers; its reverse
-WebDAV route does not authenticate a user. Deployments needing user-specific
-WebDAV ACLs must use an identity-aware WebDAV backend or gateway. Verified
+by its caller but does not authenticate users. qpxd can map configured identity
+context for external edge decisions, but that context is not automatically
+passed to the WebDAV principal/ACL interface; its reverse WebDAV route does not
+authenticate a user. Deployments needing user-specific WebDAV ACLs must use an
+identity-aware WebDAV backend or gateway. Verified
 identity and authorization-decision metadata remain separate QPX-IPC values;
 qpxd forwards available metadata to a handler only by explicit opt-in.
 

@@ -5,7 +5,7 @@ use crate::http::dispatch::request_body_too_large_response;
 use crate::http::policy::guard::request_body_observation_limit;
 use crate::http::policy::response_policy::response_request_obs;
 use crate::http::protocol::base_fields::BaseRequestFields;
-use crate::policy_context::{EffectivePolicyContext, ResolvedIdentity};
+use crate::policy_context::EffectivePolicyContext;
 use crate::reverse::transport::destination::classify_reverse_destination;
 use crate::reverse::transport::{
     InterimList, ReverseConnInfo, ReverseRouter, empty_interim_response,
@@ -20,7 +20,6 @@ use std::sync::Arc;
 pub(super) struct ReverseRouteSelection {
     pub(super) route_idx: Option<usize>,
     pub(super) selected_policy: EffectivePolicyContext,
-    pub(super) selected_identity: Option<crate::policy_context::ResolvedIdentity>,
     // Keyed by the identity of the route's compiled `destination_resolution`
     // override (stable for the request lifetime); avoids cloning and hashing
     // the override config on every request.
@@ -44,7 +43,6 @@ impl ReverseRouteSelection {
         Self {
             route_idx: None,
             selected_policy: EffectivePolicyContext::default(),
-            selected_identity: None,
             request_destination_cache: InlineCache::new(),
             observation_plan: RequestObservationPlan::default(),
             max_observed_request_body_bytes,
@@ -92,7 +90,6 @@ pub(super) fn scan_reverse_routes(
         let has_cors = route.plan.cors.is_some();
         let resolution_override = route.plan.destination_resolution.as_ref();
         let effective_policy = &route.plan.policy_context;
-        let identity = ResolvedIdentity::default();
         let request_destination = if route.requires_destination_context() {
             let override_key = super::destination_override_key(resolution_override);
             if !selection.request_destination_cache.contains(override_key) {
@@ -136,7 +133,6 @@ pub(super) fn scan_reverse_routes(
             if has_cors && matched {
                 selection.route_idx = Some(idx);
                 selection.selected_policy = effective_policy.clone();
-                selection.selected_identity = Some(identity);
                 return Ok::<bool, anyhow::Error>(true);
             }
             return Ok::<bool, anyhow::Error>(false);
@@ -145,7 +141,6 @@ pub(super) fn scan_reverse_routes(
             if route.matches(&ctx) {
                 selection.route_idx = Some(idx);
                 selection.selected_policy = effective_policy.clone();
-                selection.selected_identity = Some(identity);
                 return Ok::<bool, anyhow::Error>(true);
             }
             return Ok::<bool, anyhow::Error>(false);
@@ -192,7 +187,6 @@ pub(super) fn scan_reverse_routes(
         if route.matches(&ctx) {
             selection.route_idx = Some(idx);
             selection.selected_policy = effective_policy.clone();
-            selection.selected_identity = Some(identity);
             return Ok::<bool, anyhow::Error>(true);
         }
         Ok::<bool, anyhow::Error>(false)
@@ -283,7 +277,6 @@ mod tests {
             let ReverseRouteSelection {
                 route_idx,
                 selected_policy,
-                selected_identity,
                 request_destination_cache,
                 observation_plan,
                 max_observed_request_body_bytes,
@@ -292,8 +285,8 @@ mod tests {
                 preflight_owner_ambiguous,
             } = ReverseRouteSelection::new(limit);
             assert!(route_idx.is_none());
+            assert!(selected_policy.identity_sources.is_empty());
             assert!(selected_policy.decision_service.is_none());
-            assert!(selected_identity.is_none());
             assert_eq!(request_destination_cache.into_iter().count(), 0);
             assert!(observation_plan.is_empty());
             assert!(!observation_plan.needs_size);

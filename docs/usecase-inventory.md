@@ -37,7 +37,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `reverse-affinity-response-policy.yaml`: affinity, cache, mirroring, and response-stage local fallback.
 - `reverse-cert-and-size-aware-policy.yaml`: downstream client cert and response/upstream-cert aware policy.
 - `reverse-discovery-srv.yaml`: SRV discovery with active/passive health.
-- `reverse-mtls-client-auth.yaml`: downstream TLS client-certificate verification without qpx identity mapping.
+- `reverse-mtls-client-auth.yaml`: downstream TLS client-certificate verification and subject mapping into qpx request identity context.
 - `reverse-sni-host-exceptions.yaml`: explicit Host/SNI exception allowlist.
 - `reverse-tls-termination.yaml`: HTTPS termination to HTTP upstreams.
 - `reverse-tls-termination-native-pkcs12.yaml`: `tls-native` PKCS#12 termination.

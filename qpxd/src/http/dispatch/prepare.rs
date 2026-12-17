@@ -4,7 +4,9 @@ use crate::http::body::observation::RequestObservationPlan;
 use crate::http::body::size::{is_observed_body_limit_exceeded, limit_request_body};
 use crate::http::policy::guard::CompiledHttpGuardProfile;
 use crate::http::policy::response_policy::ResponseRuleCandidates;
-use crate::policy_context::ResolvedIdentity;
+use crate::policy_context::{
+    EffectivePolicyContext, ResolvedIdentity, resolve_identity, sanitize_headers_for_policy,
+};
 use anyhow::Result;
 use hyper::Method;
 use qpx_core::http_message::{Headers, Request, Response};
@@ -28,6 +30,10 @@ pub(crate) struct DispatchRequestPrepareInput<'a> {
     pub(crate) proxy_name: &'a str,
     /// PROXY-derived source, used by callers for rules, logs and generated hops.
     pub(crate) remote_ip: IpAddr,
+    pub(crate) state: &'a std::sync::Arc<crate::runtime::RuntimeState>,
+    pub(crate) effective_policy: &'a EffectivePolicyContext,
+    /// Immediate peer; only this address is trusted for identity headers.
+    pub(crate) direct_ip: IpAddr,
 }
 
 pub(crate) struct PreparedDispatchRequest {
@@ -39,8 +45,14 @@ pub(crate) struct PreparedDispatchRequest {
 }
 
 pub(crate) async fn prepare_dispatch_request(
-    input: DispatchRequestPrepareInput<'_>,
+    mut input: DispatchRequestPrepareInput<'_>,
 ) -> Result<Result<PreparedDispatchRequest, Response<Body>>> {
+    sanitize_headers_for_policy(
+        input.state,
+        input.effective_policy,
+        input.direct_ip,
+        input.req.headers_mut(),
+    )?;
     let mut observation_plan = if input.defer_policy_observation {
         RequestObservationPlan::default()
     } else {
@@ -72,7 +84,7 @@ pub(crate) async fn prepare_dispatch_request(
             None,
         )
     };
-    let req = match observation_plan
+    let mut req = match observation_plan
         .observe_request(
             input.req,
             input.max_observed_request_body_bytes,
@@ -86,7 +98,7 @@ pub(crate) async fn prepare_dispatch_request(
         }
         Err(err) => return Err(err),
     };
-    let req = if let Some(limit) = input
+    req = if let Some(limit) = input
         .http_guard
         .and_then(|profile| profile.request_body_streaming_limit())
     {
@@ -102,7 +114,13 @@ pub(crate) async fn prepare_dispatch_request(
     };
     tracing::trace!(effective_ip = %input.remote_ip, "preparing dispatch request");
     let sanitized_headers = req.headers().clone();
-    let identity = ResolvedIdentity::default();
+    let identity = resolve_identity(
+        input.state,
+        input.effective_policy,
+        input.direct_ip,
+        Some(&sanitized_headers),
+        None,
+    )?;
     let request_rpc = if observation_plan.needs_rpc {
         Some(crate::http::rpc::inspect_request(&req).await)
     } else {

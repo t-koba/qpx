@@ -701,13 +701,6 @@ fn canonical_schema_telemetry_matches_serde_contract() {
     assert!(!validator.is_valid(&unknown_root_field));
     assert!(serde_json::from_value::<crate::config::Config>(unknown_root_field).is_err());
 
-    let removed_identity_sources = serde_json::json!({
-        "edges": [],
-        "security": {"identity_sources": []}
-    });
-    assert!(!validator.is_valid(&removed_identity_sources));
-    assert!(serde_json::from_value::<crate::config::Config>(removed_identity_sources).is_err());
-
     let removed_identity_match = serde_json::json!({
         "edges": [{
             "kind": "forward",
@@ -766,6 +759,7 @@ fn canonical_schema_security_matches_serde_root_contract() {
         "edges": [],
         "security": {
             "auth": {},
+            "identity_sources": [],
             "decisions": {},
             "destination": {},
             "named_sets": [],
@@ -788,6 +782,69 @@ fn canonical_schema_security_matches_serde_root_contract() {
     });
     assert!(!validator.is_valid(&null_non_optional_field));
     assert!(serde_json::from_value::<crate::config::Config>(null_non_optional_field).is_err());
+}
+
+#[test]
+fn canonical_schema_identity_sources_match_loader() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let valid = serde_json::json!({
+        "edges": [],
+        "security": {
+            "identity_sources": [
+                {
+                    "name": "headers",
+                    "type": "trusted_headers",
+                    "from": {"trusted_peers": ["10.0.0.0/8"]},
+                    "headers": {"user": "x-user", "groups": "x-groups"},
+                    "strip_from_untrusted": true
+                },
+                {
+                    "name": "mtls",
+                    "type": "mtls_subject",
+                    "map": {
+                        "user_from_san_uri_prefix": "spiffe://corp.example/user/",
+                        "user_from_subject_cn": true,
+                        "auth_strength": "mTLS",
+                        "idp": "corp"
+                    }
+                }
+            ]
+        }
+    });
+    assert!(validator.is_valid(&valid), "schema rejected {valid}");
+    assert_eq!(
+        load_via_loader(&valid).is_ok(),
+        cfg!(feature = "tls-rustls")
+    );
+
+    for invalid in [
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "oauth", "type": "bearer", "bearer": {}
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "assertion", "type": "signed_assertion",
+                "assertion": {"header": "x-assertion"}
+            }]}
+        }),
+        serde_json::json!({
+            "edges": [],
+            "security": {"identity_sources": [{
+                "name": "headers", "type": "trusted_headers",
+                "from": {"trusted_peers": ["10.0.0.0/8"]},
+                "headers": {"user": "x-user"},
+                "typo": true
+            }]}
+        }),
+    ] {
+        assert!(!validator.is_valid(&invalid), "schema accepted {invalid}");
+        assert!(serde_json::from_value::<crate::config::Config>(invalid).is_err());
+    }
 }
 
 #[test]

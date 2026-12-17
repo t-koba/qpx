@@ -124,6 +124,9 @@ async fn execute_mitm_request(
         request_version: request_version_for_observation,
         proxy_name,
         remote_ip: route.src_addr.ip(),
+        state: &state,
+        effective_policy: &effective_policy,
+        direct_ip: route.direct_remote.ip(),
     })
     .await?
     {

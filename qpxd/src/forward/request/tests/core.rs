@@ -19,6 +19,7 @@ fn request_size_rule_config() -> Config {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },
@@ -207,6 +208,7 @@ async fn forward_request_preserves_upstream_early_hints() {
         },
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
+            identity_sources: Vec::new(),
             decisions: qpx_core::config::DecisionConfig {
                 services: Vec::new(),
             },

@@ -19,7 +19,8 @@ use crate::http::protocol::common::{blocked_response as blocked, forbidden_respo
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
     DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, ResolvedIdentity,
-    enforce_decision_service, prepare_decision_service_allow,
+    enforce_decision_service, prepare_decision_service_allow, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use crate::rate_limit::{RateLimitContext, TransportScope};
 use anyhow::{Result, anyhow};
@@ -73,7 +74,13 @@ pub(super) async fn handle_qpx_webtransport_connect(
         .ok_or_else(|| anyhow!("listener plan not found"))?;
     let effective_policy = base_plan.policy_context.clone();
     let original_incremental = incremental_enabled(req_head.headers());
-    let sanitized_headers = headers;
+    let mut sanitized_headers = headers;
+    sanitize_headers_for_policy(
+        &state,
+        &effective_policy,
+        conn.remote_addr.ip(),
+        &mut sanitized_headers,
+    )?;
     let auth_uri = format!(
         "{}://{}{}",
         req_head.uri().scheme_str().unwrap_or("https"),
@@ -84,7 +91,13 @@ pub(super) async fn handle_qpx_webtransport_connect(
             .map(|pq| pq.as_str())
             .unwrap_or("/"),
     );
-    let mut identity = ResolvedIdentity::default();
+    let mut identity = resolve_identity(
+        &state,
+        &effective_policy,
+        conn.remote_addr.ip(),
+        Some(&sanitized_headers),
+        None,
+    )?;
     let destination = state.classify_destination(
         &crate::destination::DestinationInputs {
             host: Some(host.as_str()),
