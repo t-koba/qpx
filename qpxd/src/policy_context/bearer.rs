@@ -24,7 +24,7 @@ use ring::signature;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use thiserror::Error;
@@ -240,9 +240,12 @@ struct DpopRuntime {
     replay: Mutex<DpopReplayCache>,
 }
 
+type DpopReplayId = (Arc<str>, Arc<str>);
+
 #[derive(Debug)]
 struct DpopReplayCache {
-    entries: HashMap<(String, String), i128>,
+    entries: HashMap<DpopReplayId, i128>,
+    expirations: BTreeMap<i128, Vec<DpopReplayId>>,
     capacity: usize,
     lifetime_seconds: i128,
 }
@@ -302,6 +305,7 @@ impl DpopRuntime {
             nonce: config.nonce.clone(),
             replay: Mutex::new(DpopReplayCache {
                 entries: HashMap::new(),
+                expirations: BTreeMap::new(),
                 capacity: config.replay_cache_capacity,
                 lifetime_seconds,
             }),
@@ -348,11 +352,28 @@ impl DpopRuntime {
 impl DpopReplayStore for DpopReplayCache {
     fn check_and_store(&mut self, key: &DpopReplayKey) -> std::result::Result<(), DpopReplayError> {
         let now = i128::from(unix_seconds());
-        // Proof acceptance is inclusive of `iat + lifetime`, so retention
-        // must be inclusive too: purging at `expires_at == now` would let a
-        // still-valid proof replay in its final second.
-        self.entries.retain(|_, expires_at| *expires_at >= now);
-        let replay_key = (key.jkt.clone(), key.jti.clone());
+        // Proof acceptance is inclusive of `iat + lifetime`, so purge only
+        // entries expiring strictly before now. The ordered index makes work
+        // proportional to expired entries instead of the live cache size.
+        if self
+            .expirations
+            .first_key_value()
+            .is_some_and(|(expires_at, _)| *expires_at < now)
+        {
+            let future_expirations = self.expirations.split_off(&now);
+            let expired = std::mem::replace(&mut self.expirations, future_expirations);
+            for (expires_at, expired_keys) in expired {
+                for expired_key in expired_keys {
+                    if self.entries.get(&expired_key) == Some(&expires_at) {
+                        self.entries.remove(&expired_key);
+                    }
+                }
+            }
+        }
+        let replay_key = (
+            Arc::<str>::from(key.jkt.as_str()),
+            Arc::<str>::from(key.jti.as_str()),
+        );
         if self.entries.contains_key(&replay_key) {
             return Err(DpopReplayError::Replay);
         }
@@ -360,7 +381,11 @@ impl DpopReplayStore for DpopReplayCache {
             return Err(DpopReplayError::Unavailable);
         }
         let expires_at = (i128::from(key.iat) + self.lifetime_seconds).max(now + 1);
-        self.entries.insert(replay_key, expires_at);
+        self.entries.insert(replay_key.clone(), expires_at);
+        self.expirations
+            .entry(expires_at)
+            .or_default()
+            .push(replay_key);
         Ok(())
     }
 }
@@ -2366,8 +2391,10 @@ mod tests {
             jti: jti.to_string(),
             iat,
         };
+        let replay_id = |jti: &str| -> DpopReplayId { (Arc::from("jkt"), Arc::from(jti)) };
         let mut cache = DpopReplayCache {
             entries: HashMap::new(),
+            expirations: BTreeMap::new(),
             capacity: 3,
             lifetime_seconds: 30,
         };
@@ -2378,22 +2405,31 @@ mod tests {
             cache.check_and_store(&key("one", now + 1)),
             Err(DpopReplayError::Replay)
         );
+        let expiring_id = replay_id("expiring");
         cache
-            .entries
-            .insert(("jkt".to_string(), "expiring".to_string()), i128::from(now));
+            .expirations
+            .insert(i128::from(now), vec![expiring_id.clone()]);
+        cache.entries.insert(expiring_id, i128::from(now));
         assert_eq!(
             cache.check_and_store(&key("expiring", now - 30)),
             Err(DpopReplayError::Replay)
         );
-        cache.entries.insert(
-            ("jkt".to_string(), "lapsed".to_string()),
-            i128::from(now) - 1,
-        );
+        let lapsed_id = replay_id("lapsed");
+        cache
+            .expirations
+            .insert(i128::from(now) - 1, vec![lapsed_id.clone()]);
+        cache.entries.insert(lapsed_id, i128::from(now) - 1);
         cache
             .check_and_store(&key("lapsed", now))
             .expect("expired entry purged");
+        assert_eq!(
+            cache.entries.get(&replay_id("lapsed")),
+            Some(&(i128::from(now) + 30))
+        );
+        assert!(!cache.expirations.contains_key(&(i128::from(now) - 1)));
         let mut full = DpopReplayCache {
             entries: HashMap::new(),
+            expirations: BTreeMap::new(),
             capacity: 1,
             lifetime_seconds: 30,
         };
