@@ -31,6 +31,7 @@ struct StartedPhase {
     first_notification_ns: u64,
     first_resumption_ns: u64,
     h2_connection_id: u64,
+    record_h2_parent: bool,
     pending_h2_poll: Option<H2Poll>,
     first_h2_resumption: Option<H2Resumption>,
     #[cfg(target_os = "linux")]
@@ -153,6 +154,7 @@ impl PhaseTimer {
                     } else {
                         0
                     },
+                    record_h2_parent: phase == "plain_origin_read",
                     pending_h2_poll: None,
                     first_h2_resumption: None,
                     #[cfg(target_os = "linux")]
@@ -255,16 +257,14 @@ impl PhaseTimer {
         let mut pending: Option<(Arc<RecordedWake>, u64)> = None;
         std::future::poll_fn(|cx| {
             let poll_started = started.at.elapsed().as_nanos() as u64;
-            let parent_poll = (self.phase == "plain_origin_read")
-                .then(|| H2_POLL.get())
-                .flatten();
+            let parent_poll = started.record_h2_parent.then(|| H2_POLL.get()).flatten();
             if let Some((previous, pending_since)) = pending.take() {
                 let notified = previous.first_notify_ns.load(Ordering::Relaxed);
                 if notified > 0 && notified - 1 <= poll_started {
                     if started.first_notification_ns == 0 {
                         started.first_notification_ns = notified - 1;
                         started.first_resumption_ns = poll_started;
-                        if self.phase == "plain_origin_read" {
+                        if started.record_h2_parent {
                             started.first_h2_resumption = Some(H2Resumption {
                                 pending: started.pending_h2_poll,
                                 resumed: parent_poll,
