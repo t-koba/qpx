@@ -31,6 +31,12 @@ for path in paths:
     if (record.get("forced_shutdown") is not False or record.get("requested_signal") != 15
             or record.get("exit_status") not in (0, -15, 143)):
         raise SystemExit(f"native profiler shutdown was not complete: {path}")
+    symbols = path.with_name(path.name.removesuffix(".lifecycle.json") + ".kallsyms")
+    if not symbols.is_file() or not record.get("kernel_release"):
+        raise SystemExit(f"native recording kernel symbols are missing or changed: {path}")
+    with symbols.open("rb") as kernel:
+        if hashlib.file_digest(kernel, "sha256").hexdigest() != record.get("kernel_symbols_sha256"):
+            raise SystemExit(f"native recording kernel symbols are missing or changed: {path}")
 binary = json.loads((Path(sys.argv[1]) / "binary.json").read_text())
 with Path(binary["source"]).open("rb") as executable:
     if (executable.read(4) != b"\x7fELF"
@@ -45,7 +51,7 @@ profiles=0
 for profile in "$QPX_NATIVE_PROFILE_DIR"/*.data; do
   [ -f "$profile" ] || continue
   echo "Native CPU report started: $profile"
-  timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --stdio --header --no-children --call-graph none \
+  timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --kallsyms "${profile%.data}.kallsyms" --stdio --header --no-children --call-graph none \
     --sort symbol --percent-limit 0.5 -i "$profile" >"$profile.report.txt"
   if ! rg -q '^# Samples: [1-9]' "$profile.report.txt"; then
     echo "native CPU profile contains no samples: $profile" >&2
@@ -95,7 +101,7 @@ print(f"{timestamp(first)},{timestamp(last)}")
 PY
 )"
     echo "Native CPU workload report started: $sample"
-    timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --stdio --header --no-children --call-graph none \
+    timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --stdio --header --no-children --call-graph none \
       --sort symbol --percent-limit 0.5 --time "$window" \
       -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.$report_suffix.txt"
     if ! rg -q '^# Samples: [1-9]' "$sample.$report_suffix.txt"; then
@@ -104,14 +110,14 @@ PY
     fi
     if { [ "$workload" = proxy ] || [ "$workload" = feature-large ]; } && [[ "$sample" = *.round-2.* ]]; then
       echo "Native memory-copy caller report started: $sample"
-      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --stdio --header --no-children \
+      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" report --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --stdio --header --no-children \
         --no-inline --call-graph flat,0.5,32,caller --symbol-filter memmove --percentage absolute \
         --sort symbol --show-nr-samples --time "$window" \
         -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.memmove-callers.txt"
     fi
     if [[ "$sample" = *.round-2.* ]] || [ "$workload" = http2-timeline ]; then
       echo "Native workload callsite decoding started: $sample"
-      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --no-inline --ns \
+      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --no-inline --ns \
         --fields comm,pid,tid,time,ip,sym,symoff,dso --time "$window" \
         -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.$callchain_suffix.txt"
       if [ ! -s "$sample.$callchain_suffix.txt" ]; then
@@ -119,7 +125,7 @@ PY
         exit 1
       fi
       # Preserve sampled instruction pointers even when DWARF unwinding fails.
-      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --hide-call-graph --no-inline --ns \
+      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --kallsyms "$QPX_NATIVE_PROFILE_DIR/$role.kallsyms" --hide-call-graph --no-inline --ns \
         --fields comm,pid,tid,time,ip,sym,symoff,dso --time "$window" \
         -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.$callchain_suffix.leaf.txt"
       python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" <<'PY_LEAF'

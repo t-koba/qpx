@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Own the native profiler and real server in one isolated process group."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,14 @@ def main():
         command = [observer, "record", "--no-buildid", "-m", "8M", "-e", "cpu-clock", "-F", "199",
                    "--clockid", "CLOCK_MONOTONIC"]
         if mode == "cpu":
+            # Kernel addresses belong to the recording host, including its KASLR slide.
+            symbols = Path("/proc/kallsyms").read_bytes()
+            if not any(int(fields[0], 16) for line in symbols.splitlines()
+                       if len(fields := line.split()) >= 3 and fields[1] in (b"t", b"T")):
+                raise SystemExit("native CPU recording requires visible kernel symbol addresses")
+            (directory / f"{role}.kallsyms").write_bytes(symbols)
+            lifecycle["kernel_symbols_sha256"] = hashlib.sha256(symbols).hexdigest()
+            lifecycle["kernel_release"] = os.uname().release
             command.extend(["--call-graph", "dwarf,16384"])
         command.extend(["-o", str(directory / f"{role}.data"), "--", server, *arguments])
     else:
