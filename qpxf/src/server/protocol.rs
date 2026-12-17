@@ -890,10 +890,15 @@ mod tests {
 
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let root = tempfile::tempdir().expect("CGI root");
-        let denied_script = root.path().join("denied.sh");
-        std::fs::write(&denied_script, b"#!/bin/sh\n").expect("write non-executable script");
-        std::fs::set_permissions(&denied_script, std::fs::Permissions::from_mode(0o600))
-            .expect("make script non-executable");
+        let startup_error_script = root.path().join("startup_error.sh");
+        // A missing interpreter fails spawn on both direct-exec and shebang-based platforms.
+        std::fs::write(&startup_error_script, b"#!/qpxf-missing-test-interpreter\n")
+            .expect("write script with unavailable interpreter");
+        std::fs::set_permissions(
+            &startup_error_script,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .expect("make startup-error script executable");
         let handler_config = serde_yaml::from_str::<crate::config::QpxfConfig>(&format!(
             r#"handlers:
   - match:
@@ -914,8 +919,8 @@ mod tests {
 
         for (name, uri, expected_status, use_handler, permits) in [
             ("rejected", "/missing", 404, false, 1),
-            ("overloaded", "/denied.sh", 503, true, 0),
-            ("startup", "/denied.sh", 502, true, 1),
+            ("overloaded", "/startup_error.sh", 503, true, 0),
+            ("startup", "/startup_error.sh", 502, true, 1),
         ] {
             let config = if use_handler {
                 &handler_config
