@@ -110,7 +110,10 @@ expected call duration, and rely on `grpc-timeout` to propagate tighter client
 deadlines upstream.
 
 For SSE, keep compression disabled, use `flush_policy: low_latency`, and set
-`idle_timeout_ms` higher than the longest expected heartbeat gap.
+the resolved SSE `idle_timeout_ms` higher than the longest expected heartbeat
+gap. The general `runtime.idle_timeout_ms` also caps idle waits between response
+body frames while trailers are sanitized; raise it above its 30-second default
+when an SSE heartbeat gap can exceed that limit.
 
 Only the retained legacy draft-05 WebTransport code path uses its own datagram
 and associated stream capacities under `runtime.webtransport_*`; it is not a

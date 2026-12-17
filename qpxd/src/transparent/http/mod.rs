@@ -55,12 +55,15 @@ where
             let request_method = req.method().clone();
             let request_version = req.version();
 
-            match dispatch_transparent_request(
-                qpx_core::http_message::Request::from_http(req),
-                runtime,
-                remote_addr,
-                original_target,
-                listener_name.as_str(),
+            match crate::http::protocol::l7::with_trailer_idle_timeout(
+                error_state.plan.limits.timeouts.idle_timeout(),
+                dispatch_transparent_request(
+                    qpx_core::http_message::Request::from_http(req),
+                    runtime,
+                    remote_addr,
+                    original_target,
+                    listener_name.as_str(),
+                ),
             )
             .await
             {

@@ -61,6 +61,9 @@ pub(crate) async fn proxy_mitm_request(
             validated_request: Some(validated_request),
         },
     );
-    let response = dispatch_mitm_request(req, base, runtime, sender, route).await?;
-    Ok(response)
+    crate::http::protocol::l7::with_trailer_idle_timeout(
+        state.plan.limits.timeouts.idle_timeout(),
+        dispatch_mitm_request(req, base, runtime, sender, route),
+    )
+    .await
 }

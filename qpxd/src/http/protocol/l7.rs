@@ -1,6 +1,7 @@
 use crate::http::protocol::common::trim_http_ows;
 use crate::http::protocol::header_control::{apply_request_headers, apply_response_headers};
 use crate::http::protocol::trailer_body;
+pub(crate) use crate::http::protocol::trailer_body::with_trailer_idle_timeout;
 #[cfg(test)]
 use hyper::Response;
 use hyper::{Method, StatusCode};

@@ -194,13 +194,16 @@ pub(super) async fn serve_raw_or_fallback(
                     // have drained; only a downstream write error cancels the exchange.
                     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
                     let exchange = async {
-                        let result = dispatch_prepared_raw_http1_request(
-                            request,
-                            &reverse,
-                            &conn,
-                            &mut origin_session,
-                            &mut pending_timeout,
-                            Some(interim_tx.clone()),
+                        let result = crate::http::protocol::l7::with_trailer_idle_timeout(
+                            write_timeout,
+                            dispatch_prepared_raw_http1_request(
+                                request,
+                                &reverse,
+                                &conn,
+                                &mut origin_session,
+                                &mut pending_timeout,
+                                Some(interim_tx.clone()),
+                            ),
                         )
                         .await;
                         let _ = done_tx.send(());

@@ -1,6 +1,45 @@
 use super::*;
 use bytes::Bytes;
 
+#[tokio::test(start_paused = true)]
+async fn trailer_wrappers_use_runtime_idle_timeout_after_dispatch() {
+    for (yaml, expected) in [
+        ("edges: []", Duration::from_secs(30)),
+        (
+            "edges: []\nruntime: {idle_timeout_ms: 125}",
+            Duration::from_millis(125),
+        ),
+    ] {
+        let plan = crate::runtime::RuntimeState::compile_plan(serde_yaml::from_str(yaml).unwrap())
+            .unwrap();
+        let (_request_sender, request_body) = Body::channel_with_capacity(1);
+        let (_response_sender, response_body) = Body::channel_with_capacity(1);
+        let mut request = Request::from_http(
+            http::Request::builder()
+                .version(http::Version::HTTP_2)
+                .body(request_body)
+                .unwrap(),
+        );
+        let mut response = Response::new(response_body);
+        with_trailer_idle_timeout(plan.limits.timeouts.idle_timeout(), async {
+            prepare_request_with_headers_in_place(&mut request, "qpx", None, false);
+            finalize_response_in_place(
+                &Method::GET,
+                http::Version::HTTP_11,
+                "qpx",
+                &mut response,
+                false,
+            );
+        })
+        .await;
+        for body in [request.body_mut(), response.body_mut()] {
+            let start = tokio::time::Instant::now();
+            body.trailers().await.expect_err("idle trailers must abort");
+            assert_eq!(start.elapsed(), expected);
+        }
+    }
+}
+
 #[test]
 fn finalize_response_preserves_pre_sanitized_body() {
     let mut response = Response::new(Body::from("ok").mark_trailers_sanitized());

@@ -288,7 +288,9 @@ cargo build -p qpxd -p qpxf
   through an upstream proxy, idle waits for non-tunnel HTTP/2 request-body data
   and trailers, abandoned non-tunnel HTTP/2 request-body drains, and waits for
   response body data or trailers on unsuccessful forward HTTP/2 extended CONNECT
-  requests. Other deadlines still apply. Forward raw HTTP/1 response-body reads,
+  requests. It also bounds idle waits between body frames while validating request
+  trailers or sanitizing response trailers, including for HTTP/1 responses. Other
+  deadlines still apply. Forward raw HTTP/1 response-body reads,
   through direct origins or an upstream proxy, instead use
   `runtime.upstream_http_timeout_ms`;
   HTTP/2 tunnel idle limits use `runtime.tunnel_idle_timeout_ms`.

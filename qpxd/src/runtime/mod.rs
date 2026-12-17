@@ -44,6 +44,7 @@ pub use security_rt::SecurityRuntime;
 #[cfg(test)]
 use config_rt::{expand_named_sets_in_config, expand_upstream_trust_profiles_in_config};
 
+pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_TIMER_DURATION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(crate) fn clamp_timer_duration(duration: Duration) -> Duration {

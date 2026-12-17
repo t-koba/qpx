@@ -55,11 +55,12 @@
   (default `30` seconds).
 - `runtime.idle_timeout_ms` bounds stalled HTTP/1 upstream request writes and response writes,
   proxied HTTP/1 response-head reads after uploads, non-tunnel HTTP/2 request-body
-  reads and abandoned non-tunnel request-body drains, and HTTP/2 extended CONNECT
-  error-body reads
-  (default `30000` ms). The write timer resets on progress; active HTTP/1 uploads
-  do not consume the response-head idle timeout. HTTP/2 tunnel idle limits remain
-  governed by `runtime.tunnel_idle_timeout_ms`.
+  reads and abandoned non-tunnel request-body drains, HTTP/2 extended CONNECT
+  error-body reads, and idle waits between body frames while validating request
+  trailers or sanitizing response trailers (default `30000` ms). The write timer
+  resets on progress; active HTTP/1 uploads do not consume the response-head idle
+  timeout. HTTP/2 tunnel idle limits remain governed by
+  `runtime.tunnel_idle_timeout_ms`.
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.

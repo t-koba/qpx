@@ -69,7 +69,9 @@ impl TimeoutLimits {
     }
 
     pub(crate) fn idle_timeout(&self) -> Duration {
-        Duration::from_millis(self.idle_timeout_ms.unwrap_or(30_000))
+        self.idle_timeout_ms
+            .map(Duration::from_millis)
+            .unwrap_or(crate::runtime::DEFAULT_IDLE_TIMEOUT)
     }
 
     pub(crate) fn upstream_body_read_timeout(&self) -> Duration {

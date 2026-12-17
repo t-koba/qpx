@@ -46,8 +46,11 @@ pub(crate) async fn handle_request_inner(
         PreflightOutcome::Reject(response) => return Ok(*response),
     };
     if req.method() == Method::CONNECT {
-        return connect::handle_connect(req, runtime, listener_name, remote_addr, direct_addr)
-            .await;
+        return crate::http::protocol::l7::with_trailer_idle_timeout(
+            state.plan.limits.timeouts.idle_timeout(),
+            connect::handle_connect(req, runtime, listener_name, remote_addr, direct_addr),
+        )
+        .await;
     }
 
     let base = extract_base_request_fields(
@@ -59,14 +62,17 @@ pub(crate) async fn handle_request_inner(
         },
     );
     let interim = Vec::new();
-    let mut response = match dispatch_forward_request(
-        req,
-        base,
-        runtime,
-        listener_name,
-        remote_addr,
-        direct_addr,
-        ftp_credentials,
+    let mut response = match crate::http::protocol::l7::with_trailer_idle_timeout(
+        state.plan.limits.timeouts.idle_timeout(),
+        dispatch_forward_request(
+            req,
+            base,
+            runtime,
+            listener_name,
+            remote_addr,
+            direct_addr,
+            ftp_credentials,
+        ),
     )
     .await
     {

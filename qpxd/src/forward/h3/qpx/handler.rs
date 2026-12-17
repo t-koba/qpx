@@ -64,10 +64,12 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
     ) -> qpx_h3::H3Result<()> {
         let head = request.head;
         if head.method() == http::Method::CONNECT {
-            return self
-                .handle_connect(head, request.protocol, conn, req_stream)
-                .await
-                .map_err(Into::into);
+            return crate::http::protocol::l7::with_trailer_idle_timeout(
+                self.runtime.state().plan.limits.timeouts.idle_timeout(),
+                self.handle_connect(head, request.protocol, conn, req_stream),
+            )
+            .await
+            .map_err(Into::into);
         }
 
         self.handle_http_request(head, conn.remote_addr, req_stream)
@@ -82,9 +84,12 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
         conn: qpx_h3::ConnectionInfo,
         session: qpx_h3::WebTransportSession,
     ) -> qpx_h3::H3Result<()> {
-        dispatch_qpx_webtransport_connect(self, req_head, req_stream, conn, session)
-            .await
-            .map_err(Into::into)
+        crate::http::protocol::l7::with_trailer_idle_timeout(
+            self.runtime.state().plan.limits.timeouts.idle_timeout(),
+            dispatch_qpx_webtransport_connect(self, req_head, req_stream, conn, session),
+        )
+        .await
+        .map_err(Into::into)
     }
 
     async fn handle_connect_stream(
@@ -95,9 +100,12 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
         protocol: qpx_h3::Protocol,
         datagrams: Option<qpx_h3::StreamDatagrams>,
     ) -> qpx_h3::H3Result<()> {
-        handle_qpx_connect_stream(self, req_head, req_stream, conn, protocol, datagrams)
-            .await
-            .map_err(Into::into)
+        crate::http::protocol::l7::with_trailer_idle_timeout(
+            self.runtime.state().plan.limits.timeouts.idle_timeout(),
+            handle_qpx_connect_stream(self, req_head, req_stream, conn, protocol, datagrams),
+        )
+        .await
+        .map_err(Into::into)
     }
 }
 

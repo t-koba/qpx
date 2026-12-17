@@ -1,14 +1,22 @@
 use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame};
 use qpx_http::body::{Body, BodyError};
-use std::future::Future as _;
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::Sleep;
 use tracing::warn;
 
-const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+tokio::task_local! {
+    static TRAILER_IDLE_TIMEOUT: Duration;
+}
+
+// Scope only dispatch, not body consumption: a body can outlive the handler
+// and be polled by a different task. Capture the request's limit at construction.
+pub(crate) async fn with_trailer_idle_timeout<F: Future>(idle: Duration, dispatch: F) -> F::Output {
+    TRAILER_IDLE_TIMEOUT.scope(idle, dispatch).await
+}
 
 #[derive(Clone, Copy)]
 enum TrailerPolicy {
@@ -27,6 +35,7 @@ pub(super) fn sanitizing_response(body: Body) -> Body {
 struct TrailerBody {
     inner: Body,
     policy: TrailerPolicy,
+    idle_timeout: Duration,
     read_timer: Option<Pin<Box<Sleep>>>,
     done: bool,
 }
@@ -36,6 +45,9 @@ impl TrailerBody {
         Self {
             inner,
             policy,
+            idle_timeout: TRAILER_IDLE_TIMEOUT
+                .try_with(|idle| *idle)
+                .unwrap_or(crate::runtime::DEFAULT_IDLE_TIMEOUT),
             read_timer: None,
             done: false,
         }
@@ -118,7 +130,7 @@ impl HttpBody for TrailerBody {
             Poll::Pending => {
                 let timer = this
                     .read_timer
-                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(BODY_IDLE_TIMEOUT)));
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(this.idle_timeout)));
                 if timer.as_mut().poll(cx).is_ready() {
                     this.read_timer = None;
                     this.done = true;

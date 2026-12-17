@@ -171,8 +171,11 @@ pub(super) async fn handle_request_with_interim_and_origin_pool_ref<R: ReverseTe
     let state = runtime.state();
     let request_method = req.method().clone();
     let request_version = req.version();
-    match handle_request_inner_with_origin_pool(req, reverse, runtime, conn, state, origin_pool)
-        .await
+    match crate::http::protocol::l7::with_trailer_idle_timeout(
+        state.plan.limits.timeouts.idle_timeout(),
+        handle_request_inner_with_origin_pool(req, reverse, runtime, conn, state, origin_pool),
+    )
+    .await
     {
         Ok(response) => Ok(response),
         Err(err) => {

@@ -217,13 +217,16 @@ impl H3RequestHandler for ForwardH3Handler {
                 .await
             }
             H3ConnectKind::Extended(protocol) => {
-                super::connect::handle_h3_extended_connect(
-                    req_head,
-                    req_stream,
-                    self.clone(),
-                    conn,
-                    protocol,
-                    datagrams,
+                crate::http::protocol::l7::with_trailer_idle_timeout(
+                    self.runtime.state().plan.limits.timeouts.idle_timeout(),
+                    super::connect::handle_h3_extended_connect(
+                        req_head,
+                        req_stream,
+                        self.clone(),
+                        conn,
+                        protocol,
+                        datagrams,
+                    ),
                 )
                 .await
             }
