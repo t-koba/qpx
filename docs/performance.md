@@ -622,8 +622,11 @@ missing traffic attribution or workload rounds fail the diagnostic.
 
 HTTP/2 request-count calibration must finish within 1.25 times the target
 measurement duration. Each measured sample must last between target / 1.25
-and target * 1.25 (8–12.5 seconds for the default 10-second workload). This
-budget uses the reference throughput stability envelope: a short sample can
+and target * 1.25 (8–12.5 seconds for the default 10-second workload).
+Exact-workload calibration must lie within target / sqrt(1.25) and
+target * sqrt(1.25), leaving the other half of the multiplicative budget for
+rate drift before measurement. The measured-sample limits remain unchanged.
+This budget uses the reference throughput stability envelope: a short sample can
 underrepresent scheduler and resource costs, while a stalled calibration can
 underestimate the subsequent request count. Every scheduled sample must be
 valid; failed samples cannot be discarded to obtain a passing majority. The

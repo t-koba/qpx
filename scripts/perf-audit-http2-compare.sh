@@ -775,26 +775,27 @@ PY_DURATION
       echo "h2load workload calibration did not complete its planned request count" >&2
       return 1
     fi
-    calibration_plan_valid=false
-    if [ "$((calibration_duration_us * 5))" -ge "$((TARGET_DURATION_SECONDS * 1000000 * 4))" ] \
-      && [ "$((calibration_duration_us * 4))" -le "$((TARGET_DURATION_SECONDS * 1000000 * 5))" ]; then
-      calibration_plan_valid=true
-    fi
-    python3 - "$TMP_DIR/${artifact}.calibration-plan.jsonl" "$proxy" "$calibration_refinement" \
-      "$benchmark_requests" "$calibration_duration_us" "$TARGET_DURATION_SECONDS" "$calibration_plan_valid" <<'PY_PLAN'
+    calibration_plan_valid="$(python3 - "$TMP_DIR/${artifact}.calibration-plan.jsonl" "$proxy" "$calibration_refinement" \
+      "$benchmark_requests" "$calibration_duration_us" "$TARGET_DURATION_SECONDS" <<'PY_PLAN'
 import json
+import math
 import sys
-path, proxy, refinement, requests, elapsed, target, valid = sys.argv[1:]
+path, proxy, refinement, requests, elapsed, target = sys.argv[1:]
+elapsed_us, target_us = int(elapsed), int(target) * 1_000_000
+# Split the multiplicative duration budget between calibration and rate drift.
+valid = 4 * target_us**2 <= 5 * elapsed_us**2 and 4 * elapsed_us**2 <= 5 * target_us**2
 record = {
     "stage": "fixed_workload_calibration", "proxy": proxy,
     "refinement": int(refinement), "requests": int(requests),
     "duration_seconds": int(elapsed) / 1_000_000,
-    "minimum_duration_seconds": float(target) * 0.8,
-    "maximum_duration_seconds": float(target) * 1.25, "valid": valid == "true",
+    "minimum_duration_seconds": float(target) * math.sqrt(0.8),
+    "maximum_duration_seconds": float(target) * math.sqrt(1.25), "valid": valid,
 }
 with open(path, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(record) + "\n")
+print("true" if valid else "false")
 PY_PLAN
+)"
     if [ "$calibration_plan_valid" = true ]; then
       break
     fi
