@@ -835,7 +835,7 @@ pub(in crate::reverse) async fn dispatch_prepared_raw_http1_request(
     Ok(PreparedRawHttp1Response::Generic(proxied.interim, response))
 }
 
-fn take_in_memory_body(
+pub(in crate::reverse) fn take_in_memory_body(
     interim: &[crate::upstream::raw_http1::InterimResponseHead],
     response: &mut Response<Body>,
 ) -> Option<Bytes> {
@@ -1056,6 +1056,32 @@ mod tests {
         let body = take_in_memory_body(&[], &mut response).expect("single body frame");
         assert_eq!(body, Bytes::from_static(b"body"));
         assert!(take_in_memory_body(&[], &mut response).is_none());
+    }
+
+    #[test]
+    fn in_memory_response_fast_path_preserves_a_real_file_region() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+
+        let mut file = tempfile::tempfile().expect("create real file");
+        file.write_all(b"prefix-payload-suffix")
+            .expect("write file");
+        let file = std::sync::Arc::new(file);
+        let mut response =
+            Response::new(Body::from(Bytes::from_static(b"payload")).with_file_region(file, 7, 7));
+
+        assert!(take_in_memory_body(&[], &mut response).is_none());
+        let region = response
+            .body_mut()
+            .take_file_region_without_trailers()
+            .expect("preserved file region");
+        assert_eq!(region.len(), 7);
+        let mut reader = region.file().try_clone().expect("clone file");
+        reader
+            .seek(SeekFrom::Start(region.offset()))
+            .expect("seek file");
+        let mut bytes = vec![0; region.len() as usize];
+        reader.read_exact(&mut bytes).expect("read region");
+        assert_eq!(bytes, b"payload");
     }
 
     #[test]
