@@ -198,7 +198,7 @@ jobs:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
         run: |
           case "$CATEGORY" in
-            http2-client|streaming-native|cache-writer-phases|streaming-scheduler) ;;
+            http2-client|http2-timeline-native|streaming-native|cache-writer-phases|streaming-scheduler) ;;
             *) echo "retained analysis requires a CPU or scheduler diagnostic category" >&2; exit 1 ;;
           esac
           if [[ ! "$SOURCE_RUN" =~ ^[0-9]+$ ]]; then
@@ -492,8 +492,8 @@ jobs:
             streaming-scheduler) mode=--replay-streaming ;;
           esac
           bash scripts/perf-record-scheduler.sh "$mode"
-      - name: decode retained native streaming CPU profiles
-        if: env.CATEGORY == 'streaming-native' && inputs.profile_source_run != ''
+      - name: decode retained native CPU profiles
+        if: (env.CATEGORY == 'streaming-native' || env.CATEGORY == 'http2-timeline-native') && inputs.profile_source_run != ''
         env:
           SOURCE_RUN: ${{ inputs.profile_source_run }}
           GH_TOKEN: ${{ github.token }}
@@ -506,10 +506,16 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > target/perf/native-source-run.json
           python3 scripts/restore-native-profile-binary.py "${profiles[0]}" "$GITHUB_WORKSPACE" target/perf/native-source-run.json
           status=0
-          bash scripts/perf-report-proxy-native.sh streaming "${profiles[0]}" \
-            "$GITHUB_WORKSPACE/target/perf/streaming-compare-logs" || status=1
-          python3 scripts/summarize-splice-batches.py target/perf/streaming-compare-logs/qpxd.log \
-            target/perf/splice-counter-summary.json || status=1
+          case "$CATEGORY" in
+            http2-timeline-native) workload=http2-timeline; logs=http2-compare-logs ;;
+            streaming-native) workload=streaming; logs=streaming-compare-logs ;;
+          esac
+          bash scripts/perf-report-proxy-native.sh "$workload" "${profiles[0]}" \
+            "$GITHUB_WORKSPACE/target/perf/$logs" || status=1
+          if [ "$workload" = streaming ]; then
+            python3 scripts/summarize-splice-batches.py target/perf/streaming-compare-logs/qpxd.log \
+              target/perf/splice-counter-summary.json || status=1
+          fi
           exit "$status"
       - name: summarize retained load-generator CPU profiles
         if: always() && env.CATEGORY == 'http2-client'

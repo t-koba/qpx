@@ -118,6 +118,32 @@ PY
         echo "native workload callsite decoding contains no samples: $sample" >&2
         exit 1
       fi
+      # Preserve sampled instruction pointers even when DWARF unwinding fails.
+      timeout --signal=TERM --kill-after=10s 180s "$QPX_NATIVE_PERF_BIN" script --hide-call-graph --no-inline --ns \
+        --fields comm,pid,tid,time,ip,sym,symoff,dso --time "$window" \
+        -i "$QPX_NATIVE_PROFILE_DIR/$role.data" >"$sample.$callchain_suffix.leaf.txt"
+      python3 - "$sample.$callchain_suffix.txt" "$sample.$callchain_suffix.leaf.txt" <<'PY_LEAF'
+import collections
+from pathlib import Path
+import re
+import sys
+header = re.compile(r"\s(\d+)/(\d+)\s+(\d+\.\d{9}):")
+def records(path, require_ip):
+    found = collections.Counter()
+    for line in Path(path).read_text().splitlines():
+        match = header.search(line)
+        if not match:
+            continue
+        if require_ip and not re.match(r"\s+[0-9a-f]+\s+\S", line[match.end():]):
+            raise SystemExit(f"native CPU sample lacks its instruction pointer: {path}")
+        found[match.groups()] += 1
+    if not found:
+        raise SystemExit(f"native CPU decoding contains no sample identities: {path}")
+    return found
+if records(sys.argv[1], False) != records(sys.argv[2], True):
+    raise SystemExit("native CPU leaf and callchain sample identities differ")
+print("Native CPU sample instruction pointers verified independently of callchains")
+PY_LEAF
     fi
     reports=$((reports + 1))
   done
