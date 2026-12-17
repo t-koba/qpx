@@ -52,6 +52,16 @@ PY
     export QPX_PERF_SCHEDULER_THREADS=1
     set -- bash "$ROOT_DIR/scripts/perf-audit-proxy-compare.sh"
     ;;
+  --http2)
+    name=qpxd
+    additional_name=tokio-rt-worker
+    directory="$ROOT_DIR/target/perf/http2-scheduler"
+    mkdir -p "$directory"
+    prefix="$directory/measurement"
+    export QPX_PERF_NATIVE_IO_TIMELINE=1
+    set -- bash "$ROOT_DIR/scripts/perf-audit-http2-isolated.sh" --phases \
+      "$ROOT_DIR/target/perf/perf-audit-http2-compare.jsonl"
+    ;;
   --replay-cache)
     name=qpxd
     additional_name=tokio-rt-worker
@@ -64,7 +74,7 @@ PY
     prefix="$directory/measurement"
     replay=1
     ;;
-  *) echo "usage: perf-record-scheduler.sh --probe|--measure|--cache|--replay-cache|--replay-streaming" >&2; exit 2 ;;
+  *) echo "usage: perf-record-scheduler.sh --probe|--measure|--cache|--http2|--replay-cache|--replay-streaming" >&2; exit 2 ;;
 esac
 
 check_raw_samples() {

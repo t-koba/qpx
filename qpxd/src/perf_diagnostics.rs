@@ -28,6 +28,7 @@ struct StartedPhase {
     notified_resumptions: u64,
     io_sample_id: u64,
     first_notification_ns: u64,
+    first_resumption_ns: u64,
     #[cfg(target_os = "linux")]
     request_started_monotonic_ns: u64,
     poll_cpu: Option<PollCpu>,
@@ -104,6 +105,7 @@ impl PhaseTimer {
                     notified_resumptions: 0,
                     io_sample_id: 0,
                     first_notification_ns: 0,
+                    first_resumption_ns: 0,
                     #[cfg(target_os = "linux")]
                     request_started_monotonic_ns: 0,
                     poll_cpu: (cfg!(target_os = "linux")
@@ -190,6 +192,7 @@ impl PhaseTimer {
         tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
             io_sample_id = started.io_sample_id, monotonic_before_ns, monotonic_after_ns,
             phase_offset_ns,
+            native_pid = std::process::id(), native_started_tid = native_thread_id(),
             request_started_monotonic_ns = started.request_started_monotonic_ns,
             local = %local, peer = %peer, "native TCP phase identity");
         Ok(())
@@ -208,6 +211,7 @@ impl PhaseTimer {
                 if notified > 0 && notified - 1 <= poll_started {
                     if started.first_notification_ns == 0 {
                         started.first_notification_ns = notified - 1;
+                        started.first_resumption_ns = poll_started;
                     }
                     let notification = (notified - 1).clamp(pending_since, poll_started);
                     started.before_notify_ns += notification - pending_since;
@@ -272,6 +276,12 @@ impl PhaseTimer {
 }
 
 #[cfg(target_os = "linux")]
+fn native_thread_id() -> u32 {
+    // SAFETY: gettid takes no arguments and always succeeds on supported Linux kernels.
+    unsafe { libc::gettid() as u32 }
+}
+
+#[cfg(target_os = "linux")]
 fn native_monotonic_ns() -> std::io::Result<u64> {
     native_clock_ns(libc::CLOCK_MONOTONIC)
 }
@@ -308,6 +318,10 @@ impl Drop for PhaseTimer {
     fn drop(&mut self) {
         if let Some(started) = self.started.as_ref() {
             let completed_thread = std::thread::current().id();
+            #[cfg(target_os = "linux")]
+            let native_completed_tid = (started.io_sample_id > 0).then(native_thread_id);
+            #[cfg(not(target_os = "linux"))]
+            let native_completed_tid = None::<u32>;
             tracing::debug!(target: "qpx_perf_phase", phase = self.phase,
                 elapsed_ns = started.at.elapsed().as_nanos() as u64,
                 sample_interval = if self.phase == "h2_connection_poll" { 1 } else { SAMPLE_INTERVAL },
@@ -322,6 +336,8 @@ impl Drop for PhaseTimer {
                 notified_resumptions = started.notified_resumptions,
                 io_sample_id = started.io_sample_id,
                 first_notification_ns = started.first_notification_ns,
+                first_resumption_ns = started.first_resumption_ns,
+                native_completed_tid,
                 poll_cpu_enabled = started.poll_cpu.is_some(),
                 poll_cpu_samples = started.poll_cpu.as_ref().map_or(0, |cpu| cpu.polls),
                 poll_cpu_errors = started.poll_cpu.as_ref().map_or(0, |cpu| cpu.errors),
@@ -423,9 +439,13 @@ mod tests {
         assert!(sample.notified_resumptions > 0);
         assert!(sample.before_notify_ns > 0);
         assert!(sample.first_notification_ns > 0);
+        assert!(sample.first_resumption_ns >= sample.first_notification_ns);
         #[cfg(target_os = "linux")]
         {
             assert!(sample.io_sample_id > 0);
+            assert!(
+                std::path::Path::new(&format!("/proc/self/task/{}", native_thread_id())).is_dir()
+            );
             let cpu = sample.poll_cpu.as_ref().expect("thread CPU evidence");
             assert_eq!(cpu.polls, sample.polls);
             assert_eq!(cpu.errors, 0);
