@@ -86,7 +86,9 @@ def main():
             (directory / f"{role}.kallsyms").write_bytes(symbols)
             lifecycle["kernel_symbols_sha256"] = hashlib.sha256(symbols).hexdigest()
             lifecycle["kernel_release"] = os.uname().release
-            command.extend(["--call-graph", "dwarf,16384"])
+            # Recorded HTTP/2 caller frames require stack words up to 42 KiB from SP.
+            lifecycle["user_stack_bytes"] = 48 * 1024
+            command.extend(["--call-graph", f"dwarf,{lifecycle['user_stack_bytes']}"])
         command.extend(["-o", str(directory / f"{role}.data"), "--", server, *arguments])
     else:
         # Observe waits and socket ownership without recording payload buffers.

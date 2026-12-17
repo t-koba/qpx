@@ -3821,6 +3821,11 @@ joining different executions. Kernel process validation includes the owned
 server descendants when a profiler wraps qpxd. Real TCP probes, complete
 profiler shutdown and lost-event checks remain required. This diagnostic
 does not replace any acceptance measurement or change a performance gate.
+Native CPU recording retains 48 KiB of user stack: independent replay of
+[recording 50102800129](https://github.com/t-koba/qpx/actions/runs/50102800129)
+found caller stack words beyond the old 16 KiB dump, reaching 42 KiB.
+This fixes a demonstrated capture limit; complete caller recovery still
+requires verification on a new recording.
 TCP arrival searches start immediately before the request write, because a
 response can reach the socket before the response-read phase begins. The read
 duration still excludes the write. An earlier arrival contributes zero network
