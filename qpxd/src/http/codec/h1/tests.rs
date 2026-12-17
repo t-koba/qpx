@@ -143,33 +143,6 @@ fn request_head_parser_marks_empty_path_absolute_form_options() {
 }
 
 #[test]
-fn request_head_parser_promotes_storage_for_many_headers() {
-    let mut raw = b"GET / HTTP/1.1\r\nHost: example.test\r\n".to_vec();
-    for index in 0..40 {
-        raw.extend_from_slice(format!("X-Test-{index}: value\r\n").as_bytes());
-    }
-    raw.extend_from_slice(b"\r\n");
-
-    let parsed = try_parse_http1_request_head(MAX_HEADER_BYTES, &raw)
-        .expect("parse")
-        .expect("complete");
-    assert_eq!(parsed.headers.len(), 41);
-
-    let exact = request_head_with_total_bytes(MAX_HEADER_BYTES);
-    let parsed = try_parse_http1_request_head(MAX_HEADER_BYTES, &exact)
-        .expect("parse exact limit")
-        .expect("complete exact limit");
-    assert_eq!(parsed.consumed, MAX_HEADER_BYTES);
-    let oversized = request_head_with_total_bytes(MAX_HEADER_BYTES + 1);
-    let error = try_parse_http1_request_head(MAX_HEADER_BYTES, &oversized).expect_err("byte limit");
-    assert!(
-        error
-            .downcast_ref::<RequestHeaderFieldsTooLarge>()
-            .is_some()
-    );
-}
-
-#[test]
 fn request_head_parser_rejects_bare_lf_line_endings() {
     // RFC 9112 section 2.2: a recipient may recognize a single LF as a line
     // terminator, but qpx's raw head framing must not accept it: a second
@@ -216,22 +189,6 @@ fn request_head_parser_rejects_whitespace_before_field_name_colon() {
     .expect("valid field line")
     .expect("complete");
     assert_eq!(parsed.headers.len(), 1);
-}
-
-#[test]
-fn request_head_parser_rejects_more_than_maximum_headers() {
-    let mut raw = b"GET / HTTP/1.1\r\nHost: example.test\r\n".to_vec();
-    for index in 0..MAX_HTTP1_REQUEST_HEADERS {
-        raw.extend_from_slice(format!("X-Test-{index}: value\r\n").as_bytes());
-    }
-    raw.extend_from_slice(b"\r\n");
-
-    let error = try_parse_http1_request_head(MAX_HEADER_BYTES, &raw).expect_err("header limit");
-    assert!(
-        error
-            .downcast_ref::<RequestHeaderFieldsTooLarge>()
-            .is_some()
-    );
 }
 
 struct PendingThenDataBody {
@@ -476,25 +433,41 @@ async fn serve_http1_with_interim_parse_errors_send_connection_close() {
 
 #[tokio::test]
 async fn request_header_reader_enforces_count_and_byte_limits() {
-    let mut request = String::from("GET / HTTP/1.1\r\nHost: example.com\r\n");
-    for index in 0..130 {
-        request.push_str(&format!("X-Test-{index}: value\r\n"));
+    for (extra_fields, expected_count) in [
+        (
+            MAX_HTTP1_REQUEST_HEADERS - 1,
+            Some(MAX_HTTP1_REQUEST_HEADERS),
+        ),
+        (MAX_HTTP1_REQUEST_HEADERS, None),
+    ] {
+        let mut request = String::from("GET / HTTP/1.1\r\nHost: example.com\r\n");
+        for index in 0..extra_fields {
+            request.push_str(&format!("X-Test-{index}: value\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut reader = tokio::io::BufReader::with_capacity(4093, std::io::Cursor::new(request));
+        let mut buffer = BytesMut::new();
+        let result = read_http1_request_head(
+            &mut reader,
+            &mut buffer,
+            Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
+        )
+        .await;
+
+        if let Some(expected_count) = expected_count {
+            let parsed = result
+                .expect("read maximum header count")
+                .expect("complete request head");
+            assert_eq!(parsed.headers.len(), expected_count);
+        } else {
+            let error = result.expect_err("one header above maximum");
+            assert!(
+                error
+                    .downcast_ref::<RequestHeaderFieldsTooLarge>()
+                    .is_some()
+            );
+        }
     }
-    request.push_str("\r\n");
-    let mut reader = tokio::io::empty();
-    let mut buffer = BytesMut::from(request.as_bytes());
-    let error = read_http1_request_head(
-        &mut reader,
-        &mut buffer,
-        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
-    )
-    .await
-    .expect_err("header count must be capped");
-    assert!(
-        error
-            .downcast_ref::<RequestHeaderFieldsTooLarge>()
-            .is_some()
-    );
 
     for limit in [1024, MAX_HEADER_BYTES, MAX_HEADER_BYTES + 1] {
         let limits = Http1ReadLimits::new(Duration::from_secs(5), limit);
