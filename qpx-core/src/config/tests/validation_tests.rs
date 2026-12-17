@@ -301,6 +301,92 @@ fn load_config_validates_bearer_identity_sources() {
     }
 }
 
+#[test]
+fn load_config_validates_bearer_dpop_policy() {
+    let config = |dpop: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "jwt",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "api",
+                        "jwks_url": "https://issuer.example/jwks"
+                    },
+                    "claims": {"user_from_sub": true},
+                    "dpop": dpop
+                }
+            }]}
+        })
+    };
+    for dpop in [
+        serde_json::json!({}),
+        serde_json::json!({
+            "required": false,
+            "max_age_seconds": 60,
+            "clock_skew_seconds": 0,
+            "nonce": "server-nonce",
+            "replay_cache_capacity": 4,
+            "algorithms": ["ES256", "RS256", "EdDSA"]
+        }),
+        serde_json::json!({
+            "max_age_seconds": 86_401,
+            "clock_skew_seconds": 3_601,
+            "replay_cache_capacity": 1_000_001
+        }),
+    ] {
+        load_config_value(
+            serde_yaml::to_value(config(dpop)).expect("yaml"),
+            "dpop validation",
+        )
+        .expect("valid DPoP policy");
+    }
+    let cases = [
+        (
+            serde_json::json!({"max_age_seconds": 0}),
+            "must be greater than zero",
+        ),
+        (
+            serde_json::json!({"replay_cache_capacity": 0}),
+            "must be greater than zero",
+        ),
+        (serde_json::json!({"nonce": ""}), "1..512 ASCII non-control"),
+        (
+            serde_json::json!({"nonce": "bad\nnonce"}),
+            "1..512 ASCII non-control",
+        ),
+        (serde_json::json!({"algorithms": []}), "must not be empty"),
+        (
+            serde_json::json!({"algorithms": ["HS256"]}),
+            "unsupported algorithm: HS256",
+        ),
+        (
+            serde_json::json!({"algorithms": ["ES256", "ES256"]}),
+            "contains duplicate ES256",
+        ),
+        (serde_json::json!({"unknown": true}), "unknown field"),
+    ];
+    for (dpop, expected) in cases {
+        let err = load_config_value(
+            serde_yaml::to_value(config(dpop)).expect("yaml"),
+            "dpop validation",
+        )
+        .expect_err("invalid DPoP policy must fail");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
+    }
+}
+
 #[cfg(feature = "tls-rustls")]
 #[test]
 fn load_config_validates_identity_sources_and_policy_context_refs() {

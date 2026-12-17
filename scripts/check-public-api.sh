@@ -99,9 +99,10 @@ check_crate() {
 # ASCII-case-insensitive regex prefixes across prefilter, TLS trust, and destination;
 # callers retain their own normalization and the prefilter's case-sensitive parser.
 # qpx-core exposes edge identity-source configuration for trusted headers, verified mTLS,
-# external Bearer JWT/JWKS and introspection. qpx verifies external credentials and maps them
-# into its decision-service context; qid retains identity issuance, sessions and user policy.
-check_crate qpx-core fc60cd9432684e5a4c0683223cacd5d29c7ada9475ed231f5e945ae975d19973
+# external Bearer JWT/JWKS and introspection, plus optional RFC 9449 DPoP proof primitives and
+# DpopConfig. qpx verifies external credentials and maps them into its decision-service
+# context; qid retains identity issuance, sessions and user policy.
+check_crate qpx-core 5fa49efeb1a0b0244f6263141fbdf52ee20ccdf2a6bfbd8c5c2a9912b7e253c2
 check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

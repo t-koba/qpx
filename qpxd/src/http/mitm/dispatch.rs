@@ -127,6 +127,7 @@ async fn execute_mitm_request(
         state: &state,
         effective_policy: &effective_policy,
         direct_ip: route.direct_remote.ip(),
+        request_scheme: "https",
     })
     .await?
     {

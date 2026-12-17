@@ -11,7 +11,8 @@ use super::ForwardQpxHandler;
 use crate::destination::DestinationInputs;
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
-    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
+    IdentityRequestContext, identity_response_for_error, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use crate::rate_limit::RateLimitContext;
 use anyhow::{Result, anyhow};
@@ -652,12 +653,18 @@ async fn build_connect_policy_context(
         input.conn.remote_addr.ip(),
         &mut sanitized_headers,
     )?;
+    let request_uri = auth_uri
+        .split_once('#')
+        .map(|(uri, _)| uri.to_string())
+        .unwrap_or_else(|| auth_uri.clone());
+    let request_context = IdentityRequestContext::new(req_head.method().as_str(), request_uri);
     let identity = resolve_identity(
         &state,
         &effective_policy,
         input.conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
+        Some(&request_context),
     )
     .await?;
     let destination = state.classify_destination(

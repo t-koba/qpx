@@ -17,7 +17,7 @@ use crate::http::protocol::l7::{
     finalize_response_for_request, finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext, enforce_decision_service,
     identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
 };
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
@@ -115,12 +115,19 @@ pub(super) async fn handle_connect(
         direct_addr.ip(),
         &mut sanitized_headers,
     )?;
+    let request_context = IdentityRequestContext::from_request_parts(
+        req.method().as_str(),
+        req.uri(),
+        &sanitized_headers,
+        "https",
+    );
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
         Some(&sanitized_headers),
         None,
+        request_context.as_ref(),
     )
     .await
     {

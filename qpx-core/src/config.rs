@@ -41,7 +41,7 @@ pub use types::{
     DecisionServiceSignatureAlgorithm, DestinationConflictMode, DestinationDimensionMatchConfig,
     DestinationEvidenceSourceKind, DestinationMatchConfig, DestinationMergeMode,
     DestinationMinConfidenceConfig, DestinationResolutionConfig,
-    DestinationResolutionOverrideConfig, DestinationResolutionPolicyConfig, EdgeConfig,
+    DestinationResolutionOverrideConfig, DestinationResolutionPolicyConfig, DpopConfig, EdgeConfig,
     EjectionConfig, EndpointLifecycleConfig, ExporterCaptureConfig, ExporterConfig,
     ForwardedConfig, FtpConfig, GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode,
     HalfOpenConfig, HeaderCaptureConfig, HeaderControl, HeaderMatch, HealthCheckConfig, HstsConfig,

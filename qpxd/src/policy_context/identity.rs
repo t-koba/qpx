@@ -1,3 +1,4 @@
+use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::runtime::RuntimeState;
 use crate::runtime::auth::AuthenticatedUser;
 use anyhow::{Result, anyhow};
@@ -51,6 +52,57 @@ impl EffectivePolicyContext {
             identity_sources,
             decision_service,
         }
+    }
+}
+
+/// Request facts required to validate an RFC 9449 proof of possession.
+#[derive(Debug, Clone)]
+pub(crate) struct IdentityRequestContext {
+    pub(crate) method: String,
+    pub(crate) request_uri: String,
+}
+
+impl IdentityRequestContext {
+    pub(crate) fn new(method: impl Into<String>, request_uri: impl Into<String>) -> Self {
+        Self {
+            method: method.into(),
+            request_uri: request_uri.into(),
+        }
+    }
+
+    pub(crate) fn from_request_parts(
+        method: &str,
+        uri: &http::Uri,
+        headers: &Headers,
+        default_scheme: &str,
+    ) -> Option<Self> {
+        let request_uri = if uri.scheme().is_some() {
+            uri.to_string()
+        } else {
+            let host = OrdinaryHeaderName::try_from(http::header::HOST)
+                .ok()
+                .and_then(|name| headers.get(&name))
+                .and_then(|value| value.to_str().ok());
+            let authority = uri.authority().map(|value| value.as_str()).or(host)?;
+            let path = uri
+                .path_and_query()
+                .map(|value| value.as_str())
+                .unwrap_or("/");
+            format!("{default_scheme}://{authority}{path}")
+        };
+        Some(Self::new(method, request_uri))
+    }
+
+    pub(crate) fn from_base(base: &BaseRequestFields, default_scheme: &str) -> Option<Self> {
+        let request_uri = if base.uri.scheme().is_some() {
+            base.uri.to_string()
+        } else {
+            let authority = base.authority()?;
+            let path = base.request_uri();
+            let path = if path.is_empty() { "/" } else { path };
+            format!("{default_scheme}://{authority}{path}")
+        };
+        Some(Self::new(base.method.as_str(), request_uri))
     }
 }
 
@@ -391,6 +443,7 @@ pub(crate) async fn resolve_identity(
     direct_peer_ip: IpAddr,
     headers: Option<&Headers>,
     peer_certificates: Option<&[Vec<u8>]>,
+    request: Option<&IdentityRequestContext>,
 ) -> Result<ResolvedIdentity> {
     let mut resolved = ResolvedIdentity::default();
     for source_name in &policy.identity_sources {
@@ -402,7 +455,7 @@ pub(crate) async fn resolve_identity(
             .ok_or_else(|| anyhow!("identity source missing at runtime: {source_name}"))?;
         let extracted = match &source.kind {
             CompiledIdentitySourceKind::Bearer(cfg) => match headers {
-                Some(headers) => cfg.extract(state, headers).await?,
+                Some(headers) => cfg.extract(state, headers, request).await?,
                 None => ResolvedIdentity::default(),
             },
             CompiledIdentitySourceKind::TrustedHeaders(cfg) => headers

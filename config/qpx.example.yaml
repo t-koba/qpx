@@ -172,6 +172,13 @@ security:
         groups_separator: ","
         tenant: tenant
         auth_strength: amr
+      dpop:
+        required: true
+        max_age_seconds: 300
+        clock_skew_seconds: 5
+        replay_cache_capacity: 8192
+        algorithms: [ES256, ES384, RS256, RS384, RS512, EdDSA]
+        # nonce: "server-issued-nonce"
   # Opaque-token alternative for the same edge policy context:
   # - name: external-opaque
   #   type: bearer

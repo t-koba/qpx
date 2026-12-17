@@ -208,8 +208,11 @@ configured JWKS endpoint (asymmetric algorithms only, issuer/audience/`exp`/
 introspection (a boolean `active`), with malformed or invalid credentials
 failing closed as `401` with
 `WWW-Authenticate: Bearer error="invalid_token"` and authority failures as
-`502`. DPoP resource-server checks and signed identity assertions are not
-implemented by qpx. qpx also supports explicitly configured trusted-header and
+`502`. Optional RFC 9449 DPoP resource-server validation verifies the `DPoP`
+authorization/proof relationship, embedded public-key signature, actual
+method/URI, `ath`/`cnf.jkt` token binding, nonce, and bounded replay state,
+returning `DPoP` 401 challenges without exposing credentials. Signed identity
+assertions are not implemented by qpx. qpx also supports explicitly configured trusted-header and
 verified reverse-mTLS subject mapping into configured external decision
 context; those mappings are not a local user-policy decision. qid remains
 responsible for identity issuance, sessions, tokens, user-level policy, and

@@ -161,6 +161,7 @@ async fn prepare_transparent_request(
         state: &state,
         effective_policy: &effective_policy,
         direct_ip: direct_remote.ip(),
+        request_scheme: "http",
     })
     .await?
     {

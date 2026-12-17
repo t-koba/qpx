@@ -81,6 +81,101 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
 }
 
 #[test]
+fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
+    let validator =
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let config = |dpop: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"}
+            }],
+            "security": {"identity_sources": [{
+                "name": "jwt",
+                "type": "bearer",
+                "bearer": {
+                    "source": {
+                        "mode": "jwt",
+                        "issuer": "https://issuer.example",
+                        "audience": "qpx",
+                        "jwks_url": "https://issuer.example/jwks"
+                    },
+                    "claims": {"user_from_sub": true},
+                    "dpop": dpop
+                }
+            }]}
+        })
+    };
+    let load_via_loader = |config: &serde_json::Value| {
+        crate::config::load_config_value(
+            serde_yaml::to_value(config).expect("yaml"),
+            "schema dpop test",
+        )
+    };
+    for (dpop, valid, label) in [
+        (serde_json::json!({}), true, "defaults"),
+        (
+            serde_json::json!({
+                "required": false,
+                "max_age_seconds": 60,
+                "clock_skew_seconds": 0,
+                "nonce": "nonce",
+                "replay_cache_capacity": 4,
+                "algorithms": ["ES256", "RS256", "EdDSA"]
+            }),
+            true,
+            "explicit policy",
+        ),
+        (
+            serde_json::json!({
+                "max_age_seconds": 86_401,
+                "clock_skew_seconds": 3_601,
+                "replay_cache_capacity": 1_000_001
+            }),
+            true,
+            "operator-selected policy values",
+        ),
+        (
+            serde_json::json!({"max_age_seconds": 0}),
+            false,
+            "max_age 0",
+        ),
+        (
+            serde_json::json!({"replay_cache_capacity": 0}),
+            false,
+            "capacity 0",
+        ),
+        (serde_json::json!({"nonce": ""}), false, "empty nonce"),
+        (
+            serde_json::json!({"nonce": "x".repeat(513)}),
+            false,
+            "long nonce",
+        ),
+        (
+            serde_json::json!({"algorithms": []}),
+            false,
+            "empty algorithms",
+        ),
+        (
+            serde_json::json!({"algorithms": ["HS256"]}),
+            false,
+            "symmetric algorithm",
+        ),
+    ] {
+        let config = config(dpop);
+        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
+        let loaded = load_via_loader(&config);
+        assert_eq!(
+            loaded.is_ok(),
+            valid,
+            "{label} loader agreement: {loaded:?}"
+        );
+    }
+}
+
+#[test]
 fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
     let validator =
         jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");

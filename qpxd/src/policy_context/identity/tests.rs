@@ -111,6 +111,7 @@ async fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
         Some(&headers),
         None,
+        None,
     )
     .await
     .expect("trusted identity");
@@ -130,6 +131,7 @@ async fn trusted_headers_map_identity_only_for_trusted_direct_peer() {
         &policy,
         IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
         Some(&headers),
+        None,
         None,
     )
     .await
@@ -230,6 +232,7 @@ async fn trusted_header_sanitization_respects_shared_header_trust() {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
         Some(&from_a),
         None,
+        None,
     )
     .await
     .expect("provider A identity");
@@ -244,6 +247,7 @@ async fn trusted_header_sanitization_respects_shared_header_trust() {
         &policy_b,
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
         Some(&from_a),
+        None,
         None,
     )
     .await
@@ -296,6 +300,7 @@ async fn trusted_header_sanitization_respects_shared_header_trust() {
         IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)),
         Some(&from_untrusted),
         None,
+        None,
     )
     .await
     .expect("no identity from untrusted peer");
@@ -346,6 +351,7 @@ async fn mtls_subject_maps_san_uri_then_subject_cn() {
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         None,
         Some(&with_uri),
+        None,
     )
     .await
     .expect("identity");
@@ -361,14 +367,22 @@ async fn mtls_subject_maps_san_uri_then_subject_cn() {
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         None,
         Some(&fallback),
+        None,
     )
     .await
     .expect("identity");
     assert_eq!(identity.user.as_deref(), Some("bob"));
 
-    let none = resolve_identity(&state, &policy, IpAddr::V4(Ipv4Addr::LOCALHOST), None, None)
-        .await
-        .expect("identity");
+    let none = resolve_identity(
+        &state,
+        &policy,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("identity");
     assert!(none.user.is_none());
     assert!(none.identity_source.is_none());
 }
@@ -409,6 +423,7 @@ async fn mtls_subject_merges_with_trusted_header_identity() {
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         Some(&headers),
         Some(&certs),
+        None,
     )
     .await
     .expect("identity");
@@ -418,4 +433,39 @@ async fn mtls_subject_merges_with_trusted_header_identity() {
         identity.identity_source.as_deref(),
         Some("headers,partner-mtls")
     );
+}
+
+#[test]
+fn identity_request_context_builds_absolute_request_uri() {
+    let mut headers = Headers::new();
+    headers.append(
+        header_name("host"),
+        http::HeaderValue::from_static("api.example:8443"),
+    );
+    let origin: http::Uri = "/resource?x=1".parse().expect("uri");
+    let context = IdentityRequestContext::from_request_parts("GET", &origin, &headers, "https")
+        .expect("origin-form context");
+    assert_eq!(context.method, "GET");
+    assert_eq!(context.request_uri, "https://api.example:8443/resource?x=1");
+
+    let absolute: http::Uri = "https://absolute.example/path?q=1".parse().expect("uri");
+    let context =
+        IdentityRequestContext::from_request_parts("POST", &absolute, &Headers::new(), "http")
+            .expect("absolute context");
+    assert_eq!(context.method, "POST");
+    assert_eq!(context.request_uri, "https://absolute.example/path?q=1");
+
+    use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_request_fields};
+    let request = qpx_core::http_message::Request::from_http(
+        http::Request::builder()
+            .method("POST")
+            .uri("/resource?x=1")
+            .header("host", "api.example")
+            .body(())
+            .expect("request"),
+    );
+    let base = extract_base_request_fields(&request, BaseRequestContext::default());
+    let context = IdentityRequestContext::from_base(&base, "http").expect("base context");
+    assert_eq!(context.method, "POST");
+    assert_eq!(context.request_uri, "http://api.example/resource?x=1");
 }

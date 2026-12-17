@@ -86,14 +86,26 @@ refreshes against a reusable fresh key set are limited per source by the
 positive `jwks_refresh_cooldown_seconds` (default `30`, with no arbitrary upper
 bound). `no-store`, `no-cache`, `private`, and zero-age JWKS
 responses are not retained; without reusable keys, each request fetches the
-configured authority. The standard
-`Authorization: Bearer` header is used; other schemes are ignored by this
-source, malformed/duplicate/invalid credentials return `401` with
-`WWW-Authenticate: Bearer error="invalid_token"`, and required authority
-failures return `502`. A valid request's `Authorization` header is not stripped
+configured authority. The standard `Authorization: Bearer` header is used; when
+an optional `bearer.dpop` policy is configured, `Authorization: DPoP` also
+selects the source and its `DPoP` proof is verified strictly (typ `dpop+jwt`,
+allowed asymmetric algorithm and embedded public JWK signature, actual method
+and request URI, `iat`/`jti`, required access-token `ath` and `cnf.jkt`
+binding, configured nonce, bounded per-source expiring replay cache). DPoP
+defaults are `required: true`, `max_age_seconds: 300` (positive),
+`clock_skew_seconds: 5` (nonnegative), and `replay_cache_capacity: 8192` (positive;
+the configured value bounds retained entries),
+optional `nonce` (1..512 ASCII non-control characters), and the six asymmetric
+algorithms. A DPoP-bound token presented as Bearer is rejected even in optional
+mode. Malformed/duplicate/invalid credentials return `401` with
+`WWW-Authenticate: Bearer error="invalid_token"` (or `DPoP` error
+`invalid_dpop_proof`/`invalid_token`, with `use_dpop_nonce` and `DPoP-Nonce` for
+a nonce failure); required authority failures return `502`. Other authorization
+schemes are ignored by this source and missing credentials produce no identity.
+A valid request's `Authorization` header is not stripped
 before forwarding. JWKS/introspection caches hold token/key state in memory
 with bounded TTLs (introspection caches are bounded LRU keyed only by token
-digest and configured maximum entries). DPoP, signed assertions, static-key alternatives,
+digest and configured maximum entries). Signed assertions, static-key alternatives,
 custom token headers, token issuance, and local user/session authority remain
 outside qpx; see
 [`docs/enterprise-edge-scope.md`](../docs/enterprise-edge-scope.md#identity-context-at-the-edge)
@@ -346,8 +358,9 @@ cargo build -p qpxd -p qpxf
   decisions.
 - Configured `bearer` sources validate JWT access tokens through JWKS (with bounded unknown-key
   refresh and shared-cache directive handling) or opaque tokens through OAuth introspection (with a configurable
-  LRU entry limit) and map only configured claims into identity context; DPoP proofs, signed
-  assertions, token/session issuance, and static-key alternatives are not supported. The generic
+  LRU entry limit), optionally enforce RFC 9449 DPoP proofs with bounded expiring per-source replay
+  state, and map only configured claims into identity context; signed assertions, token/session
+  issuance, and static-key alternatives are not supported. The generic
   decision service excludes incoming `Authorization`, `Proxy-Authorization`, and `Cookie` values;
   selected headers remain caller-supplied facts unless they are mapped by a configured
   trusted-header source.

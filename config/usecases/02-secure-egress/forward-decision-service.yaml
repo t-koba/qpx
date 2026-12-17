@@ -25,6 +25,12 @@ security:
         user_from_sub: true
         groups: groups
         groups_separator: ","
+      dpop:
+        required: true
+        max_age_seconds: 300
+        clock_skew_seconds: 5
+        replay_cache_capacity: 8192
+        algorithms: [ES256, ES384, RS256, RS384, RS512, EdDSA]
   decisions:
     services:
     - name: central-policy

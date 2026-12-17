@@ -18,7 +18,7 @@ use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::{blocked_response as blocked, forbidden_response as forbidden};
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::policy_context::{
-    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode,
+    DecisionServiceEnforcement, DecisionServiceInput, DecisionServiceMode, IdentityRequestContext,
     enforce_decision_service, identity_response_for_error, prepare_decision_service_allow,
     resolve_identity, sanitize_headers_for_policy,
 };
@@ -91,12 +91,14 @@ pub(super) async fn handle_qpx_webtransport_connect(
             .map(|pq| pq.as_str())
             .unwrap_or("/"),
     );
+    let request_context = IdentityRequestContext::new(req_head.method().as_str(), auth_uri);
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
+        Some(&request_context),
     )
     .await
     {

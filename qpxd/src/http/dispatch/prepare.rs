@@ -5,8 +5,8 @@ use crate::http::body::size::{is_observed_body_limit_exceeded, limit_request_bod
 use crate::http::policy::guard::CompiledHttpGuardProfile;
 use crate::http::policy::response_policy::ResponseRuleCandidates;
 use crate::policy_context::{
-    EffectivePolicyContext, ResolvedIdentity, identity_response_for_error, resolve_identity,
-    sanitize_headers_for_policy,
+    EffectivePolicyContext, IdentityRequestContext, ResolvedIdentity, identity_response_for_error,
+    resolve_identity, sanitize_headers_for_policy,
 };
 use anyhow::Result;
 use hyper::Method;
@@ -35,6 +35,7 @@ pub(crate) struct DispatchRequestPrepareInput<'a> {
     pub(crate) effective_policy: &'a EffectivePolicyContext,
     /// Immediate peer; only this address is trusted for identity headers.
     pub(crate) direct_ip: IpAddr,
+    pub(crate) request_scheme: &'a str,
 }
 
 pub(crate) struct PreparedDispatchRequest {
@@ -115,12 +116,19 @@ pub(crate) async fn prepare_dispatch_request(
     };
     tracing::trace!(effective_ip = %input.remote_ip, "preparing dispatch request");
     let sanitized_headers = req.headers().clone();
+    let request_context = IdentityRequestContext::from_request_parts(
+        req.method().as_str(),
+        req.uri(),
+        &sanitized_headers,
+        input.request_scheme,
+    );
     let identity = match resolve_identity(
         input.state,
         input.effective_policy,
         input.direct_ip,
         Some(&sanitized_headers),
         None,
+        request_context.as_ref(),
     )
     .await
     {

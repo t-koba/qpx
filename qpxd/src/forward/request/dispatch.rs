@@ -221,6 +221,7 @@ async fn prepare_forward_request(
         state: &state,
         effective_policy: &effective_policy,
         direct_ip: direct_addr.ip(),
+        request_scheme: "http",
     })
     .await?
     {

@@ -988,6 +988,22 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                                 }
                                             ]
                                         },
+                                        "dpop": {
+                                            "type": ["object", "null"],
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "required": {"type": "boolean"},
+                                                "max_age_seconds": {"type": "integer", "minimum": 1},
+                                                "clock_skew_seconds": {"type": "integer", "minimum": 0},
+                                                "nonce": {"type": ["string", "null"], "minLength": 1, "maxLength": 512},
+                                                "replay_cache_capacity": {"type": "integer", "minimum": 1},
+                                                "algorithms": {
+                                                    "type": "array",
+                                                    "minItems": 1,
+                                                    "items": {"enum": ["ES256", "ES384", "RS256", "RS384", "RS512", "EdDSA"]}
+                                                }
+                                            }
+                                        },
                                         "claims": {
                                             "type": "object",
                                             "additionalProperties": false,

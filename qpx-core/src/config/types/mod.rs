@@ -89,7 +89,7 @@ pub use self::security::{
     DecisionServicePepSignalConfig, DecisionServiceQpxSchemasConfig,
     DecisionServiceRemoteSchemasConfig, DecisionServiceSchemaRefConfig,
     DecisionServiceSchemaResolutionConfig, DecisionServiceSchemasConfig,
-    DecisionServiceSignatureAlgorithm, IdentitySourceConfig, IdentitySourceFromConfig,
+    DecisionServiceSignatureAlgorithm, DpopConfig, IdentitySourceConfig, IdentitySourceFromConfig,
     IdentitySourceHeadersConfig, IdentitySourceKind, LocalUser, MtlsIdentityMapConfig,
     NamedSetConfig, NamedSetKind, OAuth2ClientAuthMethod, OAuth2ClientCredentialsConfig,
     PolicyContextConfig, UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,

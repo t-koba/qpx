@@ -31,7 +31,7 @@ use crate::http::protocol::l7::{
     finalize_response_with_headers_in_place,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext, enforce_decision_service,
     identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
 };
 use crate::rate_limit::RateLimitContext;
@@ -104,12 +104,19 @@ pub(super) async fn handle_h2_extended_connect(
         direct_addr.ip(),
         &mut sanitized_headers,
     )?;
+    let request_context = IdentityRequestContext::from_request_parts(
+        req.method().as_str(),
+        req.uri(),
+        &sanitized_headers,
+        &scheme,
+    );
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
         Some(&sanitized_headers),
         None,
+        request_context.as_ref(),
     )
     .await
     {
@@ -569,12 +576,19 @@ async fn handle_h2_connect_tcp(
     let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
     #[cfg(not(feature = "auth-basic"))]
     let auth_headers = sanitized_headers.clone();
+    let request_context = IdentityRequestContext::from_request_parts(
+        req.method().as_str(),
+        req.uri(),
+        &sanitized_headers,
+        &scheme,
+    );
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
         Some(&sanitized_headers),
         None,
+        request_context.as_ref(),
     )
     .await
     {

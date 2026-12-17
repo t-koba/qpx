@@ -18,7 +18,7 @@ use crate::http3::server::{
     send_h3_static_response,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, enforce_decision_service,
+    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext, enforce_decision_service,
     identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
 };
 use anyhow::{Result, anyhow};
@@ -64,6 +64,7 @@ pub(crate) async fn prepare_h3_connect_request(
     let authority_host_for_validation = target.authority_host_for_validation;
     let authority_port_for_validation = target.authority_port_for_validation;
     let auth_uri = target.auth_uri;
+    let request_scheme = req_head.uri().scheme_str().unwrap_or("https");
     macro_rules! reject_bad_request {
         ($message:expr) => {
             send_h3_static_response(
@@ -113,12 +114,19 @@ pub(crate) async fn prepare_h3_connect_request(
         conn.remote_addr.ip(),
         &mut sanitized_headers,
     )?;
+    let request_context = IdentityRequestContext::from_request_parts(
+        req_head.method().as_str(),
+        req_head.uri(),
+        &sanitized_headers,
+        request_scheme,
+    );
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
         conn.remote_addr.ip(),
         Some(&sanitized_headers),
         None,
+        request_context.as_ref(),
     )
     .await
     {

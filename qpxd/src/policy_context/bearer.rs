@@ -1,4 +1,4 @@
-use super::identity::ResolvedIdentity;
+use super::identity::{IdentityRequestContext, ResolvedIdentity};
 use crate::runtime::RuntimeState;
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
@@ -7,7 +7,14 @@ use http_body_util::BodyExt as _;
 use hyper::Request;
 use lru::LruCache;
 use parking_lot::Mutex;
-use qpx_core::config::{BearerClaimsConfig, BearerIdentityConfig, BearerIdentitySourceConfig};
+use qpx_core::config::{
+    BearerClaimsConfig, BearerIdentityConfig, BearerIdentitySourceConfig, DpopConfig,
+};
+use qpx_core::dpop::{
+    DpopAlgorithm, DpopError, DpopJwk, DpopPolicy, DpopReplayError, DpopReplayKey, DpopReplayStore,
+    DpopSignatureError, DpopSignatureVerifier, DpopValidationContext, access_token_jkt,
+    validate_dpop,
+};
 use qpx_core::http_message::{
     Headers, OrdinaryHeaderMut, OrdinaryHeaderName, Response as OwnerResponse,
 };
@@ -17,6 +24,7 @@ use ring::signature;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use thiserror::Error;
@@ -28,17 +36,82 @@ const MAX_AUTHORITY_RESPONSE_BYTES: usize = 1024 * 1024;
 const DEFAULT_JWKS_MAX_AGE_SECONDS: u64 = 300;
 const MAX_JWKS_CACHE_SECONDS: u64 = 3600;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DpopAuthErrorCode {
+    InvalidProof,
+    UseNonce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthenticationErrorCode {
+    Dpop(DpopAuthErrorCode),
+    DpopInvalidToken,
+    BearerInvalidToken,
+}
+
 #[derive(Debug, Error)]
 #[error("{detail}")]
 pub(crate) struct BearerAuthenticationError {
     detail: String,
+    nonce: Option<String>,
+    code: AuthenticationErrorCode,
 }
 
 impl BearerAuthenticationError {
+    fn new(detail: impl Into<String>, nonce: Option<&str>) -> Self {
+        Self {
+            detail: detail.into(),
+            nonce: nonce.map(str::to_string),
+            code: AuthenticationErrorCode::Dpop(DpopAuthErrorCode::InvalidProof),
+        }
+    }
+
+    fn with_nonce_challenge(detail: impl Into<String>, nonce: Option<&str>) -> Self {
+        Self {
+            detail: detail.into(),
+            nonce: nonce.map(str::to_string),
+            code: AuthenticationErrorCode::Dpop(DpopAuthErrorCode::UseNonce),
+        }
+    }
+
+    fn dpop_invalid_token(detail: impl Into<String>, nonce: Option<&str>) -> Self {
+        Self {
+            detail: detail.into(),
+            nonce: nonce.map(str::to_string),
+            code: AuthenticationErrorCode::DpopInvalidToken,
+        }
+    }
+
     fn invalid_token(detail: impl Into<String>) -> Self {
         Self {
             detail: detail.into(),
+            nonce: None,
+            code: AuthenticationErrorCode::BearerInvalidToken,
         }
+    }
+
+    fn nonce(&self) -> Option<&str> {
+        self.nonce.as_deref()
+    }
+
+    fn challenge(&self) -> &'static str {
+        match self.code {
+            AuthenticationErrorCode::Dpop(DpopAuthErrorCode::InvalidProof) => {
+                "DPoP error=\"invalid_dpop_proof\""
+            }
+            AuthenticationErrorCode::Dpop(DpopAuthErrorCode::UseNonce) => {
+                "DPoP error=\"use_dpop_nonce\""
+            }
+            AuthenticationErrorCode::DpopInvalidToken => "DPoP error=\"invalid_token\"",
+            AuthenticationErrorCode::BearerInvalidToken => "Bearer error=\"invalid_token\"",
+        }
+    }
+
+    fn is_dpop(&self) -> bool {
+        matches!(
+            self.code,
+            AuthenticationErrorCode::Dpop(_) | AuthenticationErrorCode::DpopInvalidToken
+        )
     }
 }
 
@@ -62,8 +135,8 @@ pub(crate) fn identity_response_for_error(
     proxy_name: &str,
     error: &anyhow::Error,
 ) -> Option<Result<OwnerResponse<Body>>> {
-    if error.downcast_ref::<BearerAuthenticationError>().is_some() {
-        return Some(authentication_response(method, version, proxy_name));
+    if let Some(error) = error.downcast_ref::<BearerAuthenticationError>() {
+        return Some(authentication_response(method, version, proxy_name, error));
     }
     if error.downcast_ref::<BearerAuthorityError>().is_some() {
         return Some(authority_response(method, version, proxy_name));
@@ -75,16 +148,35 @@ fn authentication_response(
     method: &http::Method,
     version: http::Version,
     proxy_name: &str,
+    error: &BearerAuthenticationError,
 ) -> Result<OwnerResponse<Body>> {
-    problem_response(
+    let title = if error.is_dpop() {
+        "DPoP authentication required"
+    } else {
+        "Bearer authentication required"
+    };
+    let mut response = problem_response(
         method,
         version,
         proxy_name,
         http::StatusCode::UNAUTHORIZED,
-        "Bearer authentication required",
-        "The Bearer credential is invalid or expired.".to_string(),
-        Some("Bearer error=\"invalid_token\""),
-    )
+        title,
+        if error.is_dpop() {
+            "The DPoP proof or bound token is invalid."
+        } else {
+            "The Bearer token is invalid."
+        }
+        .to_string(),
+        Some(error.challenge()),
+    )?;
+    if error.is_dpop()
+        && let Some(nonce) = error.nonce()
+    {
+        response
+            .headers_mut()
+            .insert(OrdinaryHeaderName::try_from("dpop-nonce")?, nonce.parse()?);
+    }
+    Ok(response)
 }
 
 fn authority_response(
@@ -136,6 +228,202 @@ pub(super) struct CompiledBearerIdentity {
     name: String,
     claims: CompiledBearerClaims,
     source: BearerSource,
+    dpop: Option<DpopRuntime>,
+}
+
+#[derive(Debug)]
+struct DpopRuntime {
+    required: bool,
+    policy: DpopPolicy,
+    algorithms: Vec<DpopAlgorithm>,
+    nonce: Option<String>,
+    replay: Mutex<DpopReplayCache>,
+}
+
+#[derive(Debug)]
+struct DpopReplayCache {
+    entries: HashMap<(String, String), i128>,
+    capacity: usize,
+    lifetime_seconds: i128,
+}
+
+struct LockedDpopReplayStore<'a>(&'a Mutex<DpopReplayCache>);
+
+impl DpopReplayStore for LockedDpopReplayStore<'_> {
+    fn check_and_store(&mut self, key: &DpopReplayKey) -> std::result::Result<(), DpopReplayError> {
+        self.0.lock().check_and_store(key)
+    }
+}
+
+impl DpopRuntime {
+    fn from_config(config: &DpopConfig) -> Result<Self> {
+        if config.max_age_seconds == 0 {
+            return Err(anyhow!("DPoP max_age_seconds must be greater than zero"));
+        }
+        if config.replay_cache_capacity == 0 {
+            return Err(anyhow!(
+                "DPoP replay_cache_capacity must be greater than zero"
+            ));
+        }
+        let policy = DpopPolicy::new(config.max_age_seconds, config.clock_skew_seconds)
+            .map_err(|error| anyhow!("invalid DPoP policy: {error}"))?;
+        let algorithms = config
+            .algorithms
+            .iter()
+            .map(|algorithm| {
+                let algorithm = DpopAlgorithm::parse(algorithm.trim())
+                    .map_err(|error| anyhow!("invalid DPoP algorithm: {error}"))?;
+                if !matches!(
+                    algorithm,
+                    DpopAlgorithm::Es256
+                        | DpopAlgorithm::Es384
+                        | DpopAlgorithm::Rs256
+                        | DpopAlgorithm::Rs384
+                        | DpopAlgorithm::Rs512
+                        | DpopAlgorithm::Ed25519
+                ) {
+                    return Err(anyhow!(
+                        "DPoP algorithm {} is unavailable in the ring backend",
+                        algorithm.as_str()
+                    ));
+                }
+                Ok(algorithm)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if algorithms.is_empty() {
+            return Err(anyhow!("DPoP algorithm allow-list must not be empty"));
+        }
+        let lifetime_seconds =
+            i128::from(config.max_age_seconds) + i128::from(config.clock_skew_seconds);
+        Ok(Self {
+            required: config.required,
+            policy,
+            algorithms,
+            nonce: config.nonce.clone(),
+            replay: Mutex::new(DpopReplayCache {
+                entries: HashMap::new(),
+                capacity: config.replay_cache_capacity,
+                lifetime_seconds,
+            }),
+        })
+    }
+
+    fn validate(
+        &self,
+        headers: &Headers,
+        access_token: &str,
+        payload: &Value,
+        request: &IdentityRequestContext,
+    ) -> Result<()> {
+        let expected_jkt = access_token_jkt(payload).map_err(|_| {
+            BearerAuthenticationError::dpop_invalid_token(
+                "DPoP token binding claim is invalid",
+                self.nonce.as_deref(),
+            )
+        })?;
+        let context = DpopValidationContext {
+            method: request.method.as_str(),
+            request_uri: request.request_uri.as_str(),
+            access_token: Some(access_token),
+            expected_jkt: Some(expected_jkt.as_str()),
+            expected_nonce: self.nonce.as_deref(),
+            now: unix_seconds(),
+        };
+        let verifier = RingDpopSignatureVerifier {
+            algorithms: &self.algorithms,
+        };
+        let mut replay = LockedDpopReplayStore(&self.replay);
+        validate_dpop(headers, &context, self.policy, &verifier, &mut replay).map_err(|error| {
+            let detail = format!("DPoP validation failed: {error}");
+            if matches!(error, DpopError::InvalidNonce) {
+                BearerAuthenticationError::with_nonce_challenge(detail, self.nonce.as_deref())
+            } else {
+                BearerAuthenticationError::new(detail, self.nonce.as_deref())
+            }
+        })?;
+        Ok(())
+    }
+}
+
+impl DpopReplayStore for DpopReplayCache {
+    fn check_and_store(&mut self, key: &DpopReplayKey) -> std::result::Result<(), DpopReplayError> {
+        let now = i128::from(unix_seconds());
+        // Proof acceptance is inclusive of `iat + lifetime`, so retention
+        // must be inclusive too: purging at `expires_at == now` would let a
+        // still-valid proof replay in its final second.
+        self.entries.retain(|_, expires_at| *expires_at >= now);
+        let replay_key = (key.jkt.clone(), key.jti.clone());
+        if self.entries.contains_key(&replay_key) {
+            return Err(DpopReplayError::Replay);
+        }
+        if self.entries.len() >= self.capacity {
+            return Err(DpopReplayError::Unavailable);
+        }
+        let expires_at = (i128::from(key.iat) + self.lifetime_seconds).max(now + 1);
+        self.entries.insert(replay_key, expires_at);
+        Ok(())
+    }
+}
+
+struct RingDpopSignatureVerifier<'a> {
+    algorithms: &'a [DpopAlgorithm],
+}
+
+impl DpopSignatureVerifier for RingDpopSignatureVerifier<'_> {
+    fn verify(
+        &self,
+        algorithm: DpopAlgorithm,
+        key: &DpopJwk,
+        signing_input: &[u8],
+        signature_bytes: &[u8],
+    ) -> std::result::Result<(), DpopSignatureError> {
+        if !self.algorithms.contains(&algorithm) {
+            return Err(DpopSignatureError::Unavailable);
+        }
+        let (verification_algorithm, public_key): (
+            &'static dyn signature::VerificationAlgorithm,
+            Vec<u8>,
+        ) = match algorithm {
+            DpopAlgorithm::Es256 => (
+                &signature::ECDSA_P256_SHA256_FIXED,
+                key.ec_uncompressed_point()
+                    .ok_or(DpopSignatureError::Invalid)?,
+            ),
+            DpopAlgorithm::Es384 => (
+                &signature::ECDSA_P384_SHA384_FIXED,
+                key.ec_uncompressed_point()
+                    .ok_or(DpopSignatureError::Invalid)?,
+            ),
+            DpopAlgorithm::Rs256 => (
+                &signature::RSA_PKCS1_2048_8192_SHA256,
+                der_rsa_public_key(
+                    key.n_bytes().ok_or(DpopSignatureError::Invalid)?,
+                    key.e_bytes().ok_or(DpopSignatureError::Invalid)?,
+                ),
+            ),
+            DpopAlgorithm::Rs384 => (
+                &signature::RSA_PKCS1_2048_8192_SHA384,
+                der_rsa_public_key(
+                    key.n_bytes().ok_or(DpopSignatureError::Invalid)?,
+                    key.e_bytes().ok_or(DpopSignatureError::Invalid)?,
+                ),
+            ),
+            DpopAlgorithm::Rs512 => (
+                &signature::RSA_PKCS1_2048_8192_SHA512,
+                der_rsa_public_key(
+                    key.n_bytes().ok_or(DpopSignatureError::Invalid)?,
+                    key.e_bytes().ok_or(DpopSignatureError::Invalid)?,
+                ),
+            ),
+            DpopAlgorithm::Ed25519 => (
+                &signature::ED25519,
+                key.x_bytes().ok_or(DpopSignatureError::Invalid)?.to_vec(),
+            ),
+        };
+        signature::UnparsedPublicKey::new(verification_algorithm, public_key)
+            .verify(signing_input, signature_bytes)
+            .map_err(|_| DpopSignatureError::Invalid)
+    }
 }
 
 #[derive(Debug)]
@@ -349,10 +637,16 @@ impl CompiledBearerIdentity {
                 })
             }
         };
+        let dpop = config
+            .dpop
+            .as_ref()
+            .map(DpopRuntime::from_config)
+            .transpose()?;
         Ok(Self {
             name: name.to_string(),
             claims: CompiledBearerClaims::from_config(&config.claims),
             source,
+            dpop,
         })
     }
 
@@ -360,17 +654,34 @@ impl CompiledBearerIdentity {
         &self,
         state: &RuntimeState,
         headers: &Headers,
+        request: Option<&IdentityRequestContext>,
     ) -> Result<ResolvedIdentity> {
-        let token = match bearer_token(headers) {
-            Ok(token) => token,
+        let authorization = match authorization_token(headers, self.dpop.is_some()) {
+            Ok(authorization) => authorization,
             Err(message) => {
+                if let Some(dpop) = self.dpop.as_ref() {
+                    return Err(BearerAuthenticationError::new(
+                        format!("bearer authorization rejected: {message}"),
+                        dpop.nonce.as_deref(),
+                    )
+                    .into());
+                }
                 return Err(BearerAuthenticationError::invalid_token(format!(
                     "bearer authorization rejected: {message}"
                 ))
                 .into());
             }
         };
-        let Some(token) = token else {
+        let Some((token, dpop_scheme)) = authorization else {
+            if let Some(dpop) = self.dpop.as_ref()
+                && headers.contains_key(&dpop_header_name()?)
+            {
+                return Err(BearerAuthenticationError::dpop_invalid_token(
+                    "DPoP authorization is required",
+                    dpop.nonce.as_deref(),
+                )
+                .into());
+            }
             return Ok(ResolvedIdentity::default());
         };
         let payload = match &self.source {
@@ -389,12 +700,59 @@ impl CompiledBearerIdentity {
                 {
                     return Err(error);
                 }
-                return Err(BearerAuthenticationError::invalid_token(format!(
-                    "bearer token rejected: {error}"
-                ))
-                .into());
+                let detail = format!("bearer token rejected: {error}");
+                let error = if let Some(dpop) = self.dpop.as_ref()
+                    && dpop_scheme
+                {
+                    BearerAuthenticationError::dpop_invalid_token(detail, dpop.nonce.as_deref())
+                } else {
+                    BearerAuthenticationError::invalid_token(detail)
+                };
+                return Err(error.into());
             }
         };
+        if let Some(dpop) = self.dpop.as_ref() {
+            if dpop_scheme {
+                let request = request.ok_or_else(|| {
+                    BearerAuthenticationError::new(
+                        "DPoP validation requires an HTTP request context",
+                        dpop.nonce.as_deref(),
+                    )
+                })?;
+                dpop.validate(headers, token, &payload, request)?;
+            } else if dpop.required {
+                return Err(BearerAuthenticationError::new(
+                    "DPoP authorization scheme is required",
+                    dpop.nonce.as_deref(),
+                )
+                .into());
+            } else if headers.contains_key(&dpop_header_name()?) {
+                return Err(BearerAuthenticationError::new(
+                    "DPoP proof requires the DPoP authorization scheme",
+                    dpop.nonce.as_deref(),
+                )
+                .into());
+            } else if payload
+                .get("cnf")
+                .and_then(Value::as_object)
+                .is_some_and(|cnf| cnf.contains_key("jkt"))
+            {
+                if access_token_jkt(&payload).is_err() {
+                    return Err(BearerAuthenticationError::invalid_token(
+                        "DPoP token binding claim is invalid",
+                    )
+                    .into());
+                }
+                // RFC 9449 section 7.2: a DPoP-bound token presented as
+                // Bearer without proof is a downgrade and must be rejected
+                // even when DPoP is optional.
+                return Err(BearerAuthenticationError::new(
+                    "DPoP-bound access token requires the DPoP authorization scheme",
+                    dpop.nonce.as_deref(),
+                )
+                .into());
+            }
+        }
         Ok(self.claims.extract(&self.name, &payload))
     }
 }
@@ -414,7 +772,14 @@ fn parse_authority_url(raw: &str, context: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn bearer_token(headers: &Headers) -> std::result::Result<Option<&str>, &'static str> {
+fn dpop_header_name() -> Result<OrdinaryHeaderName> {
+    Ok(OrdinaryHeaderName::try_from("dpop")?)
+}
+
+fn authorization_token(
+    headers: &Headers,
+    dpop_enabled: bool,
+) -> std::result::Result<Option<(&str, bool)>, &'static str> {
     let name = OrdinaryHeaderName::try_from("authorization")
         .map_err(|_| "authorization field name is invalid")?;
     let mut values = headers.get_all(&name);
@@ -435,9 +800,16 @@ fn bearer_token(headers: &Headers) -> std::result::Result<Option<&str>, &'static
         .find(|c: char| c.is_ascii_whitespace())
         .unwrap_or(value.len());
     let scheme = &value[..scheme_end];
-    if !scheme.eq_ignore_ascii_case("bearer") {
+    let dpop_scheme = if scheme.eq_ignore_ascii_case("dpop") {
+        if !dpop_enabled {
+            return Ok(None);
+        }
+        true
+    } else if scheme.eq_ignore_ascii_case("bearer") {
+        false
+    } else {
         return Ok(None);
-    }
+    };
     let rest = &value[scheme_end..];
     if !rest.starts_with(' ') {
         return Err("bearer field is malformed");
@@ -446,7 +818,7 @@ fn bearer_token(headers: &Headers) -> std::result::Result<Option<&str>, &'static
     if token.is_empty() || token.contains(char::is_whitespace) {
         return Err("bearer field is malformed");
     }
-    Ok(Some(token))
+    Ok(Some((token, dpop_scheme)))
 }
 
 impl JwtSource {
@@ -1140,10 +1512,12 @@ fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy_context::{EffectivePolicyContext, IdentityRequestContext};
     use crate::runtime::Runtime;
     use qpx_core::config::Config;
     use ring::signature::{EcdsaKeyPair, KeyPair as _};
     use serde_json::json;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
@@ -1343,6 +1717,53 @@ mod tests {
                 "y": URL_SAFE_NO_PAD.encode(&self.public[33..65]),
             })
         }
+
+        fn dpop_jwk(&self) -> Value {
+            json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "alg": "ES256",
+                "use": "sig",
+                "x": URL_SAFE_NO_PAD.encode(&self.public[1..33]),
+                "y": URL_SAFE_NO_PAD.encode(&self.public[33..65]),
+            })
+        }
+
+        fn dpop_jkt(&self) -> String {
+            DpopJwk::Ec {
+                crv: "P-256".to_string(),
+                x: URL_SAFE_NO_PAD.encode(&self.public[1..33]),
+                y: URL_SAFE_NO_PAD.encode(&self.public[33..65]),
+                x_bytes: self.public[1..33].to_vec(),
+                y_bytes: self.public[33..65].to_vec(),
+            }
+            .thumbprint()
+        }
+
+        fn dpop_proof(
+            &self,
+            method: &str,
+            uri: &str,
+            token: &str,
+            nonce: Option<&str>,
+            jti: &str,
+            iat: i64,
+        ) -> String {
+            let mut payload = json!({
+                "htm": method,
+                "htu": uri,
+                "iat": iat,
+                "jti": jti,
+                "ath": qpx_core::dpop::access_token_hash(token).expect("ath"),
+            });
+            if let Some(nonce) = nonce {
+                payload["nonce"] = json!(nonce);
+            }
+            self.sign_with_header(
+                json!({"typ": "dpop+jwt", "alg": "ES256", "jwk": self.dpop_jwk()}),
+                &payload,
+            )
+        }
     }
 
     fn encode_segment(value: &Value) -> String {
@@ -1396,6 +1817,54 @@ mod tests {
         }))
         .expect("bearer config");
         CompiledBearerIdentity::from_config("bearer", &config).expect("compile bearer")
+    }
+
+    fn compile_bearer_with_dpop(
+        source: Value,
+        claims: Value,
+        timeout_ms: u64,
+        dpop: Value,
+    ) -> CompiledBearerIdentity {
+        let config: BearerIdentityConfig = serde_json::from_value(json!({
+            "authority_timeout_ms": timeout_ms,
+            "source": source,
+            "claims": claims,
+            "dpop": dpop,
+        }))
+        .expect("bearer config");
+        CompiledBearerIdentity::from_config("bearer", &config).expect("compile bearer")
+    }
+
+    fn dpop_headers(token: &str, proof: &str) -> Headers {
+        let mut headers = authorization_headers(&format!("DPoP {token}"));
+        headers.append(
+            dpop_header_name().expect("dpop header"),
+            http::HeaderValue::from_str(proof).expect("proof header"),
+        );
+        headers
+    }
+
+    fn assert_dpop_authentication(
+        error: &anyhow::Error,
+        detail_contains: &str,
+        challenge: &str,
+        nonce: Option<&str>,
+    ) {
+        assert!(
+            error.downcast_ref::<BearerAuthenticationError>().is_some(),
+            "expected authentication error, got {error:#}"
+        );
+        assert!(
+            error.to_string().contains(detail_contains),
+            "expected {detail_contains:?} in {error}"
+        );
+        let response =
+            identity_response_for_error(&http::Method::GET, http::Version::HTTP_11, "qpx", error)
+                .expect("identity response")
+                .expect("response build");
+        assert_eq!(response.status(), http::StatusCode::UNAUTHORIZED);
+        assert_eq!(header_value(&response, "www-authenticate"), Some(challenge));
+        assert_eq!(header_value(&response, "dpop-nonce"), nonce);
     }
 
     fn jwt_identity(
@@ -1474,27 +1943,638 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dpop_jwt_verifies_proof_and_rejects_replay_binding_and_policy_failures() {
+        let state = test_runtime_state();
+        let signer = Es256Signer::generate();
+        let other = Es256Signer::generate();
+        let jwks = serde_json::to_string(&json!({"keys": [signer.jwk("k1")]})).unwrap();
+        let (addr, _requests) = spawn_authority(vec![ServerAction::json(jwks)]).await;
+        let source = json!({
+            "mode": "jwt",
+            "issuer": "https://issuer.example",
+            "audience": "api",
+            "algorithms": ["ES256"],
+            "jwks_url": format!("http://{addr}/jwks"),
+            "clock_skew_seconds": 30,
+        });
+        let identity = compile_bearer_with_dpop(
+            source,
+            full_claims(),
+            300,
+            json!({
+                "required": true,
+                "max_age_seconds": 30,
+                "clock_skew_seconds": 0,
+                "nonce": "server-nonce",
+                "replay_cache_capacity": 2,
+                "algorithms": ["ES256"],
+            }),
+        );
+
+        let empty = identity
+            .extract(&state, &Headers::new(), None)
+            .await
+            .expect("no credential");
+        assert!(empty.user.is_none());
+
+        let now = now();
+        let mut token_payload = jwt_payload();
+        token_payload["cnf"] = json!({"jkt": signer.dpop_jkt()});
+        let token = signer.sign("k1", &token_payload);
+        let request = IdentityRequestContext::new("GET", "https://api.example/resource?cache=1");
+        let htu = "https://api.example/resource";
+        let proof = signer.dpop_proof("GET", htu, &token, Some("server-nonce"), "proof-1", now);
+        let headers = dpop_headers(&token, &proof);
+        let resolved = identity
+            .extract(&state, &headers, Some(&request))
+            .await
+            .expect("valid DPoP request");
+        assert_eq!(resolved.user.as_deref(), Some("alice"));
+
+        let error = identity
+            .extract(&state, &headers, Some(&request))
+            .await
+            .expect_err("replayed proof must fail");
+        assert_dpop_authentication(
+            &error,
+            "replayed",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("server-nonce"),
+        );
+
+        let no_context_proof =
+            signer.dpop_proof("GET", htu, &token, Some("server-nonce"), "proof-2", now);
+        let error = identity
+            .extract(&state, &dpop_headers(&token, &no_context_proof), None)
+            .await
+            .expect_err("missing request context must fail closed");
+        assert_dpop_authentication(
+            &error,
+            "requires an HTTP request context",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("server-nonce"),
+        );
+
+        let error = identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                Some(&request),
+            )
+            .await
+            .expect_err("required DPoP rejects Bearer");
+        assert_dpop_authentication(
+            &error,
+            "DPoP authorization scheme is required",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("server-nonce"),
+        );
+
+        let wrong_nonce = signer.dpop_proof("GET", htu, &token, Some("wrong"), "proof-3", now);
+        let error = identity
+            .extract(&state, &dpop_headers(&token, &wrong_nonce), Some(&request))
+            .await
+            .expect_err("wrong nonce must fail");
+        assert_dpop_authentication(
+            &error,
+            "nonce",
+            r#"DPoP error="use_dpop_nonce""#,
+            Some("server-nonce"),
+        );
+
+        let payload = json!({
+            "htm": "GET",
+            "htu": htu,
+            "iat": now,
+            "jti": "bad-proof",
+            "ath": qpx_core::dpop::access_token_hash(&token).expect("ath"),
+            "nonce": "server-nonce",
+        });
+        let sign_proof = |header: Value, payload: &Value| signer.sign_with_header(header, payload);
+        let dpop_header = json!({"typ": "dpop+jwt", "alg": "ES256", "jwk": signer.dpop_jwk()});
+        let bad_cases = [
+            (
+                "method mismatch",
+                sign_proof(dpop_header.clone(), &{
+                    let mut payload = payload.clone();
+                    payload["htm"] = json!("POST");
+                    payload
+                }),
+            ),
+            (
+                "htu query",
+                sign_proof(dpop_header.clone(), &{
+                    let mut payload = payload.clone();
+                    payload["htu"] = json!("https://api.example/resource?cache=1");
+                    payload
+                }),
+            ),
+            (
+                "ath mismatch",
+                sign_proof(dpop_header.clone(), &{
+                    let mut payload = payload.clone();
+                    payload["ath"] =
+                        json!(qpx_core::dpop::access_token_hash("other").expect("ath"));
+                    payload
+                }),
+            ),
+            (
+                "missing ath",
+                sign_proof(dpop_header.clone(), &{
+                    let mut payload = payload.clone();
+                    payload.as_object_mut().unwrap().remove("ath");
+                    payload
+                }),
+            ),
+            (
+                "stale iat",
+                sign_proof(dpop_header.clone(), &{
+                    let mut payload = payload.clone();
+                    payload["iat"] = json!(now - 120);
+                    payload
+                }),
+            ),
+            (
+                "wrong proof typ",
+                sign_proof(
+                    json!({"typ": "JWT", "alg": "ES256", "jwk": signer.dpop_jwk()}),
+                    &payload,
+                ),
+            ),
+            (
+                "wrong signature",
+                other.sign_with_header(dpop_header.clone(), &payload),
+            ),
+        ];
+        for (label, proof) in bad_cases {
+            let error = identity
+                .extract(&state, &dpop_headers(&token, &proof), Some(&request))
+                .await
+                .expect_err(label);
+            assert_dpop_authentication(
+                &error,
+                "DPoP validation failed",
+                r#"DPoP error="invalid_dpop_proof""#,
+                Some("server-nonce"),
+            );
+            assert!(!error.to_string().contains(&token), "{label}: {error}");
+            assert!(!error.to_string().contains(&proof), "{label}: {error}");
+        }
+
+        let mut wrong_binding = jwt_payload();
+        wrong_binding["cnf"] = json!({"jkt": other.dpop_jkt()});
+        let bound_token = signer.sign("k1", &wrong_binding);
+        let proof = signer.dpop_proof(
+            "GET",
+            htu,
+            &bound_token,
+            Some("server-nonce"),
+            "binding-mismatch",
+            now,
+        );
+        let error = identity
+            .extract(&state, &dpop_headers(&bound_token, &proof), Some(&request))
+            .await
+            .expect_err("token cnf.jkt mismatch");
+        assert_dpop_authentication(
+            &error,
+            "cnf.jkt",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("server-nonce"),
+        );
+
+        let unbound_token = signer.sign("k1", &jwt_payload());
+        let proof = signer.dpop_proof(
+            "GET",
+            htu,
+            &unbound_token,
+            Some("server-nonce"),
+            "unbound",
+            now,
+        );
+        let error = identity
+            .extract(
+                &state,
+                &dpop_headers(&unbound_token, &proof),
+                Some(&request),
+            )
+            .await
+            .expect_err("DPoP requires cnf.jkt");
+        assert_dpop_authentication(
+            &error,
+            "binding claim",
+            r#"DPoP error="invalid_token""#,
+            Some("server-nonce"),
+        );
+    }
+
+    #[tokio::test]
+    async fn dpop_optional_mode_preserves_unbound_bearer_and_rejects_downgrade() {
+        let state = test_runtime_state();
+        let signer = Es256Signer::generate();
+        let jwks = serde_json::to_string(&json!({"keys": [signer.jwk("k1")]})).unwrap();
+        let (addr, _requests) = spawn_authority(vec![ServerAction::json(jwks)]).await;
+        let identity = compile_bearer_with_dpop(
+            json!({
+                "mode": "jwt",
+                "issuer": "https://issuer.example",
+                "audience": "api",
+                "algorithms": ["ES256"],
+                "jwks_url": format!("http://{addr}/jwks"),
+                "clock_skew_seconds": 30,
+            }),
+            full_claims(),
+            300,
+            json!({
+                "required": false,
+                "max_age_seconds": 30,
+                "clock_skew_seconds": 0,
+                "algorithms": ["ES256"],
+            }),
+        );
+
+        let unbound_token = signer.sign("k1", &jwt_payload());
+        let unbound = identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {unbound_token}")),
+                None,
+            )
+            .await
+            .expect("unbound Bearer stays accepted in optional mode");
+        assert_eq!(unbound.user.as_deref(), Some("alice"));
+
+        let mut bound_payload = jwt_payload();
+        bound_payload["cnf"] = json!({"jkt": signer.dpop_jkt()});
+        let bound_token = signer.sign("k1", &bound_payload);
+        let bearer_headers = authorization_headers(&format!("Bearer {bound_token}"));
+        let error = identity
+            .extract(&state, &bearer_headers, None)
+            .await
+            .expect_err("bound Bearer downgrade must fail");
+        assert_dpop_authentication(
+            &error,
+            "DPoP-bound",
+            r#"DPoP error="invalid_dpop_proof""#,
+            None,
+        );
+
+        let mut malformed_binding_payload = jwt_payload();
+        malformed_binding_payload["cnf"] = json!({"jkt": "not-a-thumbprint"});
+        let malformed_binding_token = signer.sign("k1", &malformed_binding_payload);
+        let error = identity
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {malformed_binding_token}")),
+                None,
+            )
+            .await
+            .expect_err("malformed DPoP binding must not downgrade to unbound Bearer");
+        assert_dpop_authentication(&error, "invalid", r#"Bearer error="invalid_token""#, None);
+
+        let request = IdentityRequestContext::new("GET", "https://api.example/resource");
+        let proof = signer.dpop_proof(
+            "GET",
+            "https://api.example/resource",
+            &bound_token,
+            None,
+            "optional-proof",
+            now(),
+        );
+        let mut bearer_with_proof = bearer_headers.clone();
+        bearer_with_proof.append(
+            dpop_header_name().expect("dpop header"),
+            http::HeaderValue::from_str(&proof).expect("proof header"),
+        );
+        let error = identity
+            .extract(&state, &bearer_with_proof, Some(&request))
+            .await
+            .expect_err("proof without DPoP scheme must fail");
+        assert_dpop_authentication(
+            &error,
+            "proof requires the DPoP authorization scheme",
+            r#"DPoP error="invalid_dpop_proof""#,
+            None,
+        );
+
+        let resolved = identity
+            .extract(&state, &dpop_headers(&bound_token, &proof), Some(&request))
+            .await
+            .expect("bound token with proof accepted in optional mode");
+        assert_eq!(resolved.user.as_deref(), Some("alice"));
+    }
+
+    #[tokio::test]
+    async fn dpop_introspection_verifies_cnf_jkt_with_proof() {
+        let state = test_runtime_state();
+        let signer = Es256Signer::generate();
+        let token = "opaque+dpop/token";
+        let introspection = serde_json::to_string(&json!({
+            "active": true,
+            "sub": "alice",
+            "groups": "eng, ops",
+            "cnf": {"jkt": signer.dpop_jkt()},
+            "exp": now() + 120,
+        }))
+        .unwrap();
+        let (addr, mut requests) = spawn_authority(vec![ServerAction::json(introspection)]).await;
+        let (identity, _secret) = compile_introspection_with_dpop(
+            &format!("http://{addr}/introspect"),
+            json!({
+                "user_from_sub": true,
+                "groups": "groups",
+                "groups_separator": ",",
+            }),
+            300,
+            60,
+            5,
+            8,
+            Some(json!({
+                "required": true,
+                "max_age_seconds": 30,
+                "clock_skew_seconds": 0,
+                "nonce": "intro-nonce",
+                "replay_cache_capacity": 4,
+                "algorithms": ["ES256"],
+            })),
+        );
+        let request = IdentityRequestContext::new("GET", "https://api.example/opaque?x=1");
+        let proof = signer.dpop_proof(
+            "GET",
+            "https://api.example/opaque",
+            token,
+            Some("intro-nonce"),
+            "intro-proof",
+            now(),
+        );
+        let headers = dpop_headers(token, &proof);
+        let resolved = identity
+            .extract(&state, &headers, Some(&request))
+            .await
+            .expect("DPoP introspection");
+        assert_eq!(resolved.user.as_deref(), Some("alice"));
+        assert_eq!(resolved.groups, ["eng", "ops"]);
+        assert!(requests.try_recv().is_ok(), "one introspection request");
+        let error = identity
+            .extract(&state, &headers, Some(&request))
+            .await
+            .expect_err("introspection DPoP replay must fail");
+        assert_dpop_authentication(
+            &error,
+            "replayed",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("intro-nonce"),
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "cached introspection payload reused"
+        );
+    }
+
+    #[test]
+    fn dpop_runtime_preserves_large_operator_policy_values() {
+        let identity = compile_bearer_with_dpop(
+            json!({
+                "mode": "jwt",
+                "issuer": "https://issuer.example",
+                "audience": "api",
+                "algorithms": ["ES256"],
+                "jwks_url": "https://issuer.example/jwks",
+            }),
+            full_claims(),
+            300,
+            json!({
+                "max_age_seconds": u64::MAX,
+                "clock_skew_seconds": u64::MAX,
+                "replay_cache_capacity": 1_000_001,
+                "algorithms": ["ES256"],
+            }),
+        );
+        let dpop = identity.dpop.expect("configured DPoP runtime");
+        assert_eq!(dpop.policy.max_age_seconds, u64::MAX);
+        assert_eq!(dpop.policy.clock_skew_seconds, u64::MAX);
+        let replay = dpop.replay.lock();
+        assert_eq!(replay.capacity, 1_000_001);
+        assert_eq!(replay.lifetime_seconds, 2 * i128::from(u64::MAX));
+    }
+
+    #[test]
+    fn dpop_replay_cache_is_bounded_and_expires_inclusively() {
+        let now = now();
+        let key = |jti: &str, iat: i64| DpopReplayKey {
+            jkt: "jkt".to_string(),
+            jti: jti.to_string(),
+            iat,
+        };
+        let mut cache = DpopReplayCache {
+            entries: HashMap::new(),
+            capacity: 3,
+            lifetime_seconds: 30,
+        };
+        cache
+            .check_and_store(&key("one", now))
+            .expect("first proof stored");
+        assert_eq!(
+            cache.check_and_store(&key("one", now + 1)),
+            Err(DpopReplayError::Replay)
+        );
+        cache
+            .entries
+            .insert(("jkt".to_string(), "expiring".to_string()), i128::from(now));
+        assert_eq!(
+            cache.check_and_store(&key("expiring", now - 30)),
+            Err(DpopReplayError::Replay)
+        );
+        cache.entries.insert(
+            ("jkt".to_string(), "lapsed".to_string()),
+            i128::from(now) - 1,
+        );
+        cache
+            .check_and_store(&key("lapsed", now))
+            .expect("expired entry purged");
+        let mut full = DpopReplayCache {
+            entries: HashMap::new(),
+            capacity: 1,
+            lifetime_seconds: 30,
+        };
+        full.check_and_store(&key("live", now)).expect("stored");
+        assert_eq!(
+            full.check_and_store(&key("other", now)),
+            Err(DpopReplayError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn dpop_authentication_challenges_are_structured_401() {
+        let cases = [
+            (
+                BearerAuthenticationError::new("proof was replayed", Some("nonce-1")),
+                r#"DPoP error="invalid_dpop_proof""#,
+                Some("nonce-1"),
+            ),
+            (
+                BearerAuthenticationError::with_nonce_challenge(
+                    "nonce is missing",
+                    Some("nonce-1"),
+                ),
+                r#"DPoP error="use_dpop_nonce""#,
+                Some("nonce-1"),
+            ),
+            (
+                BearerAuthenticationError::dpop_invalid_token("token rejected", Some("nonce-1")),
+                r#"DPoP error="invalid_token""#,
+                Some("nonce-1"),
+            ),
+            (
+                BearerAuthenticationError::invalid_token("token rejected"),
+                r#"Bearer error="invalid_token""#,
+                None,
+            ),
+        ];
+        for (error, challenge, nonce) in cases {
+            let response =
+                authentication_response(&http::Method::GET, http::Version::HTTP_2, "qpx", &error)
+                    .expect("response");
+            assert_eq!(response.status(), http::StatusCode::UNAUTHORIZED);
+            assert_eq!(header_value(&response, "content-type"), Some(PROBLEM_JSON));
+            assert_eq!(header_value(&response, "www-authenticate"), Some(challenge));
+            assert_eq!(header_value(&response, "dpop-nonce"), nonce);
+        }
+    }
+
+    #[tokio::test]
+    async fn authentication_response_does_not_expose_proof_details() {
+        use http_body_util::BodyExt as _;
+
+        let secret_detail = "proof-jti-and-token-material";
+        let error = BearerAuthenticationError::new(secret_detail, Some("nonce-1"));
+        let response =
+            authentication_response(&http::Method::GET, http::Version::HTTP_2, "qpx", &error)
+                .expect("response");
+        let (_, body) = response.into_head_and_body();
+        let body = body.collect().await.expect("problem body").to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("The DPoP proof or bound token is invalid."));
+        assert!(!body.contains(secret_detail));
+    }
+
+    #[tokio::test]
+    async fn resolve_identity_passes_request_facts_to_dpop_bearer_source() {
+        let signer = Es256Signer::generate();
+        let jwks = serde_json::to_string(&json!({"keys": [signer.jwk("k1")]})).unwrap();
+        let (addr, _requests) = spawn_authority(vec![ServerAction::json(jwks)]).await;
+        let config: Config = serde_yaml::from_str(&format!(
+            r#"
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18080
+  default_action:
+    type: direct
+security:
+  identity_sources:
+  - name: bearer
+    type: bearer
+    bearer:
+      source:
+        mode: jwt
+        issuer: https://issuer.example
+        audience: api
+        algorithms: [ES256]
+        jwks_url: http://{addr}/jwks
+        clock_skew_seconds: 30
+      claims:
+        user_from_sub: true
+        groups: groups
+        groups_separator: ","
+      dpop:
+        required: true
+        max_age_seconds: 30
+        clock_skew_seconds: 0
+        nonce: resolver-nonce
+        replay_cache_capacity: 4
+        algorithms: [ES256]
+"#
+        ))
+        .expect("config");
+        let state = Runtime::new(config).expect("runtime").state();
+        let policy = EffectivePolicyContext {
+            identity_sources: vec!["bearer".into()],
+            decision_service: None,
+        };
+        let mut token_payload = jwt_payload();
+        token_payload["cnf"] = json!({"jkt": signer.dpop_jkt()});
+        let token = signer.sign("k1", &token_payload);
+        let request = IdentityRequestContext::new("GET", "https://api.example/resource");
+        let proof = signer.dpop_proof(
+            "GET",
+            "https://api.example/resource",
+            &token,
+            Some("resolver-nonce"),
+            "resolver-proof-1",
+            now(),
+        );
+        let headers = dpop_headers(&token, &proof);
+        let identity = crate::policy_context::resolve_identity(
+            &state,
+            &policy,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Some(&headers),
+            None,
+            Some(&request),
+        )
+        .await
+        .expect("resolved through request context");
+        assert_eq!(identity.user.as_deref(), Some("alice"));
+
+        let proof = signer.dpop_proof(
+            "GET",
+            "https://api.example/resource",
+            &token,
+            Some("resolver-nonce"),
+            "resolver-proof-2",
+            now(),
+        );
+        let error = crate::policy_context::resolve_identity(
+            &state,
+            &policy,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Some(&dpop_headers(&token, &proof)),
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing request facts must fail closed");
+        assert_dpop_authentication(
+            &error,
+            "requires an HTTP request context",
+            r#"DPoP error="invalid_dpop_proof""#,
+            Some("resolver-nonce"),
+        );
+    }
+
+    #[tokio::test]
     async fn authorization_selection_preserves_non_bearer_and_rejects_malformed_bearer() {
         let state = test_runtime_state();
         let identity = jwt_identity("https://issuer.example/jwks", &["ES256"], 30);
 
         let empty = identity
-            .extract(&state, &Headers::new())
+            .extract(&state, &Headers::new(), None)
             .await
             .expect("no credential");
         assert!(empty.user.is_none());
         assert!(empty.identity_source.is_none());
         for value in ["Basic dXNlcjpwYXNz", "DPoP token", "Custom scheme"] {
             let extracted = identity
-                .extract(&state, &authorization_headers(value))
+                .extract(&state, &authorization_headers(value), None)
                 .await
                 .expect("unclaimed authorization scheme");
             assert!(extracted.user.is_none(), "{value}");
             assert!(extracted.identity_source.is_none(), "{value}");
         }
         assert_eq!(
-            bearer_token(&authorization_headers("Bearer    token")),
-            Ok(Some("token")),
+            authorization_token(&authorization_headers("Bearer    token"), false),
+            Ok(Some(("token", false))),
             "multiple SP characters separate the scheme and credential"
         );
         for value in [
@@ -1505,7 +2585,7 @@ mod tests {
             "Bearer token extra",
         ] {
             let error = identity
-                .extract(&state, &authorization_headers(value))
+                .extract(&state, &authorization_headers(value), None)
                 .await
                 .expect_err("malformed bearer must fail");
             assert_invalid_token(&error);
@@ -1517,7 +2597,7 @@ mod tests {
             http::HeaderValue::from_bytes(b"Bearer \xff").expect("opaque header"),
         );
         let error = identity
-            .extract(&state, &non_ascii)
+            .extract(&state, &non_ascii, None)
             .await
             .expect_err("non-ASCII bearer must fail");
         assert_invalid_token(&error);
@@ -1527,7 +2607,7 @@ mod tests {
         duplicate.append(name.clone(), http::HeaderValue::from_static("Bearer one"));
         duplicate.append(name, http::HeaderValue::from_static("Bearer two"));
         let error = identity
-            .extract(&state, &duplicate)
+            .extract(&state, &duplicate, None)
             .await
             .expect_err("duplicate authorization must fail");
         assert_invalid_token(&error);
@@ -1564,7 +2644,11 @@ mod tests {
         let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
         let token = signer.sign("k1", &jwt_payload());
         let resolved = identity
-            .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                None,
+            )
             .await
             .expect("valid JWT");
         assert_eq!(resolved.user.as_deref(), Some("alice"));
@@ -1638,7 +2722,11 @@ mod tests {
         claim_cases.push(("extra segment", "a.b.c.d".to_string()));
         for (label, token) in claim_cases {
             let error = identity
-                .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                .extract(
+                    &state,
+                    &authorization_headers(&format!("Bearer {token}")),
+                    None,
+                )
                 .await
                 .expect_err(label);
             assert_invalid_token(&error);
@@ -1650,7 +2738,11 @@ mod tests {
         within_skew["nbf"] = json!(now + 10);
         let token = signer.sign("k1", &within_skew);
         identity
-            .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                None,
+            )
             .await
             .expect("skew tolerance");
 
@@ -1807,7 +2899,7 @@ mod tests {
             jwt_identity_with_refresh_cooldown(&format!("http://{addr}/jwks"), &["ES256"], 30, 5);
         let old_token = signer_a.sign("old", &jwt_payload());
         let old_headers = authorization_headers(&format!("Bearer {old_token}"));
-        let request = || identity.extract(&state, &old_headers);
+        let request = || identity.extract(&state, &old_headers, None);
         let (first, second) = tokio::join!(request(), request());
         first.expect("initial key accepted");
         second.expect("concurrent request uses coalesced JWKS");
@@ -1819,6 +2911,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {new_token}")),
+                None,
             )
             .await
             .expect_err("unknown key is rejected without an immediate refresh");
@@ -1833,6 +2926,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {new_token}")),
+                None,
             )
             .await
             .expect("rotated key accepted after bounded refresh interval");
@@ -1845,6 +2939,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {new_token}")),
+                None,
             )
             .await
             .expect("rotated key reused from cache");
@@ -1863,6 +2958,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {new_token}")),
+                None,
             )
             .await
             .expect_err("ambiguous key must be rejected");
@@ -1887,7 +2983,11 @@ mod tests {
         let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
         let known = signer.sign("known", &jwt_payload());
         identity
-            .extract(&state, &authorization_headers(&format!("Bearer {known}")))
+            .extract(
+                &state,
+                &authorization_headers(&format!("Bearer {known}")),
+                None,
+            )
             .await
             .expect("known key accepted");
         assert!(requests.try_recv().is_ok());
@@ -1896,7 +2996,11 @@ mod tests {
         let token = unknown.sign("attacker-selected-kid", &jwt_payload());
         for _ in 0..2 {
             let error = identity
-                .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                .extract(
+                    &state,
+                    &authorization_headers(&format!("Bearer {token}")),
+                    None,
+                )
                 .await
                 .expect_err("unknown key remains invalid when refresh fails");
             assert_invalid_token(&error);
@@ -1924,7 +3028,11 @@ mod tests {
             let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
             for _ in 0..2 {
                 identity
-                    .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                    .extract(
+                        &state,
+                        &authorization_headers(&format!("Bearer {token}")),
+                        None,
+                    )
                     .await
                     .expect("uncacheable key is usable after each authority fetch");
                 assert!(requests.try_recv().is_ok(), "each request re-fetches JWKS");
@@ -1952,7 +3060,11 @@ mod tests {
             let (addr, _) = spawn_authority(vec![action]).await;
             let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
             let error = identity
-                .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                .extract(
+                    &state,
+                    &authorization_headers(&format!("Bearer {token}")),
+                    None,
+                )
                 .await
                 .expect_err("bad JWKS authority response must fail");
             assert_authority_failure(&error);
@@ -1976,7 +3088,11 @@ mod tests {
         );
         let error = tokio::time::timeout(
             Duration::from_millis(500),
-            identity.extract(&state, &authorization_headers(&format!("Bearer {token}"))),
+            identity.extract(
+                &state,
+                &authorization_headers(&format!("Bearer {token}")),
+                None,
+            ),
         )
         .await
         .expect("authority timeout bounded")
@@ -2009,6 +3125,26 @@ mod tests {
         negative_cache_seconds: u64,
         cache_max_entries: usize,
     ) -> (CompiledBearerIdentity, &'static str) {
+        compile_introspection_with_dpop(
+            endpoint,
+            claims,
+            timeout_ms,
+            positive_cache_seconds,
+            negative_cache_seconds,
+            cache_max_entries,
+            None,
+        )
+    }
+
+    fn compile_introspection_with_dpop(
+        endpoint: &str,
+        claims: Value,
+        timeout_ms: u64,
+        positive_cache_seconds: u64,
+        negative_cache_seconds: u64,
+        cache_max_entries: usize,
+        dpop: Option<Value>,
+    ) -> (CompiledBearerIdentity, &'static str) {
         let env_name = test_env_name("INTROSPECTION_SECRET");
         let secret = "s e+c%r:t";
         let identity = {
@@ -2016,7 +3152,7 @@ mod tests {
             // SAFETY: the environment variable name is process-unique and the
             // value is removed while holding the environment lock.
             unsafe { std::env::set_var(&env_name, secret) };
-            let config: BearerIdentityConfig = serde_json::from_value(json!({
+            let mut config_value = json!({
                 "authority_timeout_ms": timeout_ms,
                 "source": {
                     "mode": "introspection",
@@ -2028,8 +3164,12 @@ mod tests {
                     "cache_max_entries": cache_max_entries,
                 },
                 "claims": claims,
-            }))
-            .expect("introspection config");
+            });
+            if let Some(dpop) = dpop {
+                config_value["dpop"] = dpop;
+            }
+            let config: BearerIdentityConfig =
+                serde_json::from_value(config_value).expect("introspection config");
             let compiled = CompiledBearerIdentity::from_config("bearer", &config);
             // SAFETY: the environment variable is still protected by the lock.
             unsafe { std::env::remove_var(&env_name) };
@@ -2075,6 +3215,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {token_one}")),
+                None,
             )
             .await
             .expect("active introspection");
@@ -2103,6 +3244,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {token_one}")),
+                None,
             )
             .await
             .expect("cached active introspection");
@@ -2116,6 +3258,7 @@ mod tests {
             .extract(
                 &state,
                 &authorization_headers(&format!("Bearer {token_two}")),
+                None,
             )
             .await
             .expect("second token");
@@ -2132,6 +3275,7 @@ mod tests {
                 .extract(
                     &state,
                     &authorization_headers(&format!("Bearer {token_two}")),
+                    None,
                 )
                 .await
                 .expect_err("inactive token must fail");
@@ -2162,7 +3306,11 @@ mod tests {
         );
         for token in [token_one, token_two, token_one] {
             identity
-                .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                .extract(
+                    &state,
+                    &authorization_headers(&format!("Bearer {token}")),
+                    None,
+                )
                 .await
                 .expect("active token");
             assert!(requests.try_recv().is_ok());
@@ -2195,7 +3343,7 @@ mod tests {
                 5,
             );
             let error = identity
-                .extract(&state, &authorization_headers("Bearer opaque-token"))
+                .extract(&state, &authorization_headers("Bearer opaque-token"), None)
                 .await
                 .expect_err("bad introspection response must fail");
             assert_authority_failure(&error);
@@ -2210,7 +3358,7 @@ mod tests {
             compile_introspection(&format!("http://{addr}/introspect"), claims, 50, 60, 5);
         let error = tokio::time::timeout(
             Duration::from_millis(500),
-            identity.extract(&state, &authorization_headers("Bearer opaque-token")),
+            identity.extract(&state, &authorization_headers("Bearer opaque-token"), None),
         )
         .await
         .expect("authority timeout bounded")

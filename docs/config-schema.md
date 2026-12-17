@@ -86,17 +86,28 @@ local user-identity allow/deny decisions.
   Both modes require `authority_timeout_ms` (default `5000`) and at least one
   `claims` mapping (`user_from_sub`, `user`, `groups`, `roles`, `entitlements`,
   `device_id`, `posture`, `tenant`, `auth_strength`, `idp`,
-  `groups_separator`). No credential means no identity from this source, and a
-  different `Authorization` scheme is not claimed. Malformed, duplicate, or
-  invalid Bearer credentials return `401` with
-  `WWW-Authenticate: Bearer error="invalid_token"`; JWKS/introspection
-  authority failures fail closed as `502`. Verified request `Authorization`
-  headers are not stripped when forwarded. Authority response bodies and total
-  request time are bounded; introspection caches are bounded LRU keyed only by
-  token digest, and neither cache holds a lock across network awaits.
+  `groups_separator`). Optional `bearer.dpop` enables RFC 9449 resource-server
+  proof validation for either mode: `required` (default `true`),
+  `max_age_seconds` (default `300`, positive), `clock_skew_seconds` (default
+  `5`, nonnegative), optional `nonce` (`1..512` ASCII non-control characters),
+  `replay_cache_capacity` (default `8192`, positive; it bounds the per-source
+  expiring replay state), and asymmetric `algorithms` (default all
+  six). `DPoP` proofs verify `typ`, algorithm allow-list, embedded public JWK
+  signature, actual method/request URI, `iat`/`jti`, required `ath` and access
+  token `cnf.jkt` binding, and configured nonce. A DPoP-bound token presented
+  as Bearer is rejected even when `required: false`. No credential means no
+  identity from this source, and a different `Authorization` scheme is not
+  claimed. Malformed, duplicate, or invalid Bearer credentials return `401`
+  with `WWW-Authenticate: Bearer error="invalid_token"`; DPoP failures return
+  `401` with `DPoP` `invalid_dpop_proof`, `invalid_token`, or `use_dpop_nonce`
+  plus `DPoP-Nonce` where configured. JWKS/introspection authority failures
+  fail closed as `502`. Verified request `Authorization` headers are not
+  stripped when forwarded. Authority response bodies and total request time are
+  bounded; introspection caches are bounded LRU keyed only by token digest, and
+  neither cache holds a lock across network awaits.
 - An absent or unrecognized header/certificate claim produces no corresponding
   identity value. These mappings do not authenticate directory accounts,
-  implement DPoP or signed assertions, or issue tokens/sessions; qid or another
+  implement signed assertions, or issue tokens/sessions; qid or another
   authority remains responsible for identity issuance, sessions, tokens, and
   user-level policy decisions.
 
@@ -150,6 +161,14 @@ security:
           groups: groups
           groups_separator: ","
           tenant: tenant
+        # Optional RFC 9449 resource-server proof policy (defaults shown).
+        dpop:
+          required: true
+          max_age_seconds: 300
+          clock_skew_seconds: 5
+          replay_cache_capacity: 8192
+          algorithms: [ES256, ES384, RS256, RS384, RS512, EdDSA]
+          # nonce: "server-issued-nonce"
 ```
 
 For opaque tokens, use `mode: introspection` with `endpoint`, `client_id`,

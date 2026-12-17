@@ -3,7 +3,7 @@ use super::prepare_scan::ReverseRouteSelection;
 use super::route_constraints::enforce_selected_reverse_route_constraints;
 use super::{PreparedReverseRequest, ReversePreparedContext, ReversePreparedRoute};
 use crate::http::protocol::base_fields::BaseRequestFields;
-use crate::policy_context::identity_response_for_error;
+use crate::policy_context::{IdentityRequestContext, identity_response_for_error};
 use crate::reverse::transport::destination::classify_reverse_destination;
 use crate::reverse::transport::{InterimList, ReverseConnInfo, empty_interim_response};
 use anyhow::{Result, anyhow};
@@ -34,12 +34,15 @@ pub(super) async fn finalize_reverse_route_selection(
     let selected_route = router
         .route_at(selected_route_idx)
         .ok_or_else(|| anyhow!("selected reverse route is unavailable"))?;
+    let request_context =
+        IdentityRequestContext::from_base(base, if conn.tls_terminated { "https" } else { "http" });
     let identity = match crate::policy_context::resolve_identity(
         state,
         &selection.selected_policy,
         conn.direct_remote.ip(),
         Some(req.headers()),
         conn.peer_certificates.as_deref().map(Vec::as_slice),
+        request_context.as_ref(),
     )
     .await
     {

@@ -17,12 +17,12 @@ verified TLS client authentication, or verified from an external Bearer
 credential. It does not issue identities, sessions, or tokens, run user
 directories, or decide user policy locally. The current configuration supports
 trusted-header mapping, reverse-edge mTLS subject mapping, JWT access-token
-verification with configured JWKS, and opaque-token OAuth introspection.
-DPoP verification, signed identity assertions, token/session issuance, local
-identity-based allow/deny rules, directory authentication, and identity audit
-remain outside qpx. Optional local Basic authentication remains available for
-small standalone deployments and tests; it is disabled unless qpxd is built
-with `auth-basic`.
+verification with configured JWKS, opaque-token OAuth introspection, and
+optional RFC 9449 DPoP proof verification. Signed identity assertions,
+token/session issuance, local identity-based allow/deny rules, directory
+authentication, and identity audit remain outside qpx. Optional local Basic
+authentication remains available for small standalone deployments and tests; it
+is disabled unless qpxd is built with `auth-basic`.
 
 ## Identity context at the edge
 
@@ -54,7 +54,8 @@ the client certificate before its subject is used. A missing certificate or
 non-matching subject produces no user identity. This mapping does not replace
 user authentication or a policy decision by qid or another authority.
 
-A `bearer` source validates the standard `Authorization: Bearer` credential and
+A `bearer` source validates the standard `Authorization: Bearer` credential (or
+`Authorization: DPoP` when the optional `bearer.dpop` policy is configured) and
 maps configured claims into `ResolvedIdentity` fields. `mode: jwt` requires
 issuer and audience, a configured `jwks_url` (HTTPS or loopback HTTP) and an
 explicit allow-list of ring-supported asymmetric algorithms
@@ -78,11 +79,25 @@ Cached introspection state is a configured-capacity LRU keyed only by token
 digest with configured TTLs; cache locks are not held across network awaits. A missing credential produces no
 identity from this source, and a different `Authorization` scheme is not
 claimed. A malformed, duplicate, or invalid Bearer credential returns `401`
-with `WWW-Authenticate: Bearer error="invalid_token"`. A valid request's
-`Authorization` header is not stripped before forwarding. DPoP, signed
-assertions, static-key alternatives, custom token headers, token/session
-issuance, local identity allow/deny rules, directory authentication, and
-identity audit remain out of scope.
+with `WWW-Authenticate: Bearer error="invalid_token"`. Optional `bearer.dpop`
+selects RFC 9449 resource-server verification: `required` (default `true`),
+`max_age_seconds` (default `300`, positive), `clock_skew_seconds` (default
+`5`, nonnegative), optional `nonce` (`1..512` ASCII non-control characters),
+`replay_cache_capacity` (default `8192`, positive and used as the per-source
+entry bound), and asymmetric
+`algorithms` (default all six). Proofs must be a single compact `DPoP` field
+with `typ: dpop+jwt`, an allowed asymmetric algorithm, an embedded public JWK
+whose signature verifies, matching actual method and absolute request URI,
+`iat`/`jti` within the configured window, required `ath` and access-token
+`cnf.jkt` binding, and the configured nonce. Replay identifiers are retained
+per source in a bounded expiring cache. A DPoP-bound token presented as Bearer
+is rejected even in optional mode. DPoP failures return `401` with generic
+`WWW-Authenticate: DPoP` challenges (`invalid_dpop_proof`, `invalid_token`, or
+`use_dpop_nonce` with `DPoP-Nonce` where configured) without exposing token or
+proof bytes. A valid request's `Authorization` header is not stripped before
+forwarding. Signed assertions, static-key alternatives, custom token headers,
+token/session issuance, local identity allow/deny rules, directory
+authentication, and identity audit remain out of scope.
 
 Mapped identity fields are part of qpx's existing request context and may be
 included in structured access logs. Audit output remains the existing
@@ -169,6 +184,14 @@ security:
           groups: groups
           groups_separator: ","
           tenant: tenant
+        # Optional RFC 9449 resource-server proof policy (defaults shown).
+        dpop:
+          required: true
+          max_age_seconds: 300
+          clock_skew_seconds: 5
+          replay_cache_capacity: 8192
+          algorithms: [ES256, ES384, RS256, RS384, RS512, EdDSA]
+          # nonce: "server-issued-nonce"
 ```
 
 For opaque tokens, configure `mode: introspection` with `endpoint`,

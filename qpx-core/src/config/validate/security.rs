@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use super::super::types::{
     AuthConfig, BearerIdentitySourceConfig, DecisionServiceConfig, DecisionServiceDriver,
     DecisionServiceMappingTargetDocument, DestinationResolutionConfig,
-    DestinationResolutionOverrideConfig, HttpGuardProfileConfig, IdentitySourceConfig,
+    DestinationResolutionOverrideConfig, DpopConfig, HttpGuardProfileConfig, IdentitySourceConfig,
     IdentitySourceKind, NamedSetConfig, OAuth2ClientAuthMethod, RateLimitProfileConfig,
     UpstreamTlsTrustProfileConfig,
 };
@@ -87,6 +87,9 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                         "identity_sources {} bearer.authority_timeout_ms must be positive",
                         source.name
                     ));
+                }
+                if let Some(dpop) = bearer.dpop.as_ref() {
+                    validate_dpop_config(dpop, &source.name)?;
                 }
                 match &bearer.source {
                     BearerIdentitySourceConfig::Jwt {
@@ -334,6 +337,60 @@ pub(super) fn validate_identity_sources(identity_sources: &[IdentitySourceConfig
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_dpop_config(config: &DpopConfig, source_name: &str) -> Result<()> {
+    if config.max_age_seconds == 0 {
+        return Err(anyhow!(
+            "identity_sources {} bearer.dpop.max_age_seconds must be greater than zero",
+            source_name
+        ));
+    }
+    if config.replay_cache_capacity == 0 {
+        return Err(anyhow!(
+            "identity_sources {} bearer.dpop.replay_cache_capacity must be greater than zero",
+            source_name
+        ));
+    }
+    if let Some(nonce) = config.nonce.as_deref()
+        && (nonce.is_empty()
+            || nonce.len() > 512
+            || !nonce.is_ascii()
+            || nonce.chars().any(char::is_control))
+    {
+        return Err(anyhow!(
+            "identity_sources {} bearer.dpop.nonce must be 1..512 ASCII non-control characters",
+            source_name
+        ));
+    }
+    let mut algorithms = HashSet::new();
+    for algorithm in &config.algorithms {
+        let normalized = algorithm.trim();
+        if !algorithms.insert(normalized.to_string()) {
+            return Err(anyhow!(
+                "identity_sources {} bearer.dpop.algorithms contains duplicate {}",
+                source_name,
+                algorithm
+            ));
+        }
+        if !matches!(
+            normalized,
+            "ES256" | "ES384" | "RS256" | "RS384" | "RS512" | "EdDSA"
+        ) {
+            return Err(anyhow!(
+                "identity_sources {} bearer.dpop.algorithms contains unsupported algorithm: {}",
+                source_name,
+                algorithm
+            ));
+        }
+    }
+    if config.algorithms.is_empty() {
+        return Err(anyhow!(
+            "identity_sources {} bearer.dpop.algorithms must not be empty",
+            source_name
+        ));
     }
     Ok(())
 }
