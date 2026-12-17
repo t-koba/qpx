@@ -82,9 +82,10 @@ ES256/384 or EdDSA only, with issuer, audience, required `exp`, optional `nbf`
 and configured skew) or an opaque token through OAuth introspection
 (`mode: introspection`; configured client credentials via `client_secret_env`,
 `active: true` required; `cache_max_entries` defaults to `1024`). JWT unknown-key
-refreshes are limited per source by `jwks_refresh_cooldown_seconds` (default
-`30`, range `1`–`300`), and `no-store`, `no-cache`, or `private` JWKS responses
-are not retained. The standard
+refreshes against a reusable fresh key set are limited per
+source by `jwks_refresh_cooldown_seconds` (default `30`, range `1`–`300`). `no-store`, `no-cache`, `private`, and zero-age JWKS
+responses are not retained; without reusable keys, each request fetches the
+configured authority. The standard
 `Authorization: Bearer` header is used; other schemes are ignored by this
 source, malformed/duplicate/invalid credentials return `401` with
 `WWW-Authenticate: Bearer error="invalid_token"`, and required authority

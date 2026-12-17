@@ -164,8 +164,8 @@ struct JwksSource {
 #[derive(Debug, Default)]
 struct JwksCache {
     cached: Option<CachedJwks>,
-    unknown_kid_refresh_after: Option<Instant>,
-    failed_refresh_retry_after: Option<Instant>,
+    unknown_kid_refreshed_at: Option<Instant>,
+    failed_refresh_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -510,14 +510,17 @@ impl JwksSource {
             if let Some(key) = select_jwks_key(Some(cached), kid, algorithm)? {
                 return Ok(key);
             }
-            if cache.unknown_kid_refresh_after.is_some_and(|at| now < at) {
+            if cache
+                .unknown_kid_refreshed_at
+                .is_some_and(|at| now.duration_since(at) < self.refresh_cooldown)
+            {
                 return Err(anyhow!("JWT signing key was not found"));
             }
 
             // A missing `kid` is attacker-controlled. Refresh at most once per
             // interval for this source, and never let its failure turn a key
             // miss against a still-fresh set into an authority error.
-            cache.unknown_kid_refresh_after = Some(now + self.refresh_cooldown);
+            cache.unknown_kid_refreshed_at = Some(now);
             let fetched = match fetch_jwks(state, &self.url, self.authority_timeout).await {
                 Ok(fetched) => fetched,
                 Err(_) => return Err(anyhow!("JWT signing key was not found")),
@@ -529,9 +532,10 @@ impl JwksSource {
             return key.ok_or_else(|| anyhow!("JWT signing key was not found"));
         }
 
-        if cache.failed_refresh_retry_after.is_some_and(|at| now < at)
-            || (cache.cached.is_none()
-                && cache.unknown_kid_refresh_after.is_some_and(|at| now < at))
+        let failure_cooldown = self.authority_timeout.max(Duration::from_secs(1));
+        if cache
+            .failed_refresh_at
+            .is_some_and(|at| now.duration_since(at) < failure_cooldown)
         {
             return Err(
                 BearerAuthorityError::new("JWKS refresh is temporarily unavailable").into(),
@@ -541,20 +545,20 @@ impl JwksSource {
         let fetched = match fetch_jwks(state, &self.url, self.authority_timeout).await {
             Ok(fetched) => fetched,
             Err(error) => {
-                cache.failed_refresh_retry_after =
-                    Some(Instant::now() + self.authority_timeout.max(Duration::from_secs(1)));
+                cache.failed_refresh_at = Some(Instant::now());
                 return Err(BearerAuthorityError::new(format!(
                     "JWKS authority request failed: {error}"
                 ))
                 .into());
             }
         };
-        cache.failed_refresh_retry_after = None;
-        cache.unknown_kid_refresh_after = Some(Instant::now() + self.refresh_cooldown);
+        cache.failed_refresh_at = None;
         let key = select_jwks_key(Some(&fetched), kid, algorithm)?;
         if fetched.cacheable {
+            cache.unknown_kid_refreshed_at = Some(Instant::now());
             cache.cached = Some(fetched);
         } else {
+            cache.unknown_kid_refreshed_at = None;
             cache.cached = None;
         }
         key.ok_or_else(|| anyhow!("JWT signing key was not found"))
@@ -1887,42 +1891,29 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn jwks_no_store_is_not_cached() {
+    #[tokio::test]
+    async fn jwks_uncacheable_responses_are_refetched_for_valid_tokens() {
         let state = test_runtime_state();
         let signer = Es256Signer::generate();
         let jwks = serde_json::to_string(&json!({"keys": [signer.jwk("k1")]})).unwrap();
-        let (addr, mut requests) = spawn_authority(vec![
-            ServerAction::json_with_cache_control(jwks.clone(), Some("no-store")),
-            ServerAction::json_with_cache_control(jwks, Some("no-store")),
-        ])
-        .await;
-        let identity =
-            jwt_identity_with_refresh_cooldown(&format!("http://{addr}/jwks"), &["ES256"], 30, 2);
         let token = signer.sign("k1", &jwt_payload());
-        identity
-            .extract(&state, &authorization_headers(&format!("Bearer {token}")))
-            .await
-            .expect("no-store key is usable for the current request");
-        assert!(requests.try_recv().is_ok());
 
-        let error = identity
-            .extract(&state, &authorization_headers(&format!("Bearer {token}")))
-            .await
-            .expect_err("uncached JWKS refreshes are bounded");
-        assert_authority_failure(&error);
-        assert!(
-            requests.try_recv().is_err(),
-            "cooldown suppresses repeat fetches"
-        );
-
-        tokio::time::advance(Duration::from_secs(2)).await;
-        identity
-            .extract(&state, &authorization_headers(&format!("Bearer {token}")))
-            .await
-            .expect("key can be checked against a fresh no-store response");
-        assert!(requests.try_recv().is_ok());
-        assert!(requests.try_recv().is_err());
+        for cache_control in ["no-store", "no-cache", "private", "max-age=0"] {
+            let (addr, mut requests) = spawn_authority(vec![
+                ServerAction::json_with_cache_control(jwks.clone(), Some(cache_control)),
+                ServerAction::json_with_cache_control(jwks.clone(), Some(cache_control)),
+            ])
+            .await;
+            let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
+            for _ in 0..2 {
+                identity
+                    .extract(&state, &authorization_headers(&format!("Bearer {token}")))
+                    .await
+                    .expect("uncacheable key is usable after each authority fetch");
+                assert!(requests.try_recv().is_ok(), "each request re-fetches JWKS");
+            }
+            assert!(requests.try_recv().is_err(), "key material was not cached");
+        }
     }
 
     #[tokio::test]

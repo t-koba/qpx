@@ -60,12 +60,14 @@ issuer and audience, a configured `jwks_url` (HTTPS or loopback HTTP) and an
 explicit allow-list of ring-supported asymmetric algorithms
 (`RS256/384/512`, `ES256/384`, `EdDSA`; `none` and HMAC are never accepted).
 It validates the signature, issuer, audience, required `exp`, and optional
-`nbf` with configured skew (0–300 seconds) and rejects ambiguous keys. An unknown `kid` may
-refresh the JWKS at the configured `jwks_refresh_cooldown_seconds` interval
-(default 30 seconds, range 1–300); a miss before then is rejected without an
-authority request, and a failed refresh against a still-fresh key set remains
-an invalid credential. JWKS `no-store`, `no-cache`, and `private` responses are not
-retained; without a usable key set, a refresh during cooldown returns `502`.
+`nbf` with configured skew (0–300 seconds) and rejects ambiguous keys. An
+unknown `kid` may refresh a reusable fresh JWKS at the configured
+`jwks_refresh_cooldown_seconds` interval (default 30 seconds, range 1–300); a
+miss before then is rejected without an authority request, and a failed refresh
+against a still-fresh key set remains an invalid credential. JWKS `no-store`,
+`no-cache`, `private`, and zero-age responses are not retained; without reusable
+keys each request consults the authority, and an actual failed fetch returns
+`502`.
 `mode: introspection` posts the opaque token to the
 configured HTTPS/loopback-HTTP endpoint with OAuth `client_secret_basic`
 credentials from `client_secret_env` and requires a boolean `active`. Both

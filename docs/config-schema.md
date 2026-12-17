@@ -71,12 +71,13 @@ local user-identity allow/deny decisions.
   `issuer`, `audience`, and a `jwks_url` using HTTPS (or loopback HTTP), with
   optional permitted asymmetric `algorithms` from `RS256`, `RS384`, `RS512`,
   `ES256`, `ES384`, `EdDSA` (default `RS256`, `ES256`) and
-  `clock_skew_seconds` (default `60`, range `0`–`300`). JWT validation checks the signature,
-  issuer, audience, required `exp`, and optional `nbf`; unknown-key refreshes
-  are limited per source by `jwks_refresh_cooldown_seconds` (default `30`, range
-  `1`–`300`) and ambiguous key matches are rejected. JWKS `no-store`, `no-cache`, and `private` responses are not retained; while no usable key set is available,
-  refreshes are bounded by the same cooldown and requests fail as `502` until
-  another fetch is permitted.
+  `clock_skew_seconds` (default `60`, range `0`–`300`). JWT validation
+  checks the signature, issuer, audience, required `exp`, and optional `nbf`;
+  unknown-key refreshes against a reusable fresh set are limited per source by
+  `jwks_refresh_cooldown_seconds` (default `30`, range `1`–`300`), and ambiguous
+  key matches are rejected. JWKS `no-store`, `no-cache`, `private`, and zero-age
+  responses are not retained; without a reusable key set, each request fetches
+  the authority rather than being suppressed by the unknown-key cooldown.
   `mode: introspection` requires an HTTPS/loopback-HTTP `endpoint`, `client_id`,
   `client_secret_env`, positive/negative cache TTLs, and accepts only a boolean
   `active`; client credentials are sent with OAuth `client_secret_basic`.
