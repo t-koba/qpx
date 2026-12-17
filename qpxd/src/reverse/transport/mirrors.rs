@@ -123,7 +123,15 @@ pub(super) fn record_reverse_upstream_error(
         return;
     };
     let err_text = err.to_string().to_ascii_lowercase();
-    let kind = if err_text.contains("reset") {
+    let timed_out = err_text.contains("timed out")
+        || err.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut)
+        });
+    let kind = if timed_out {
+        PassiveFailureKind::Timeout
+    } else if err_text.contains("reset") {
         PassiveFailureKind::Reset
     } else {
         PassiveFailureKind::ConnectError

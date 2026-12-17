@@ -48,8 +48,10 @@
 - `runtime.dns_query_timeout_ms` bounds each DNS query stage during discovery (default `2000` ms),
   and `runtime.dns_ttl_fallback_secs` sets the refresh delay when answers carry no usable TTL
   (default `30` seconds).
-- `runtime.idle_timeout_ms` configures HTTP/1 response writes, proxied HTTP/1 response-head reads after uploads, and HTTP/2 extended CONNECT
-  error-body reads (default `30000` ms). Active HTTP/1 uploads do not consume the response-head idle timeout.
+- `runtime.idle_timeout_ms` bounds stalled HTTP/1 upstream request writes, HTTP/1 response writes,
+  proxied HTTP/1 response-head reads after uploads, and HTTP/2 extended CONNECT error-body reads
+  (default `30000` ms). The write timer resets on progress; active HTTP/1 uploads do not consume
+  the response-head idle timeout.
 - `runtime.connect_handshake_timeout_ms` sets the per-stage upstream proxy CONNECT timeout (default `10000` ms).
 - `telemetry.metrics.io_timeout_ms` bounds metrics endpoint read and write I/O (default `5000` ms, minimum `1`).
 - qpx keeps optional local Basic authentication and provider-neutral external decision services.

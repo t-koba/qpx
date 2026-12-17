@@ -5,7 +5,9 @@
 //! loops, slice-advance routines, and chunk-size encoders; only the
 //! `WriteZero` diagnostic text differed. This module keeps a single copy with
 //! the message as a parameter so exact request/response errors are preserved.
+use crate::http::codec::lazy_timeout::timeout_after_pending;
 use std::io::{Error as IoError, ErrorKind, IoSlice};
+use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// Writes all slices with vectored I/O, advancing past partial writes.
@@ -17,6 +19,58 @@ pub(crate) async fn write_vectored_all<W>(
     writer: &mut W,
     slices: &[&[u8]],
     write_zero_message: &'static str,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    write_vectored_all_inner(writer, slices, write_zero_message, None).await
+}
+
+/// Writes all slices while bounding each stalled write by an idle timeout.
+/// The timer starts only when a write is pending and is renewed after every
+/// successful partial write.
+pub(crate) async fn write_vectored_all_with_idle_timeout<W>(
+    writer: &mut W,
+    slices: &[&[u8]],
+    write_zero_message: &'static str,
+    idle_timeout: Duration,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    write_vectored_all_inner(writer, slices, write_zero_message, Some(idle_timeout)).await
+}
+
+pub(crate) async fn write_all_with_idle_timeout<W>(
+    writer: &mut W,
+    bytes: &[u8],
+    write_zero_message: &'static str,
+    idle_timeout: Duration,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    write_vectored_all_with_idle_timeout(writer, &[bytes], write_zero_message, idle_timeout).await
+}
+
+pub(crate) async fn flush_with_idle_timeout<W>(
+    writer: &mut W,
+    idle_timeout: Duration,
+) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    timeout_after_pending(idle_timeout, writer.flush())
+        .await
+        .map_err(|_| IoError::new(ErrorKind::TimedOut, "HTTP/1 request flush idle timeout"))??;
+    Ok(())
+}
+
+async fn write_vectored_all_inner<W>(
+    writer: &mut W,
+    slices: &[&[u8]],
+    write_zero_message: &'static str,
+    idle_timeout: Option<Duration>,
 ) -> std::io::Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -44,7 +98,20 @@ where
                 io_slice_count += 1;
             }
         }
-        let written = writer.write_vectored(&io_slices[..io_slice_count]).await?;
+        let written = match idle_timeout {
+            Some(idle_timeout) => timeout_after_pending(
+                idle_timeout,
+                writer.write_vectored(&io_slices[..io_slice_count]),
+            )
+            .await
+            .map_err(|_| {
+                IoError::new(
+                    ErrorKind::TimedOut,
+                    format!("{write_zero_message}: idle timeout"),
+                )
+            })??,
+            None => writer.write_vectored(&io_slices[..io_slice_count]).await?,
+        };
         if written == 0 {
             return Err(IoError::new(ErrorKind::WriteZero, write_zero_message));
         }

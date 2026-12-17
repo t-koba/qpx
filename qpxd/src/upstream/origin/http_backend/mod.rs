@@ -273,6 +273,7 @@ pub(crate) async fn proxy_http_with_receipt(
 pub(crate) struct HttpOriginOptions<'a> {
     pub(crate) timeout: Duration,
     pub(crate) response_body_read_timeout: Duration,
+    pub(crate) request_write_idle_timeout: Duration,
     pub(crate) connection_pool: Option<&'a PreparedPlainHttp1ConnectionAffinity>,
     pub(crate) cache_started: Option<Instant>,
 }
@@ -282,6 +283,7 @@ impl Default for HttpOriginOptions<'_> {
         Self {
             timeout: Duration::from_secs(30),
             response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            request_write_idle_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
             connection_pool: None,
             cache_started: None,
         }
@@ -306,6 +308,7 @@ pub(crate) async fn proxy_http_with_interim_timeout(
                 proxy_name,
                 options.connection_pool,
                 options.response_body_read_timeout,
+                options.request_write_idle_timeout,
             )
             .await
         }
@@ -412,6 +415,7 @@ async fn proxy_plain_http(
     proxy_name: &str,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
     response_body_read_timeout: Duration,
+    request_write_idle_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority_ref(default_port)?;
@@ -424,6 +428,7 @@ async fn proxy_plain_http(
         host_authority.as_ref(),
         connection_pool,
         response_body_read_timeout,
+        request_write_idle_timeout,
     )
     .await
 }
@@ -433,6 +438,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
     req: OwnerRequest<Body>,
     connect_authority: &str,
     host_authority: &str,
+    request_write_idle_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     proxy_direct_plain_http1_with_interim_inner(
         pools,
@@ -441,6 +447,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
         host_authority,
         None,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        request_write_idle_timeout,
     )
     .await
 }
@@ -486,6 +493,7 @@ async fn proxy_direct_plain_http1_with_interim_inner(
     host_authority: &str,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
     response_body_read_timeout: Duration,
+    request_write_idle_timeout: Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let slot = pools
         .direct_origin
@@ -511,6 +519,7 @@ async fn proxy_direct_plain_http1_with_interim_inner(
         connection.write_buf,
         hyper_req,
         recycler,
+        request_write_idle_timeout,
         response_body_read_timeout,
     )
     .await?;
@@ -523,8 +532,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
     mut req: Request<Body>,
     connect_authority: &str,
     host_authority: &str,
-    request_version: http::Version,
-    proxy_name: &str,
+    request_context: crate::upstream::raw_http1::RawHttp1RequestContext<'_>,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
 ) -> Result<Http1ResponseWithInterim> {
     let slot = pools
@@ -539,7 +547,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
         Some(host_authority)
     );
     if matches!(*req.method(), http::Method::GET | http::Method::HEAD) {
-        let h2_response_frame_size = if request_version == http::Version::HTTP_2 {
+        let h2_response_frame_size = if request_context.request_version == http::Version::HTTP_2 {
             crate::http::codec::h2::h2_upstream_response_frame_size()
         } else {
             1024 * 1024
@@ -550,8 +558,8 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
                     slot,
                     req,
                     connect_authority,
-                    request_version,
-                    proxy_name,
+                    request_context.request_version,
+                    request_context.proxy_name,
                     connection_pool,
                     h2_response_frame_size,
                 )
@@ -571,8 +579,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
         connection.read_buf,
         connection.write_buf,
         req,
-        request_version,
-        proxy_name,
+        request_context,
         recycler,
     )
     .await?;
@@ -837,6 +844,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
                 slot,
                 entry,
                 req,
+                options.request_write_idle_timeout,
                 options.response_body_read_timeout,
             )
             .await

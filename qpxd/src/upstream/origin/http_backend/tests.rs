@@ -403,8 +403,11 @@ async fn connection_local_pool_keeps_reusable_origins_isolated() -> Result<()> {
             request,
             connect_authority.as_ref(),
             host_authority.as_ref(),
-            http::Version::HTTP_2,
-            "qpx-test",
+            crate::upstream::raw_http1::RawHttp1RequestContext::new(
+                http::Version::HTTP_2,
+                "qpx-test",
+                crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            ),
             Some(connection),
         )
         .await?;
@@ -535,8 +538,11 @@ async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<
         first,
         connect_authority.as_ref(),
         host_authority.as_ref(),
-        http::Version::HTTP_2,
-        "qpx-test",
+        crate::upstream::raw_http1::RawHttp1RequestContext::new(
+            http::Version::HTTP_2,
+            "qpx-test",
+            crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        ),
         None,
     )
     .await?;
@@ -564,8 +570,11 @@ async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<
         second,
         connect_authority.as_ref(),
         host_authority.as_ref(),
-        http::Version::HTTP_2,
-        "qpx-test",
+        crate::upstream::raw_http1::RawHttp1RequestContext::new(
+            http::Version::HTTP_2,
+            "qpx-test",
+            crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        ),
         None,
     )
     .await?;

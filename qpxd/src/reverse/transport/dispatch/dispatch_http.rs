@@ -143,6 +143,7 @@ pub(super) async fn dispatch_reverse_http_route<R: ReverseTerminalResponse>(
                 response_body_read_timeout: std::time::Duration::from_millis(
                     route.plan.streaming.body_read_timeout_ms,
                 ),
+                request_write_idle_timeout: state.plan.limits.timeouts.idle_timeout(),
                 connection_pool,
                 cache_started,
             },

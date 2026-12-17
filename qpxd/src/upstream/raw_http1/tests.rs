@@ -64,6 +64,7 @@ async fn streaming_connect_closes_origin_hop_and_never_recycles_rejection() {
         request,
         recycler,
         RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .unwrap();
@@ -205,6 +206,108 @@ async fn response_head_idle_timeout_still_applies_after_request_upload() {
         "response-head idle timeout must remain active after the upload"
     );
     origin_task.await.expect("origin task");
+}
+
+#[tokio::test]
+async fn stalled_request_write_times_out_without_penalizing_progressing_uploads() {
+    let idle_timeout = Duration::from_millis(100);
+    let upload_len = 16 * 1024;
+    let (stream, mut origin) = tokio::io::duplex(2048);
+    let stalled_origin = tokio::spawn(async move {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(origin.read_u8().await.expect("read request head"));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    let recycled = Arc::new(AtomicUsize::new(0));
+    let recycled_in_closure = Arc::clone(&recycled);
+    let recycler = Http1ConnectionRecycler::new(move |_, _, _| {
+        recycled_in_closure.fetch_add(1, Ordering::SeqCst);
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.example.test")
+        .header(CONTENT_LENGTH, upload_len.to_string())
+        .body(Body::from(vec![b'x'; upload_len]))
+        .expect("request");
+
+    let result = tokio::time::timeout(
+        Duration::from_millis(600),
+        super::send_http1_request_with_interim_inner(
+            stream,
+            BytesMut::new(),
+            BytesMut::new(),
+            request,
+            super::Http1ExchangeTimeouts {
+                head_idle: idle_timeout,
+                request_write_idle: idle_timeout,
+                response_body_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            },
+            Some(recycler),
+        ),
+    )
+    .await
+    .expect("stalled upstream write must be bounded");
+    let error = match result {
+        Err(error) => error,
+        Ok(_) => panic!("stalled upload must time out"),
+    };
+    assert!(
+        error
+            .downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut),
+        "expected request-write idle timeout, got {error:?}"
+    );
+    assert_eq!(recycled.load(Ordering::SeqCst), 0);
+    stalled_origin.abort();
+    let _ = stalled_origin.await;
+
+    let (stream, mut origin) = tokio::io::duplex(2048);
+    let progressing_origin = tokio::spawn(async move {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(origin.read_u8().await.expect("read request head"));
+        }
+        let mut received = 0;
+        let mut chunk = [0_u8; 1024];
+        while received < upload_len {
+            let limit = (upload_len - received).min(chunk.len());
+            let read = origin
+                .read(&mut chunk[..limit])
+                .await
+                .expect("read upload progress");
+            assert_ne!(read, 0, "upload ended before its declared length");
+            received += read;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        origin
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write response after upload");
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.example.test")
+        .header(CONTENT_LENGTH, upload_len.to_string())
+        .body(Body::from(vec![b'x'; upload_len]))
+        .expect("request");
+    let started = tokio::time::Instant::now();
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        send_http1_request_with_interim(stream, request, idle_timeout),
+    )
+    .await
+    .expect("progressing upload must complete")
+    .expect("progressing upload must not time out");
+    assert_eq!(response.response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        started.elapsed() > idle_timeout,
+        "upload should span more than one idle interval"
+    );
+    progressing_origin.await.expect("origin task");
 }
 
 #[tokio::test]
@@ -1157,7 +1260,7 @@ async fn write_request_with_content_length(headers: HeaderMap) -> String {
     *request.headers_mut() = headers;
     let mut written = Vec::new();
     let mut head = BytesMut::new();
-    super::request::write_http1_request(&mut written, request, &mut head)
+    super::request::write_http1_request(&mut written, request, &mut head, Duration::from_secs(1))
         .await
         .expect("written request");
     String::from_utf8(written).expect("UTF-8 request")
@@ -1528,6 +1631,7 @@ async fn assert_short_request_body_never_recycles(make_body: impl FnOnce() -> Bo
             request,
             recycler,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )
     .await
@@ -1610,6 +1714,7 @@ async fn complete_request_body_still_recycles_upstream_connection() {
             BytesMut::new(),
             request,
             recycler,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
             RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
         ),
     )

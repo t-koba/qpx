@@ -1,6 +1,9 @@
 use super::parse_declared_content_length;
 use crate::http::body::{poll_body_data_now, poll_body_trailers_now};
-use crate::http::codec::h1::write::{chunk_size_header, write_vectored_all};
+use crate::http::codec::h1::write::{
+    chunk_size_header, flush_with_idle_timeout, write_all_with_idle_timeout,
+    write_vectored_all_with_idle_timeout,
+};
 use crate::http::codec::h1_common::serialize_headers;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
@@ -10,7 +13,8 @@ use hyper::header::{
 use hyper::{Method, Request, Version};
 use qpx_http::body::Body;
 use std::task::Poll;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
+use tokio::time::Duration;
 
 pub(crate) struct BodylessHttp1Request(Request<Body>);
 
@@ -18,6 +22,7 @@ pub(super) async fn write_http1_request<S>(
     stream: &mut S,
     req: Request<Body>,
     head: &mut BytesMut,
+    write_idle_timeout: Duration,
 ) -> Result<()>
 where
     S: AsyncWrite + Unpin,
@@ -91,17 +96,32 @@ where
     head.extend_from_slice(b"\r\n");
     serialize_headers(&headers, head)?;
     head.extend_from_slice(b"\r\n");
-    stream.write_all(head).await?;
+    write_all_with_idle_timeout(
+        stream,
+        head,
+        "failed to write HTTP/1 request",
+        write_idle_timeout,
+    )
+    .await?;
     qpx_http::header_pool::recycle(headers);
 
     match declared_length {
-        Some(length) => write_content_length_body(stream, &mut body, length).await?,
+        Some(length) => {
+            write_content_length_body(stream, &mut body, length, write_idle_timeout).await?
+        }
         None if use_chunked => {
-            write_chunked_body(stream, &mut body, first_chunk, first_trailers).await?
+            write_chunked_body(
+                stream,
+                &mut body,
+                first_chunk,
+                first_trailers,
+                write_idle_timeout,
+            )
+            .await?
         }
         None => {}
     }
-    stream.flush().await?;
+    flush_with_idle_timeout(stream, write_idle_timeout).await?;
     Ok(())
 }
 
@@ -109,17 +129,24 @@ pub(super) async fn write_prepared_bodyless_http1_request<S>(
     stream: &mut S,
     req: Request<Body>,
     head: &mut BytesMut,
+    write_idle_timeout: Duration,
 ) -> Result<()>
 where
     S: AsyncWrite + Unpin,
 {
     let req = match classify_bodyless_http1_request(req)? {
         Ok(req) => req,
-        Err(req) => return write_http1_request(stream, req, head).await,
+        Err(req) => return write_http1_request(stream, req, head, write_idle_timeout).await,
     };
     serialize_bodyless_http1_request(req, head)?;
-    stream.write_all(head).await?;
-    stream.flush().await?;
+    write_all_with_idle_timeout(
+        stream,
+        head,
+        "failed to write HTTP/1 request",
+        write_idle_timeout,
+    )
+    .await?;
+    flush_with_idle_timeout(stream, write_idle_timeout).await?;
     Ok(())
 }
 
@@ -200,6 +227,7 @@ async fn write_content_length_body<S>(
     stream: &mut S,
     body: &mut Body,
     mut remaining: u64,
+    write_idle_timeout: Duration,
 ) -> Result<()>
 where
     S: AsyncWrite + Unpin,
@@ -211,7 +239,13 @@ where
             return Err(anyhow!("request body exceeded declared content-length"));
         }
         if !chunk.is_empty() {
-            stream.write_all(&chunk).await?;
+            write_all_with_idle_timeout(
+                stream,
+                &chunk,
+                "failed to write HTTP/1 request",
+                write_idle_timeout,
+            )
+            .await?;
         }
         remaining -= chunk_len;
     }
@@ -233,29 +267,48 @@ async fn write_chunked_body<S>(
     body: &mut Body,
     first_chunk: Option<Bytes>,
     first_trailers: Option<HeaderMap>,
+    write_idle_timeout: Duration,
 ) -> Result<()>
 where
     S: AsyncWrite + Unpin,
 {
     if let Some(chunk) = first_chunk {
-        write_chunk(stream, &chunk).await?;
+        write_chunk(stream, &chunk, write_idle_timeout).await?;
     }
     while let Some(chunk) = body.data().await {
-        write_chunk(stream, &chunk?).await?;
+        write_chunk(stream, &chunk?, write_idle_timeout).await?;
     }
     let trailers = match first_trailers {
         Some(trailers) => Some(trailers),
         None => body.trailers().await?,
     };
-    stream.write_all(b"0\r\n").await?;
+    write_all_with_idle_timeout(
+        stream,
+        b"0\r\n",
+        "failed to write HTTP/1 request",
+        write_idle_timeout,
+    )
+    .await?;
     if let Some(trailers) = trailers {
         qpx_http::protocol::semantics::validate_request_trailers(&trailers)
             .map_err(|err| anyhow!("invalid HTTP/1 request trailers: {err:?}"))?;
         let mut trailer_block = Vec::with_capacity(256);
         serialize_headers(&trailers, &mut trailer_block)?;
-        stream.write_all(&trailer_block).await?;
+        write_all_with_idle_timeout(
+            stream,
+            &trailer_block,
+            "failed to write HTTP/1 request",
+            write_idle_timeout,
+        )
+        .await?;
     }
-    stream.write_all(b"\r\n").await?;
+    write_all_with_idle_timeout(
+        stream,
+        b"\r\n",
+        "failed to write HTTP/1 request",
+        write_idle_timeout,
+    )
+    .await?;
     Ok(())
 }
 
@@ -270,7 +323,7 @@ fn announced_request_trailer_names(trailers: &HeaderMap) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-async fn write_chunk<S>(stream: &mut S, chunk: &Bytes) -> Result<()>
+async fn write_chunk<S>(stream: &mut S, chunk: &Bytes, write_idle_timeout: Duration) -> Result<()>
 where
     S: AsyncWrite + Unpin,
 {
@@ -279,10 +332,11 @@ where
     }
     let mut header = [0_u8; 18];
     let header = chunk_size_header(chunk.len(), &mut header);
-    write_vectored_all(
+    write_vectored_all_with_idle_timeout(
         stream,
         &[header, chunk, b"\r\n"],
         "failed to write HTTP/1 request",
+        write_idle_timeout,
     )
     .await?;
     Ok(())
@@ -299,14 +353,20 @@ mod tests {
     use hyper::{Method, Request};
     use qpx_http::body::Body;
     use tokio::io::AsyncReadExt;
+    use tokio::time::Duration;
 
     async fn write_and_collect_content_length_body(
         mut body: Body,
         declared_length: u64,
     ) -> (anyhow::Result<()>, Vec<u8>) {
         let (mut upstream, mut downstream) = tokio::io::duplex(64);
-        let result =
-            super::write_content_length_body(&mut upstream, &mut body, declared_length).await;
+        let result = super::write_content_length_body(
+            &mut upstream,
+            &mut body,
+            declared_length,
+            Duration::from_secs(1),
+        )
+        .await;
         drop(upstream);
 
         let mut sent = Vec::new();
@@ -418,7 +478,7 @@ mod tests {
 
             let (mut upstream, mut downstream) = tokio::io::duplex(256);
             let mut head = BytesMut::new();
-            super::write_http1_request(&mut upstream, request, &mut head)
+            super::write_http1_request(&mut upstream, request, &mut head, Duration::from_secs(1))
                 .await
                 .expect("write request");
             drop(upstream);

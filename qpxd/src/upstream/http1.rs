@@ -464,6 +464,7 @@ pub(crate) async fn proxy_http1_request_with_interim(
             req,
             direct_authority,
             direct_authority,
+            head_idle_timeout,
         ),
     )
     .await?

@@ -1873,6 +1873,7 @@ async fn framing_rejected_h1_request_never_recycles_upstream_connection() {
         request,
         recycler,
         crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
     .err()

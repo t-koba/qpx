@@ -111,8 +111,11 @@ pub(super) async fn dispatch_plain_reverse_http(
             req,
             connect_authority,
             host_authority,
-            request_version,
-            proxy_name,
+            crate::upstream::raw_http1::RawHttp1RequestContext::new(
+                request_version,
+                proxy_name,
+                state.plan.limits.timeouts.idle_timeout(),
+            ),
             connection_pool,
         )
         .await

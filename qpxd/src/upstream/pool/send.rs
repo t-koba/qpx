@@ -163,7 +163,14 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
             Ok(response)
         }
         Ok(Err(err)) => {
-            upstream.mark_reset();
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut)
+            {
+                upstream.mark_timeout();
+            } else {
+                upstream.mark_reset();
+            }
             Err(err)
         }
         Err(_) => {

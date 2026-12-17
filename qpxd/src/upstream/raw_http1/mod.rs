@@ -91,6 +91,27 @@ impl<'a> RawHttp1ResponseContext<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RawHttp1RequestContext<'a> {
+    pub(crate) request_version: http::Version,
+    pub(crate) proxy_name: &'a str,
+    pub(crate) write_idle_timeout: tokio::time::Duration,
+}
+
+impl<'a> RawHttp1RequestContext<'a> {
+    pub(crate) fn new(
+        request_version: http::Version,
+        proxy_name: &'a str,
+        write_idle_timeout: tokio::time::Duration,
+    ) -> Self {
+        Self {
+            request_version,
+            proxy_name,
+            write_idle_timeout,
+        }
+    }
+}
+
 pub(crate) struct ReusableRawHttp1Connection<S> {
     pub(crate) stream: S,
     pub(crate) read_buf: BytesMut,
@@ -255,6 +276,13 @@ impl<S> Http1ConnectionRecycler<S> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Http1ExchangeTimeouts {
+    head_idle: tokio::time::Duration,
+    request_write_idle: tokio::time::Duration,
+    response_body_idle: tokio::time::Duration,
+}
+
 pub(crate) async fn idle_connection_closed_or_dirty<S>(stream: &mut S) -> bool
 where
     S: AsyncRead + Unpin,
@@ -286,8 +314,11 @@ where
         BytesMut::with_capacity(INITIAL_READ_BUF_SIZE),
         BytesMut::with_capacity(512),
         req,
-        head_idle_timeout,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        Http1ExchangeTimeouts {
+            head_idle: head_idle_timeout,
+            request_write_idle: head_idle_timeout,
+            response_body_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        },
         None,
     )
     .await
@@ -299,6 +330,7 @@ pub(crate) async fn send_http1_request_with_interim_reusable_with_response_body_
     write_buf: BytesMut,
     req: Request<Body>,
     recycler: Http1ConnectionRecycler<S>,
+    request_write_idle_timeout: tokio::time::Duration,
     response_body_read_timeout: tokio::time::Duration,
 ) -> Result<Http1ResponseWithInterim>
 where
@@ -309,8 +341,11 @@ where
         read_buf,
         write_buf,
         req,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        response_body_read_timeout,
+        Http1ExchangeTimeouts {
+            head_idle: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            request_write_idle: request_write_idle_timeout,
+            response_body_idle: response_body_read_timeout,
+        },
         Some(recycler),
     )
     .await
@@ -410,8 +445,7 @@ async fn send_http1_request_with_interim_inner<S>(
     read_buf: BytesMut,
     mut write_buf: BytesMut,
     req: Request<Body>,
-    head_idle_timeout: tokio::time::Duration,
-    response_body_read_timeout: tokio::time::Duration,
+    timeouts: Http1ExchangeTimeouts,
     recycler: Option<Http1ConnectionRecycler<S>>,
 ) -> Result<Http1ResponseWithInterim>
 where
@@ -420,7 +454,12 @@ where
     let request_method = req.method().clone();
     let (mut read_stream, mut write_stream) = tokio::io::split(stream);
     let (interim, final_head, buffered_body, request_write_completed) = {
-        let write_request = request::write_http1_request(&mut write_stream, req, &mut write_buf);
+        let write_request = request::write_http1_request(
+            &mut write_stream,
+            req,
+            &mut write_buf,
+            timeouts.request_write_idle,
+        );
         // The reader starts its per-read idle timeout only when this writer
         // signals completion, while still observing any earlier final response.
         let (request_write_complete_tx, request_write_complete_rx) =
@@ -429,7 +468,7 @@ where
             &mut read_stream,
             read_buf,
             &request_method,
-            head_idle_timeout,
+            timeouts.head_idle,
             Some(request_write_complete_rx),
         );
         tokio::pin!(write_request);
@@ -468,7 +507,7 @@ where
         buffered_body,
         write_buf,
         recycler,
-        response_body_read_timeout,
+        timeouts.response_body_idle,
     );
     Ok(Http1ResponseWithInterim {
         interim,
@@ -483,22 +522,27 @@ pub(crate) async fn send_http1_request_with_interim_reusable_raw_response<S>(
     read_buf: BytesMut,
     mut write_buf: BytesMut,
     req: Request<Body>,
-    request_version: http::Version,
-    proxy_name: &str,
+    request_context: RawHttp1RequestContext<'_>,
     recycler: Http1ConnectionRecycler<S>,
 ) -> Result<Http1ResponseWithInterim>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let request_method = req.method().clone();
-    request::write_prepared_bodyless_http1_request(&mut stream, req, &mut write_buf).await?;
+    request::write_prepared_bodyless_http1_request(
+        &mut stream,
+        req,
+        &mut write_buf,
+        request_context.write_idle_timeout,
+    )
+    .await?;
     let (interim, final_head, buffered_body) =
         response::read_finalized_raw_response_head_with_interim(
             &mut stream,
             read_buf,
             &request_method,
-            request_version,
-            proxy_name,
+            request_context.request_version,
+            request_context.proxy_name,
             response::RawResponseHeadDeadline::PerReadIdleTimeout,
             None,
         )

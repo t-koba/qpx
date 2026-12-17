@@ -88,6 +88,7 @@ pub(super) async fn send_tls_http1_with_recycle(
         entry,
         req,
         crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
     )
     .await
 }
@@ -96,6 +97,7 @@ pub(super) async fn send_tls_http1_with_recycle_with_response_body_timeout(
     slot: Arc<HttpsOriginSlot>,
     entry: TlsHttp1OriginConnection,
     req: OwnerRequest<Body>,
+    request_write_idle_timeout: std::time::Duration,
     response_body_read_timeout: std::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
     let upstream_cert = entry.upstream_cert.clone();
@@ -119,6 +121,7 @@ pub(super) async fn send_tls_http1_with_recycle_with_response_body_timeout(
                 });
             }
         }),
+        request_write_idle_timeout,
         response_body_read_timeout,
     )
     .await?;
