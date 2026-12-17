@@ -1771,6 +1771,8 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
     let job_indent = jobs_indent + 2;
     let dispatch_guard =
         "github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true";
+    let cancellation_aware_dispatch_guard =
+        format!("if: ${{{{ !cancelled() && ({dispatch_guard}) }}}}");
     let mut jobs = Vec::<(String, bool)>::new();
     let mut saw_preflight = false;
     let mut preflight_is_gated = false;
@@ -1820,9 +1822,10 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
             {
                 arm64_smoke_is_gated = true;
             }
-            // Former shell guards were exactly `if: <guard>` or `if: always() && (<guard>)`.
+            // Accept only exact preflight guards, with cancellation protection for independent matrices.
             *guarded |= content == format!("if: {dispatch_guard}")
-                || content == format!("if: always() && ({dispatch_guard})");
+                || content == format!("if: always() && ({dispatch_guard})")
+                || content == cancellation_aware_dispatch_guard;
         }
         if job == "http_rfc_compliance" {
             match content {
@@ -4488,6 +4491,17 @@ mod tests {
     fn ci_preflight_dispatch_requires_unique_unconditional_reusable_preflight() {
         let ci = normalize_workflow_line_endings(include_str!("../../.github/workflows/ci.yml"));
         assert_eq!(ci_preflight_dispatch_violations(&ci), Vec::<String>::new());
+        let cancellation_does_not_guard_dispatch = ci.replace(
+            "if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true) }}",
+            "if: ${{ !cancelled() || (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true) }}",
+        );
+        assert!(
+            ci_preflight_dispatch_violations(&cancellation_does_not_guard_dispatch)
+                .iter()
+                .any(|violation| violation.contains(
+                    "ci.yml job external_h3_interop must skip when release-target-preflight-only is selected"
+                ))
+        );
         let with_extra_preflight_input = ci.replace(
             "  release_target_preflight:\n    uses: ./.github/workflows/release-preflight.yml",
             "  release_target_preflight:\n    uses: ./.github/workflows/release-preflight.yml\n    with:\n      extra: true",
