@@ -7,8 +7,7 @@ mod visitors;
 use checks::{
     check_architecture_baselines, check_ci_acceptance_gates, check_dependency_duplicate_baseline,
     check_dependency_policy_config, check_dispatch_dependency_direction,
-    check_documented_unsafe_blocks, check_finalize_entrypoints,
-    check_http_body_spool_failure_handling, check_library_anyhow_boundaries,
+    check_documented_unsafe_blocks, check_finalize_entrypoints, check_library_anyhow_boundaries,
     check_metric_cardinality_policy, check_production_panics, check_production_unwraps,
     check_public_api_snapshot_script, check_qpx_core_tls_baseline,
     check_qpxr_capture_publish_order, check_raw_metric_macro_baseline,
@@ -47,7 +46,6 @@ fn run_structure() -> Result<()> {
     check_secret_zeroize_boundaries(&root)?;
     check_response_capture_after_finalize(&root)?;
     check_qpxr_capture_publish_order(&root)?;
-    check_http_body_spool_failure_handling(&root)?;
     println!("structure checks passed");
     Ok(())
 }

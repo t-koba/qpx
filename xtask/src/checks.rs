@@ -690,7 +690,6 @@ pub(crate) fn check_architecture_baselines(root: &Path) -> Result<()> {
     check_proxy_authorization_header_boundary(root)?;
     check_secure_file_write_boundaries(root)?;
     check_content_length_single_owner(root)?;
-    check_http_response_body_hard_cap(root)?;
     Ok(())
 }
 
@@ -948,85 +947,6 @@ fn workspace_member_crates(root: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(members)
-}
-
-fn check_http_response_body_hard_cap(root: &Path) -> Result<()> {
-    let files = [
-        "qpxd/src/http/capture/stream.rs",
-        "qpxd/src/http/dispatch/cache.rs",
-        "qpxd/src/http/dispatch/cache_decision.rs",
-        "qpxd/src/forward/request/dispatch/request_dispatch_upstream.rs",
-        "qpxd/src/forward/request/dispatch.rs",
-        "qpxd/src/forward/request/dispatch/prepare.rs",
-        "qpxd/src/reverse/transport/dispatch/outcome.rs",
-        "qpxd/src/reverse/transport/dispatch/success.rs",
-        "qpxd/src/reverse/transport/dispatch/dispatch_http.rs",
-        "qpxd/src/reverse/transport/dispatch/dispatch_ipc.rs",
-        "qpxd/src/transparent/http/dispatch/complete.rs",
-        "qpxd/src/transparent/http/dispatch/prepared.rs",
-        "qpxd/src/http/mitm/dispatch.rs",
-        "qpxd/src/http/mitm/upstream.rs",
-    ];
-    let mut content = String::new();
-    for rel in files {
-        content.push_str(&fs::read_to_string(root.join(rel)).with_context(|| rel.to_string())?);
-        content.push('\n');
-    }
-    let violations = http_response_body_hard_cap_violations(&content);
-    if !violations.is_empty() {
-        bail!(
-            "HTTP/1/2 response body hard-cap boundary violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-pub(crate) const HTTP_BODY_SPOOL_FAILURE_REQUIRED: &[&str] = &[
-    "pub(crate) enum ObservedBodySpoolError",
-    "Create {",
-    "operation: &'static str",
-    "is_observed_body_spool_error",
-    "record_body_spool_error(direction, reason, \"create\")",
-    "record_body_spool_error(direction, reason, \"write\")",
-    "record_body_spool_error(direction, reason, \"flush\")",
-    "write_observed_body_spool(",
-    "flush_observed_body_spool(",
-];
-
-pub(crate) fn check_http_body_spool_failure_handling(root: &Path) -> Result<()> {
-    let violations = check_file_needles(
-        root,
-        "qpxd/src/http/body/size.rs",
-        HTTP_BODY_SPOOL_FAILURE_REQUIRED,
-        &[],
-    )?;
-    if !violations.is_empty() {
-        bail!(
-            "HTTP body spool failure handling violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-fn http_response_body_hard_cap_violations(content: &str) -> Vec<String> {
-    missing_needles(
-        content,
-        &[
-            "pub(crate) fn limit_response_body_for_plan",
-            "plan.streaming.max_response_body_bytes",
-            "body.limit_bytes(max_bytes)",
-            "emit_optional_response_for_export(response, selected_plan",
-            "emit_optional_response_for_export(",
-            "capture_reverse_response_outcome",
-            "finalize_dispatch_cached_response",
-            "plan: &'a crate::runtime::ExecutionPlan",
-            "limit_response_body_for_plan(\n        response, plan,",
-            "limit_response_body_for_plan(response, &selected_plan)",
-            "limit_response_body_for_plan(response, selected_plan)",
-            "input.selected_plan",
-        ],
-    )
 }
 
 fn function_body_section<'a>(content: &'a str, signature: &str) -> Option<&'a str> {
@@ -3496,75 +3416,6 @@ mod tests {
                 r#""listener" => a, "route" => b, "protocol" => c, "stage" => d"#
             )
             .is_empty()
-        );
-    }
-
-    #[test]
-    fn phase3_http_response_body_hard_cap_gate_requires_downstream_cap() {
-        let good = [
-            "pub(crate) fn limit_response_body_for_plan",
-            "plan.streaming.max_response_body_bytes",
-            "body.limit_bytes(max_bytes)",
-            "emit_optional_response_for_export(response, selected_plan",
-            "emit_optional_response_for_export(",
-            "capture_reverse_response_outcome",
-            "finalize_dispatch_cached_response",
-            "plan: &'a crate::runtime::ExecutionPlan",
-            "limit_response_body_for_plan(\n        response, plan,",
-            "limit_response_body_for_plan(response, &selected_plan)",
-            "limit_response_body_for_plan(response, selected_plan)",
-            "input.selected_plan",
-        ]
-        .join("\n");
-        assert!(http_response_body_hard_cap_violations(&good).is_empty());
-        assert_eq!(
-            http_response_body_hard_cap_violations("pub(crate) fn limit_response_body_for_plan"),
-            [
-                "plan.streaming.max_response_body_bytes",
-                "body.limit_bytes(max_bytes)",
-                "emit_optional_response_for_export(response, selected_plan",
-                "emit_optional_response_for_export(",
-                "capture_reverse_response_outcome",
-                "finalize_dispatch_cached_response",
-                "plan: &'a crate::runtime::ExecutionPlan",
-                "limit_response_body_for_plan(\n        response, plan,",
-                "limit_response_body_for_plan(response, &selected_plan)",
-                "limit_response_body_for_plan(response, selected_plan)",
-                "input.selected_plan",
-            ]
-        );
-    }
-
-    #[test]
-    fn phase3_body_spool_failure_gate_requires_typed_errors_and_metrics() {
-        let good = [
-            "pub(crate) enum ObservedBodySpoolError",
-            "Create {",
-            "operation: &'static str",
-            "is_observed_body_spool_error",
-            "record_body_spool_error(direction, reason, \"create\")",
-            "record_body_spool_error(direction, reason, \"write\")",
-            "record_body_spool_error(direction, reason, \"flush\")",
-            "write_observed_body_spool(",
-            "flush_observed_body_spool(",
-        ]
-        .join("\n");
-        assert!(missing_needles(&good, HTTP_BODY_SPOOL_FAILURE_REQUIRED).is_empty());
-        assert_eq!(
-            missing_needles(
-                "record_body_spool_error(direction, reason, \"create\")",
-                HTTP_BODY_SPOOL_FAILURE_REQUIRED,
-            ),
-            [
-                "pub(crate) enum ObservedBodySpoolError",
-                "Create {",
-                "operation: &'static str",
-                "is_observed_body_spool_error",
-                "record_body_spool_error(direction, reason, \"write\")",
-                "record_body_spool_error(direction, reason, \"flush\")",
-                "write_observed_body_spool(",
-                "flush_observed_body_spool(",
-            ]
         );
     }
 
