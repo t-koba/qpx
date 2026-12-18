@@ -367,11 +367,43 @@ fn record_issuance_deferral(
     Ok(())
 }
 
+/// Rejects a stored account recorded for another ACME directory.
+///
+/// `account.json` records the directory it was enrolled with, and instant-acme
+/// restores the client from that record. Loading it while a different
+/// `acme.directory_url` is configured would silently keep ordering from the old
+/// CA, so the mismatch is reported instead. Credentials without a recorded
+/// directory keep restoring through their cached endpoint URLs.
+fn ensure_account_directory(
+    path: &Path,
+    configured: &str,
+    stored: &serde_json::Value,
+) -> Result<()> {
+    let configured = configured.trim_end_matches('/');
+    let Some(directory) = stored
+        .get("directory")
+        .and_then(|directory| directory.as_str())
+    else {
+        return Ok(());
+    };
+    if directory.trim_end_matches('/') == configured {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "acme account {} was enrolled with {directory}, but acme.directory_url is \
+         {configured}; remove the account file to enroll with the configured directory",
+        path.display()
+    ))
+}
+
 async fn load_or_create_account(state: &AcmeRuntime) -> Result<Account> {
     if let Ok(data) = fs::read(&state.account_path)
         && !data.is_empty()
     {
-        let credentials: AccountCredentials = serde_json::from_slice(&data)
+        let stored: serde_json::Value = serde_json::from_slice(&data)
+            .with_context(|| format!("invalid acme account {}", state.account_path.display()))?;
+        ensure_account_directory(&state.account_path, &state.directory_url, &stored)?;
+        let credentials: AccountCredentials = serde_json::from_value(stored)
             .with_context(|| format!("invalid acme account {}", state.account_path.display()))?;
         let builder = account_builder().with_context(|| "acme client init failed")?;
         return builder
@@ -2980,6 +3012,35 @@ edges:
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn account_for_another_directory_is_rejected() {
+        let path = Path::new("account.json");
+        let configured = "https://acme.example/directory";
+        let stored = |directory: serde_json::Value| serde_json::json!({ "directory": directory });
+        assert!(
+            ensure_account_directory(
+                path,
+                configured,
+                &stored("https://acme.example/directory/".into())
+            )
+            .is_ok()
+        );
+        let error = ensure_account_directory(
+            path,
+            configured,
+            &stored("https://staging.example/directory".into()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("https://staging.example/directory") && error.contains(configured),
+            "{error}"
+        );
+        assert!(
+            ensure_account_directory(path, configured, &stored(serde_json::Value::Null)).is_ok()
+        );
     }
 
     #[cfg(unix)]
