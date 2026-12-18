@@ -10,7 +10,7 @@ use rcgen::{CertificateParams, CustomExtension, DistinguishedName, DnType, KeyPa
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,81 @@ const POST_ISSUANCE_DEFERRAL: Duration = Duration::from_secs(24 * 3600);
 const POST_ISSUANCE_EXPIRY_MARGIN: Duration = Duration::from_secs(3600);
 const MANAGER_PASS_INTERVAL: Duration = Duration::from_secs(3600);
 const MANAGER_WAKEUP_MIN_DELAY: Duration = Duration::from_millis(1);
+
+/// Per-SNI renewal deferrals. One owner for the post-issuance reprieve and the
+/// failure backoff keeps their deadlines, expiry and retention on one rule.
+#[derive(Default)]
+pub(crate) struct Deferrals {
+    issuance: HashMap<String, SystemTime>,
+    // The streak outlives the deadline: the next attempt backs off further.
+    failure: HashMap<String, (SystemTime, u32)>,
+}
+
+impl Deferrals {
+    fn next_deadline(&self) -> Option<SystemTime> {
+        let issuance = self.issuance.values().copied().min();
+        let failure = self.failure.values().map(|(until, _)| *until).min();
+        match (issuance, failure) {
+            (Some(issuance), Some(failure)) => Some(issuance.min(failure)),
+            (issuance, failure) => issuance.or(failure),
+        }
+    }
+
+    // The manager pass owns expiry, including for SNIs no longer configured.
+    fn sweep(&mut self, now: SystemTime) {
+        self.issuance.retain(|_, deadline| *deadline > now);
+    }
+
+    fn retain_desired(&mut self, desired: &HashSet<String>) {
+        self.failure.retain(|sni, _| desired.contains(sni));
+    }
+
+    fn issuance_active(&mut self, sni: &str, now: SystemTime) -> bool {
+        let key = sni.to_ascii_lowercase();
+        match self.issuance.get(&key) {
+            Some(&deadline) if deadline > now => true,
+            Some(_) => {
+                self.issuance.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn record_issuance(&mut self, sni: &str, deadline: SystemTime) {
+        self.issuance.insert(sni.to_ascii_lowercase(), deadline);
+    }
+
+    fn failure_active(&self, sni: &str, now: SystemTime) -> bool {
+        self.failure
+            .get(&sni.to_ascii_lowercase())
+            .is_some_and(|(until, _)| *until > now)
+    }
+
+    fn record_failure(&mut self, sni: &str, now: SystemTime, initial: Duration, max: Duration) {
+        let key = sni.to_ascii_lowercase();
+        let streak = self
+            .failure
+            .get(&key)
+            .map_or(1, |&(_, streak)| streak.saturating_add(1));
+        let Some(until) = now.checked_add(failure_backoff_for_streak(initial, max, streak)) else {
+            warn!(sni = %sni, "acme failure backoff exceeds the clock range");
+            return;
+        };
+        self.failure.insert(key, (until, streak));
+    }
+
+    fn clear_failure(&mut self, sni: &str) {
+        self.failure.remove(&sni.to_ascii_lowercase());
+    }
+}
+
+fn deferrals(state: &AcmeRuntime) -> std::sync::MutexGuard<'_, Deferrals> {
+    state
+        .deferrals
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> Duration {
     let mut backoff = initial;
     for _ in 1..streak {
@@ -40,20 +115,7 @@ fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> 
 // expired deadlines wake on the next pass with a positive delay to avoid spinning;
 // a deadline that became due during a pass must not be omitted from this wakeup.
 fn manager_pass_delay(state: &AcmeRuntime, now: SystemTime) -> Duration {
-    let issuance_deadline = state
-        .issuance_deferrals
-        .lock()
-        .ok()
-        .and_then(|deferrals| deferrals.values().copied().min());
-    let failure_deadline = state
-        .failure_deferrals
-        .lock()
-        .ok()
-        .and_then(|deferrals| deferrals.values().map(|(deadline, _)| *deadline).min());
-    let Some(deadline) = (match (issuance_deadline, failure_deadline) {
-        (Some(issuance), Some(failure)) => Some(issuance.min(failure)),
-        (issuance, failure) => issuance.or(failure),
-    }) else {
+    let Some(deadline) = deferrals(state).next_deadline() else {
         return MANAGER_PASS_INTERVAL;
     };
     match deadline.duration_since(now) {
@@ -78,7 +140,7 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         // The deferral writer runs on successful issuance; the manager pass is the
         // matching owner of expired entries, even for SNIs no longer configured.
         let now = SystemTime::now();
-        sweep_expired_issuance_deferrals(state.as_ref(), now);
+        deferrals(state.as_ref()).sweep(now);
         // Retention is config-driven and must not depend on account availability:
         // a failing account init must not pin certificates or failure backoffs for
         // retired SNIs. Failure entries keep their streak until the next attempt.
@@ -87,7 +149,7 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
             .current_operational_config();
         let snis = desired_acme_snis(current_operational.as_ref());
         let desired: HashSet<String> = snis.iter().cloned().collect();
-        retain_failure_deferrals(state.as_ref(), &desired);
+        deferrals(state.as_ref()).retain_desired(&desired);
         state.store.retain_snis(&desired);
         #[cfg(feature = "http3")]
         state.quic_store.retain_snis(&desired);
@@ -273,7 +335,7 @@ fn reuse_or_deferred_certificate(state: &AcmeRuntime, sni: &str, now: SystemTime
 }
 
 fn deferred_due_pair_is_usable(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
-    if !deferral_active_at(state, sni, now) {
+    if !deferrals(state).issuance_active(sni, now) {
         return false;
     }
     match load_cert_into_store(state, sni) {
@@ -282,68 +344,6 @@ fn deferred_due_pair_is_usable(state: &AcmeRuntime, sni: &str, now: SystemTime) 
             warn!(sni = %sni, error = ?err, "deferred acme certificate is unusable; renewing");
             false
         }
-    }
-}
-
-fn sweep_expired_issuance_deferrals(state: &AcmeRuntime, now: SystemTime) {
-    if let Ok(mut deferrals) = state.issuance_deferrals.lock() {
-        deferrals.retain(|_, deadline| *deadline > now);
-    }
-}
-
-fn deferral_active_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
-    let Ok(mut deferrals) = state.issuance_deferrals.lock() else {
-        return false;
-    };
-    let key = sni.to_ascii_lowercase();
-    match deferrals.get(&key) {
-        Some(&deadline) if deadline > now => true,
-        Some(_) => {
-            deferrals.remove(&key);
-            false
-        }
-        None => false,
-    }
-}
-
-fn record_failure_deferral(state: &AcmeRuntime, sni: &str, now: SystemTime) {
-    let Ok(mut deferrals) = state.failure_deferrals.lock() else {
-        warn!(sni = %sni, "acme failure deferral state is poisoned");
-        return;
-    };
-    let key = sni.to_ascii_lowercase();
-    let streak = deferrals
-        .get(&key)
-        .map_or(1, |&(_, streak)| streak.saturating_add(1));
-    let Some(deadline) = now.checked_add(failure_backoff_for_streak(
-        state.failure_backoff_initial,
-        state.failure_backoff_max,
-        streak,
-    )) else {
-        warn!(sni = %sni, "acme failure backoff exceeds the clock range");
-        return;
-    };
-    deferrals.insert(key, (deadline, streak));
-}
-
-fn clear_failure_deferral(state: &AcmeRuntime, sni: &str) {
-    if let Ok(mut deferrals) = state.failure_deferrals.lock() {
-        deferrals.remove(&sni.to_ascii_lowercase());
-    }
-}
-
-fn failure_deferral_active_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
-    let Ok(deferrals) = state.failure_deferrals.lock() else {
-        return false;
-    };
-    deferrals
-        .get(&sni.to_ascii_lowercase())
-        .is_some_and(|(deadline, _)| *deadline > now)
-}
-
-fn retain_failure_deferrals(state: &AcmeRuntime, desired: &HashSet<String>) {
-    if let Ok(mut deferrals) = state.failure_deferrals.lock() {
-        deferrals.retain(|sni, _| desired.contains(sni));
     }
 }
 
@@ -368,11 +368,7 @@ fn record_issuance_deferral(
     if deadline <= now {
         return Ok(());
     }
-    let mut deferrals = state
-        .issuance_deferrals
-        .lock()
-        .map_err(|_| anyhow!("acme issuance deferral state is poisoned"))?;
-    deferrals.insert(sni.to_ascii_lowercase(), deadline);
+    deferrals(state).record_issuance(sni, deadline);
     Ok(())
 }
 
@@ -428,7 +424,7 @@ fn account_builder() -> Result<instant_acme::AccountBuilder> {
 fn reuse_local_certificate(state: &AcmeRuntime, sni: &str, now: SystemTime) -> bool {
     match reuse_or_deferred_certificate(state, sni, now) {
         Ok(true) => {
-            clear_failure_deferral(state, sni);
+            deferrals(state).clear_failure(sni);
             true
         }
         Ok(false) => false,
@@ -455,7 +451,7 @@ async fn ensure_certificate_if_eligible(
     // Each SNI is checked when its turn arrives, and a failed attempt records
     // its deadline when the CA work actually completes. Earlier names in the
     // pass or a slow attempt must not consume the post-failure interval.
-    if failure_deferral_active_at(state, sni, now()) {
+    if deferrals(state).failure_active(sni, now()) {
         // Serving validated local material is separate from renewal eligibility:
         // a pair restored during backoff can be installed without a CA order.
         if let Err(err) = load_cert_into_store(state, sni) {
@@ -466,11 +462,16 @@ async fn ensure_certificate_if_eligible(
     }
     match ensure_certificate(state, account, sni).await {
         Ok(()) => {
-            clear_failure_deferral(state, sni);
+            deferrals(state).clear_failure(sni);
             Ok(())
         }
         Err(err) => {
-            record_failure_deferral(state, sni, now());
+            deferrals(state).record_failure(
+                sni,
+                now(),
+                state.failure_backoff_initial,
+                state.failure_backoff_max,
+            );
             Err(err)
         }
     }
@@ -1214,7 +1215,6 @@ mod tests {
     #[cfg(unix)]
     use crate::store::{AcmeCertStore, Http01TokenStore, TlsAlpn01CertStore};
     #[cfg(unix)]
-    use std::collections::HashMap;
     #[cfg(unix)]
     use std::sync::Mutex;
     #[cfg(unix)]
@@ -1300,8 +1300,7 @@ mod tests {
                 quic_store: Arc::new(crate::AcmeQuicCertStore::new()),
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
-                issuance_deferrals: Mutex::new(HashMap::new()),
-                failure_deferrals: Mutex::new(HashMap::new()),
+                deferrals: Mutex::new(Deferrals::default()),
             })
         }
 
@@ -1385,20 +1384,31 @@ mod tests {
     fn failure_entry(fixture: &CertFixture, sni: &str) -> Option<(SystemTime, u32)> {
         fixture
             .0
-            .failure_deferrals
+            .deferrals
             .lock()
             .unwrap()
+            .failure
             .get(&sni.to_ascii_lowercase())
             .copied()
+    }
+
+    fn record_failure(state: &AcmeRuntime, sni: &str, now: SystemTime) {
+        deferrals(state).record_failure(
+            sni,
+            now,
+            state.failure_backoff_initial,
+            state.failure_backoff_max,
+        );
     }
 
     #[cfg(unix)]
     fn deferral_until(fixture: &CertFixture) -> Option<SystemTime> {
         fixture
             .0
-            .issuance_deferrals
+            .deferrals
             .lock()
             .unwrap()
+            .issuance
             .get(TEST_SNI)
             .copied()
     }
@@ -2189,7 +2199,7 @@ mod tests {
 
         // At the deadline the deferral is gone: renewal proceeds and the entry is dropped.
         assert!(!reuse_or_deferred_certificate(&fixture.0, TEST_SNI, deadline).unwrap());
-        assert!(!deferral_active_at(&fixture.0, TEST_SNI, deadline));
+        assert!(!deferrals(&fixture.0).issuance_active(TEST_SNI, deadline));
         assert_eq!(deferral_until(&fixture), None);
 
         // A non-due leaf records no deferral and stays reusable.
@@ -2281,9 +2291,10 @@ mod tests {
 
         fixture
             .0
-            .issuance_deferrals
+            .deferrals
             .lock()
             .unwrap()
+            .issuance
             .remove(TEST_SNI);
         let too_late = not_after - Duration::from_secs(1800);
         record_issuance_deferral(&fixture.0, TEST_SNI, &cert_path, too_late).unwrap();
@@ -2787,19 +2798,22 @@ mod tests {
             },
         ];
         for case in cases {
-            *state.issuance_deferrals.lock().unwrap() = case
-                .issuance
-                .iter()
-                .map(|&(sni, offset)| (sni.to_string(), at(offset)))
-                .collect();
-            *state.failure_deferrals.lock().unwrap() = case
-                .failure
-                .iter()
-                .map(|&(sni, offset, streak)| (sni.to_string(), (at(offset), streak)))
-                .collect();
+            {
+                let mut current = deferrals(state);
+                current.issuance = case
+                    .issuance
+                    .iter()
+                    .map(|&(sni, offset)| (sni.to_string(), at(offset)))
+                    .collect();
+                current.failure = case
+                    .failure
+                    .iter()
+                    .map(|&(sni, offset, streak)| (sni.to_string(), (at(offset), streak)))
+                    .collect();
+            }
             assert_eq!(manager_pass_delay(state, at(case.at)), case.expected);
             if case.sweep {
-                sweep_expired_issuance_deferrals(state, at(case.at));
+                deferrals(state).sweep(at(case.at));
                 assert_eq!(
                     manager_pass_delay(state, at(case.at)),
                     MANAGER_PASS_INTERVAL
@@ -2814,18 +2828,20 @@ mod tests {
         let fixture = CertFixture::new();
         let state = &fixture.0;
         {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.insert("gone.example".to_string(), now - Duration::from_secs(1));
-            deferrals.insert(
+            let mut current = deferrals(state);
+            current
+                .issuance
+                .insert("gone.example".to_string(), now - Duration::from_secs(1));
+            current.issuance.insert(
                 "active.example".to_string(),
                 now + Duration::from_secs(3600),
             );
         }
-        sweep_expired_issuance_deferrals(state, now);
-        let deferrals = state.issuance_deferrals.lock().unwrap();
-        assert!(!deferrals.contains_key("gone.example"));
+        deferrals(state).sweep(now);
+        let current = deferrals(state);
+        assert!(!current.issuance.contains_key("gone.example"));
         assert_eq!(
-            deferrals.get("active.example"),
+            current.issuance.get("active.example"),
             Some(&(now + Duration::from_secs(3600)))
         );
     }
@@ -2953,8 +2969,7 @@ edges:
                 quic_store: Arc::new(crate::AcmeQuicCertStore::new()),
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
-                issuance_deferrals: Mutex::new(HashMap::new()),
-                failure_deferrals: Mutex::new(HashMap::new()),
+                deferrals: Mutex::new(Deferrals::default()),
             });
             Self { state, dir }
         }
@@ -3070,8 +3085,11 @@ edges:
         );
         #[cfg(feature = "http3")]
         assert!(state.quic_store.get(desired).is_some());
-        assert!(state.issuance_deferrals.lock().unwrap().is_empty());
-        assert!(state.failure_deferrals.lock().unwrap().is_empty());
+        {
+            let current = deferrals(&state);
+            assert!(current.issuance.is_empty());
+            assert!(current.failure.is_empty());
+        }
     }
 
     #[cfg(unix)]
@@ -3241,24 +3259,14 @@ edges:
         fixture.0.failure_backoff_initial = configured_initial;
         fixture.0.failure_backoff_max = configured_max;
         let state = &fixture.0;
-        record_failure_deferral(state, TEST_SNI, now);
+        record_failure(state, TEST_SNI, now);
         assert_eq!(
-            state
-                .failure_deferrals
-                .lock()
-                .unwrap()
-                .get(TEST_SNI)
-                .copied(),
+            failure_entry(&fixture, TEST_SNI),
             Some((now + configured_initial, 1))
         );
-        record_failure_deferral(state, TEST_SNI, now + configured_initial);
+        record_failure(state, TEST_SNI, now + configured_initial);
         assert_eq!(
-            state
-                .failure_deferrals
-                .lock()
-                .unwrap()
-                .get(TEST_SNI)
-                .copied(),
+            failure_entry(&fixture, TEST_SNI),
             Some((now + configured_initial + configured_max, 2))
         );
     }
@@ -3271,44 +3279,38 @@ edges:
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let other = "other.example";
 
-        assert!(!failure_deferral_active_at(state, TEST_SNI, now));
-        record_failure_deferral(state, "ACME.Example", now);
+        assert!(!deferrals(state).failure_active(TEST_SNI, now));
+        record_failure(state, "ACME.Example", now);
         assert_eq!(
             failure_entry(&fixture, TEST_SNI),
             Some((now + FAILURE_BACKOFF_INITIAL, 1))
         );
-        assert!(failure_deferral_active_at(
-            state,
-            TEST_SNI,
-            now + Duration::from_secs(1)
-        ));
-        assert!(!failure_deferral_active_at(
-            state,
-            TEST_SNI,
-            now + FAILURE_BACKOFF_INITIAL
-        ));
-        assert!(!failure_deferral_active_at(state, other, now));
+        assert!(deferrals(state).failure_active(TEST_SNI, now + Duration::from_secs(1)));
+        assert!(!deferrals(state).failure_active(TEST_SNI, now + FAILURE_BACKOFF_INITIAL));
+        assert!(!deferrals(state).failure_active(other, now));
 
-        record_failure_deferral(state, TEST_SNI, now + FAILURE_BACKOFF_INITIAL);
+        record_failure(state, TEST_SNI, now + FAILURE_BACKOFF_INITIAL);
         assert_eq!(
             failure_entry(&fixture, TEST_SNI),
             Some((now + 3 * FAILURE_BACKOFF_INITIAL, 2))
         );
-        record_failure_deferral(state, other, now);
+        record_failure(state, other, now);
         assert_eq!(
             failure_entry(&fixture, other),
             Some((now + FAILURE_BACKOFF_INITIAL, 1))
         );
 
-        clear_failure_deferral(state, TEST_SNI);
+        deferrals(state).clear_failure(TEST_SNI);
         assert_eq!(failure_entry(&fixture, TEST_SNI), None);
-        assert!(failure_deferral_active_at(state, other, now));
+        assert!(deferrals(state).failure_active(other, now));
 
         {
-            let mut deferrals = state.failure_deferrals.lock().unwrap();
-            deferrals.insert("saturated.example".to_string(), (now, u32::MAX));
+            let mut current = deferrals(state);
+            current
+                .failure
+                .insert("saturated.example".to_string(), (now, u32::MAX));
         }
-        record_failure_deferral(state, "saturated.example", now);
+        record_failure(state, "saturated.example", now);
         assert_eq!(
             failure_entry(&fixture, "saturated.example"),
             Some((now + FAILURE_BACKOFF_MAX, u32::MAX))
@@ -3329,10 +3331,10 @@ edges:
             fixture.write_pair(&cert, &key);
             write_offline_account(&fixture.0);
             let account = load_or_create_account(&fixture.0).await.unwrap();
-            record_failure_deferral(&fixture.0, TEST_SNI, now);
+            record_failure(&fixture.0, TEST_SNI, now);
             let at = now + offset;
             assert_eq!(
-                failure_deferral_active_at(&fixture.0, TEST_SNI, at),
+                deferrals(&fixture.0).failure_active(TEST_SNI, at),
                 offset < FAILURE_BACKOFF_INITIAL
             );
             assert!(fixture.0.store.get(TEST_SNI).is_none());
@@ -3353,14 +3355,21 @@ edges:
         let fixture = CertFixture::new();
         let desired: HashSet<String> = ["desired.example".to_string()].into_iter().collect();
         {
-            let mut deferrals = fixture.0.failure_deferrals.lock().unwrap();
-            deferrals.insert("desired.example".to_string(), (UNIX_EPOCH, 1));
-            deferrals.insert("retired.example".to_string(), (UNIX_EPOCH, 3));
+            let mut current = deferrals(&fixture.0);
+            current
+                .failure
+                .insert("desired.example".to_string(), (UNIX_EPOCH, 1));
+            current
+                .failure
+                .insert("retired.example".to_string(), (UNIX_EPOCH, 3));
         }
-        retain_failure_deferrals(&fixture.0, &desired);
-        let deferrals = fixture.0.failure_deferrals.lock().unwrap();
-        assert_eq!(deferrals.get("desired.example"), Some(&(UNIX_EPOCH, 1)));
-        assert!(!deferrals.contains_key("retired.example"));
+        deferrals(&fixture.0).retain_desired(&desired);
+        let current = deferrals(&fixture.0);
+        assert_eq!(
+            current.failure.get("desired.example"),
+            Some(&(UNIX_EPOCH, 1))
+        );
+        assert!(!current.failure.contains_key("retired.example"));
     }
     #[cfg(unix)]
     #[tokio::test]

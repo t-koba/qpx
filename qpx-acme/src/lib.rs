@@ -5,6 +5,7 @@
 mod provisioner;
 mod store;
 
+use provisioner::Deferrals;
 pub use provisioner::run_manager;
 pub use store::AcmeCertStore;
 #[cfg(feature = "http3")]
@@ -20,11 +21,10 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use qpx_core::config::{AcmeDnsHookConfig, Config};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -75,8 +75,7 @@ pub struct AcmeRuntime {
     pub(crate) quic_store: Arc<AcmeQuicCertStore>,
     pub(crate) tokens: Arc<Http01TokenStore>,
     pub(crate) tls_alpn01: Arc<TlsAlpn01CertStore>,
-    pub(crate) issuance_deferrals: Mutex<HashMap<String, SystemTime>>,
-    pub(crate) failure_deferrals: Mutex<HashMap<String, (SystemTime, u32)>>,
+    pub(crate) deferrals: Mutex<Deferrals>,
 }
 
 static STATE: OnceLock<Arc<AcmeRuntime>> = OnceLock::new();
@@ -143,8 +142,7 @@ pub fn init(
         quic_store: Arc::new(AcmeQuicCertStore::new()),
         tokens: Arc::new(Http01TokenStore::new()),
         tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
-        issuance_deferrals: Mutex::new(HashMap::new()),
-        failure_deferrals: Mutex::new(HashMap::new()),
+        deferrals: Mutex::new(Deferrals::default()),
     });
 
     let _ = STATE.set(rt.clone());
