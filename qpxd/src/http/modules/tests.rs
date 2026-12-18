@@ -1,8 +1,5 @@
 use super::execution::subrequest::SubrequestModule;
-use super::execution::template::{
-    CompiledTemplate, TemplateModifier, TemplatePart, TemplateVariable, compile_template,
-    render_template,
-};
+use super::execution::template::{compile_template, render_template};
 use super::*;
 use crate::runtime::Runtime;
 use bytes::Bytes;
@@ -325,120 +322,98 @@ async fn response_compression_marks_absent_identity_before_gzip_variant() {
 }
 
 #[test]
-fn subrequest_template_compile_rejects_implicit_raw_placeholder() {
-    let err = compile_template("http://127.0.0.1/check?path={request.path}")
-        .expect_err("implicit raw placeholder should be rejected");
-
-    assert!(
-        err.to_string()
-            .contains("must include an explicit modifier")
-    );
-}
-
-#[test]
-fn subrequest_template_render_applies_urlquery_modifier() {
+fn subrequest_template_render_applies_modifiers() {
     let ctx = module_test_context();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/a/b?x=1&y=two")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    let request = HttpModuleRequestView::from_request(&req);
-    let template = compile_template(
-        "http://127.0.0.1/check?path={request.path:urlquery}&q={request.query:urlquery}",
-    )
-    .expect("template");
-
-    let rendered = render_template(&template, &request, &ctx).expect("rendered");
-
-    assert_eq!(
-        rendered,
-        "http://127.0.0.1/check?path=%2Fa%2Fb&q=x%3D1%26y%3Dtwo"
-    );
-}
-
-#[test]
-fn subrequest_template_render_applies_pathsegment_header_host_and_identity_modifiers() {
-    let ctx = module_test_context();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/a/b?token=a%2Fb")
-            .header("x-request-id", "req-1")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    let request = HttpModuleRequestView::from_request(&req);
-    let template = compile_template(
+    let cases = [
+        (
+            "urlquery",
+            "https://example.com/a/b?x=1&y=two",
+            None,
+            "http://127.0.0.1/check?path={request.path:urlquery}&q={request.query:urlquery}",
+            "http://127.0.0.1/check?path=%2Fa%2Fb&q=x%3D1%26y%3Dtwo",
+        ),
+        (
+            "pathsegment, header, host and identity",
+            "https://example.com/a/b?token=a%2Fb",
+            Some(("x-request-id", "req-1")),
             "http://{request.host:host}/u/{identity.user:pathsegment}/{request.path:pathsegment}?token={request.query.token:urlquery}&rid={request.header.X-Request-Id:header}&sni={request.sni:host}",
-        )
-        .expect("template");
-
-    let rendered = render_template(&template, &request, &ctx).expect("rendered");
-
-    assert_eq!(
-        rendered,
-        "http://example.com/u/alice/%2Fa%2Fb?token=a%2Fb&rid=req-1&sni=example.com"
-    );
+            "http://example.com/u/alice/%2Fa%2Fb?token=a%2Fb&rid=req-1&sni=example.com",
+        ),
+    ];
+    for (name, uri, header, template, expected) in cases {
+        let mut builder = Request::builder().method(Method::GET).uri(uri);
+        if let Some((header, value)) = header {
+            builder = builder.header(header, value);
+        }
+        let req = OwnerRequest::from_http(builder.body(Body::empty()).expect("request"));
+        let request = HttpModuleRequestView::from_request(&req);
+        let template = compile_template(template).expect("template");
+        assert_eq!(
+            render_template(&template, &request, &ctx).expect("rendered"),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 #[test]
-fn subrequest_template_rejects_raw_unknown_modifier_and_bad_host() {
-    let raw = compile_template("http://example.com/{request.path:raw}")
-        .expect_err("raw should be rejected");
-    assert!(raw.to_string().contains("raw template expansion"));
-
-    let modifier = compile_template("http://example.com/{request.path:html}")
-        .expect_err("unknown modifier should be rejected");
-    assert!(
-        modifier
-            .to_string()
-            .contains("unknown template placeholder modifier")
-    );
-
-    let ctx = module_test_context();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .uri("/")
-            .header(HOST, "bad/host")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    let request = HttpModuleRequestView::from_request(&req);
-    let template = compile_template("http://{request.host:host}/check").expect("template");
-    let err = render_template(&template, &request, &ctx).expect_err("host should fail");
-    assert!(err.to_string().contains("template host value"));
+fn subrequest_template_compile_rejects_invalid_placeholders() {
+    for (template, expected) in [
+        (
+            "http://127.0.0.1/check?path={request.path}",
+            "must include an explicit modifier",
+        ),
+        (
+            "http://example.com/{request.path:raw}",
+            "raw template expansion",
+        ),
+        (
+            "http://example.com/{request.path:html}",
+            "unknown template placeholder modifier",
+        ),
+    ] {
+        let err = compile_template(template).expect_err("template should be rejected");
+        assert!(err.to_string().contains(expected), "{template}: {err}");
+    }
 }
 
 #[test]
-fn subrequest_template_header_modifier_rejects_control_characters() {
+fn subrequest_template_render_rejects_invalid_host_and_header_values() {
     let ctx = module_test_context();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .uri("https://example.com/")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    let template = CompiledTemplate {
-        parts: vec![TemplatePart::Placeholder {
-            variable: TemplateVariable::RequestHeader(HeaderName::from_static("x-request-id")),
-            modifier: TemplateModifier::Header,
-        }]
-        .into(),
-    };
-    let mut req = req;
-    req.headers_mut().insert(
-        OrdinaryHeaderName::try_from(HeaderName::from_static("x-request-id")).unwrap(),
-        HeaderValue::from_bytes(b"ok\tbad").expect("header"),
-    );
-    let request = HttpModuleRequestView::from_request(&req);
-
-    let err =
-        render_template(&template, &request, &ctx).expect_err("control character should fail");
-
-    assert!(err.to_string().contains("control character"));
+    for (template, host, tab_header, expected) in [
+        (
+            "http://{request.host:host}/check",
+            Some("bad/host"),
+            false,
+            "template host value",
+        ),
+        (
+            "{request.header.x-request-id:header}",
+            None,
+            true,
+            "control character",
+        ),
+    ] {
+        let mut builder = Request::builder().uri(if host.is_some() {
+            "/"
+        } else {
+            "https://example.com/"
+        });
+        if let Some(host) = host {
+            builder = builder.header(HOST, host);
+        }
+        let mut req = OwnerRequest::from_http(builder.body(Body::empty()).expect("request"));
+        if tab_header {
+            req.headers_mut().insert(
+                OrdinaryHeaderName::try_from(HeaderName::from_static("x-request-id")).unwrap(),
+                HeaderValue::from_bytes(b"ok\tbad").expect("header"),
+            );
+        }
+        let request = HttpModuleRequestView::from_request(&req);
+        let compiled = compile_template(template).expect("template");
+        let err = render_template(&compiled, &request, &ctx).expect_err("render should fail");
+        assert!(err.to_string().contains(expected), "{template}: {err}");
+    }
 }
 
 fn subrequest_config(url: &str) -> SubrequestModuleConfig {
@@ -513,46 +488,35 @@ async fn subrequest_rejects_private_ip_redirect_location() {
 }
 
 #[test]
-fn sync_frozen_request_skips_rebuild_for_unchanged_request() {
-    let mut ctx = module_test_context();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .uri("https://example.com/resource?x=1")
-            .header(HOST, "example.com")
-            .body(Body::empty())
-            .expect("request"),
-    );
+fn sync_frozen_request_rebuilds_only_after_request_change() {
+    for mutate in [false, true] {
+        let mut ctx = module_test_context();
+        let mut req = OwnerRequest::from_http(
+            Request::builder()
+                .uri("https://example.com/resource?x=1")
+                .header(HOST, "example.com")
+                .body(Body::empty())
+                .expect("request"),
+        );
 
-    assert!(ctx.sync_frozen_request(&req));
-    assert!(!ctx.sync_frozen_request(&req));
-}
+        assert!(ctx.sync_frozen_request(&req));
+        assert!(!ctx.sync_frozen_request(&req));
 
-#[test]
-fn sync_frozen_request_rebuilds_after_request_change() {
-    let mut ctx = module_test_context();
-    let mut req = OwnerRequest::from_http(
-        Request::builder()
-            .uri("https://example.com/resource?x=1")
-            .header(HOST, "example.com")
-            .body(Body::empty())
-            .expect("request"),
-    );
+        if mutate {
+            req.headers_mut().insert(
+                OrdinaryHeaderName::try_from(HeaderName::from_static("x-module")).unwrap(),
+                HeaderValue::from_static("changed"),
+            );
 
-    assert!(ctx.sync_frozen_request(&req));
-    assert!(!ctx.sync_frozen_request(&req));
-
-    req.headers_mut().insert(
-        OrdinaryHeaderName::try_from(HeaderName::from_static("x-module")).unwrap(),
-        HeaderValue::from_static("changed"),
-    );
-
-    assert!(ctx.sync_frozen_request(&req));
-    let frozen = ctx.frozen_request().expect("frozen request");
-    let template = compile_template("{request.header.X-Module:header}").expect("template");
-    assert_eq!(
-        render_template(&template, &frozen, &ctx).expect("rendered"),
-        "changed"
-    );
+            assert!(ctx.sync_frozen_request(&req));
+            let frozen = ctx.frozen_request().expect("frozen request");
+            let template = compile_template("{request.header.X-Module:header}").expect("template");
+            assert_eq!(
+                render_template(&template, &frozen, &ctx).expect("rendered"),
+                "changed"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1386,11 +1350,18 @@ async fn module_explicit_and_frame_forwarded_trailers_are_sanitized_by_finalizat
 }
 
 #[tokio::test]
-async fn module_forwarded_transport_sanitized_assertion_is_not_trusted() {
+async fn module_transport_sanitized_assertion_is_not_trusted_after_moves_or_wrapping() {
     use super::{HttpModuleRequest, HttpModuleResponse};
     // Model a transport body whose producer incorrectly asserted trust. Module
-    // request/response body moves must not launder that assertion into finalization.
-    for via_request in [false, true] {
+    // request/response body moves and wrapping must not launder that assertion
+    // into finalization.
+    let chunks = || {
+        vec![
+            Bytes::from_static(b"first-data"),
+            Bytes::from_static(b"second-data"),
+        ]
+    };
+    let trailers = || {
         let mut trailers = http::HeaderMap::new();
         trailers.insert(
             http::header::CONTENT_LENGTH,
@@ -1403,14 +1374,10 @@ async fn module_forwarded_transport_sanitized_assertion_is_not_trusted() {
         trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
         trailers.append("x-allowed", http::HeaderValue::from_static("first"));
         trailers.append("x-allowed", http::HeaderValue::from_static("second"));
-        let raw = Body::replay_chunks(
-            vec![
-                Bytes::from_static(b"first-data"),
-                Bytes::from_static(b"second-data"),
-            ],
-            Some(trailers),
-        )
-        .mark_trailers_sanitized();
+        trailers
+    };
+    for via_request in [false, true] {
+        let raw = Body::replay_chunks(chunks(), Some(trailers())).mark_trailers_sanitized();
         let body = if via_request {
             let mut request = OwnerRequest::new(raw);
             let mut request = HttpModuleRequest::new(&mut request);
@@ -1427,6 +1394,10 @@ async fn module_forwarded_transport_sanitized_assertion_is_not_trusted() {
         };
         assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, body)).await;
     }
+    let wrapped = super::Body::wrap(
+        Body::replay_chunks(chunks(), Some(trailers())).mark_trailers_sanitized(),
+    );
+    assert_module_finalized_trailers(super::HttpModuleResponse::new(StatusCode::OK, wrapped)).await;
 }
 
 #[test]
@@ -1726,33 +1697,6 @@ async fn module_request_preparation_leaves_untouched_bodies_and_consumes_replace
         prepare_module_request_body_in_place(&mut request);
         assert!(request.body().read_timeout_is_enforced());
     }
-}
-
-#[tokio::test]
-async fn module_wrapped_transport_trust_is_reset_and_response_finalized() {
-    let mut trailers = http::HeaderMap::new();
-    trailers.insert(
-        http::header::CONTENT_LENGTH,
-        HeaderValue::from_static("999"),
-    );
-    trailers.insert(
-        http::header::HOST,
-        HeaderValue::from_static("forbidden.example"),
-    );
-    trailers.insert("grpc-status", HeaderValue::from_static("0"));
-    trailers.append("x-allowed", HeaderValue::from_static("first"));
-    trailers.append("x-allowed", HeaderValue::from_static("second"));
-    let body = super::Body::wrap(
-        Body::replay_chunks(
-            vec![
-                Bytes::from_static(b"first-data"),
-                Bytes::from_static(b"second-data"),
-            ],
-            Some(trailers),
-        )
-        .mark_trailers_sanitized(),
-    );
-    assert_module_finalized_trailers(super::HttpModuleResponse::new(StatusCode::OK, body)).await;
 }
 
 #[tokio::test]
