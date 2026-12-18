@@ -334,7 +334,7 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         if options.observe_grpc_messages
             && let Some(listener) = options.listener_name
         {
-            crate::http::rpc::emit_grpc_body_metrics(
+            crate::http::rpc::emit_rpc_body_metrics(
                 "request",
                 listener,
                 protocol.as_str(),

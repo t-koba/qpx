@@ -59,7 +59,7 @@ impl<'a> H3ResponseRpcObserver<'a> {
             *trailers_for_status = summary.trailers().cloned();
         }
         if let Some(listener) = self.listener_name {
-            crate::http::rpc::emit_grpc_body_metrics(
+            crate::http::rpc::emit_rpc_body_metrics(
                 "response",
                 listener,
                 protocol.as_str(),

@@ -10,7 +10,7 @@ use metrics::histogram;
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
 use std::time::Duration;
 
-pub(crate) fn emit_inspected_body_metrics(
+pub(crate) fn emit_rpc_body_metrics(
     direction: &'static str,
     listener: &str,
     protocol: &str,
@@ -84,43 +84,6 @@ pub(crate) fn emit_grpc_deadline_exceeded_metric(listener: &str, protocol: &str)
         "status" => status
     )
     .increment(1);
-}
-
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
-pub(crate) fn emit_grpc_body_metrics(
-    direction: &'static str,
-    listener: &str,
-    protocol: &str,
-    summary: &FramedBodySummary,
-) {
-    counter!(
-        "qpx_grpc_messages_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_count as u64);
-    counter!(
-        "qpx_rpc_messages_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_count as u64);
-    counter!(
-        "qpx_grpc_message_bytes_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_bytes);
-    counter!(
-        "qpx_rpc_message_bytes_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_bytes);
 }
 
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]

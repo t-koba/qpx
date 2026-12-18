@@ -1514,7 +1514,7 @@ fn rpc_protocol_from_content_type_requires_media_type_boundary() {
 /// `qpx_rpc_*` names as well as the legacy `qpx_grpc_*` names.
 mod inspected_metrics {
     use crate::http::rpc::frame::FramedBodySummary;
-    use crate::http::rpc::metrics::{emit_inspected_body_metrics, emit_inspected_status};
+    use crate::http::rpc::metrics::{emit_inspected_status, emit_rpc_body_metrics};
     use metrics::{
         Counter, CounterFn, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString, Unit,
     };
@@ -1634,7 +1634,7 @@ mod inspected_metrics {
             trailers: None,
         };
         metrics::with_local_recorder(&recorder, || {
-            emit_inspected_body_metrics("response", "inspection-listener", "grpc_web", &summary);
+            emit_rpc_body_metrics("response", "inspection-listener", "grpc_web", &summary);
         });
 
         let labels = [

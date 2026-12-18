@@ -63,7 +63,7 @@ pub(crate) fn inspect_request(
         if let (Some(protocol), Some(summary)) = (protocol.as_deref(), request_summary.as_ref())
             && matches!(protocol, "grpc" | "grpc_web")
         {
-            super::metrics::emit_inspected_body_metrics("request", "unknown", protocol, summary);
+            super::metrics::emit_rpc_body_metrics("request", "unknown", protocol, summary);
         }
         let streaming = infer_request_streaming(
             protocol.as_deref(),
@@ -157,7 +157,7 @@ pub(crate) fn inspect_response(
         if let (Some(protocol), Some(summary)) = (protocol.as_deref(), body_summary.as_ref())
             && matches!(protocol, "grpc" | "grpc_web")
         {
-            super::metrics::emit_inspected_body_metrics("response", "unknown", protocol, summary);
+            super::metrics::emit_rpc_body_metrics("response", "unknown", protocol, summary);
         }
         if let (Some(protocol), Some(status)) = (protocol.as_deref(), status.as_deref())
             && matches!(protocol, "grpc" | "grpc_web")

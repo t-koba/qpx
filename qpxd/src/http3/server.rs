@@ -211,7 +211,7 @@ impl H3IncomingBody {
         let protocol = observer.protocol().to_string();
         let summary = observer.finish().map_err(|err| anyhow!(err))?;
         if self.observe_grpc_messages {
-            crate::http::rpc::emit_grpc_body_metrics(
+            crate::http::rpc::emit_rpc_body_metrics(
                 "request",
                 self.listener_name.as_ref(),
                 protocol.as_str(),
@@ -568,7 +568,7 @@ impl H3IncomingBodyDrain {
             .finish()
             .map_err(|err| self.abort(err.to_string()))?;
         if self.observe_grpc_messages {
-            crate::http::rpc::emit_grpc_body_metrics(
+            crate::http::rpc::emit_rpc_body_metrics(
                 "request",
                 self.listener_name.as_ref(),
                 protocol.as_str(),
