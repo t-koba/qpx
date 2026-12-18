@@ -527,16 +527,29 @@ fn sync_frozen_request_rebuilds_only_after_request_change() {
     }
 }
 
+/// The predicate tests share one request shape; `with_probe` toggles the
+/// header the probe predicates look for.
+fn predicate_request(with_probe: bool) -> OwnerRequest<Body> {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri("https://example.com/resource");
+    if with_probe {
+        builder = builder.header("x-probe", "1");
+    }
+    OwnerRequest::from_http(builder.body(Body::empty()).expect("request"))
+}
+
+fn predicate_response(with_probe: bool) -> Response<Body> {
+    let mut builder = Response::builder().status(StatusCode::OK);
+    if with_probe {
+        builder = builder.header("x-probe", "1");
+    }
+    builder.body(Body::empty()).expect("response")
+}
+
 #[test]
 fn predicate_request_view_has_header_matches_live_and_frozen() {
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/resource")
-            .header("x-probe", "1")
-            .body(Body::empty())
-            .expect("request"),
-    );
+    let req = predicate_request(true);
     let live = HttpModuleRequestView::from_request(&req);
     assert!(live.has_header(&HeaderName::from_static("x-probe")));
     assert!(!live.has_header(&HeaderName::from_static("x-missing")));
@@ -551,11 +564,7 @@ fn predicate_request_view_has_header_matches_live_and_frozen() {
 #[test]
 fn predicate_response_view_exposes_status_and_header_presence() {
     use super::HttpModuleResponseView;
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header("x-probe", "1")
-        .body(Body::empty())
-        .expect("response");
+    let response = predicate_response(true);
     let view = HttpModuleResponseView::from_response(&response);
     assert_eq!(view.status(), StatusCode::OK);
     assert_eq!(view.version(), response.version());
@@ -610,45 +619,25 @@ impl crate::module_api::HttpModule for PredicateProbeModule {
 fn predicate_probe_module_uses_semantic_views() {
     use super::HttpModuleResponseView;
     let module = PredicateProbeModule;
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/resource")
-            .header("x-probe", "1")
-            .body(Body::empty())
-            .expect("request"),
-    );
+    let req = predicate_request(true);
     let view = crate::module_api::HttpModuleRequestView::from_request(&req);
     assert!(module.applies_to_request_headers(&view));
     assert!(!module.is_inactive_for_request(&view));
 
-    let plain = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/resource")
-            .body(Body::empty())
-            .expect("request"),
-    );
+    let plain = predicate_request(false);
     let plain_view = crate::module_api::HttpModuleRequestView::from_request(&plain);
     assert!(!module.applies_to_request_headers(&plain_view));
     assert!(module.is_inactive_for_request(&plain_view));
 
     let ctx = module_test_context();
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header("x-probe", "1")
-        .body(Body::empty())
-        .expect("response");
+    let response = predicate_response(true);
     let response_view = HttpModuleResponseView::from_response(&response);
     assert!(module.applies_to_downstream_response(
         &ctx as &crate::module_api::HttpModuleContext,
         &response_view
     ));
 
-    let missing = Response::builder()
-        .status(StatusCode::OK)
-        .body(Body::empty())
-        .expect("response");
+    let missing = predicate_response(false);
     let missing_view = HttpModuleResponseView::from_response(&missing);
     assert!(!module.applies_to_downstream_response(
         &ctx as &crate::module_api::HttpModuleContext,
