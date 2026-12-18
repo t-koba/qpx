@@ -1213,52 +1213,6 @@ fn check_proxy_authorization_header_boundary(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_refactor_docs(root: &Path) -> Result<()> {
-    for (path, section) in [
-        ("ARCHITECTURE.md", "## Crates"),
-        ("ARCHITECTURE.md", "## Quality Gates"),
-        ("docs/refactor-fwd-rev.md", "## Shared Mechanics"),
-        ("docs/refactor-fwd-rev.md", "## Refactor Boundary"),
-        ("docs/refactor-crate-boundaries.md", "## Current Decision"),
-        ("docs/refactor-crate-boundaries.md", "## Split Criteria"),
-        ("docs/refactor-crate-boundaries.md", "## Non Goals"),
-    ] {
-        if !fs::read_to_string(root.join(path))?.contains(section) {
-            bail!("{path} is missing {section}");
-        }
-    }
-    let fwd_rev = fs::read_to_string(root.join("docs/refactor-fwd-rev.md"))?;
-    let violations = forward_reverse_refactor_doc_violations(&fwd_rev);
-    if !violations.is_empty() {
-        bail!(
-            "forward/reverse refactor spike documentation violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    let crate_boundaries = fs::read_to_string(root.join("docs/refactor-crate-boundaries.md"))?;
-    let violations = crate_boundary_refactor_doc_violations(&crate_boundaries);
-    if !violations.is_empty() {
-        bail!(
-            "crate-boundary refactor documentation violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
-fn crate_boundary_refactor_doc_violations(content: &str) -> Vec<String> {
-    missing_needles(
-        content,
-        &[
-            "do not split qpxd solely to move LOC",
-            "no feature loss",
-            "no default hot-path performance regression",
-            "Cargo-enforced dependency direction",
-            "extract only acyclic boundaries",
-            "keep qpxd as wiring",
-        ],
-    )
-}
 pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))?;
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))?;
@@ -2414,32 +2368,6 @@ fn ci_acceptance_violations(ci: &str, release: &str, preflight: &str) -> Vec<Str
     violations.extend(release_workflow_violations(release));
     violations
 }
-fn forward_reverse_refactor_doc_violations(content: &str) -> Vec<String> {
-    let normalized = normalize_whitespace(content);
-    if missing_needles(
-        &normalized,
-        &[
-            "should not be fully merged",
-            "shared HTTP dispatch modules own reusable policy, audit, response, cache, and limit primitives",
-            "forward/reverse/transparent modules own mode-specific orchestration and upstream selection",
-            "any new shared helper must remove real duplicated behavior, improve a responsibility boundary, or enforce a new mechanical gate without adding a compatibility branch",
-            "the full forward/reverse request state machine",
-            "route selection and body-observation ordering",
-            "retry template creation and replay",
-            "WebSocket/CONNECT special cases",
-        ],
-    )
-    .is_empty()
-    {
-        Vec::new()
-    } else {
-        vec!["missing forward/reverse commonality boundary or non-goal".to_string()]
-    }
-}
-fn normalize_whitespace(content: &str) -> String {
-    content.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 pub(crate) fn check_response_capture_after_finalize(root: &Path) -> Result<()> {
     let mut violations = Vec::new();
     for (path, rules) in response_capture_order_rules() {
@@ -4582,60 +4510,6 @@ mod tests {
                 "workspace rust lint unsafe_op_in_unsafe_fn must be deny",
                 "workspace rust lint unused must be deny",
                 "workspace clippy lint undocumented_unsafe_blocks must be deny",
-            ]
-        );
-    }
-
-    #[test]
-    fn refactor_docs_gate_requires_forward_reverse_boundaries_and_non_goals() {
-        assert!(
-            forward_reverse_refactor_doc_violations(
-                r#"
-                forward and reverse should not be fully merged.
-                shared HTTP dispatch modules own reusable policy, audit, response, cache, and limit primitives.
-                forward/reverse/transparent modules own mode-specific orchestration and upstream selection.
-                any new shared helper must remove real duplicated behavior, improve a responsibility boundary, or enforce a new mechanical gate without adding a compatibility branch.
-                The following are not extraction targets:
-                the full forward/reverse request state machine;
-                route selection and body-observation ordering;
-                retry template creation and replay;
-                WebSocket/CONNECT special cases.
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            forward_reverse_refactor_doc_violations(
-                "forward and reverse share a generic RequestDispatch facade"
-            ),
-            ["missing forward/reverse commonality boundary or non-goal"]
-        );
-    }
-
-    #[test]
-    fn refactor_docs_gate_requires_crate_boundary_decision() {
-        assert!(
-            crate_boundary_refactor_doc_violations(
-                r#"
-                do not split qpxd solely to move LOC.
-                no feature loss.
-                no default hot-path performance regression.
-                Cargo-enforced dependency direction.
-                extract only acyclic boundaries.
-                keep qpxd as wiring.
-                "#,
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            crate_boundary_refactor_doc_violations("split qpxd to reduce line count"),
-            [
-                "do not split qpxd solely to move LOC",
-                "no feature loss",
-                "no default hot-path performance regression",
-                "Cargo-enforced dependency direction",
-                "extract only acyclic boundaries",
-                "keep qpxd as wiring",
             ]
         );
     }

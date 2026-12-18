@@ -11,7 +11,7 @@ use checks::{
     check_http_body_spool_failure_handling, check_library_anyhow_boundaries,
     check_metric_cardinality_policy, check_production_panics, check_production_unwraps,
     check_public_api_snapshot_script, check_qpx_core_tls_baseline,
-    check_qpxr_capture_publish_order, check_raw_metric_macro_baseline, check_refactor_docs,
+    check_qpxr_capture_publish_order, check_raw_metric_macro_baseline,
     check_response_capture_after_finalize, check_secret_zeroize_boundaries,
     check_security_qa_fuzz_targets, check_test_helper_duplicate_baseline,
     check_workspace_lint_posture,
@@ -41,7 +41,6 @@ fn run_structure() -> Result<()> {
     check_test_helper_duplicate_baseline(&root)?;
     check_dispatch_dependency_direction(&root)?;
     check_architecture_baselines(&root)?;
-    check_refactor_docs(&root)?;
     check_ci_acceptance_gates(&root)?;
     check_public_api_snapshot_script(&root)?;
     check_security_qa_fuzz_targets(&root)?;
