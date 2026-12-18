@@ -106,3 +106,29 @@ pub(crate) async fn run_http3_listener(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::abort_owned_h3_driver_tasks;
+
+    #[tokio::test]
+    async fn cleanup_skips_session_driver_and_aborts_owned_tasks() {
+        abort_owned_h3_driver_tasks(None, None).await;
+
+        let (driver_tx, driver_rx) = tokio::sync::oneshot::channel::<()>();
+        let driver = tokio::spawn(async move {
+            let _ = driver_rx.await;
+        });
+        let driver_abort = driver.abort_handle();
+        let (datagram_tx, datagram_rx) = tokio::sync::oneshot::channel::<()>();
+        let datagram_task = tokio::spawn(async move {
+            let _ = datagram_rx.await;
+        });
+        let datagram_abort = datagram_task.abort_handle();
+        abort_owned_h3_driver_tasks(Some(datagram_task), Some(driver)).await;
+        assert!(driver_abort.is_finished());
+        assert!(datagram_abort.is_finished());
+        assert!(driver_tx.is_closed());
+        assert!(datagram_tx.is_closed());
+    }
+}
