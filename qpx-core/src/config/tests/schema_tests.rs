@@ -339,29 +339,6 @@ fn canonical_schema_runtime_rejects_unknown_keys_like_loader() {
 }
 
 #[test]
-fn canonical_schema_upgrade_drain_deadline_matches_loader_bounds() {
-    // The schema must reject 0 exactly like the loader (>= 1 when set);
-    // otherwise schema consumers accept a deadline the daemon refuses.
-    let validator = validator();
-    for runtime in [
-        serde_json::json!({"upgrade_drain_deadline_secs": null}),
-        serde_json::json!({"upgrade_drain_deadline_secs": 1}),
-        serde_json::json!({"upgrade_drain_deadline_secs": 3600}),
-    ] {
-        let config = serde_json::json!({"edges": [], "runtime": runtime});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
-    }
-    for runtime in [
-        serde_json::json!({"upgrade_drain_deadline_secs": 0}),
-        serde_json::json!({"upgrade_drain_deadline_secs": -1}),
-    ] {
-        let config = serde_json::json!({"edges": [], "runtime": runtime});
-        assert!(!validator.is_valid(&config), "schema accepted {config}");
-    }
-}
-
-#[test]
 fn canonical_schema_minimums_match_loader_for_runtime_fields() {
     // Every runtime field the loader rejects at 0 ("must be >= 1" in
     // validate/core.rs) must also reject 0/-1 in the canonical schema;
@@ -402,6 +379,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
         "tcp_backlog",
         "tls_peek_timeout_ms",
         "tunnel_idle_timeout_ms",
+        "upgrade_drain_deadline_secs",
         "upgrade_wait_timeout_ms",
         "upstream_http_timeout_ms",
         "upstream_max_idle_connections_per_origin",
@@ -1271,6 +1249,11 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
 fn canonical_schema_accepts_null_for_optional_fields() {
     let validator = validator();
     let cases = [
+        (
+            "runtime upgrade drain deadline",
+            serde_json::json!({"edges": [], "runtime": {"upgrade_drain_deadline_secs": null}}),
+            true,
+        ),
         (
             "root state directory",
             serde_json::json!({"state_dir": null, "edges": []}),
