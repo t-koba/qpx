@@ -1204,20 +1204,33 @@ async fn assert_finalized_no_body_egress(
 }
 
 #[tokio::test]
-async fn finalized_head_204_owner_response_omits_content_length_at_http1_egress() {
-    assert_finalized_no_body_egress(&Method::HEAD, StatusCode::NO_CONTENT, &[], None, true).await;
-}
-
-#[tokio::test]
-async fn finalized_get_205_is_zero_framed_without_content() {
-    assert_finalized_no_body_egress(
-        &Method::GET,
-        StatusCode::RESET_CONTENT,
-        &["content-length: 0"],
-        Some(true),
-        false,
-    )
-    .await;
+async fn finalized_no_body_statuses_carry_status_specific_http1_framing() {
+    for (method, status, expected_lengths, expect_keep_alive, check_trailer_absent) in [
+        (&Method::HEAD, StatusCode::NO_CONTENT, &[][..], None, true),
+        (
+            &Method::GET,
+            StatusCode::RESET_CONTENT,
+            &["content-length: 0"][..],
+            Some(true),
+            false,
+        ),
+        (
+            &Method::GET,
+            StatusCode::NOT_MODIFIED,
+            &["content-length: 7"][..],
+            None,
+            true,
+        ),
+    ] {
+        assert_finalized_no_body_egress(
+            method,
+            status,
+            expected_lengths,
+            expect_keep_alive,
+            check_trailer_absent,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -1321,18 +1334,6 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
                 .any(|window| window == b"Trailer:")
         );
     }
-}
-
-#[tokio::test]
-async fn finalized_get_304_preserves_content_length_at_http1_egress() {
-    assert_finalized_no_body_egress(
-        &Method::GET,
-        StatusCode::NOT_MODIFIED,
-        &["content-length: 7"],
-        None,
-        true,
-    )
-    .await;
 }
 
 #[tokio::test]
