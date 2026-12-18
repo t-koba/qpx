@@ -91,7 +91,7 @@ pub(super) async fn handle_qpx_webtransport_connect(
             .map(|pq| pq.as_str())
             .unwrap_or("/"),
     );
-    let request_context = IdentityRequestContext::new(req_head.method().as_str(), auth_uri);
+    let request_context = IdentityRequestContext::new(req_head.method().as_str(), &auth_uri);
     let mut identity = match resolve_identity(
         &state,
         &effective_policy,
