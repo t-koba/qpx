@@ -118,6 +118,28 @@ async fn bind_loopback() -> (TcpListener, std::net::SocketAddr) {
     (listener, addr)
 }
 
+/// The common egress shape: a GET response with no interim heads, keep-alive,
+/// and the default read/write timeouts.
+async fn send_get_response(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    response: Response<Body>,
+    head_buf: &mut BytesMut,
+) -> bool {
+    send_http1_response_with_interim(
+        writer,
+        Version::HTTP_11,
+        &Method::GET,
+        OwnerResponse::from_http(response),
+        &[],
+        true,
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+        head_buf,
+    )
+    .await
+    .expect("send response")
+}
+
 #[test]
 fn request_head_parser_marks_empty_path_absolute_form_options() {
     for (request_line, expected) in [
@@ -511,19 +533,7 @@ async fn send_http1_response_with_interim_preserves_upgrade_connection_header() 
         .expect("response");
     let mut head_buf = BytesMut::new();
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
+    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
     drop(write_half);
     drop(read_half);
 
@@ -547,19 +557,7 @@ async fn content_length_response_does_not_repoll_completed_body() {
         .expect("response");
     let mut head_buf = BytesMut::new();
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
+    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
     drop(write_half);
     drop(read_half);
 
@@ -698,19 +696,7 @@ async fn finalized_raw_response_head_uses_direct_http1_serialization() {
     response.extensions_mut().insert(Arc::new(raw_head));
     let mut head_buf = BytesMut::new();
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
+    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
     drop(write_half);
     drop(read_half);
 
@@ -1346,19 +1332,7 @@ async fn send_http1_no_body_status_removes_trailer_metadata() {
         .expect("response");
     let mut head_buf = BytesMut::new();
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
+    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
     drop(write_half);
     drop(read_half);
 
@@ -1417,19 +1391,7 @@ async fn response_data_pending_does_not_trigger_destructive_trailer_poll() {
         .expect("response");
     let mut head_buf = BytesMut::new();
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
+    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
     drop(write_half);
     drop(read_half);
 
@@ -2387,19 +2349,7 @@ async fn raw_http1_407_forwards_only_unnominated_proxy_auth() {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
         response.extensions_mut().insert(Arc::new(raw_head));
-        send_http1_response_with_interim(
-            &mut write_half,
-            Version::HTTP_11,
-            &Method::GET,
-            OwnerResponse::from_http(response),
-            &[],
-            true,
-            Duration::from_secs(30),
-            Duration::from_secs(30),
-            &mut BytesMut::new(),
-        )
-        .await
-        .expect("send response");
+        send_get_response(&mut write_half, response, &mut BytesMut::new()).await;
         drop(write_half);
         drop(read_half);
         let mut encoded = Vec::new();
