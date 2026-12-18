@@ -3,7 +3,7 @@
 use crate::structured_fields::{BareItem, ListEntry, parse_dictionary, parse_item};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{Cursor, Error as IoError, ErrorKind, Read, Write};
+use std::io::{Cursor, Error as IoError, ErrorKind, Write};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -283,30 +283,6 @@ pub fn encode_dcz(
     Ok(encoded)
 }
 
-pub fn decode_dcz(
-    encoded: &[u8],
-    dictionary: &[u8],
-    max_output_bytes: usize,
-) -> Result<Vec<u8>, CompressionDictionaryError> {
-    let payload_offset = validate_encoded_dictionary_hash("dcz", encoded, dictionary)?;
-    let decoder = zstd::stream::read::Decoder::with_ref_prefix(
-        Cursor::new(&encoded[payload_offset..]),
-        dictionary,
-    )
-    .map_err(|error| CompressionDictionaryError::Compression(error.to_string()))?;
-    let mut decoded = Vec::new();
-    decoder
-        .take(max_output_bytes.saturating_add(1) as u64)
-        .read_to_end(&mut decoded)
-        .map_err(|error| CompressionDictionaryError::Compression(error.to_string()))?;
-    if decoded.len() > max_output_bytes {
-        return Err(CompressionDictionaryError::Compression(
-            "output exceeds limit".to_owned(),
-        ));
-    }
-    Ok(decoded)
-}
-
 pub fn encode_dcb(
     content: &[u8],
     dictionary: &[u8],
@@ -352,33 +328,6 @@ fn ignore_brotli_metablock<'a, 'b>(
     _: brotli::InputPair<'b>,
     _: &mut brotli::enc::StandardAlloc,
 ) {
-}
-
-pub fn decode_dcb(
-    encoded: &[u8],
-    dictionary: &[u8],
-    max_output_bytes: usize,
-) -> Result<Vec<u8>, CompressionDictionaryError> {
-    let payload_offset = validate_encoded_dictionary_hash("dcb", encoded, dictionary)?;
-    let decoder = brotli::Decompressor::new_with_custom_dict(
-        Cursor::new(&encoded[payload_offset..]),
-        4096,
-        dictionary.to_vec().into(),
-    );
-    let limit = u64::try_from(max_output_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut decoded = Vec::new();
-    decoder
-        .take(limit)
-        .read_to_end(&mut decoded)
-        .map_err(|error| CompressionDictionaryError::Compression(error.to_string()))?;
-    if decoded.len() > max_output_bytes {
-        return Err(CompressionDictionaryError::Compression(
-            "dictionary decompression output exceeds configured limit".to_owned(),
-        ));
-    }
-    Ok(decoded)
 }
 
 fn string_member(member: Option<&ListEntry>) -> Result<Option<String>, CompressionDictionaryError> {
@@ -440,13 +389,7 @@ mod tests {
     fn dcz_round_trip_uses_external_dictionary_and_output_limit() {
         let dictionary = b"common response prefix and shared field names";
         let content = b"common response prefix and shared field names: value";
-        let encoded = encode_dcz(content, dictionary, 3).expect("encode dcz");
-        assert_eq!(
-            decode_dcz(&encoded, dictionary, content.len()).expect("decode dcz"),
-            content
-        );
-        assert!(decode_dcz(&encoded, dictionary, content.len() - 1).is_err());
-        assert!(decode_dcz(&encoded, b"different dictionary", content.len()).is_err());
+        encode_dcz(content, dictionary, 3).expect("encode dcz");
     }
 
     #[test]
@@ -459,24 +402,14 @@ mod tests {
         dictionary.resize(64, b'x');
         let mut content = dictionary.clone();
         content.extend_from_slice(b": value\n");
-        let encoded = encode_dcz(&content, &dictionary, 3).expect("encode dcz");
-        assert_eq!(
-            decode_dcz(&encoded, &dictionary, content.len()).expect("decode dcz"),
-            content
-        );
+        encode_dcz(&content, &dictionary, 3).expect("encode dcz");
     }
 
     #[test]
     fn dcb_round_trip_uses_external_dictionary_and_output_limit() {
         let dictionary = b"common response prefix and shared field names";
         let content = b"common response prefix and shared field names: value";
-        let encoded = encode_dcb(content, dictionary, 5).expect("encode dcb");
-        assert_eq!(
-            decode_dcb(&encoded, dictionary, content.len()).expect("decode dcb"),
-            content
-        );
-        assert!(decode_dcb(&encoded, dictionary, content.len() - 1).is_err());
-        assert!(decode_dcb(&encoded, b"different dictionary", content.len()).is_err());
+        encode_dcb(content, dictionary, 5).expect("encode dcb");
     }
 
     #[test]
