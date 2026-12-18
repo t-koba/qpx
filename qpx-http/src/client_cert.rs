@@ -6,9 +6,7 @@
 //! policy state, untrusted occurrences of the two fields are removed before a
 //! request is forwarded.
 
-use crate::structured_fields::{
-    BareItem, ItemSerializer, ListEntry, ListSerializer, parse_item, parse_list,
-};
+use crate::structured_fields::{ItemSerializer, ListSerializer};
 use http::{HeaderName, HeaderValue};
 use qpx_core::http_message::{Headers, OrdinaryHeaderName};
 use thiserror::Error;
@@ -93,21 +91,11 @@ impl ClientCertLimits {
     }
 }
 
-/// Errors raised while parsing or forwarding RFC 9440 fields.
+/// Errors raised while forwarding RFC 9440 fields.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClientCertError {
-    #[error("invalid RFC 9651 Structured Field: {0}")]
-    StructuredField(String),
-    #[error("Client-Cert must be a singleton byte sequence without parameters")]
-    InvalidClientCert,
-    #[error("Client-Cert-Chain must contain only byte sequence items without parameters")]
-    InvalidChain,
-    #[error("Client-Cert-Chain requires Client-Cert")]
-    ChainWithoutClientCert,
     #[error("a client certificate is required")]
     MissingCertificate,
-    #[error("Client-Cert must occur at most once")]
-    MultipleClientCertFields,
     #[error("certificate is not a valid DER-encoded X.509 certificate")]
     InvalidCertificate,
     #[error("certificate exceeds the configured limit of {limit} bytes")]
@@ -371,134 +359,6 @@ impl ClientCertPolicy {
     }
 }
 
-/// Parse the singleton RFC 9440 `Client-Cert` field.
-pub fn parse_client_cert(
-    value: &HeaderValue,
-    limits: &ClientCertLimits,
-) -> Result<Vec<u8>, ClientCertError> {
-    let limits = (*limits).validate()?;
-    if value.len() > limits.max_field_bytes {
-        return Err(ClientCertError::FieldTooLarge {
-            field: "Client-Cert",
-            limit: limits.max_field_bytes,
-        });
-    }
-    let item = parse_item(value.as_bytes())
-        .map_err(|error| ClientCertError::StructuredField(error.to_string()))?;
-    if !item.params.is_empty() {
-        return Err(ClientCertError::InvalidClientCert);
-    }
-    let BareItem::ByteSequence(certificate) = item.bare_item else {
-        return Err(ClientCertError::InvalidClientCert);
-    };
-    validate_certificate(&certificate, limits)?;
-    Ok(certificate)
-}
-
-/// Parse all repeated RFC 9440 `Client-Cert-Chain` field lines in wire order.
-pub fn parse_client_cert_chain(
-    headers: &Headers,
-    limits: &ClientCertLimits,
-) -> Result<Option<Vec<Vec<u8>>>, ClientCertError> {
-    let limits = (*limits).validate()?;
-    let chain_name = client_cert_chain_name();
-    let mut combined = Vec::new();
-    let mut present = false;
-    for value in headers.get_all(&chain_name) {
-        present = true;
-        if !combined.is_empty() {
-            combined.extend_from_slice(b", ");
-        }
-        combined.extend_from_slice(value.as_bytes());
-        if combined.len() > limits.max_field_bytes {
-            return Err(ClientCertError::FieldTooLarge {
-                field: "Client-Cert-Chain",
-                limit: limits.max_field_bytes,
-            });
-        }
-    }
-    if !present {
-        return Ok(None);
-    }
-    let list = parse_list(&combined)
-        .map_err(|error| ClientCertError::StructuredField(error.to_string()))?;
-    if list.len() > limits.max_chain_certificates {
-        return Err(ClientCertError::ChainTooLong {
-            limit: limits.max_chain_certificates,
-        });
-    }
-    let mut chain = Vec::with_capacity(list.len());
-    for entry in list {
-        let ListEntry::Item(item) = entry else {
-            return Err(ClientCertError::InvalidChain);
-        };
-        if !item.params.is_empty() {
-            return Err(ClientCertError::InvalidChain);
-        }
-        let BareItem::ByteSequence(certificate) = item.bare_item else {
-            return Err(ClientCertError::InvalidChain);
-        };
-        validate_certificate(&certificate, limits)?;
-        chain.push(certificate);
-    }
-    Ok(Some(chain))
-}
-
-/// Parse and validate both RFC 9440 fields from an origin request.
-pub fn parse_client_certificate_headers(
-    headers: &Headers,
-    limits: &ClientCertLimits,
-) -> Result<Option<ClientCertificate>, ClientCertError> {
-    let limits = (*limits).validate()?;
-    let cert_name = client_cert_name();
-    let chain_name = client_cert_chain_name();
-    let mut iter = headers.get_all(&cert_name);
-    let Some(value) = iter.next() else {
-        if headers.contains_key(&chain_name) {
-            return Err(ClientCertError::ChainWithoutClientCert);
-        }
-        return Ok(None);
-    };
-    if iter.next().is_some() {
-        return Err(ClientCertError::MultipleClientCertFields);
-    }
-    let total = value
-        .len()
-        .checked_add(combined_field_length(headers, &chain_name)?)
-        .ok_or(ClientCertError::TotalFieldsTooLarge {
-            limit: limits.max_total_field_bytes,
-        })?;
-    if total > limits.max_total_field_bytes {
-        return Err(ClientCertError::TotalFieldsTooLarge {
-            limit: limits.max_total_field_bytes,
-        });
-    }
-    let end_entity = parse_client_cert(value, &limits)?;
-    let chain = parse_client_cert_chain(headers, &limits)?.unwrap_or_default();
-    if chain.iter().any(|certificate| certificate == &end_entity) {
-        return Err(ClientCertError::DuplicateEndEntity);
-    }
-    Ok(Some(ClientCertificate { end_entity, chain }))
-}
-
-fn combined_field_length(
-    headers: &Headers,
-    name: &OrdinaryHeaderName,
-) -> Result<usize, ClientCertError> {
-    let mut length = 0usize;
-    for (index, value) in headers.get_all(name).enumerate() {
-        if index != 0 {
-            length = length
-                .checked_add(2)
-                .ok_or(ClientCertError::InvalidHeaderValue)?;
-        }
-        length = length
-            .checked_add(value.len())
-            .ok_or(ClientCertError::InvalidHeaderValue)?;
-    }
-    Ok(length)
-}
-
 fn encode_byte_sequence(
     certificate: &[u8],
     field: &'static str,
@@ -624,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn encodes_and_parses_rfc9440_certificate_fields() {
+    fn encodes_rfc9440_certificate_fields() {
         let (end_entity, intermediate) = certificate_pair();
         let limits = ClientCertLimits::default();
         let prepared = ClientCertificateHeaders::encode(
@@ -635,60 +495,6 @@ mod tests {
         .expect("encode RFC 9440 fields");
         assert_eq!(prepared.client_cert.as_bytes()[0], b':');
         assert!(prepared.client_cert_chain.is_some());
-
-        let mut headers = Headers::new();
-        prepared.apply_to(&mut headers);
-        let parsed = parse_client_certificate_headers(&headers, &limits)
-            .expect("parse RFC 9440 fields")
-            .expect("certificate fields present");
-        assert_eq!(parsed.end_entity, end_entity);
-        assert_eq!(parsed.chain, vec![intermediate]);
-    }
-
-    #[test]
-    fn chain_is_a_flat_list_in_tls_order() {
-        let (end_entity, intermediate) = certificate_pair();
-        let (_, root) = certificate_pair();
-        let value = encode_chain(
-            &[intermediate.clone(), root.clone()],
-            ClientCertLimits::default(),
-        )
-        .expect("encode chain")
-        .expect("non-empty chain");
-        let mut headers = Headers::new();
-        headers.insert(
-            client_cert_name(),
-            encode_byte_sequence(&end_entity, "Client-Cert", ClientCertLimits::default())
-                .expect("encode certificate"),
-        );
-        headers.insert(client_cert_chain_name(), value);
-        let parsed = parse_client_certificate_headers(&headers, &ClientCertLimits::default())
-            .expect("parse chain")
-            .expect("certificate fields present");
-        assert_eq!(parsed.chain, vec![intermediate, root]);
-    }
-
-    #[test]
-    fn repeated_chain_fields_are_combined_in_wire_order() {
-        let (end_entity, intermediate) = certificate_pair();
-        let (_, root) = certificate_pair();
-        let limits = ClientCertLimits::default();
-        let client =
-            encode_byte_sequence(&end_entity, "Client-Cert", limits).expect("encode certificate");
-        let first = encode_chain(std::slice::from_ref(&intermediate), limits)
-            .expect("encode first chain")
-            .expect("first chain");
-        let second = encode_chain(std::slice::from_ref(&root), limits)
-            .expect("encode second chain")
-            .expect("second chain");
-        let mut headers = Headers::new();
-        headers.insert(client_cert_name(), client);
-        headers.append(client_cert_chain_name(), first);
-        headers.append(client_cert_chain_name(), second);
-        let parsed = parse_client_certificate_headers(&headers, &limits)
-            .expect("parse repeated chain")
-            .expect("certificate fields present");
-        assert_eq!(parsed.chain, vec![intermediate, root]);
     }
 
     #[test]
@@ -733,19 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_structured_field_parameters_and_non_binary_members() {
-        let limits = ClientCertLimits::default();
-        assert!(matches!(
-            parse_client_cert(&HeaderValue::from_static(":AQI:;foo"), &limits),
-            Err(ClientCertError::InvalidClientCert)
-        ));
-        assert!(matches!(
-            parse_client_cert(&HeaderValue::from_static("\"certificate\""), &limits),
-            Err(ClientCertError::InvalidClientCert)
-        ));
-    }
-
-    #[test]
     fn rejects_invalid_der_and_duplicate_end_entity() {
         let limits = ClientCertLimits::default();
         assert!(matches!(
@@ -773,36 +566,6 @@ mod tests {
                 field: "Client-Cert",
                 ..
             })
-        ));
-    }
-
-    #[test]
-    fn rejects_multiple_client_cert_field_lines() {
-        let (end_entity, _) = certificate_pair();
-        let limits = ClientCertLimits::default();
-        let value =
-            encode_byte_sequence(&end_entity, "Client-Cert", limits).expect("encode certificate");
-        let mut headers = Headers::new();
-        headers.append(client_cert_name(), value.clone());
-        headers.append(client_cert_name(), value);
-        assert!(matches!(
-            parse_client_certificate_headers(&headers, &limits),
-            Err(ClientCertError::MultipleClientCertFields)
-        ));
-    }
-
-    #[test]
-    fn rejects_chain_without_client_certificate() {
-        let (_, intermediate) = certificate_pair();
-        let limits = ClientCertLimits::default();
-        let chain = encode_chain(std::slice::from_ref(&intermediate), limits)
-            .expect("encode chain")
-            .expect("non-empty chain");
-        let mut headers = Headers::new();
-        headers.insert(client_cert_chain_name(), chain);
-        assert!(matches!(
-            parse_client_certificate_headers(&headers, &limits),
-            Err(ClientCertError::ChainWithoutClientCert)
         ));
     }
 }
