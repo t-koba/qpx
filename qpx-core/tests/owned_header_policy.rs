@@ -289,7 +289,6 @@ fn owner_context_matches_and_redacts_only_content_length_actual() {
     )
     .unwrap();
     assert_eq!(engine.evaluate_ref(&ctx).matched_rule, Some("owned"));
-    assert_eq!(engine.first_matcher(&ctx).unwrap().name(), "owned");
     assert_eq!(engine.matcher_candidate_indices(&ctx), vec![0]);
 
     let mismatch = matcher(&MatchConfig {

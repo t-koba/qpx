@@ -122,25 +122,6 @@ impl RuleEngine {
             })
     }
 
-    pub fn first_matcher<'a>(&'a self, ctx: &RuleMatchContext<'_>) -> Option<&'a Rule> {
-        let prefilter_ctx = MatchPrefilterContext {
-            method: ctx.method,
-            dst_port: ctx.dst_port,
-            src_ip: ctx.src_ip,
-            host: ctx.host,
-            sni: ctx.sni,
-            path: ctx.path,
-        };
-
-        self.prefilter.find_first(&prefilter_ctx, |idx| {
-            let rule = &self.rules[idx];
-            if rule.matcher.matches(ctx) {
-                return Some(rule);
-            }
-            None
-        })
-    }
-
     pub fn matcher_candidate_indices(&self, ctx: &RuleMatchContext<'_>) -> Vec<usize> {
         let prefilter_ctx = MatchPrefilterContext {
             method: ctx.method,
@@ -246,14 +227,6 @@ impl Rule {
 
     pub fn requires_request_rpc_context(&self) -> bool {
         self.matcher.requires_request_rpc_context()
-    }
-
-    pub fn requires_response_size(&self) -> bool {
-        self.matcher.requires_response_size()
-    }
-
-    pub fn requires_response_context(&self) -> bool {
-        self.matcher.requires_response_context()
     }
 
     pub fn requires_tls_fingerprint(&self) -> bool {
