@@ -128,4 +128,4 @@
 
 ## Security
 
-- Updated Wasmtime and `serde_json` to patched releases. Decision-service signing secrets and PKCS#8 private-key buffers are zeroized when their compiled signer is dropped.
+- Updated Wasmtime to 50.0.5 and `serde_json` to patched releases. Decision-service signing secrets and PKCS#8 private-key buffers are zeroized when their compiled signer is dropped.
