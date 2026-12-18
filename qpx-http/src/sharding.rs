@@ -23,7 +23,7 @@ pub fn sync_mutex_shards<T>(shards: usize, mut init: impl FnMut() -> T) -> Vec<S
     (0..shards).map(|_| StdMutex::new(init())).collect()
 }
 
-pub fn async_mutex_shards<T>(shards: usize, mut init: impl FnMut() -> T) -> Vec<AsyncMutex<T>> {
+fn async_mutex_shards<T>(shards: usize, mut init: impl FnMut() -> T) -> Vec<AsyncMutex<T>> {
     let shards = shards.max(1);
     (0..shards).map(|_| AsyncMutex::new(init())).collect()
 }

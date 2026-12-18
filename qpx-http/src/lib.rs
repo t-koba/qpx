@@ -4,7 +4,6 @@
 //! This crate is grown incrementally as modules with self-contained dependencies
 //! are lifted out of `qpxd`; consumers import them directly from this crate.
 
-pub mod accept_query;
 pub mod api_metadata;
 pub mod body;
 pub mod client_cert;
