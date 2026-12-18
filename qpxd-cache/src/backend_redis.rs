@@ -266,23 +266,18 @@ impl RedisCommitLease {
         let client = self.client.clone();
         let key = self.key.clone();
         let token = self.token.clone();
-        let ttl = self.ttl;
-        let interval = self.renewal_interval;
-        let revoked = self.revoked.clone();
-        let stop = self.stop.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {
-                        if renew_redis_lease(&client, &key, &token, ttl).await.is_err() {
-                            revoked.store(true, Ordering::Release);
-                            break;
-                        }
-                    }
-                    _ = stop.notified() => break,
-                }
-            }
-        });
+        super::util::spawn_lease_heartbeat(
+            self.ttl,
+            self.renewal_interval,
+            self.revoked.clone(),
+            self.stop.clone(),
+            move |ttl| {
+                let client = client.clone();
+                let key = key.clone();
+                let token = token.clone();
+                async move { renew_redis_lease(&client, &key, &token, ttl).await }
+            },
+        );
     }
 }
 

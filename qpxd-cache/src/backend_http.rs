@@ -460,23 +460,18 @@ impl HttpCommitLease {
         let backend = self.backend.clone();
         let uri = self.uri.clone();
         let token = self.token.clone();
-        let ttl = self.ttl;
-        let interval = self.renewal_interval;
-        let revoked = self.revoked.clone();
-        let stop = self.stop.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {
-                        if renew_http_lease(&backend, &uri, &token, ttl).await.is_err() {
-                            revoked.store(true, Ordering::Release);
-                            break;
-                        }
-                    }
-                    _ = stop.notified() => break,
-                }
-            }
-        });
+        super::util::spawn_lease_heartbeat(
+            self.ttl,
+            self.renewal_interval,
+            self.revoked.clone(),
+            self.stop.clone(),
+            move |ttl| {
+                let backend = backend.clone();
+                let uri = uri.clone();
+                let token = token.clone();
+                async move { renew_http_lease(&backend, &uri, &token, ttl).await }
+            },
+        );
     }
 
     async fn validate_request(&self) -> Result<()> {
