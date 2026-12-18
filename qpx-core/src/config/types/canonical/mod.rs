@@ -18,43 +18,43 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigInputFields {
+    #[serde(default)]
+    state_dir: Option<String>,
+    #[serde(default)]
+    identity: IdentityConfig,
+    #[serde(default)]
+    messages: MessagesConfig,
+    #[serde(default)]
+    runtime: RuntimeConfig,
+    #[serde(default)]
+    telemetry: TelemetryConfig,
+    #[serde(default)]
+    security: SecurityConfig,
+    #[serde(default)]
+    http: HttpGlobalConfig,
+    #[serde(default)]
+    origins: OriginConfig,
+    #[serde(default)]
+    traffic: TrafficConfig,
+    #[serde(default)]
+    upstreams: Vec<UpstreamConfig>,
+    #[serde(default)]
+    caches: Vec<CacheBackendConfig>,
+    #[serde(default)]
+    acme: Option<AcmeConfig>,
+    #[serde(default)]
+    edges: Vec<EdgeInputConfig>,
+}
+
 impl<'de> Deserialize<'de> for Config {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Fields {
-            #[serde(default)]
-            state_dir: Option<String>,
-            #[serde(default)]
-            identity: IdentityConfig,
-            #[serde(default)]
-            messages: MessagesConfig,
-            #[serde(default)]
-            runtime: RuntimeConfig,
-            #[serde(default)]
-            telemetry: TelemetryConfig,
-            #[serde(default)]
-            security: SecurityConfig,
-            #[serde(default)]
-            http: HttpGlobalConfig,
-            #[serde(default)]
-            origins: OriginConfig,
-            #[serde(default)]
-            traffic: TrafficConfig,
-            #[serde(default)]
-            upstreams: Vec<UpstreamConfig>,
-            #[serde(default)]
-            caches: Vec<CacheBackendConfig>,
-            #[serde(default)]
-            acme: Option<AcmeConfig>,
-            #[serde(default)]
-            edges: Vec<EdgeInputConfig>,
-        }
-
-        let fields = Fields::deserialize(deserializer)?;
+        let fields = ConfigInputFields::deserialize(deserializer)?;
         let mut edges = Vec::new();
         let module_chains = build_module_chain_registry(&fields.http.module_chains)
             .map_err(serde::de::Error::custom)?;
