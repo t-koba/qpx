@@ -272,6 +272,39 @@ fn same_arc_option<T>(left: Option<&std::sync::Arc<T>>, right: &Option<std::sync
     }
 }
 
+// Replaces one decoded slot only if it still holds the observed entry and no
+// release happened since the decode started.
+fn publish_decoded<T>(
+    lifecycle: &std::sync::Mutex<()>,
+    generation: &AtomicU64,
+    slot: &ArcSwapOption<T>,
+    observed: Option<std::sync::Arc<T>>,
+    entry: std::sync::Arc<T>,
+    source_generation: u64,
+) {
+    let _guard = lifecycle.lock().unwrap_or_else(|err| err.into_inner());
+    if generation.load(Ordering::Acquire) != source_generation {
+        return;
+    }
+    slot.rcu(|current| {
+        if same_arc_option(observed.as_ref(), current) {
+            Some(entry.clone())
+        } else {
+            current.clone()
+        }
+    });
+}
+
+fn clear_decoded<T>(slot: &ArcSwapOption<T>, matches: impl Fn(&T) -> bool) {
+    slot.rcu(|current| {
+        if current.as_ref().is_some_and(|entry| matches(entry)) {
+            None
+        } else {
+            current.clone()
+        }
+    });
+}
+
 impl DiskCacheBackend {
     pub fn new(cfg: CacheBackendConfig) -> Result<Self> {
         let shared = cfg.writer_mode == qpx_core::config::CacheWriterMode::Shared;
@@ -586,20 +619,14 @@ impl DiskCacheBackend {
         entry: std::sync::Arc<DecodedVariantIndexEntry>,
         source_generation: u64,
     ) {
-        let _guard = self
-            .decoded_lifecycle
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if self.decoded_generation.load(Ordering::Acquire) != source_generation {
-            return;
-        }
-        self.decoded_variants[slot].rcu(|current| {
-            if same_arc_option(observed.as_ref(), current) {
-                Some(entry.clone())
-            } else {
-                current.clone()
-            }
-        });
+        publish_decoded(
+            &self.decoded_lifecycle,
+            &self.decoded_generation,
+            &self.decoded_variants[slot],
+            observed,
+            entry,
+            source_generation,
+        );
     }
 
     fn publish_decoded_metadata(
@@ -609,20 +636,14 @@ impl DiskCacheBackend {
         entry: std::sync::Arc<DecodedMetadataEntry>,
         source_generation: u64,
     ) {
-        let _guard = self
-            .decoded_lifecycle
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if self.decoded_generation.load(Ordering::Acquire) != source_generation {
-            return;
-        }
-        self.decoded_metadata[slot].rcu(|current| {
-            if same_arc_option(observed.as_ref(), current) {
-                Some(entry.clone())
-            } else {
-                current.clone()
-            }
-        });
+        publish_decoded(
+            &self.decoded_lifecycle,
+            &self.decoded_generation,
+            &self.decoded_metadata[slot],
+            observed,
+            entry,
+            source_generation,
+        );
     }
 
     fn release_decoded_records(&self, namespace: &str, key: &str) {
@@ -636,25 +657,13 @@ impl DiskCacheBackend {
         self.decoded_generation.fetch_add(1, Ordering::AcqRel);
         let variant_slot =
             qpx_http::sharding::modulo(&(namespace, key), self.decoded_variants.len());
-        self.decoded_variants[variant_slot].rcu(|current| {
-            if current.as_ref().is_some_and(|entry| {
-                entry.namespace.as_ref() == namespace && entry.key.as_ref() == key
-            }) {
-                None
-            } else {
-                current.clone()
-            }
+        clear_decoded(&self.decoded_variants[variant_slot], |entry| {
+            entry.namespace.as_ref() == namespace && entry.key.as_ref() == key
         });
         let metadata_slot =
             qpx_http::sharding::modulo(&(namespace, key), self.decoded_metadata.len());
-        self.decoded_metadata[metadata_slot].rcu(|current| {
-            if current.as_ref().is_some_and(|entry| {
-                entry.namespace.as_ref() == namespace && entry.key.as_ref() == key
-            }) {
-                None
-            } else {
-                current.clone()
-            }
+        clear_decoded(&self.decoded_metadata[metadata_slot], |entry| {
+            entry.namespace.as_ref() == namespace && entry.key.as_ref() == key
         });
     }
 
