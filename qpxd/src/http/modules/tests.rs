@@ -16,6 +16,18 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use qpx_http::protocol::finalization::FinalizeResponse;
+
+fn finalize_get<R: FinalizeResponse<Body = Body>>(response: &mut R) {
+    crate::http::protocol::l7::finalize_response_in_place(
+        &Method::GET,
+        http::Version::HTTP_11,
+        "qpx",
+        response,
+        false,
+    );
+}
+
 fn module_test_runtime() -> Runtime {
     module_test_runtime_with_config(RuntimeConfig::default())
 }
@@ -832,13 +844,7 @@ async fn module_body_reentry_preserves_an_observed_stream_error() {
 
     response.set_body(body);
     let mut response = response.into_owner().into_http_for_library();
-    crate::http::protocol::l7::finalize_response_in_place(
-        &Method::GET,
-        http::Version::HTTP_11,
-        "qpx",
-        &mut response,
-        false,
-    );
+    finalize_get(&mut response);
     let preserved = response
         .body_mut()
         .data()
@@ -1296,13 +1302,7 @@ async fn assert_module_finalized_trailers(response: super::HttpModuleResponse) {
         !response.body().trailers_are_sanitized(),
         "module re-entry must clear trust"
     );
-    crate::http::protocol::l7::finalize_response_in_place(
-        &Method::GET,
-        http::Version::HTTP_11,
-        "qpx",
-        &mut response,
-        false,
-    );
+    finalize_get(&mut response);
     let body = response.body_mut();
     assert_eq!(body.data().await.unwrap().unwrap(), "first-data");
     assert_eq!(body.data().await.unwrap().unwrap(), "second-data");
@@ -1425,13 +1425,7 @@ async fn module_body_finalization_preserves_idle_timeout_and_abort() {
     let mut response = HttpModuleResponse::new(StatusCode::OK, body)
         .into_owner()
         .into_http_for_library();
-    crate::http::protocol::l7::finalize_response_in_place(
-        &Method::GET,
-        http::Version::HTTP_11,
-        "qpx",
-        &mut response,
-        false,
-    );
+    finalize_get(&mut response);
     let mut read = Box::pin(response.body_mut().data());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(read.as_mut().poll(&mut cx).is_pending());
@@ -1450,13 +1444,7 @@ async fn module_body_finalization_preserves_idle_timeout_and_abort() {
     let mut response = HttpModuleResponse::new(StatusCode::OK, body)
         .into_owner()
         .into_http_for_library();
-    crate::http::protocol::l7::finalize_response_in_place(
-        &Method::GET,
-        http::Version::HTTP_11,
-        "qpx",
-        &mut response,
-        false,
-    );
+    finalize_get(&mut response);
     assert_eq!(
         response
             .body_mut()
