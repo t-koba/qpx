@@ -16,34 +16,27 @@ pub(crate) fn emit_rpc_body_metrics(
     protocol: &str,
     summary: &FramedBodySummary,
 ) {
-    counter!(
-        "qpx_grpc_messages_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_count as u64);
-    counter!(
-        "qpx_rpc_messages_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_count as u64);
-    counter!(
+    for name in ["qpx_grpc_messages_total", "qpx_rpc_messages_total"] {
+        counter!(
+            name,
+            "direction" => direction,
+            "listener" => listener.to_string(),
+            "protocol" => protocol.to_string()
+        )
+        .increment(summary.message_count as u64);
+    }
+    for name in [
         "qpx_grpc_message_bytes_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_bytes);
-    counter!(
         "qpx_rpc_message_bytes_total",
-        "direction" => direction,
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string()
-    )
-    .increment(summary.message_bytes);
+    ] {
+        counter!(
+            name,
+            "direction" => direction,
+            "listener" => listener.to_string(),
+            "protocol" => protocol.to_string()
+        )
+        .increment(summary.message_bytes);
+    }
 }
 
 fn emit_status(listener: &str, protocol: &str, status: &str) {
