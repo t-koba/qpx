@@ -116,7 +116,7 @@ impl DatagramDispatch {
     }
 
     fn shard_idx(&self, stream_id: u64) -> usize {
-        crate::sharding::modulo_u64(stream_id, self.streams.len())
+        qpx_http::sharding::modulo_u64(stream_id, self.streams.len())
     }
 
     fn route(&self, stream_id: u64) -> Option<DatagramRoute> {

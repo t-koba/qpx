@@ -10,7 +10,6 @@ mod qpack;
 mod qpack_fields;
 mod response;
 mod server;
-mod sharding;
 mod transport;
 
 pub use client::{ClientSession, ExtendedConnectStream, open_extended_connect_stream};

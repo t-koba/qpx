@@ -50,7 +50,7 @@ impl ShardedSessionRegistry {
         // only perform individual map operations; no multi-step invariant needs
         // repair. Recover the guard so routing and synchronous RAII cleanup keep
         // working, including when Drop runs during unwinding.
-        self.shards[crate::sharding::modulo_u64(session_id, self.shards.len())]
+        self.shards[qpx_http::sharding::modulo_u64(session_id, self.shards.len())]
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
