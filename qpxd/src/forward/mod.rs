@@ -10,7 +10,8 @@ use crate::server::connection_permit::{
     accept_tcp_with_connection_permit, prepare_accepted_stream,
 };
 #[cfg(feature = "http3")]
-use crate::server::control::{SidecarControl, TcpShutdown};
+use crate::server::control::SidecarControl;
+use crate::server::control::TcpShutdown;
 use crate::tcp_bindings::filter::{
     ConnectionFilterStage, emit_connection_filter_audit, evaluate_connection_filter,
 };

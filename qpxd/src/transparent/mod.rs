@@ -3,7 +3,8 @@ use crate::runtime::Runtime;
 use crate::server::acceptors::join_acceptor_tasks;
 use crate::server::connection_permit::accept_tcp_with_connection_permit;
 #[cfg(feature = "http3")]
-use crate::server::control::{SidecarControl, TcpShutdown};
+use crate::server::control::SidecarControl;
+use crate::server::control::TcpShutdown;
 use crate::tls::{
     extract_client_hello_info_with_fingerprints, looks_like_tls_client_hello,
     read_client_hello_with_timeout,
