@@ -46,21 +46,20 @@ pub(crate) fn emit_rpc_body_metrics(
     .increment(summary.message_bytes);
 }
 
+fn emit_status(listener: &str, protocol: &str, status: &str) {
+    for name in ["qpx_grpc_status_total", "qpx_rpc_status_total"] {
+        counter!(
+            name,
+            "listener" => listener.to_string(),
+            "protocol" => protocol.to_string(),
+            "status" => status.to_string()
+        )
+        .increment(1);
+    }
+}
+
 pub(crate) fn emit_inspected_status(listener: &str, protocol: &str, status: &str) {
-    counter!(
-        "qpx_grpc_status_total",
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string(),
-        "status" => status.to_string()
-    )
-    .increment(1);
-    counter!(
-        "qpx_rpc_status_total",
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string(),
-        "status" => status.to_string()
-    )
-    .increment(1);
+    emit_status(listener, protocol, status);
 }
 
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
@@ -70,20 +69,7 @@ pub(crate) fn emit_grpc_deadline_exceeded_metric(listener: &str, protocol: &str)
     } else {
         "4"
     };
-    counter!(
-        "qpx_grpc_status_total",
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string(),
-        "status" => status
-    )
-    .increment(1);
-    counter!(
-        "qpx_rpc_status_total",
-        "listener" => listener.to_string(),
-        "protocol" => protocol.to_string(),
-        "status" => status
-    )
-    .increment(1);
+    emit_status(listener, protocol, status);
 }
 
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
@@ -99,20 +85,7 @@ pub(crate) fn emit_grpc_status_metric(
         extract_grpc_status_and_message(headers, trailers)
     };
     if let Some(status) = status {
-        counter!(
-            "qpx_grpc_status_total",
-            "listener" => listener.to_string(),
-            "protocol" => protocol.to_string(),
-            "status" => status.clone()
-        )
-        .increment(1);
-        counter!(
-            "qpx_rpc_status_total",
-            "listener" => listener.to_string(),
-            "protocol" => protocol.to_string(),
-            "status" => status
-        )
-        .increment(1);
+        emit_status(listener, protocol, &status);
     }
 }
 
