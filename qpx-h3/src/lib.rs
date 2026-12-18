@@ -16,7 +16,7 @@ mod transport;
 pub use client::{ClientSession, ExtendedConnectStream, open_extended_connect_stream};
 pub use protocol::{PriorityUpdates, StreamPriority};
 pub use server::{
-    ConnectionInfo, Protocol, Request, RequestHandler, Settings, SupportLevel, WebTransportSession,
+    ConnectionInfo, Protocol, Request, RequestHandler, Settings, WebTransportSession,
     serve_connection,
 };
 pub use transport::{
@@ -63,11 +63,6 @@ pub enum H3Error {
 }
 /// Result type used by qpx-h3 APIs.
 pub type H3Result<T> = std::result::Result<T, H3Error>;
-
-/// Returns the support level exposed by this backend.
-pub fn support_level() -> SupportLevel {
-    SupportLevel::StreamingServer
-}
 
 #[doc(hidden)]
 pub mod fuzz_support {

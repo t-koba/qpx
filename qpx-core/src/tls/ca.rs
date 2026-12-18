@@ -403,11 +403,6 @@ impl CaStore {
         self.state_dir().join("ca.key")
     }
 
-    /// PEM-encoded CA certificate.
-    pub fn ca_pem(&self) -> &str {
-        &self.ca_pem
-    }
-
     /// Issues a leaf server certificate signed by this CA.
     pub fn issue_server_cert(
         &self,

@@ -34,13 +34,6 @@ use tracing::warn;
 
 const DEFAULT_MAX_FIELD_SECTION_SIZE: u64 = 256 * 1024;
 
-/// HTTP/3 backend capability level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SupportLevel {
-    /// Streaming server support.
-    StreamingServer,
-}
-
 /// Extended CONNECT protocol selected for a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Protocol {

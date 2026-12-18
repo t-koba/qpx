@@ -54,6 +54,7 @@ pub enum AuthError {
 /// Optional local Basic authenticator.
 #[derive(Debug, Clone)]
 pub struct Authenticator {
+    #[cfg(feature = "basic-auth")]
     realm: String,
     #[cfg(feature = "basic-auth")]
     audit_redact_query_keys: Vec<String>,

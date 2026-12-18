@@ -137,27 +137,11 @@ impl DpopJwk {
         }
     }
 
-    /// Returns the EC or OKP curve name, if applicable.
-    pub fn crv(&self) -> Option<&str> {
-        match self {
-            Self::Ec { crv, .. } | Self::Okp { crv, .. } => Some(crv),
-            Self::Rsa { .. } => None,
-        }
-    }
-
     /// Returns EC or OKP X/public-key bytes, if applicable.
     pub fn x_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Ec { x_bytes, .. } | Self::Okp { x_bytes, .. } => Some(x_bytes),
             Self::Rsa { .. } => None,
-        }
-    }
-
-    /// Returns EC Y-coordinate bytes, if applicable.
-    pub fn y_bytes(&self) -> Option<&[u8]> {
-        match self {
-            Self::Ec { y_bytes, .. } => Some(y_bytes),
-            Self::Rsa { .. } | Self::Okp { .. } => None,
         }
     }
 

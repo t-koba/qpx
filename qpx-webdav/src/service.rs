@@ -111,15 +111,6 @@ impl<S: WebDavStore> WebDavService<S> {
         self.handle_prepared(request, context, prepared)
     }
 
-    pub fn handle_bytes(
-        &self,
-        request: Request<Vec<u8>>,
-        context: &WebDavRequestContext,
-    ) -> Result<Response<Bytes>> {
-        let prepared = self.prepare_request(&request, context, None)?;
-        self.handle_prepared_bytes(request, context, prepared, false)
-    }
-
     pub fn handle_bytes_for_resource(
         &self,
         request: Request<Vec<u8>>,

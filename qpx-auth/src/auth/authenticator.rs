@@ -40,20 +40,16 @@ impl Authenticator {
             })
             .collect();
         #[cfg(not(feature = "basic-auth"))]
-        let _ = (config, audit_redact_query_keys);
+        let _ = (config, realm, audit_redact_query_keys);
 
         Ok(Self {
+            #[cfg(feature = "basic-auth")]
             realm: realm.to_string(),
             #[cfg(feature = "basic-auth")]
             audit_redact_query_keys: audit_redact_query_keys.to_vec(),
             #[cfg(feature = "basic-auth")]
             local,
         })
-    }
-
-    /// Returns the authentication realm.
-    pub fn realm(&self) -> &str {
-        &self.realm
     }
 
     #[cfg(feature = "basic-auth")]

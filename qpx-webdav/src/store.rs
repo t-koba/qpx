@@ -194,14 +194,6 @@ impl<D, M> PersistentWebDavStore<D, M> {
     pub fn new(data: D, metadata: M) -> Self {
         Self { data, metadata }
     }
-
-    pub fn data(&self) -> &D {
-        &self.data
-    }
-
-    pub fn metadata_store(&self) -> &M {
-        &self.metadata
-    }
 }
 
 impl<D: WebDavDataStore, M: WebDavMetadataStore> WebDavDataStore for PersistentWebDavStore<D, M> {

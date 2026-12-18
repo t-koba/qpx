@@ -105,12 +105,12 @@ check_crate() {
 # shared public claim-mapping type used by both Bearer and signed assertions (replacing the
 # Bearer-only claims name). qpx verifies external credentials/assertions and maps them into
 # its decision-service context; qid retains identity issuance, sessions and user policy.
-check_crate qpx-core e4cd26988d7f05ec04eeeb1812ef99d4f48bf9986a273a8c10526a0e9b296e15
-check_crate qpx-auth 593cb652109912224fda18ed59172ae8fa3be510f0df3f17ecd21d75f516f253
+check_crate qpx-core f13c7d1a138fd6bfd9971e66dfba5ba741f49de876d95ff39751f9706d2c1ec6
+check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
 # qpx-h3 Settings exposes `max_connection_duration` (default None = unlimited)
 # for the opt-in downstream H3 connection age cap.
-check_crate qpx-h3 9b9ef2ebde474c8310b2e85546996832f7d80e3957b8307212701e077883d063
+check_crate qpx-h3 a3ae023ed9699b6ff37e5084943459227c57decbc955f213fffe59b3971ed61d
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97

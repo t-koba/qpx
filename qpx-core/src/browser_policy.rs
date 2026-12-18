@@ -1021,12 +1021,6 @@ impl ContentSecurityPolicy {
         remove_header(headers, CONTENT_SECURITY_POLICY);
         insert_header(headers, CONTENT_SECURITY_POLICY, self.as_str());
     }
-
-    /// Replaces upstream CSP report-only fields and applies this policy.
-    pub fn apply_report_only(&self, headers: &mut HeaderMap) {
-        remove_header(headers, CONTENT_SECURITY_POLICY_REPORT_ONLY);
-        insert_header(headers, CONTENT_SECURITY_POLICY_REPORT_ONLY, self.as_str());
-    }
 }
 
 /// Referrer-Policy tokens.
@@ -1180,11 +1174,6 @@ impl PermissionsDirective {
     pub fn feature(&self) -> &str {
         &self.feature
     }
-
-    /// Returns the validated feature allowlist.
-    pub fn allowlist(&self) -> &PermissionAllowlist {
-        &self.allowlist
-    }
 }
 
 /// A parsed Permissions-Policy field value.
@@ -1265,12 +1254,6 @@ impl PermissionsPolicy {
     pub fn apply(&self, headers: &mut HeaderMap) {
         remove_header(headers, PERMISSIONS_POLICY);
         insert_header(headers, PERMISSIONS_POLICY, self.as_str());
-    }
-
-    /// Replaces upstream Permissions-Policy report-only fields and applies this policy.
-    pub fn apply_report_only(&self, headers: &mut HeaderMap) {
-        remove_header(headers, PERMISSIONS_POLICY_REPORT_ONLY);
-        insert_header(headers, PERMISSIONS_POLICY_REPORT_ONLY, self.as_str());
     }
 }
 
@@ -1493,16 +1476,6 @@ impl CrossOriginOpenerPolicy {
         );
     }
 
-    /// Replaces upstream COOP report-only fields and applies this policy.
-    pub fn apply_report_only(&self, headers: &mut HeaderMap) {
-        remove_header(headers, CROSS_ORIGIN_OPENER_POLICY_REPORT_ONLY);
-        insert_header(
-            headers,
-            CROSS_ORIGIN_OPENER_POLICY_REPORT_ONLY,
-            self.serialize().as_str(),
-        );
-    }
-
     fn serialize(&self) -> String {
         serialize_policy_parameter(self.value.to_string().as_str(), self.report_to.as_deref())
     }
@@ -1572,16 +1545,6 @@ impl CrossOriginEmbedderPolicy {
         insert_header(
             headers,
             CROSS_ORIGIN_EMBEDDER_POLICY,
-            self.serialize().as_str(),
-        );
-    }
-
-    /// Replaces upstream COEP report-only fields and applies this policy.
-    pub fn apply_report_only(&self, headers: &mut HeaderMap) {
-        remove_header(headers, CROSS_ORIGIN_EMBEDDER_POLICY_REPORT_ONLY);
-        insert_header(
-            headers,
-            CROSS_ORIGIN_EMBEDDER_POLICY_REPORT_ONLY,
             self.serialize().as_str(),
         );
     }
@@ -1884,11 +1847,6 @@ impl ReportingEndpoint {
     /// Returns the endpoint name.
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// Returns the validated endpoint URL.
-    pub fn url(&self) -> &str {
-        &self.url
     }
 }
 
@@ -2440,11 +2398,6 @@ impl BrowserResponsePolicy {
         if let Some(policy) = self.critical_ch.as_ref() {
             insert_header(headers, CRITICAL_CH, policy.as_str());
         }
-    }
-
-    /// Returns the compiled CSP policy, if configured.
-    pub fn content_security_policy(&self) -> Option<&ContentSecurityPolicy> {
-        self.content_security_policy.as_ref()
     }
 
     /// Returns the compiled Fetch-independent response policy state.
