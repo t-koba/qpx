@@ -24,7 +24,7 @@ pub fn parse_item(value: &[u8]) -> Result<Item, sfv::Error> {
 }
 
 /// Combines repeated field lines in wire order before parsing a Dictionary.
-pub fn parse_dictionary_fields(
+pub(crate) fn parse_dictionary_fields(
     headers: &http::HeaderMap,
     name: &http::HeaderName,
 ) -> Result<Option<Dictionary>, sfv::Error> {

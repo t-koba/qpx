@@ -1,6 +1,6 @@
 //! HTTP API lifecycle metadata for RFC 8594 and RFC 9745.
 
-use crate::structured_fields::{BareItem, Date, Integer, ItemSerializer, parse_item};
+use crate::structured_fields::{Date, Integer, ItemSerializer};
 use http::HeaderMap;
 use http::HeaderValue;
 use http::header::{HeaderName, LINK};
@@ -173,26 +173,6 @@ impl PreparedApiMetadata {
                 headers.ordinary_append(name.clone(), value.clone());
             }
         }
-    }
-}
-
-pub fn parse_deprecation(value: &HeaderValue) -> Result<SystemTime, ApiMetadataError> {
-    let item = parse_item(value.as_bytes()).map_err(|_| ApiMetadataError::InvalidDeprecation)?;
-    if !item.params.is_empty() {
-        return Err(ApiMetadataError::InvalidDeprecation);
-    }
-    let BareItem::Date(date) = item.bare_item else {
-        return Err(ApiMetadataError::InvalidDeprecation);
-    };
-    let seconds = i64::from(date.unix_seconds());
-    if seconds >= 0 {
-        UNIX_EPOCH
-            .checked_add(std::time::Duration::from_secs(seconds as u64))
-            .ok_or(ApiMetadataError::DateRange)
-    } else {
-        UNIX_EPOCH
-            .checked_sub(std::time::Duration::from_secs(seconds.unsigned_abs()))
-            .ok_or(ApiMetadataError::DateRange)
     }
 }
 
@@ -550,10 +530,6 @@ mod tests {
         let mut headers = HeaderMap::new();
         metadata.apply(&mut headers).expect("metadata");
         assert_eq!(headers.get("deprecation").expect("field"), "@1688169599");
-        assert_eq!(
-            parse_deprecation(headers.get("deprecation").expect("field")),
-            Ok(deprecation)
-        );
         assert_eq!(
             headers.get("sunset").expect("field"),
             "Sun, 30 Jun 2024 23:59:59 GMT"

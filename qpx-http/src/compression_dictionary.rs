@@ -32,10 +32,6 @@ pub enum CompressionDictionaryError {
     IdentifierTooLong,
     #[error("Available-Dictionary must contain one SHA-256 byte sequence")]
     InvalidAvailableDictionary,
-    #[error("dictionary-compressed body has an invalid framing header")]
-    InvalidFraming,
-    #[error("dictionary hash does not match the advertised dictionary")]
-    HashMismatch,
     #[error("dictionary compression failed: {0}")]
     Compression(String),
     #[error("compression dictionaries require secure same-origin URLs")]
@@ -242,27 +238,6 @@ pub fn parse_dictionary_id(value: &[u8]) -> Result<String, CompressionDictionary
     Ok(value.as_str().to_owned())
 }
 
-pub fn validate_encoded_dictionary_hash(
-    encoding: &str,
-    body: &[u8],
-    dictionary: &[u8],
-) -> Result<usize, CompressionDictionaryError> {
-    let (magic, hash_offset) = match encoding {
-        "dcb" => (DCB_MAGIC.as_slice(), DCB_MAGIC.len()),
-        "dcz" => (DCZ_MAGIC.as_slice(), DCZ_MAGIC.len()),
-        _ => return Err(CompressionDictionaryError::InvalidFraming),
-    };
-    let header_len = hash_offset + 32;
-    if body.len() < header_len || &body[..magic.len()] != magic {
-        return Err(CompressionDictionaryError::InvalidFraming);
-    }
-    let expected = Sha256::digest(dictionary);
-    if body[hash_offset..header_len] != expected[..] {
-        return Err(CompressionDictionaryError::HashMismatch);
-    }
-    Ok(header_len)
-}
-
 pub fn encode_dcz(
     content: &[u8],
     dictionary: &[u8],
@@ -364,25 +339,6 @@ mod tests {
         let field = format!(":{}:", STANDARD.encode(hash));
         assert_eq!(parse_available_dictionary(field.as_bytes()).unwrap(), hash);
         assert!(parse_available_dictionary(b":AA==:").is_err());
-    }
-
-    #[test]
-    fn validates_dcb_and_dcz_hash_binding() {
-        let dictionary = b"shared dictionary";
-        let hash = Sha256::digest(dictionary);
-        for (encoding, magic) in [("dcb", DCB_MAGIC.as_slice()), ("dcz", DCZ_MAGIC.as_slice())] {
-            let mut body = magic.to_vec();
-            body.extend_from_slice(&hash);
-            body.extend_from_slice(b"compressed payload");
-            assert_eq!(
-                validate_encoded_dictionary_hash(encoding, &body, dictionary),
-                Ok(magic.len() + 32)
-            );
-            assert_eq!(
-                validate_encoded_dictionary_hash(encoding, &body, b"wrong"),
-                Err(CompressionDictionaryError::HashMismatch)
-            );
-        }
     }
 
     #[test]
