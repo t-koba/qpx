@@ -188,30 +188,6 @@ impl ResolvedUpstreamProxy {
             );
         }
     }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(super) fn mark_http_response_at(&self, status: StatusCode, elapsed: Duration, now_ms: u64) {
-        if status.is_server_error() {
-            self.endpoint.mark_passive_failure_at_with_cohort(
-                self.passive_health.as_ref(),
-                PassiveFailureKind::Http5xx,
-                self.success_rate_compare(),
-                Some(&self.success_rate_cohort),
-                now_ms,
-            );
-            return;
-        }
-        self.endpoint.mark_passive_success_at_with_cohort(
-            self.permit.as_ref().and_then(|p| p.probe),
-            self.passive_health.as_ref(),
-            self.success_rate_compare(),
-            Some(&self.success_rate_cohort),
-            now_ms,
-        );
-        self.endpoint
-            .mark_passive_latency(self.passive_health.as_ref(), elapsed);
-    }
 }
 
 pub(crate) fn build_named_upstream_proxies(

@@ -23,9 +23,6 @@ pub use transport::{
     StreamRecv, StreamSend, UniRecvStream, UniSendStream,
 };
 
-/// Backend label for this HTTP/3 implementation.
-pub const BACKEND_NAME: &str = "qpx-h3";
-
 /// Error type used by qpx-h3 APIs.
 #[derive(Debug, thiserror::Error)]
 pub enum H3Error {
