@@ -1585,18 +1585,6 @@ async fn raw_response_via_uses_upstream_version_for_http11_downstream() {
 }
 
 #[test]
-fn invalid_content_length_diagnostic_does_not_echo_userinfo() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("http://synthetic-user:synthetic-pass@host/"),
-    );
-    let error = determine_request_body_kind(&headers, http::Version::HTTP_11).unwrap_err();
-    assert_eq!(error.to_string(), "invalid content-length value");
-    assert!(!format!("{error:?}").contains("synthetic-"));
-}
-
-#[test]
 fn http10_with_any_transfer_encoding_is_faulty_framing() {
     for raw in [
         "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",

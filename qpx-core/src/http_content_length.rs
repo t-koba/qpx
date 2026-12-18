@@ -750,6 +750,18 @@ mod tests {
     }
 
     #[test]
+    fn content_length_errors_do_not_echo_the_field_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_LENGTH,
+            HeaderValue::from_static("http://synthetic-user:synthetic-pass@host/"),
+        );
+        let error = declared_content_length(&headers).expect_err("non-digit member");
+        assert_eq!(error.to_string(), "invalid content-length value");
+        assert!(!format!("{error:?}").contains("synthetic-"));
+    }
+
+    #[test]
     fn declared_content_length_rejects_two_different_lengths() {
         let mut headers = HeaderMap::new();
         headers.append(CONTENT_LENGTH, HeaderValue::from_static("4"));

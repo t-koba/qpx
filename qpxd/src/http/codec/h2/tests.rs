@@ -1616,18 +1616,6 @@ async fn h2_server_refuses_cookie_split_over_edge_cap() {
 }
 
 #[test]
-fn invalid_content_length_diagnostic_does_not_echo_userinfo() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("http://synthetic-user:synthetic-pass@host/"),
-    );
-    let error = parse_declared_content_length(&headers).unwrap_err();
-    assert_eq!(error.to_string(), "invalid content-length value");
-    assert!(!format!("{error:?}").contains("synthetic-"));
-}
-
-#[test]
 fn h2_owned_framing_matches_http1_no_body_rules() {
     for (method, status) in [
         (&hyper::Method::HEAD, StatusCode::OK),

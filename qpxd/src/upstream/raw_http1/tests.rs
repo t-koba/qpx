@@ -7,7 +7,7 @@ use super::response::{
 use super::{
     Http1ConnectionRecycler, INITIAL_READ_BUF_SIZE, MAX_HEADER_BYTES,
     RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT, RawHttp1ResponseHead, UpstreamConnectionClosed,
-    parse_declared_content_length, send_http1_request_with_interim,
+    send_http1_request_with_interim,
 };
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
@@ -773,22 +773,6 @@ async fn switching_protocols_is_not_parsed_as_interim() {
 
     assert!(response.interim.is_empty());
     assert_eq!(response.response.status(), StatusCode::SWITCHING_PROTOCOLS);
-}
-
-#[test]
-fn parse_declared_content_length_accepts_repeated_equal_values() {
-    let mut headers = HeaderMap::new();
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("12"));
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("12"));
-    assert_eq!(parse_declared_content_length(&headers).unwrap(), Some(12));
-}
-
-#[test]
-fn parse_declared_content_length_refuses_a_signed_member() {
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("+12"));
-    let error = parse_declared_content_length(&headers).expect_err("signed length");
-    assert_eq!(error.to_string(), "invalid content-length value");
 }
 
 #[test]
