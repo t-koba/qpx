@@ -3114,100 +3114,45 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_helper_gate_matches_async_helpers() {
-        let syntax = syn::parse_file(
-            r#"
-            fn spawn_qpxd() {}
-            async fn spawn_qpxd() {}
-            pub fn spawn_qpxd() {}
-            pub async fn spawn_qpxd() {}
-            pub(crate) fn spawn_qpxd() {}
-            pub(crate) async fn spawn_qpxd() {}
-            "#,
-        )
-        .expect("test source should parse");
-        assert_eq!(
-            duplicate_helper_definitions(&syntax, TEST_HELPERS, DuplicateHelperScope::AllFunctions),
-            vec![
-                "spawn_qpxd",
-                "spawn_qpxd",
-                "spawn_qpxd",
-                "spawn_qpxd",
-                "spawn_qpxd",
-                "spawn_qpxd"
-            ]
-        );
-    }
-
-    #[test]
-    fn duplicate_helper_gate_ignores_non_definitions() {
-        let syntax = syn::parse_file(
-            r#"
-            fn unrelated() {
-                let _ = spawn_qpxd();
-            }
-            "#,
-        )
-        .expect("test source should parse");
-        assert!(
-            duplicate_helper_definitions(&syntax, TEST_HELPERS, DuplicateHelperScope::AllFunctions)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn duplicate_helper_gate_scans_cfg_test_modules_in_src() {
-        let syntax = syn::parse_file(
-            r#"
-            #[cfg(test)]
-            mod tests {
-                fn spawn_qpxd() {}
-                async fn wait_for_qpxd() {}
-            }
-
-            mod production {
-                fn spawn_qpxd() {}
-            }
-            "#,
-        )
-        .expect("test source should parse");
-        assert_eq!(
-            duplicate_helper_definitions(&syntax, TEST_HELPERS, DuplicateHelperScope::CfgTestOnly),
-            vec!["spawn_qpxd", "wait_for_qpxd"]
-        );
-    }
-
-    #[test]
-    fn duplicate_helper_gate_scans_cfg_test_functions_in_src() {
-        let syntax = syn::parse_file(
-            r#"
-            #[cfg(test)]
-            fn spawn_qpxd() {}
-
-            fn wait_for_qpxd() {}
-            "#,
-        )
-        .expect("test source should parse");
-        assert_eq!(
-            duplicate_helper_definitions(&syntax, TEST_HELPERS, DuplicateHelperScope::CfgTestOnly),
-            vec!["spawn_qpxd"]
-        );
-    }
-
-    #[test]
-    fn duplicate_helper_gate_ignores_non_test_src_modules() {
-        let syntax = syn::parse_file(
-            r#"
-            mod production {
-                pub(crate) async fn spawn_qpxd() {}
-            }
-            "#,
-        )
-        .expect("test source should parse");
-        assert!(
-            duplicate_helper_definitions(&syntax, TEST_HELPERS, DuplicateHelperScope::CfgTestOnly)
-                .is_empty()
-        );
+    fn duplicate_helper_gate_scopes_definitions() {
+        let cases = [
+            (
+                "all functions, any visibility or async",
+                DuplicateHelperScope::AllFunctions,
+                "fn spawn_qpxd() {}\nasync fn spawn_qpxd() {}\npub fn spawn_qpxd() {}\npub async fn spawn_qpxd() {}\npub(crate) fn spawn_qpxd() {}\npub(crate) async fn spawn_qpxd() {}",
+                &["spawn_qpxd"; 6][..],
+            ),
+            (
+                "call is not a definition",
+                DuplicateHelperScope::AllFunctions,
+                "fn unrelated() { let _ = spawn_qpxd(); }",
+                &[],
+            ),
+            (
+                "cfg(test) module in src",
+                DuplicateHelperScope::CfgTestOnly,
+                "#[cfg(test)]\nmod tests { fn spawn_qpxd() {}\nasync fn wait_for_qpxd() {} }\nmod production { fn spawn_qpxd() {} }",
+                &["spawn_qpxd", "wait_for_qpxd"],
+            ),
+            (
+                "cfg(test) function in src",
+                DuplicateHelperScope::CfgTestOnly,
+                "#[cfg(test)]\nfn spawn_qpxd() {}\nfn wait_for_qpxd() {}",
+                &["spawn_qpxd"],
+            ),
+            (
+                "non-test src module",
+                DuplicateHelperScope::CfgTestOnly,
+                "mod production { pub(crate) async fn spawn_qpxd() {} }",
+                &[],
+            ),
+        ];
+        for (name, scope, source, expected) in cases {
+            let syntax = syn::parse_file(source).expect("test source should parse");
+            let actual = duplicate_helper_definitions(&syntax, TEST_HELPERS, scope);
+            let expected: Vec<&str> = expected.to_vec();
+            assert_eq!(actual, expected, "{name}");
+        }
     }
 
     fn raw_metric_macro_count(source: &str) -> usize {
