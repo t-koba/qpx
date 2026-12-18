@@ -1429,9 +1429,11 @@ runtime:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_age_cap_delayed_first_bytes_not_served() -> Result<()> {
-    // The age clock starts at accept: a client that waits beyond the 100 ms
+    // The age clock starts at accept: a client that waits beyond the 1 s
     // cap before sending its first bytes (within the 30 s header timeout) is
-    // NOT served, while an immediate request on a fresh connection is.
+    // NOT served, while an immediate request on a fresh connection is. The
+    // margins are wide so a loaded runner cannot make the immediate request
+    // miss the cap by scheduling delay alone.
     let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let backend_addr = backend.local_addr()?;
     tokio::spawn(async move {
@@ -1494,7 +1496,7 @@ pub(super) async fn forward_age_cap_delayed_first_bytes_not_served() -> Result<(
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 100
+  max_connection_duration_ms: 1000
   http_header_read_timeout_ms: 30000"#
             )
         })?;
@@ -1518,11 +1520,13 @@ runtime:
     let mut slow = timeout(Duration::from_secs(5), TcpStream::connect(proxy_addr))
         .await
         .context("slow connect timed out")??;
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let slow_request = format!(
         "GET http://{backend_addr}/ HTTP/1.1\r\nHost: {backend_addr}\r\nConnection: close\r\n\r\n"
     );
-    slow.write_all(slow_request.as_bytes()).await?;
+    // The proxy has already closed this connection at the cap, so the write
+    // itself may fail with a close error; the read below decides the claim.
+    let _ = slow.write_all(slow_request.as_bytes()).await;
     let mut buf = [0u8; 4096];
     let outcome = timeout(Duration::from_secs(5), slow.read(&mut buf))
         .await
