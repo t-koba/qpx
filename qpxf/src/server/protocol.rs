@@ -1102,7 +1102,10 @@ mod tests {
             )
             .await
         });
-        let result = timeout(Duration::from_secs(5), task)
+        // The guard must exceed the configured CGI timeout (5s): the handler can
+        // legitimately reach the blocked push only when the CGI stage times out, and
+        // under coverage instrumentation the two deadlines are otherwise a race.
+        let result = timeout(Duration::from_secs(20), task)
             .await
             .expect("blocked SHM response push must time out")
             .expect("handler task");
