@@ -214,7 +214,7 @@ main() {
     --expect '^route: tenant-a$' 'http://10\.70\.0\.21:8080'
   assert_qpxd_match "reverse TLS passthrough routes SNI to raw upstream" \
     "config/usecases/03-service-publishing/reverse-tls-passthrough-sni.yaml" "reverse-tls-passthrough" \
-    --sni db.example.com --dst-port 443 \
+    --sni db.example.com --dst-port 443 --tls \
     --expect '^route: tls_passthrough\[0\]$' '^[[:space:]]+type: tls_passthrough$' '10\.40\.0\.10:5432'
   assert_qpxd_match "reverse maintenance route returns local 503" \
     "config/usecases/06-local-response/reverse-maintenance.yaml" "reverse-maintenance" \
