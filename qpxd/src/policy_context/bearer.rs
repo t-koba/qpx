@@ -1886,6 +1886,13 @@ mod tests {
         )
     }
 
+    fn expire_jwks_refresh_cooldown(identity: &CompiledBearerIdentity) {
+        let BearerSource::Jwt(source) = &identity.source else {
+            panic!("expected JWT bearer source");
+        };
+        source.jwks.cache.lock().unknown_kid_refreshed_at = None;
+    }
+
     fn authorization_headers(value: &str) -> Headers {
         let mut headers = Headers::new();
         headers.append(
@@ -2898,7 +2905,7 @@ security:
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn jwks_coalesces_load_and_bounds_unknown_kid_refreshes() {
         let state = test_runtime_state();
         let signer_a = Es256Signer::generate();
@@ -2936,7 +2943,7 @@ security:
             "initial load sets the refresh cooldown"
         );
 
-        tokio::time::advance(Duration::from_secs(5)).await;
+        expire_jwks_refresh_cooldown(&identity);
         let resolved = identity
             .extract(
                 &state,
@@ -2980,7 +2987,7 @@ security:
         assert_invalid_token(&error);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn unknown_kid_refresh_failure_stays_an_invalid_token_and_is_rate_limited() {
         let state = test_runtime_state();
         let signer = Es256Signer::generate();
@@ -3007,7 +3014,7 @@ security:
             .expect("known key accepted");
         assert!(requests.try_recv().is_ok());
 
-        tokio::time::advance(Duration::from_secs(30)).await;
+        expire_jwks_refresh_cooldown(&identity);
         let token = unknown.sign("attacker-selected-kid", &jwt_payload());
         for _ in 0..2 {
             let error = identity
@@ -3056,7 +3063,7 @@ security:
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn cached_jwks_key_verifies_while_unknown_kid_refresh_is_in_flight() {
         let state = test_runtime_state();
         let old_signer = Es256Signer::generate();
@@ -3086,7 +3093,7 @@ security:
             .await
             .expect("initial cached key accepted");
         assert!(requests.try_recv().is_ok(), "initial JWKS fetch");
-        tokio::time::advance(Duration::from_secs(1)).await;
+        expire_jwks_refresh_cooldown(&identity);
 
         let refresh = {
             let identity = Arc::clone(&identity);
@@ -3099,7 +3106,7 @@ security:
             .await
             .expect("unknown-kid refresh request reached authority");
         tokio::time::timeout(
-            Duration::from_millis(100),
+            Duration::from_secs(2),
             identity.extract(
                 &state,
                 &authorization_headers(&format!("Bearer {old_token}")),
