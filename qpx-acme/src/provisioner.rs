@@ -319,11 +319,6 @@ fn reuse_decision_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> Result<
     }
 }
 
-#[cfg(all(test, unix))]
-fn reuse_existing_certificate(state: &AcmeRuntime, sni: &str) -> Result<bool> {
-    Ok(reuse_decision_at(state, sni, SystemTime::now())? == ReuseDecision::Reusable)
-}
-
 // A due leaf gets one bounded reprieve after a successful issuance if the pair on disk
 // is still usable. Any validation failure falls through to the normal recovery path.
 fn reuse_or_deferred_certificate(state: &AcmeRuntime, sni: &str, now: SystemTime) -> Result<bool> {
@@ -1034,15 +1029,6 @@ fn renewal_point(
         .ok_or_else(|| anyhow!("invalid cert not_after (too early)"))
 }
 
-#[cfg(test)]
-fn should_renew(
-    not_before: SystemTime,
-    not_after: SystemTime,
-    renew_before_days: u64,
-) -> Result<bool> {
-    should_renew_at(not_before, not_after, renew_before_days, SystemTime::now())
-}
-
 fn should_renew_at(
     not_before: SystemTime,
     not_after: SystemTime,
@@ -1390,6 +1376,19 @@ mod tests {
             .failure
             .get(&sni.to_ascii_lowercase())
             .copied()
+    }
+
+    #[cfg(unix)]
+    fn reuse_existing_certificate(state: &AcmeRuntime, sni: &str) -> Result<bool> {
+        Ok(reuse_decision_at(state, sni, SystemTime::now())? == ReuseDecision::Reusable)
+    }
+
+    fn should_renew(
+        not_before: SystemTime,
+        not_after: SystemTime,
+        renew_before_days: u64,
+    ) -> Result<bool> {
+        should_renew_at(not_before, not_after, renew_before_days, SystemTime::now())
     }
 
     fn record_failure(state: &AcmeRuntime, sni: &str, now: SystemTime) {
