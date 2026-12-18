@@ -21,10 +21,6 @@ impl ForwardedElement {
         Ok(Self { parameters })
     }
 
-    pub fn parameters(&self) -> &[(String, String)] {
-        &self.parameters
-    }
-
     pub fn get(&self, name: &str) -> Option<&str> {
         self.parameters
             .iter()

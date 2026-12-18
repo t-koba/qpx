@@ -34,17 +34,6 @@ pub(crate) fn parse_dictionary_fields(
     parse_dictionary(&value).map(Some)
 }
 
-/// Combines repeated field lines in wire order before parsing a List.
-pub fn parse_list_fields(
-    headers: &http::HeaderMap,
-    name: &http::HeaderName,
-) -> Result<Option<List>, sfv::Error> {
-    let Some(value) = combine_field_lines(headers, name) else {
-        return Ok(None);
-    };
-    parse_list(&value).map(Some)
-}
-
 /// Parse repeated ordinary Dictionary fields without exposing an owner's raw map.
 pub fn parse_ordinary_dictionary_fields(
     headers: &impl OrdinaryHeaderMut,

@@ -93,22 +93,12 @@ impl ConnectIpPacketPolicy {
         Ok(validated)
     }
 
-    pub fn allows_source(&self, address: IpAddr) -> bool {
-        self.source_cidrs.iter().any(|cidr| cidr.contains(&address))
-    }
-
     pub fn allows_source_prefix(&self, address: IpAddr, prefix_len: u8) -> bool {
         self.source_cidrs.iter().any(|cidr| {
             cidr.contains(&address)
                 && prefix_len >= cidr.network_length()
                 && cidr.first_address().is_ipv4() == address.is_ipv4()
         })
-    }
-
-    pub fn allows_destination(&self, address: IpAddr) -> bool {
-        self.destination_cidrs
-            .iter()
-            .any(|cidr| cidr.contains(&address))
     }
 
     pub fn allows_destination_range(&self, start: IpAddr, end: IpAddr) -> bool {

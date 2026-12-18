@@ -57,27 +57,6 @@ pub fn parse_prefer(value: &HeaderValue) -> Result<Vec<Preference>, PreferError>
     Ok(preferences)
 }
 
-pub fn serialize_preference_applied(
-    preferences: &[Preference],
-) -> Result<HeaderValue, PreferError> {
-    if preferences.is_empty() {
-        return Err(PreferError::InvalidPreference);
-    }
-    let mut members = Vec::with_capacity(preferences.len());
-    for preference in preferences {
-        if !is_http_token(&preference.token) || !preference.parameters.is_empty() {
-            return Err(PreferError::InvalidPreference);
-        }
-        let mut member = preference.token.to_ascii_lowercase();
-        if let Some(value) = preference.value.as_deref() {
-            member.push('=');
-            member.push_str(&encode_value(value));
-        }
-        members.push(member);
-    }
-    HeaderValue::from_str(&members.join(", ")).map_err(|_| PreferError::InvalidBytes)
-}
-
 fn parse_pair(value: &str) -> Result<(&str, Option<String>), PreferError> {
     let (name, value) = match value.split_once('=') {
         Some((name, value)) => (name.trim(), Some(decode_value(value.trim())?)),
@@ -116,14 +95,6 @@ fn decode_value(value: &str) -> Result<String, PreferError> {
         Ok(value.to_string())
     } else {
         Err(PreferError::InvalidPreference)
-    }
-}
-
-fn encode_value(value: &str) -> String {
-    if is_http_token(value) {
-        value.to_string()
-    } else {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
     }
 }
 
