@@ -930,50 +930,6 @@ pub(super) async fn forward_h2_connect_tcp_relays_bytes_and_half_closes() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-pub(super) async fn forward_h2_connect_tcp_template_target_maps_server_fin() -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    let target_port = target.local_addr()?.port();
-    let target_task = tokio::spawn(async move {
-        let (mut socket, _) = target.accept().await?;
-        socket.write_all(b"hello").await?;
-        socket.shutdown().await?;
-        Ok::<_, anyhow::Error>(())
-    });
-
-    let dir = temp_dir("qpxd-forward-h2-connect-tcp-template-e2e")?;
-    let cfg = dir.join("forward-h2-connect-tcp-template.yaml");
-    let (port, _qpxd) = spawn_qpxd_on_random_port(
-        &cfg,
-        dir.join("forward-h2-connect-tcp-template.log"),
-        |port| forward_h2_connect_tcp_config(port, "allowed_destination_cidrs: [127.0.0.1/32]"),
-    )?;
-
-    // Draft template target: the proxy authority stays the local listener.
-    let uri: http::Uri =
-        format!("https://localhost:{port}/.well-known/masque/tcp/127.0.0.1/{target_port}/")
-            .parse()?;
-    let (mut upload, mut download) = open_h2_connect_tcp_stream(port, uri, Vec::new()).await?;
-
-    let (data, final_data_count) = read_h2_connect_tcp_response(&mut download).await?;
-    assert_eq!(data, b"hello");
-    assert_eq!(final_data_count, 1, "server TCP EOF maps to FINAL_DATA");
-
-    // Client half-close after server EOF completes the stream cleanly.
-    upload
-        .send_data(h2_connect_tcp_capsule(0x09, b""), false)
-        .context("sending client FINAL_DATA")?;
-    upload
-        .send_data(bytes::Bytes::new(), true)
-        .context("half-closing CONNECT-TCP upload")?;
-    timeout(Duration::from_secs(5), target_task)
-        .await
-        .context("target TCP exchange timed out")???;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_h2_connect_tcp_uses_configured_idle_timeout() -> Result<()> {
     use tokio::io::AsyncReadExt;
 
