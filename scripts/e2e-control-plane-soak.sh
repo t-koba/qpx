@@ -155,7 +155,9 @@ start_traffic_loop() {
       if body="$(request_body 2>/dev/null)"; then
         printf '%s\n' "$body" >>"$TRAFFIC_FILE"
       else
-        printf 'request_failed\n' >>"$FAIL_FILE"
+        # The curl exit status names the failure mode: 7 connect refused,
+        # 28 timeout, 52 empty reply, 56 connection reset.
+        printf 'request_failed status=%s\n' "$?" >>"$FAIL_FILE"
       fi
       sleep 0.02
     done
