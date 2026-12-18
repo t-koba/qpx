@@ -2252,9 +2252,10 @@ mod tests {
     }
 
     #[test]
-    fn private_directory_memo_recognizes_ensured_path_bytes() {
+    fn private_directory_memo_skips_the_walk_until_invalidated() {
         let root = temp_dir("memo-encoded-bytes");
         let target = root.join("objects").join("ab");
+        let key = target.as_os_str().as_encoded_bytes().to_vec();
 
         ensure_private_dir(&target).expect("create private directory");
         assert!(
@@ -2263,7 +2264,7 @@ mod tests {
                 .expect("memo initialized")
                 .lock()
                 .expect("memo lock")
-                .contains(target.as_os_str().as_encoded_bytes()),
+                .contains(&key),
             "ensured path must be memoized as encoded bytes"
         );
 
@@ -2275,24 +2276,7 @@ mod tests {
             !target.exists(),
             "memo hit must not re-run the directory guard"
         );
-        let _ = fs::remove_dir_all(root);
-    }
 
-    #[test]
-    fn invalidate_ensured_dir_forces_a_fresh_directory_walk() {
-        let root = temp_dir("memo-invalidation");
-        let target = root.join("objects").join("ab");
-        let key = target.as_os_str().as_encoded_bytes().to_vec();
-
-        ensure_private_dir(&target).expect("create private directory");
-        assert!(
-            ENSURED_PRIVATE_DIRS
-                .get()
-                .expect("memo initialized")
-                .lock()
-                .expect("memo lock")
-                .contains(&key)
-        );
         invalidate_ensured_dir(&target);
         assert!(
             !ENSURED_PRIVATE_DIRS
@@ -2305,7 +2289,6 @@ mod tests {
         );
 
         // With the entry gone, the next call must walk and rebuild the tree.
-        fs::remove_dir_all(&target).expect("remove ensured directory");
         ensure_private_dir(&target).expect("re-walk after invalidation");
         assert!(
             target.is_dir(),
@@ -2351,86 +2334,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disk_response_body_limit_publishes_no_object_or_metadata() {
-        let dir = temp_dir("response-body-limit");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let err = backend
-            .put_response(
-                "ns",
-                "variant",
-                Body::from(Bytes::from_static(b"0123456789")),
-                BodyStreamWriteOptions {
-                    max_body_bytes: 4,
-                    body_read_timeout: Duration::from_secs(1),
-                    ttl_secs: 60,
-                },
-                Box::new(|_| panic!("metadata must not be encoded for an over-limit body")),
-            )
-            .await
-            .expect_err("reject body over limit");
-        assert!(
-            err.to_string().contains("exceeds configured limit"),
-            "unexpected error: {err}"
-        );
-        assert!(
-            backend
-                .get("ns", &cache_body_storage_key("variant"))
-                .await
-                .expect("get body")
-                .is_none()
-        );
-        assert!(
-            backend
-                .read_response_metadata("ns", "variant")
-                .await
-                .expect("metadata")
-                .is_none()
-        );
-        assert!(collect_cache_files(&dir).expect("cache files").is_empty());
-        let _ = fs::remove_dir_all(dir);
-    }
+    async fn failed_response_writes_publish_no_object_or_metadata() {
+        enum Failure {
+            BodyOverLimit,
+            BodyStreamError,
+        }
 
-    #[tokio::test]
-    async fn disk_response_stream_error_publishes_no_object_or_metadata() {
-        let dir = temp_dir("response-stream-error");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let (mut sender, body) = Body::channel();
-        sender
-            .send_data(Bytes::from_static(b"partial"))
-            .await
-            .expect("send data");
-        sender.abort();
-        backend
-            .put_response(
-                "ns",
-                "variant",
-                body,
-                BodyStreamWriteOptions {
-                    max_body_bytes: 1024,
-                    body_read_timeout: Duration::from_secs(1),
-                    ttl_secs: 60,
-                },
-                Box::new(|_| panic!("metadata must not be encoded after a stream error")),
-            )
-            .await
-            .expect_err("reject body stream error");
-        let body_key = cache_body_storage_key("variant");
-        assert!(
-            backend
-                .get("ns", &body_key)
+        for failure in [Failure::BodyOverLimit, Failure::BodyStreamError] {
+            let dir = temp_dir("response-write-failure");
+            let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
+            let (body, max_body_bytes, expected_error) = match failure {
+                Failure::BodyOverLimit => (
+                    Body::from(Bytes::from_static(b"0123456789")),
+                    4,
+                    Some("exceeds configured limit"),
+                ),
+                Failure::BodyStreamError => {
+                    let (mut sender, body) = Body::channel();
+                    sender
+                        .send_data(Bytes::from_static(b"partial"))
+                        .await
+                        .expect("send data");
+                    sender.abort();
+                    (body, 1024, None)
+                }
+            };
+            let err = backend
+                .put_response(
+                    "ns",
+                    "variant",
+                    body,
+                    BodyStreamWriteOptions {
+                        max_body_bytes,
+                        body_read_timeout: Duration::from_secs(1),
+                        ttl_secs: 60,
+                    },
+                    Box::new(|_| panic!("metadata must not be encoded after a failed body write")),
+                )
                 .await
-                .expect("get body")
-                .is_none()
-        );
-        assert!(
-            backend
-                .read_response_metadata("ns", "variant")
-                .await
-                .expect("metadata")
-                .is_none()
-        );
-        assert!(collect_cache_files(&dir).expect("cache files").is_empty());
-        let _ = fs::remove_dir_all(dir);
+                .expect_err("reject failed body");
+            if let Some(expected) = expected_error {
+                assert!(
+                    err.to_string().contains(expected),
+                    "unexpected error: {err}"
+                );
+            }
+            let body_key = cache_body_storage_key("variant");
+            assert!(
+                backend
+                    .get("ns", &body_key)
+                    .await
+                    .expect("get body")
+                    .is_none()
+            );
+            assert!(
+                backend
+                    .read_response_metadata("ns", "variant")
+                    .await
+                    .expect("metadata")
+                    .is_none()
+            );
+            assert!(collect_cache_files(&dir).expect("cache files").is_empty());
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]
@@ -2580,22 +2546,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disk_backend_serves_hot_small_objects_without_disk_io() {
-        let dir = temp_dir("hot-object");
+    async fn disk_backend_serves_multiple_recent_keys_without_disk_io() {
+        let dir = temp_dir("recent-keys");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        backend
-            .put("ns", "key", b"hot-value", 60)
-            .await
-            .expect("put");
-        let path = backend.path_for("ns", "key");
-        fs::remove_file(&path).expect("remove persisted object");
+        let entries: [(&str, &[u8]); 4] = [
+            ("key", b"hot-value"),
+            ("index", b"i"),
+            ("metadata", b"m"),
+            ("body", b"b"),
+        ];
+        for (key, value) in entries {
+            backend.put("ns", key, value, 60).await.expect("put");
+            fs::remove_file(backend.path_for("ns", key)).expect("remove persisted object");
+        }
 
-        let value = backend
-            .get("ns", "key")
-            .await
-            .expect("get")
-            .expect("hot value");
-        assert_eq!(value.as_ref(), b"hot-value");
+        for (key, expected) in entries {
+            let value = backend
+                .get("ns", key)
+                .await
+                .expect("get")
+                .expect("recent value");
+            assert_eq!(value.as_ref(), expected);
+        }
 
         backend.delete("ns", "key").await.expect("delete");
         assert!(
@@ -2903,26 +2875,6 @@ mod tests {
                 )
             });
         assert!(String::from_utf8_lossy(&raw).contains(r#""body_len":1048576"#));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn disk_backend_keeps_multiple_recent_keys_lock_free() {
-        let dir = temp_dir("recent-keys");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        for (key, value) in [("index", b"i"), ("metadata", b"m"), ("body", b"b")] {
-            backend.put("ns", key, value, 60).await.expect("put");
-            fs::remove_file(backend.path_for("ns", key)).expect("remove persisted object");
-        }
-
-        for (key, expected) in [("index", b"i"), ("metadata", b"m"), ("body", b"b")] {
-            let value = backend
-                .get("ns", key)
-                .await
-                .expect("get")
-                .expect("recent value");
-            assert_eq!(value.as_ref(), expected);
-        }
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3303,8 +3255,10 @@ mod tests {
     async fn disk_backend_hot_response_candidate_is_coherent_across_replacement_and_delete() {
         let dir = temp_dir("hot-response-candidate");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let variant_key = "obj:primary:variant:generation:1";
+        let variant_key = "obj:primary:cf:generation:129";
         let body_key = cache_body_storage_key(variant_key);
+        assert_eq!(hot_slot("ns", "index"), hot_slot("ns", variant_key));
+        assert_ne!(hot_slot("ns", "index"), hot_slot("ns", body_key.as_str()));
         let mut envelope = CachedResponseEnvelope {
             status: 200,
             headers: crate::types::CachedHeaders::from_pairs(vec![(
@@ -3433,80 +3387,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disk_backend_hot_response_candidate_survives_recent_slot_collision() {
-        let dir = temp_dir("hot-response-slot-collision");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let index_key = "index";
-        let variant_key = "obj:primary:cf:generation:129";
-        let body_key = cache_body_storage_key(variant_key);
-        assert_eq!(hot_slot("ns", index_key), hot_slot("ns", variant_key));
-        assert_ne!(hot_slot("ns", index_key), hot_slot("ns", body_key.as_str()));
-        let envelope = CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
-            body: CachedBody::default(),
-            body_len: 7,
-            stored_at_ms: 1,
-            initial_age_secs: 0,
-            response_delay_secs: 0,
-            freshness_lifetime_secs: 60,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
-        };
-        backend
-            .put_object(
-                "ns",
-                body_key.as_str(),
-                &CachedBody::from_bytes(Bytes::from_static(b"payload")),
-                60,
-            )
-            .await
-            .expect("put body");
-        backend
-            .put(
-                "ns",
-                variant_key,
-                &super::super::types::encode_cached_response_metadata(&envelope)
-                    .expect("encode metadata"),
-                60,
-            )
-            .await
-            .expect("put metadata");
-        backend
-            .put(
-                "ns",
-                index_key,
-                &serde_json::to_vec(&VariantIndex {
-                    search_path: None,
-                    variants: vec![variant_key.to_string()],
-                })
-                .expect("encode index"),
-                60,
-            )
-            .await
-            .expect("put index");
-
-        let mut candidate = backend
-            .get_response_candidate("ns", index_key, now_ms())
-            .expect("get candidate")
-            .expect("candidate must survive colliding index and metadata keys");
-        assert_eq!(
-            candidate
-                .body
-                .body
-                .data()
-                .await
-                .expect("body")
-                .expect("bytes"),
-            Bytes::from_static(b"payload")
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
     async fn disk_backend_slices_hot_stream_objects_without_spawning_file_io() {
         let dir = temp_dir("hot-stream");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
@@ -3533,57 +3413,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn canonical_small_bodies_do_not_retain_zero_copy_files() {
-        let dir = temp_dir("canonical-small-body");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let key = super::super::types::cache_body_storage_key("small-variant");
-        let body = CachedBody::from_bytes(Bytes::from(vec![b'x'; 1024]));
-        backend
-            .put_object("ns", &key, &body, 60)
-            .await
-            .expect("put object");
+    async fn canonical_body_keys_receive_file_regions_only_for_zero_copy_bodies() {
+        for (namespace, variant, len, expect_file_region) in [
+            ("ns", "small-variant", 1024, false),
+            (
+                "ordinary-namespace",
+                "ordinary-route-variant",
+                64 * 1024,
+                true,
+            ),
+        ] {
+            let dir = temp_dir("canonical-body");
+            let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
+            let key = super::super::types::cache_body_storage_key(variant);
+            let body = CachedBody::from_bytes(Bytes::from(vec![b'x'; len]));
+            backend
+                .put_object(namespace, &key, &body, 60)
+                .await
+                .expect("put object");
 
-        let recent = backend.hot_recent.load();
-        let entry = recent_hot_entry(&recent, "ns", &key, now_ms()).expect("recent body");
-        assert!(entry.file.is_none());
-        drop(recent);
+            if !expect_file_region {
+                let recent = backend.hot_recent.load();
+                let entry =
+                    recent_hot_entry(&recent, namespace, &key, now_ms()).expect("recent body");
+                assert!(entry.file.is_none());
+            }
 
-        let mut stream = backend
-            .get_object_stream("ns", &key, 1024, None)
-            .await
-            .expect("get stream")
-            .expect("cached stream");
-        assert!(stream.body.take_file_region_without_trailers().is_none());
-        assert_eq!(
-            stream.body.data().await.expect("body").expect("bytes"),
-            Bytes::from(vec![b'x'; 1024])
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn canonical_body_keys_receive_file_regions_independent_of_route_names() {
-        let dir = temp_dir("canonical-body-region");
-        let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let key = super::super::types::cache_body_storage_key("ordinary-route-variant");
-        let body = CachedBody::from_bytes(Bytes::from(vec![b'x'; 64 * 1024]));
-        backend
-            .put_object("ordinary-namespace", &key, &body, 60)
-            .await
-            .expect("put object");
-
-        let mut stream = backend
-            .get_object_stream("ordinary-namespace", &key, 64 * 1024, None)
-            .await
-            .expect("get stream")
-            .expect("cached stream");
-        let region = stream
-            .body
-            .take_file_region_without_trailers()
-            .expect("canonical cache body file region");
-        assert_eq!(region.len(), 64 * 1024);
-        assert!(region.offset() > 0);
-        let _ = fs::remove_dir_all(dir);
+            let mut stream = backend
+                .get_object_stream(namespace, &key, len as u64, None)
+                .await
+                .expect("get stream")
+                .expect("cached stream");
+            match stream.body.take_file_region_without_trailers() {
+                Some(region) => {
+                    assert!(expect_file_region, "small body must stay in memory");
+                    assert_eq!(region.len(), len as u64);
+                    assert!(region.offset() > 0);
+                }
+                None => {
+                    assert!(!expect_file_region, "large body must use a file region");
+                    assert_eq!(
+                        stream.body.data().await.expect("body").expect("bytes"),
+                        Bytes::from(vec![b'x'; len])
+                    );
+                }
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
