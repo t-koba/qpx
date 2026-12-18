@@ -2083,34 +2083,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn future_dated_certificate_is_not_reused() {
+    fn future_dated_certificate_is_neither_reused_nor_loaded() {
         let fixture = CertFixture::new();
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
         params.not_before = rcgen::date_time_ymd(2099, 1, 1);
         params.not_after = rcgen::date_time_ymd(2100, 1, 1);
         fixture.write_pair(&params.self_signed(&key).unwrap(), &key);
-        assert!(!matches!(
-            reuse_existing_certificate(&fixture.0, TEST_SNI),
-            Ok(true)
-        ));
-        fixture.assert_empty();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn future_dated_certificate_is_not_loaded_into_store() {
-        let fixture = CertFixture::new();
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
-        params.not_before = rcgen::date_time_ymd(2099, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2100, 1, 1);
-        fixture.write_pair(&params.self_signed(&key).unwrap(), &key);
-        assert!(!matches!(
-            load_cert_into_store(&fixture.0, TEST_SNI),
-            Ok(true)
-        ));
-        fixture.assert_empty();
+        let checks: [fn(&AcmeRuntime, &str) -> Result<bool>; 2] =
+            [load_cert_into_store, reuse_existing_certificate];
+        for check in checks {
+            assert!(!matches!(check(&fixture.0, TEST_SNI), Ok(true)));
+            fixture.assert_empty();
+        }
     }
 
     #[cfg(unix)]
@@ -2137,17 +2122,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn expired_certificate_is_not_loaded_into_store() {
+    fn expired_or_missing_certificate_is_neither_reused_nor_loaded() {
         let fixture = CertFixture::new();
+        assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
         params.not_after = rcgen::date_time_ymd(2000, 1, 1);
         fixture.write_pair(&params.self_signed(&key).unwrap(), &key);
-        assert!(!matches!(
-            load_cert_into_store(&fixture.0, TEST_SNI),
-            Ok(true)
-        ));
-        fixture.assert_empty();
+        let checks: [fn(&AcmeRuntime, &str) -> Result<bool>; 2] =
+            [load_cert_into_store, reuse_existing_certificate];
+        for check in checks {
+            assert!(!matches!(check(&fixture.0, TEST_SNI), Ok(true)));
+            fixture.assert_empty();
+        }
     }
 
     #[cfg(unix)]
@@ -2168,7 +2155,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn due_but_usable_backdated_leaf_is_skipped_while_deferral_is_active() {
+    fn issuance_deferral_is_bounded_and_recorded_only_for_due_leaves() {
         let fixture = CertFixture::new();
         let (cert, key) = backdated_due_pair();
         fixture.write_pair(&cert, &key);
@@ -2185,7 +2172,11 @@ mod tests {
         // wall-clock time of day unless the expectation applies it too.
         let expected_deadline =
             (receipt + POST_ISSUANCE_DEFERRAL).min(not_after - POST_ISSUANCE_EXPIRY_MARGIN);
-        assert_eq!(deferral_until(&fixture), Some(expected_deadline));
+        let deadline = deferral_until(&fixture).expect("deferral recorded after issuance");
+        assert_eq!(deadline, expected_deadline);
+        assert!(deadline < not_after, "leaf must still be valid at deadline");
+
+        // The bounded deferral suppresses renewal of a usable due pair...
         for at in [receipt, receipt + Duration::from_secs(3600)] {
             assert!(reuse_or_deferred_certificate(&fixture.0, TEST_SNI, at).unwrap());
             assert_eq!(
@@ -2193,26 +2184,31 @@ mod tests {
                 vec![cert.der().clone()]
             );
         }
-        // Ordinary reuse still declines: the skip comes from the bounded deferral.
+        // ...but ordinary reuse still declines: the skip comes from the deferral.
         assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn expired_deferral_allows_renewal_of_a_still_valid_due_leaf() {
+        // At the deadline the deferral is gone: renewal proceeds and the entry is dropped.
+        assert!(!reuse_or_deferred_certificate(&fixture.0, TEST_SNI, deadline).unwrap());
+        assert!(!deferral_active_at(&fixture.0, TEST_SNI, deadline));
+        assert_eq!(deferral_until(&fixture), None);
+
+        // A non-due leaf records no deferral and stays reusable.
         let fixture = CertFixture::new();
-        let (cert, key) = backdated_due_pair();
+        let (cert, key) = test_pair();
         fixture.write_pair(&cert, &key);
         let (cert_path, _) = cert_paths_for_sni(&fixture.0, TEST_SNI);
         let receipt = SystemTime::now();
         record_issuance_deferral(&fixture.0, TEST_SNI, &cert_path, receipt).unwrap();
-        let deadline = deferral_until(&fixture).expect("deferral recorded after issuance");
-        let (_, not_after) = read_leaf_validity(&cert_path).unwrap();
-        assert!(deadline < not_after, "leaf must still be valid at deadline");
-
-        assert!(!reuse_or_deferred_certificate(&fixture.0, TEST_SNI, deadline).unwrap());
-        assert!(!deferral_active_at(&fixture.0, TEST_SNI, deadline));
         assert_eq!(deferral_until(&fixture), None);
+        assert!(reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
+        assert!(
+            reuse_or_deferred_certificate(&fixture.0, TEST_SNI, receipt + POST_ISSUANCE_DEFERRAL)
+                .unwrap()
+        );
+        assert_eq!(
+            fixture.0.store.get(TEST_SNI).unwrap().cert,
+            vec![cert.der().clone()]
+        );
     }
 
     #[cfg(unix)]
@@ -2294,41 +2290,10 @@ mod tests {
         assert_eq!(deferral_until(&fixture), None);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn non_due_leaf_is_reused_without_recording_a_deferral() {
-        let fixture = CertFixture::new();
-        let (cert, key) = test_pair();
-        fixture.write_pair(&cert, &key);
-        let (cert_path, _) = cert_paths_for_sni(&fixture.0, TEST_SNI);
-        let receipt = SystemTime::now();
-        record_issuance_deferral(&fixture.0, TEST_SNI, &cert_path, receipt).unwrap();
-        assert_eq!(deferral_until(&fixture), None);
-        assert!(reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
-        assert!(
-            reuse_or_deferred_certificate(&fixture.0, TEST_SNI, receipt + POST_ISSUANCE_DEFERRAL)
-                .unwrap()
-        );
-        assert_eq!(
-            fixture.0.store.get(TEST_SNI).unwrap().cert,
-            vec![cert.der().clone()]
-        );
-    }
-
-    #[test]
-    fn renewal_point_keeps_the_configured_lead_for_normal_lifetimes() {
+    fn renewal_timing_keeps_the_lead_within_the_observed_lifetime() {
         let issued = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let expires = issued + Duration::from_secs(90 * 86_400);
-        assert_eq!(
-            renewal_point(issued, expires, 30).unwrap(),
-            expires - Duration::from_secs(30 * 86_400)
-        );
-    }
-
-    #[test]
-    fn renewal_point_bounds_the_lead_to_half_the_observed_lifetime() {
-        let issued = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        for days in [6_u64, 45, 64] {
+        for days in [90_u64, 6, 45, 64] {
             let lifetime = Duration::from_secs(days * 86_400);
             let expires = issued + lifetime;
             let point = renewal_point(issued, expires, 30).unwrap();
@@ -2336,34 +2301,17 @@ mod tests {
             let expected_lead = Duration::from_secs(30 * 86_400).min(lifetime / 2);
             assert_eq!(expires.duration_since(point).unwrap(), expected_lead);
         }
-    }
 
-    #[test]
-    fn short_lived_certificate_is_not_due_immediately_after_issuance() {
+        // A short-lived certificate is not due immediately after issuance.
         let issued = SystemTime::now() - Duration::from_secs(60);
         let expires = issued + Duration::from_secs(6 * 86_400);
         assert!(!should_renew(issued, expires, 30).unwrap());
         assert!(!should_renew(issued, expires, 6).unwrap());
-    }
 
-    #[test]
-    fn invalid_validity_spans_fail_closed() {
+        // Invalid validity spans fail closed.
         let issued = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         assert!(renewal_point(issued + Duration::from_secs(1), issued, 30).is_err());
         assert!(renewal_point(issued, issued, 30).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn due_or_missing_certificate_is_not_reused() {
-        let fixture = CertFixture::new();
-        assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec![TEST_SNI.to_string()]).unwrap();
-        params.not_after = rcgen::date_time_ymd(2000, 1, 1);
-        fixture.write_pair(&params.self_signed(&key).unwrap(), &key);
-        assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
-        fixture.assert_empty();
     }
 
     /// The ACME material is written through the secure file path, and
@@ -2439,37 +2387,27 @@ mod tests {
     }
 
     #[test]
-    fn directory_url_honors_explicit_endpoint() {
+    fn directory_url_is_trimmed_and_missing_or_blank_is_rejected() {
         let staging = "https://acme-staging-v02.api.letsencrypt.org/directory";
-        let config = AcmeConfig {
-            directory_url: Some(format!("  {staging}  ")),
-            ..base_acme_config()
-        };
-        assert_eq!(acme_directory_url(&config).expect("directory url"), staging);
-    }
-
-    #[test]
-    fn directory_url_rejects_missing_endpoint() {
-        let err = acme_directory_url(&base_acme_config()).expect_err("must fail");
-        assert!(
-            err.to_string()
-                .contains("acme.directory_url must be set when acme.enabled=true"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn directory_url_rejects_blank_endpoint() {
-        let config = AcmeConfig {
-            directory_url: Some("   ".to_string()),
-            ..base_acme_config()
-        };
-        let err = acme_directory_url(&config).expect_err("must fail");
-        assert!(
-            err.to_string()
-                .contains("acme.directory_url must be set when acme.enabled=true"),
-            "unexpected error: {err}"
-        );
+        let missing = "acme.directory_url must be set when acme.enabled=true";
+        let cases: [(Option<String>, Result<&str, &str>); 3] = [
+            (Some(format!("  {staging}  ")), Ok(staging)),
+            (None, Err(missing)),
+            (Some("   ".to_string()), Err(missing)),
+        ];
+        for (directory_url, expected) in cases {
+            let config = AcmeConfig {
+                directory_url,
+                ..base_acme_config()
+            };
+            match expected {
+                Ok(url) => assert_eq!(acme_directory_url(&config).expect("directory url"), url),
+                Err(message) => {
+                    let err = acme_directory_url(&config).expect_err("must fail");
+                    assert!(err.to_string().contains(message), "unexpected error: {err}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2649,33 +2587,26 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn dns_hook_timeout_kills_tree_and_reaps_shell() {
-        let mut fixture = HookTreeFixture::new();
-        let error = run_dns_hook(
-            &fixture.command(false),
-            "example.com",
-            "value",
-            Duration::from_secs(1),
-        )
-        .await
-        .expect_err("hook must time out");
-        assert!(error.to_string().contains("timed out"), "{error:#}");
-        fixture.ready().await;
-        fixture.assert_stopped().await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dns_hook_cancellation_kills_tree_and_reaps_shell() {
-        let mut fixture = HookTreeFixture::new();
-        let command = fixture.command(false);
-        let task = tokio::spawn(async move {
-            run_dns_hook(&command, "example.com", "value", Duration::from_secs(30)).await
-        });
-        fixture.ready().await;
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        fixture.assert_stopped().await;
+    async fn dns_hook_timeout_and_cancellation_kill_tree_and_reap_shell() {
+        for cancel in [false, true] {
+            let mut fixture = HookTreeFixture::new();
+            let command = fixture.command(false);
+            if cancel {
+                let task = tokio::spawn(async move {
+                    run_dns_hook(&command, "example.com", "value", Duration::from_secs(30)).await
+                });
+                fixture.ready().await;
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            } else {
+                let error = run_dns_hook(&command, "example.com", "value", Duration::from_secs(1))
+                    .await
+                    .expect_err("hook must time out");
+                assert!(error.to_string().contains("timed out"), "{error:#}");
+                fixture.ready().await;
+            }
+            fixture.assert_stopped().await;
+        }
     }
 
     #[cfg(unix)]
@@ -2741,59 +2672,140 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn manager_pass_delay_wakes_at_earliest_active_deferral() {
+        struct Case {
+            issuance: &'static [(&'static str, i64)],
+            failure: &'static [(&'static str, i64, u32)],
+            at: i64,
+            expected: Duration,
+            sweep: bool,
+        }
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let fixture = CertFixture::new();
         let state = &fixture.0;
-
-        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
-
-        {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.insert(
-                "long-life.example".to_string(),
-                now + Duration::from_secs(2 * 3600),
-            );
-            deferrals.insert(
-                "soon.example".to_string(),
-                now + Duration::from_secs(30 * 60),
-            );
-            deferrals.insert(
-                "later.example".to_string(),
-                now + Duration::from_secs(5 * 3600),
-            );
+        let secs = Duration::from_secs;
+        let at = |offset: i64| {
+            if offset >= 0 {
+                now + Duration::from_secs(offset as u64)
+            } else {
+                now - Duration::from_secs(offset.unsigned_abs())
+            }
+        };
+        let cases = [
+            // No deadline: the pass keeps its hourly cadence.
+            Case {
+                issuance: &[],
+                failure: &[],
+                at: 0,
+                expected: MANAGER_PASS_INTERVAL,
+                sweep: false,
+            },
+            // Issuance deadlines: the earliest one wins.
+            Case {
+                issuance: &[
+                    ("long-life.example", 2 * 3600),
+                    ("soon.example", 30 * 60),
+                    ("later.example", 5 * 3600),
+                ],
+                failure: &[],
+                at: 0,
+                expected: secs(30 * 60),
+                sweep: false,
+            },
+            // A 62-minute expiry-bound deadline seen after the hourly pass leaves one
+            // minute: that wakeup must not be replaced by another full hour of sleep.
+            Case {
+                issuance: &[
+                    ("long-life.example", 2 * 3600),
+                    ("soon.example", 62 * 60),
+                    ("later.example", 5 * 3600),
+                ],
+                failure: &[],
+                at: 61 * 60,
+                expected: secs(60),
+                sweep: false,
+            },
+            // A deadline that became due during a pass wakes once with a positive delay.
+            Case {
+                issuance: &[
+                    ("long-life.example", 2 * 3600),
+                    ("soon.example", 0),
+                    ("later.example", 5 * 3600),
+                ],
+                failure: &[],
+                at: 0,
+                expected: MANAGER_WAKEUP_MIN_DELAY,
+                sweep: false,
+            },
+            // An overdue deadline that outlives the pass's sweep wakes once; that pass
+            // removes it, so the following delay is back to the hourly interval.
+            Case {
+                issuance: &[("expired.example", -1)],
+                failure: &[],
+                at: 0,
+                expected: MANAGER_WAKEUP_MIN_DELAY,
+                sweep: true,
+            },
+            // Failure deadlines follow the same earliest-deadline rule.
+            Case {
+                issuance: &[],
+                failure: &[
+                    ("later.example", 2 * 3600, 1),
+                    ("soon.example", 30 * 60, 1),
+                    ("later_still.example", 3 * 3600, 7),
+                ],
+                at: 0,
+                expected: secs(30 * 60),
+                sweep: false,
+            },
+            Case {
+                issuance: &[],
+                failure: &[
+                    ("later.example", 2 * 3600, 1),
+                    ("soon.example", 2 * 3600, 2),
+                    ("later_still.example", 3 * 3600, 7),
+                    ("near.example", 5 * 60, 1),
+                ],
+                at: 0,
+                expected: secs(5 * 60),
+                sweep: false,
+            },
+            // A deadline that expired during a pass is due now, not an hour from now.
+            Case {
+                issuance: &[],
+                failure: &[("expired.example", -1, 1)],
+                at: 0,
+                expected: MANAGER_WAKEUP_MIN_DELAY,
+                sweep: false,
+            },
+            // Expired issuance deadlines keep their existing minimum-wakeup behaviour.
+            Case {
+                issuance: &[("expired.example", -1)],
+                failure: &[("expired.example", -1, 1)],
+                at: 0,
+                expected: MANAGER_WAKEUP_MIN_DELAY,
+                sweep: false,
+            },
+        ];
+        for case in cases {
+            *state.issuance_deferrals.lock().unwrap() = case
+                .issuance
+                .iter()
+                .map(|&(sni, offset)| (sni.to_string(), at(offset)))
+                .collect();
+            *state.failure_deferrals.lock().unwrap() = case
+                .failure
+                .iter()
+                .map(|&(sni, offset, streak)| (sni.to_string(), (at(offset), streak)))
+                .collect();
+            assert_eq!(manager_pass_delay(state, at(case.at)), case.expected);
+            if case.sweep {
+                sweep_expired_issuance_deferrals(state, at(case.at));
+                assert_eq!(
+                    manager_pass_delay(state, at(case.at)),
+                    MANAGER_PASS_INTERVAL
+                );
+            }
         }
-        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(30 * 60));
-
-        // A 62-minute expiry-bound deadline seen after the hourly pass leaves one
-        // minute: that wakeup must not be replaced by another full hour of sleep.
-        {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.insert(
-                "soon.example".to_string(),
-                now + Duration::from_secs(62 * 60),
-            );
-        }
-        assert_eq!(
-            manager_pass_delay(state, now + Duration::from_secs(61 * 60)),
-            Duration::from_secs(60)
-        );
-
-        {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.insert("soon.example".to_string(), now);
-        }
-        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
-
-        {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.clear();
-            deferrals.insert("expired.example".to_string(), now - Duration::from_secs(1));
-        }
-        // An overdue deadline that outlives the pass's sweep wakes once; that pass
-        // removes it, so the following delay is back to the hourly interval.
-        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
-        sweep_expired_issuance_deferrals(state, now);
-        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
     }
     #[cfg(unix)]
     #[test]
@@ -3305,107 +3317,34 @@ edges:
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn successful_reuse_clears_failure_deferral() {
+    async fn local_reuse_clears_failure_deferral_within_and_after_backoff() {
         qpx_core::tls::init_rustls_crypto_provider().unwrap();
-        let fixture = CertFixture::new();
-        let (cert, key) = test_pair();
-        fixture.write_pair(&cert, &key);
-        write_offline_account(&fixture.0);
-        let account = load_or_create_account(&fixture.0).await.unwrap();
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        record_failure_deferral(&fixture.0, TEST_SNI, now);
-
-        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || {
-            now + FAILURE_BACKOFF_INITIAL + Duration::from_secs(1)
-        })
-        .await
-        .unwrap();
-        assert_eq!(failure_entry(&fixture, TEST_SNI), None);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn local_reuse_recovers_during_failure_backoff() {
-        qpx_core::tls::init_rustls_crypto_provider().unwrap();
-        let fixture = CertFixture::new();
-        let (cert, key) = test_pair();
-        fixture.write_pair(&cert, &key);
-        write_offline_account(&fixture.0);
-        let account = load_or_create_account(&fixture.0).await.unwrap();
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let mid_backoff = now + Duration::from_secs(60);
-        record_failure_deferral(&fixture.0, TEST_SNI, now);
-        assert!(failure_deferral_active_at(
-            &fixture.0,
-            TEST_SNI,
-            mid_backoff
-        ));
-        assert!(fixture.0.store.get(TEST_SNI).is_none());
-
-        // Offline account: success proves no CA order was attempted.
-        ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || mid_backoff)
-            .await
-            .unwrap();
-
-        assert!(fixture.0.store.get(TEST_SNI).is_some());
-        assert_eq!(failure_entry(&fixture, TEST_SNI), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn manager_pass_delay_wakes_at_earliest_future_failure_deadline() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let fixture = CertFixture::new();
-        let state = &fixture.0;
-        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
-
-        {
-            let mut deferrals = state.failure_deferrals.lock().unwrap();
-            deferrals.insert(
-                "later.example".to_string(),
-                (now + Duration::from_secs(2 * 3600), 1),
+        for offset in [
+            Duration::from_secs(60),
+            FAILURE_BACKOFF_INITIAL + Duration::from_secs(1),
+        ] {
+            let fixture = CertFixture::new();
+            let (cert, key) = test_pair();
+            fixture.write_pair(&cert, &key);
+            write_offline_account(&fixture.0);
+            let account = load_or_create_account(&fixture.0).await.unwrap();
+            record_failure_deferral(&fixture.0, TEST_SNI, now);
+            let at = now + offset;
+            assert_eq!(
+                failure_deferral_active_at(&fixture.0, TEST_SNI, at),
+                offset < FAILURE_BACKOFF_INITIAL
             );
-            deferrals.insert(
-                "soon.example".to_string(),
-                (now + Duration::from_secs(30 * 60), 1),
-            );
-            deferrals.insert(
-                "later_still.example".to_string(),
-                (now + Duration::from_secs(3 * 3600), 7),
-            );
+            assert!(fixture.0.store.get(TEST_SNI).is_none());
+
+            // Offline account: success proves no CA order was attempted.
+            ensure_certificate_if_eligible(&fixture.0, &account, TEST_SNI, || at)
+                .await
+                .unwrap();
+
+            assert!(fixture.0.store.get(TEST_SNI).is_some());
+            assert_eq!(failure_entry(&fixture, TEST_SNI), None);
         }
-        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(30 * 60));
-
-        {
-            let mut deferrals = state.failure_deferrals.lock().unwrap();
-            deferrals.insert(
-                "soon.example".to_string(),
-                (now + Duration::from_secs(2 * 3600), 2),
-            );
-            deferrals.insert(
-                "near.example".to_string(),
-                (now + Duration::from_secs(5 * 60), 1),
-            );
-        }
-        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(5 * 60));
-
-        {
-            let mut deferrals = state.failure_deferrals.lock().unwrap();
-            deferrals.clear();
-            deferrals.insert(
-                "expired.example".to_string(),
-                (now - Duration::from_secs(1), 1),
-            );
-        }
-        // A deadline that expired during a pass is due now, not an hour from now.
-        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
-
-        // Expired issuance deadlines keep their existing minimum-wakeup behaviour.
-        {
-            let mut deferrals = state.issuance_deferrals.lock().unwrap();
-            deferrals.insert("expired.example".to_string(), now - Duration::from_secs(1));
-        }
-        assert_eq!(manager_pass_delay(state, now), MANAGER_WAKEUP_MIN_DELAY);
     }
 
     #[cfg(unix)]
