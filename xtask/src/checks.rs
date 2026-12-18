@@ -4128,167 +4128,81 @@ mod tests {
     }
 
     #[test]
-    fn library_anyhow_gate_rejects_public_result_aliases() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub type BadAlias<T> = anyhow::Result<T>;
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub type BadAlias"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_imported_public_result_aliases() {
-        let violations = public_anyhow_violations(
-            r#"
-            use anyhow::Result;
-            pub type BadAlias<T> = Result<T>;
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub type BadAlias"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_anyhow_reexports() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub use anyhow::{Error, Result};
-            "#,
-        );
-        assert_eq!(
-            violations,
-            [
-                "test.rs: pub use anyhow::Result",
-                "test.rs: pub use anyhow::Error"
-            ]
-        );
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_result_with_anyhow_error() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub fn bad() -> std::result::Result<(), anyhow::Error> {
-                Ok(())
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub fn bad"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_trait_methods_with_anyhow() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub trait Bad {
-                fn bad(&self) -> anyhow::Result<()>;
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub trait method bad"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_trait_associated_types_with_anyhow() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub trait Bad {
-                type Error = anyhow::Error;
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub trait associated type Error"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_inline_public_module_items() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub mod api {
-                pub fn bad() -> anyhow::Result<()> {
-                    Ok(())
-                }
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub fn api::bad"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_inline_public_module_reexports() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub mod api {
-                pub use anyhow::Error;
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub use api::anyhow::Error"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_allows_inline_private_module_items() {
-        let violations = public_anyhow_violations(
-            r#"
-            mod internal {
-                pub fn bad() -> anyhow::Result<()> {
-                    Ok(())
-                }
-            }
-            "#,
-        );
-        assert!(violations.is_empty());
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_struct_fields_with_anyhow() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub struct Bad {
-                pub error: Option<anyhow::Error>,
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub struct field Bad::error"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_allows_private_struct_fields_with_anyhow() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub struct Wrapper {
-                error: anyhow::Error,
-            }
-            "#,
-        );
-        assert!(violations.is_empty());
-    }
-
-    #[test]
-    fn library_anyhow_gate_rejects_public_enum_variants_with_anyhow() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub enum Bad {
-                Backend(anyhow::Error),
-            }
-            "#,
-        );
-        assert_eq!(violations, ["test.rs: pub enum variant Bad::Backend::0"]);
-    }
-
-    #[test]
-    fn library_anyhow_gate_allows_crate_specific_results() {
-        let violations = public_anyhow_violations(
-            r#"
-            pub enum LocalError {
-                Backend(#[from] anyhow::Error),
-            }
-            pub type LocalResult<T> = std::result::Result<T, LocalError>;
-            pub fn ok() -> LocalResult<()> {
-                Ok(())
-            }
-            "#,
-        );
-        assert!(violations.is_empty());
+    fn library_anyhow_gate_classifies_public_surface() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "public result alias",
+                "pub type BadAlias<T> = anyhow::Result<T>;",
+                &["test.rs: pub type BadAlias"],
+            ),
+            (
+                "imported public result alias",
+                "use anyhow::Result;\npub type BadAlias<T> = Result<T>;",
+                &["test.rs: pub type BadAlias"],
+            ),
+            (
+                "public anyhow reexport",
+                "pub use anyhow::{Error, Result};",
+                &[
+                    "test.rs: pub use anyhow::Result",
+                    "test.rs: pub use anyhow::Error",
+                ],
+            ),
+            (
+                "public result with anyhow error",
+                "pub fn bad() -> std::result::Result<(), anyhow::Error> { Ok(()) }",
+                &["test.rs: pub fn bad"],
+            ),
+            (
+                "public trait method",
+                "pub trait Bad { fn bad(&self) -> anyhow::Result<()>; }",
+                &["test.rs: pub trait method bad"],
+            ),
+            (
+                "public trait associated type",
+                "pub trait Bad { type Error = anyhow::Error; }",
+                &["test.rs: pub trait associated type Error"],
+            ),
+            (
+                "inline public module item",
+                "pub mod api { pub fn bad() -> anyhow::Result<()> { Ok(()) } }",
+                &["test.rs: pub fn api::bad"],
+            ),
+            (
+                "inline public module reexport",
+                "pub mod api { pub use anyhow::Error; }",
+                &["test.rs: pub use api::anyhow::Error"],
+            ),
+            (
+                "inline private module item",
+                "mod internal { pub fn bad() -> anyhow::Result<()> { Ok(()) } }",
+                &[],
+            ),
+            (
+                "public struct field",
+                "pub struct Bad { pub error: Option<anyhow::Error> }",
+                &["test.rs: pub struct field Bad::error"],
+            ),
+            (
+                "private struct field",
+                "pub struct Wrapper { error: anyhow::Error }",
+                &[],
+            ),
+            (
+                "public enum variant",
+                "pub enum Bad { Backend(anyhow::Error) }",
+                &["test.rs: pub enum variant Bad::Backend::0"],
+            ),
+            (
+                "crate-specific error type",
+                "pub enum LocalError { Backend(#[from] anyhow::Error) }\npub type LocalResult<T> = std::result::Result<T, LocalError>;\npub fn ok() -> LocalResult<()> { Ok(()) }",
+                &[],
+            ),
+        ];
+        for (name, source, expected) in cases {
+            let actual = public_anyhow_violations(source);
+            let expected: Vec<String> = expected.iter().map(|entry| entry.to_string()).collect();
+            assert_eq!(actual, expected, "{name}");
+        }
     }
 }
