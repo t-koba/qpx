@@ -2443,14 +2443,32 @@ async fn raw_http1_407_forwards_only_unnominated_proxy_auth() {
     }
 }
 
-#[tokio::test]
-async fn raw_http1_connection_nominated_content_length_closes_downstream() {
-    for (method, status, length, body, expected_keep_alive) in [
+/// Cases shared by the codec-direct and relay paths: a nominated
+/// Content-Length framing decides keep-alive.
+fn connection_nominated_length_cases() -> Vec<(Method, StatusCode, &'static str, &'static str, bool)>
+{
+    vec![
         (Method::GET, StatusCode::OK, "4", "body", false),
         (Method::GET, StatusCode::OK, "0", "", false),
         (Method::HEAD, StatusCode::OK, "7", "", true),
         (Method::GET, StatusCode::NOT_MODIFIED, "7", "", true),
-    ] {
+    ]
+}
+
+fn assert_connection_nominated_egress(text: &str, body: &str, keep_alive: bool) {
+    assert!(!text.contains("Content-Length:"), "{text}");
+    assert!(!text.contains("Transfer-Encoding:"), "{text}");
+    assert_eq!(
+        text.contains("Connection: close\r\n"),
+        !keep_alive,
+        "{text}"
+    );
+    assert!(text.ends_with(&format!("\r\n\r\n{body}")), "{text}");
+}
+
+#[tokio::test]
+async fn raw_http1_connection_nominated_content_length_closes_downstream() {
+    for (method, status, length, body, expected_keep_alive) in connection_nominated_length_cases() {
         let (mut client, server) = tokio::io::duplex(4096);
         let (read_half, mut write_half) = tokio::io::split(server);
         let parsed = [
@@ -2502,25 +2520,13 @@ async fn raw_http1_connection_nominated_content_length_closes_downstream() {
             .await
             .expect("read response");
         let text = String::from_utf8(encoded).expect("UTF-8 response");
-        assert!(!text.contains("Content-Length:"), "{text}");
-        assert!(!text.contains("Transfer-Encoding:"), "{text}");
-        assert_eq!(
-            text.contains("Connection: close\r\n"),
-            !expected_keep_alive,
-            "{text}"
-        );
-        assert!(text.ends_with(&format!("\r\n\r\n{body}")), "{text}");
+        assert_connection_nominated_egress(&text, body, expected_keep_alive);
     }
 }
 
 #[tokio::test]
 async fn direct_raw_http1_connection_nominated_content_length_closes_downstream() {
-    for (method, status, length, body, expected_keep_alive) in [
-        (Method::GET, StatusCode::OK, "4", "body", false),
-        (Method::GET, StatusCode::OK, "0", "", false),
-        (Method::HEAD, StatusCode::OK, "7", "", true),
-        (Method::GET, StatusCode::NOT_MODIFIED, "7", "", true),
-    ] {
+    for (method, status, length, body, expected_keep_alive) in connection_nominated_length_cases() {
         let upstream_listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind upstream");
@@ -2607,14 +2613,7 @@ async fn direct_raw_http1_connection_nominated_content_length_closes_downstream(
         downstream_server.await.expect("downstream task");
         upstream_server.await.expect("upstream task");
         let text = String::from_utf8(encoded).expect("UTF-8 response");
-        assert!(!text.contains("Content-Length:"), "{text}");
-        assert!(!text.contains("Transfer-Encoding:"), "{text}");
-        assert_eq!(
-            text.contains("Connection: close\r\n"),
-            !expected_keep_alive,
-            "{text}"
-        );
-        assert!(text.ends_with(&format!("\r\n\r\n{body}")), "{text}");
+        assert_connection_nominated_egress(&text, body, expected_keep_alive);
     }
 }
 
