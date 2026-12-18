@@ -13,6 +13,7 @@ use crate::runtime::CompiledReverseEdge;
 use crate::runtime::PlanFlags;
 use crate::runtime::Runtime;
 use crate::server::acceptors::join_acceptor_tasks;
+use crate::server::control::TcpShutdown;
 use crate::tcp_bindings::filter::{
     ConnectionFilterStage, emit_connection_filter_audit, evaluate_connection_filter,
 };
@@ -377,7 +378,7 @@ fn reverse_passthrough_only(reverse: &ReverseEdgeConfig) -> bool {
 pub(crate) async fn run_tcp(
     reverse: ReverseEdgeConfig,
     reverse_rt: ReloadableReverse,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<TcpShutdown>,
     forward_edges: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = reverse.listen.parse()?;

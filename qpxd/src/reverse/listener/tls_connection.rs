@@ -12,6 +12,7 @@ use crate::reverse::{
 use crate::server::connection_permit::{
     accept_tcp_with_connection_permit, prepare_accepted_stream,
 };
+use crate::server::control::TcpShutdown;
 use crate::tcp_bindings::filter::ConnectionFilterStage;
 use crate::tls::{extract_client_hello_info_with_fingerprints, read_client_hello_with_timeout};
 use anyhow::Result;
@@ -105,7 +106,7 @@ pub(crate) async fn run_reverse_tls_acceptor(
     listener: crate::tcp_bindings::SharedListener,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,
     reverse: ReloadableReverse,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<TcpShutdown>,
 ) -> Result<()> {
     let semaphore = reverse.runtime.state().connection_semaphore.clone();
     loop {

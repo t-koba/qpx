@@ -10,7 +10,7 @@ use crate::server::connection_permit::{
     accept_tcp_with_connection_permit, prepare_accepted_stream,
 };
 #[cfg(feature = "http3")]
-use crate::server::control::SidecarControl;
+use crate::server::control::{SidecarControl, TcpShutdown};
 use crate::tcp_bindings::filter::{
     ConnectionFilterStage, emit_connection_filter_audit, evaluate_connection_filter,
 };
@@ -51,7 +51,7 @@ pub(crate) use request::proxy_auth_required;
 pub(crate) async fn run_tcp(
     listener: IngressEdgeConfig,
     runtime: Runtime,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<TcpShutdown>,
     tcp_listeners: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = listener.listen.parse()?;
@@ -106,7 +106,7 @@ async fn run_forward_acceptor(
     runtime: Runtime,
     listener_name: String,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<TcpShutdown>,
 ) -> Result<()> {
     let semaphore = runtime.state().connection_semaphore.clone();
     loop {

@@ -1,4 +1,4 @@
-use super::control::SidecarControl;
+use super::control::{SidecarControl, TcpShutdown};
 use crate::{forward, reverse, runtime, transparent, udp_session_handoff};
 use anyhow::{Context, Result};
 use tokio::sync::watch;
@@ -76,7 +76,7 @@ pub(super) async fn run_tcp_server_set(
         Vec<crate::tcp_bindings::SharedListener>,
     >,
     reverse_runtimes: std::collections::HashMap<String, reverse::ReloadableReverse>,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<TcpShutdown>,
 ) -> Result<()> {
     let mut tasks: JoinSet<(String, Result<()>)> = JoinSet::new();
 
@@ -126,7 +126,7 @@ pub(super) async fn run_tcp_server_set(
     await_server_tasks(
         tasks,
         shutdown,
-        |stop| *stop,
+        |stop| stop.should_stop(),
         "no tcp listener/reverse tasks running",
     )
     .await

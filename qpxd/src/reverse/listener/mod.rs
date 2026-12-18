@@ -8,6 +8,7 @@ use crate::http::codec::interim::{
 use crate::server::connection_permit::{
     accept_tcp_with_connection_permit, prepare_accepted_stream,
 };
+use crate::server::control::TcpShutdown;
 use crate::tcp_bindings::filter::ConnectionFilterStage;
 use crate::upstream::origin::PreparedPlainHttp1ConnectionAffinity;
 use crate::xdp::remote::resolve_remote_addr_with_xdp;
@@ -165,7 +166,7 @@ pub(super) async fn run_reverse_http_acceptor(
     listener: crate::tcp_bindings::SharedListener,
     xdp_cfg: Option<crate::xdp::CompiledXdpConfig>,
     reverse: ReloadableReverse,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<TcpShutdown>,
 ) -> Result<()> {
     let semaphore = reverse.runtime.state().connection_semaphore.clone();
     loop {

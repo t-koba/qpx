@@ -153,7 +153,7 @@ async fn reverse_connection_filter_blocks_accept_stage_before_upstream() {
         .await
         .expect("bind reverse");
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(crate::server::control::TcpShutdown::Running);
     let acceptor = tokio::spawn(async move {
         run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
@@ -177,7 +177,7 @@ async fn reverse_connection_filter_blocks_accept_stage_before_upstream() {
         Ok(n) => panic!("blocked connection returned unexpected {n} bytes"),
         Err(err) => panic!("unexpected read error: {err}"),
     }
-    let _ = shutdown_tx.send(true);
+    let _ = shutdown_tx.send(crate::server::control::TcpShutdown::Stop);
     acceptor.await.expect("join");
 }
 
@@ -356,7 +356,8 @@ async fn reverse_h1_listener_emits_early_hints() {
         .expect("bind reverse");
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_shutdown_tx, shutdown_rx) =
+            watch::channel(crate::server::control::TcpShutdown::Running);
         run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
@@ -428,7 +429,8 @@ async fn assert_reverse_h1_reuses_validated_requests(access_log_enabled: bool) {
         .expect("bind reverse");
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_shutdown_tx, shutdown_rx) =
+            watch::channel(crate::server::control::TcpShutdown::Running);
         run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");
@@ -518,7 +520,8 @@ async fn reverse_h1_direct_session_retries_closed_upstream_connection() {
         .expect("bind reverse");
     let reverse_addr = reverse_listener.local_addr().expect("reverse addr");
     let acceptor = tokio::spawn(async move {
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_shutdown_tx, shutdown_rx) =
+            watch::channel(crate::server::control::TcpShutdown::Running);
         run_reverse_http_acceptor(reverse_listener.into(), None, reverse, shutdown_rx)
             .await
             .expect("acceptor");

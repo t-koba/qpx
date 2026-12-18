@@ -3,7 +3,7 @@ use crate::runtime::Runtime;
 use crate::server::acceptors::join_acceptor_tasks;
 use crate::server::connection_permit::accept_tcp_with_connection_permit;
 #[cfg(feature = "http3")]
-use crate::server::control::SidecarControl;
+use crate::server::control::{SidecarControl, TcpShutdown};
 use crate::tls::{
     extract_client_hello_info_with_fingerprints, looks_like_tls_client_hello,
     read_client_hello_with_timeout,
@@ -55,7 +55,7 @@ fn transparent_tls_fingerprints_required(runtime: &Runtime, listener_name: &str)
 pub(crate) async fn run_tcp(
     listener: IngressEdgeConfig,
     runtime: Runtime,
-    shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<TcpShutdown>,
     forward_edges: Vec<crate::tcp_bindings::SharedListener>,
 ) -> Result<()> {
     let addr: SocketAddr = listener.listen.parse()?;
@@ -116,7 +116,7 @@ async fn run_transparent_acceptor(
     listener_name: String,
     runtime: Runtime,
     resolver: DestinationResolver,
-    mut shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<TcpShutdown>,
 ) -> Result<()> {
     let semaphore = runtime.state().connection_semaphore.clone();
     loop {

@@ -21,7 +21,7 @@ pub(crate) struct ProxyTasks {
     pub(crate) tcp_bindings: tcp_bindings::TcpBindings,
     pub(crate) udp_bindings: udp_bindings::UdpBindings,
     pub(crate) reverse_runtimes: std::collections::HashMap<String, reverse::ReloadableReverse>,
-    pub(crate) tcp_shutdown_tx: watch::Sender<bool>,
+    pub(crate) tcp_shutdown_tx: watch::Sender<control::TcpShutdown>,
     pub(crate) tcp_task: tokio::task::JoinHandle<Result<()>>,
     pub(crate) exportable_sidecar_control_tx: watch::Sender<control::SidecarControl>,
     pub(crate) exportable_sidecar_export:
@@ -100,7 +100,7 @@ impl ProxyTasks {
 
         let ingress_edge_configs = config.ingress_edges().cloned().collect();
         let reverse_edge_configs = config.reverse_edges().cloned().collect();
-        let (tcp_shutdown_tx, tcp_shutdown_rx) = watch::channel(false);
+        let (tcp_shutdown_tx, tcp_shutdown_rx) = watch::channel(control::TcpShutdown::Running);
         let tcp_runtime = runtime.clone();
         let tcp_reverse_runtimes = reverse_runtimes.clone();
         let tcp_task = tokio::spawn(async move {
@@ -181,7 +181,7 @@ impl ProxyTasks {
         let _ = self
             .brokered_h3_control_tx
             .send(control::SidecarControl::Stop);
-        let _ = self.tcp_shutdown_tx.send(true);
+        let _ = self.tcp_shutdown_tx.send(control::TcpShutdown::Stop);
         join_server_sets(
             self.exportable_sidecar_task,
             self.brokered_h3_task,
@@ -286,7 +286,9 @@ impl ProxyTasks {
     }
 
     pub(crate) async fn shutdown_tcp(self) -> Result<()> {
-        let _ = self.tcp_shutdown_tx.send(true);
+        let _ = self
+            .tcp_shutdown_tx
+            .send(control::TcpShutdown::DrainForUpgrade);
         server_set_result(
             self.tcp_task.await,
             "tcp listener/reverse set failed while draining",
