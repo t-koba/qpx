@@ -7,7 +7,7 @@ use crate::http::dispatch::{
 use crate::http::modules::{self, HttpModuleEvent, HttpModuleStage, ModuleStages};
 use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_request_fields};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, StatusCode};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpxd_cache::{CacheStoreContext, CacheStoreTiming, LookupOutcome};
 use std::sync::Mutex;
@@ -399,6 +399,21 @@ async fn forward_stale_dispatch_without_eligible_stale_keeps_error_or_5xx() {
 
 // Stale cache construction cannot persist arbitrary response extensions or
 // trailers. Exercise those at the shared terminal seam, comparing both outputs.
+/// Name, value and sensitivity of every header entry, in map order.
+fn header_summary<'a>(
+    entries: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>,
+) -> Vec<(String, String, bool)> {
+    entries
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                value.is_sensitive(),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn cached_terminal_carriers_preserve_extensions_framing_trailers_and_errors() {
     for active in [false, true] {
@@ -506,7 +521,21 @@ async fn cached_terminal_carriers_preserve_extensions_framing_trailers_and_error
                 ));
                 producer.await.unwrap();
             }
-            assert_eq!(observed[0], observed[1]);
+            // Compare part by part: HeaderMap's Debug is opaque, so whole-tuple
+            // equality would not say which header or flag differs.
+            assert_eq!(observed[0].0, observed[1].0, "status");
+            assert_eq!(
+                header_summary(observed[0].1.iter()),
+                header_summary(observed[1].1.iter()),
+                "headers"
+            );
+            assert_eq!(observed[0].2, observed[1].2, "body bytes");
+            assert_eq!(observed[0].3, observed[1].3, "failed");
+            assert_eq!(
+                header_summary(observed[0].4.iter().flat_map(|trailers| trailers.iter())),
+                header_summary(observed[1].4.iter().flat_map(|trailers| trailers.iter())),
+                "trailers"
+            );
         }
     }
 }
