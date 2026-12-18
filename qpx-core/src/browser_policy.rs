@@ -719,11 +719,6 @@ impl FetchMetadataPolicy {
             append_vary(headers, SEC_FETCH_USER);
         }
     }
-
-    /// Returns whether a parsed request is allowed.
-    pub fn is_allowed(&self, request: Option<&FetchMetadataRequest>) -> bool {
-        self.evaluate(request) == FetchMetadataDecision::Allowed
-    }
 }
 
 /// A CSP directive name.  Unknown extension names are preserved after token validation.
@@ -2536,7 +2531,6 @@ mod tests {
             require_user_activation_for_navigation: true,
         })
         .expect("valid policy");
-        assert!(policy.is_allowed(Some(&request)));
         let mut response_headers = HeaderMap::new();
         response_headers.insert("vary", HeaderValue::from_static("accept-encoding"));
         policy.apply_response_vary(&mut response_headers);

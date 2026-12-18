@@ -102,7 +102,7 @@ fn is_active_ipc_shm_token(token: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn unregister_ipc_shm_token(token: &str) {
+fn unregister_ipc_shm_token(token: &str) {
     if let Ok(mut active) = active_ipc_shm_tokens().lock() {
         active.remove(token);
     }
@@ -264,7 +264,7 @@ pub fn validate_ipc_shm_token(token: &str, expected_prefix: &str) -> Result<()> 
     Ok(())
 }
 
-pub fn ipc_shm_path(token: &str, expected_prefix: &str) -> Result<PathBuf> {
+fn ipc_shm_path(token: &str, expected_prefix: &str) -> Result<PathBuf> {
     validate_ipc_shm_token(token, expected_prefix)?;
     Ok(ipc_shm_dir()?.join(token))
 }

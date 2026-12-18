@@ -449,12 +449,12 @@ impl StringInterner {
         arc
     }
 
-    pub fn intern_lower(&mut self, value: &str) -> Arc<str> {
+    pub(crate) fn intern_lower(&mut self, value: &str) -> Arc<str> {
         let normalized = value.to_ascii_lowercase();
         self.intern(normalized.as_str())
     }
 
-    pub fn intern_upper(&mut self, value: &str) -> Arc<str> {
+    pub(crate) fn intern_upper(&mut self, value: &str) -> Arc<str> {
         let normalized = value.to_ascii_uppercase();
         self.intern(normalized.as_str())
     }

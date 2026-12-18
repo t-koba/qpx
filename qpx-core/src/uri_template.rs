@@ -171,7 +171,7 @@ impl UriTemplate {
     }
 
     /// Iterates variable specs in template order.
-    pub fn var_specs(&self) -> impl Iterator<Item = &VarSpec> {
+    fn var_specs(&self) -> impl Iterator<Item = &VarSpec> {
         self.parts.iter().flat_map(|part| match part {
             TemplatePart::Literal(_) => [].iter(),
             TemplatePart::Expr(expr) => expr.vars.iter(),

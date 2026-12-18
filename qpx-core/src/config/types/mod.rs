@@ -137,7 +137,7 @@ impl Config {
         self.edges.iter_mut().filter_map(EdgeConfig::as_reverse_mut)
     }
 
-    pub fn edge_count(&self) -> usize {
+    pub(crate) fn edge_count(&self) -> usize {
         self.edges.len()
     }
 }
@@ -157,21 +157,21 @@ impl EdgeConfig {
         }
     }
 
-    pub fn as_ingress_mut(&mut self) -> Option<&mut IngressEdgeConfig> {
+    fn as_ingress_mut(&mut self) -> Option<&mut IngressEdgeConfig> {
         match self {
             Self::Forward(edge) | Self::Transparent(edge) => Some(edge),
             Self::Reverse(_) => None,
         }
     }
 
-    pub fn as_reverse(&self) -> Option<&ReverseEdgeConfig> {
+    fn as_reverse(&self) -> Option<&ReverseEdgeConfig> {
         match self {
             Self::Reverse(edge) => Some(edge),
             Self::Forward(_) | Self::Transparent(_) => None,
         }
     }
 
-    pub fn as_reverse_mut(&mut self) -> Option<&mut ReverseEdgeConfig> {
+    fn as_reverse_mut(&mut self) -> Option<&mut ReverseEdgeConfig> {
         match self {
             Self::Reverse(edge) => Some(edge),
             Self::Forward(_) | Self::Transparent(_) => None,
