@@ -116,8 +116,8 @@
 - Configuration reload now follows file and directory symlink replacement and repair, preserves
   spaces in paths, and recovers after missing directories return. For consistent directory swaps,
   use one root config with relative includes; separate `--config` paths may span generations.
-- Binary upgrades drain active and held connections; `runtime.upgrade_drain_deadline_secs` can bound
-  the wait. `start_metrics` reports listener setup errors immediately. Linux `qpxd run` closes
+- Binary upgrades drain active and held connections without resetting requests already accepted;
+  `runtime.upgrade_drain_deadline_secs` bounds the whole drain, including stopping the listeners. `start_metrics` reports listener setup errors immediately. Linux `qpxd run` closes
   inherited descriptors above stderr except upgrade channels; `check`, `explain`, and `match`
   preserve caller descriptors.
 - Release builds use size optimization and LTO, increasing link time and memory. The

@@ -997,16 +997,30 @@ async fn run_control_loop(
                 )
                 .await?
                 {
-                    proxy.shutdown_tcp().await?;
-                    let deadline = current
-                        .runtime
-                        .upgrade_drain_deadline_secs
-                        .map(std::time::Duration::from_secs);
-                    if wait_for_connection_drain(runtime, deadline).await {
+                    let deadline_secs = current.runtime.upgrade_drain_deadline_secs;
+                    let drain_deadline = deadline_secs
+                        .map(std::time::Duration::from_secs)
+                        .map(|bound| tokio::time::Instant::now() + bound);
+                    // One deadline bounds the whole drain. Stopping the
+                    // acceptors can wait for capacity an already accepted
+                    // connection still needs, so it must not outlive the
+                    // operator's bound.
+                    let shutdown = proxy.shutdown_tcp();
+                    tokio::pin!(shutdown);
+                    let stopped = match drain_deadline {
+                        Some(at) => tokio::time::timeout_at(at, &mut shutdown).await,
+                        None => Ok(shutdown.await),
+                    };
+                    if let Ok(result) = stopped {
+                        result?;
+                    }
+                    let remaining = drain_deadline
+                        .map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
+                    if wait_for_connection_drain(runtime, remaining).await {
                         info!("binary upgrade drain completed; parent exiting");
                     } else {
                         warn!(
-                            deadline_secs = current.runtime.upgrade_drain_deadline_secs,
+                            deadline_secs,
                             "binary upgrade drain deadline expired; parent exiting with connections still held"
                         );
                     }
