@@ -387,16 +387,7 @@ async fn serve_http1_with_interim_parse_errors_send_connection_close() {
     // An oversized request can leave bytes unread in the socket receive queue.
     // Closing with unread data may produce a TCP reset after the response, so
     // read through the response head instead of requiring a clean EOF.
-    let mut raw = Vec::new();
-    let mut chunk = [0; 1024];
-    loop {
-        let read = stream.read(&mut chunk).await.expect("read response head");
-        assert_ne!(read, 0, "response ended before its header terminator");
-        raw.extend_from_slice(&chunk[..read]);
-        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
-    }
+    let raw = read_http1_response_head(&mut stream).await;
     let text = String::from_utf8(raw).expect("utf8");
     assert!(text.starts_with("HTTP/1.1 431"));
     assert!(text.contains("Connection: close"));
@@ -405,6 +396,7 @@ async fn serve_http1_with_interim_parse_errors_send_connection_close() {
     // on macOS when closing with unread request bytes queued. The timeout
     // fails a still-open connection instead of passing immediately, and the
     // byte cap bounds the drain if the peer keeps sending.
+    let mut chunk = [0; 1024];
     tokio::time::timeout(Duration::from_secs(1), async {
         let mut drained: usize = 0;
         loop {
