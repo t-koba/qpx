@@ -21,6 +21,12 @@ pub(crate) async fn accept_tcp_with_connection_permit(
     accept_error_message: &'static str,
 ) -> Result<Option<(OwnedSemaphorePermit, TcpStream, SocketAddr)>> {
     loop {
+        // A shutdown observed while a previous stream waited for capacity was
+        // already marked seen by `changed()`; read the current value so the
+        // acceptor stops instead of waiting for another change.
+        if shutdown.borrow_and_update().should_stop() {
+            return Ok(None);
+        }
         tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_err() || shutdown.borrow().should_stop() {
@@ -174,6 +180,45 @@ mod tests {
             std::task::Poll::Ready(Ok(None))
         ));
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn drain_observed_while_waiting_stops_the_next_accept() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let semaphore = Arc::new(Semaphore::new(1));
+        let held = semaphore.clone().acquire_owned().await.unwrap();
+        let (sender, mut shutdown) = watch::channel(TcpShutdown::Running);
+        let first = tokio::spawn(TcpStream::connect(address));
+
+        let (permit, stream, _) = {
+            let accept = accept_tcp_with_connection_permit(
+                &listener,
+                &semaphore,
+                &mut shutdown,
+                "test accept failed",
+            );
+            tokio::pin!(accept);
+            first.await.unwrap().unwrap();
+            assert!(poll!(&mut accept).is_pending());
+            sender.send(TcpShutdown::DrainForUpgrade).unwrap();
+            drop(held);
+            accept.await.unwrap().unwrap()
+        };
+        drop(permit);
+        drop(stream);
+
+        // The caller's loop asks again: the drain was already observed, so a
+        // pending connection must not be accepted.
+        let second = TcpStream::connect(address).await.unwrap();
+        let next = accept_tcp_with_connection_permit(
+            &listener,
+            &semaphore,
+            &mut shutdown,
+            "test accept failed",
+        );
+        assert!(next.await.unwrap().is_none());
+        drop(second);
     }
 
     #[tokio::test]
