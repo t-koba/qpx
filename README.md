@@ -94,10 +94,9 @@ The implementation tracks `DATA` (`0x08`) and `FINAL_DATA` (`0x09`)
 capsules from `draft-ietf-httpbis-connect-tcp-18` over HTTP/2 extended CONNECT
 and HTTP/3. The default URI template is
 `/.well-known/masque/tcp/{target_host}/{target_port}/`; custom
-`uri_template` values may provide another template. Without a custom template,
-qpx also preserves its existing `target_host`/`target_port` query
-target form. Built-in local authentication uses `Authorization` and a `401`
-`WWW-Authenticate` challenge, as specified for CONNECT-TCP; `Proxy-Authorization`
+`uri_template` values may provide another template. Built-in local
+authentication uses `Authorization` and a `401` `WWW-Authenticate` challenge, as
+specified for CONNECT-TCP; `Proxy-Authorization`
 and `407` are not used ([draft-18, Section 3.4.2](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-connect-tcp-18#section-3.4.2)). See the [interoperability matrix](docs/interoperability-matrix.md#connect-tcp-draft-18).
 
 ## Quick Start

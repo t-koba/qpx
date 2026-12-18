@@ -24,9 +24,9 @@ pub(crate) fn is_connect_tcp_protocol_token(value: &str) -> bool {
 
 /// Parse a CONNECT-TCP target from the request URI.
 ///
-/// Without a `uri_template`, accept the draft default path template and qpx's
-/// existing `target_host`/`target_port` query form. Custom targets
-/// use the configured RFC 6570 `uri_template` (`target_host`+`target_port`).
+/// Without a `uri_template`, accept only the draft default path template.
+/// Custom targets use the configured RFC 6570 `uri_template`
+/// (`target_host`+`target_port`).
 pub fn parse_connect_tcp_target(
     uri: &::http::Uri,
     uri_template: Option<&str>,
@@ -65,38 +65,7 @@ pub fn parse_connect_tcp_target(
         }
         return Ok((host, port));
     }
-    if let Some(query) = path_and_query.query() {
-        let host = connect_tcp_query_value(query, "target_host")?
-            .ok_or_else(|| anyhow!("CONNECT-TCP requires target_host"))?;
-        let port = connect_tcp_query_value(query, "target_port")?
-            .ok_or_else(|| anyhow!("CONNECT-TCP requires target_port"))?;
-        return Ok((
-            validate_connect_tcp_host(&host)?,
-            parse_connect_tcp_port(&port)?,
-        ));
-    }
     Err(anyhow!("unsupported CONNECT-TCP request target"))
-}
-
-fn connect_tcp_query_value(query: &str, key: &str) -> Result<Option<String>> {
-    let mut found = None;
-    for pair in query.split('&') {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let name = percent_decode_str(name)
-            .decode_utf8()
-            .map_err(|_| anyhow!("invalid CONNECT-TCP query parameter name"))?;
-        if name != key {
-            continue;
-        }
-        if found.is_some() {
-            return Err(anyhow!("duplicate CONNECT-TCP query parameter"));
-        }
-        let value = percent_decode_str(value)
-            .decode_utf8()
-            .map_err(|_| anyhow!("invalid CONNECT-TCP query parameter value"))?;
-        found = Some(value.into_owned());
-    }
-    Ok(found)
 }
 
 pub fn validate_connect_tcp_scheme<'a>(
@@ -598,33 +567,11 @@ mod tests {
     }
 
     #[test]
-    fn query_target_long_form_supported_without_a_template() {
-        for (uri, expected) in [
-            (
-                "https://proxy.example/tcp?target_host=192.0.2.1&target_port=80",
-                ("192.0.2.1".to_string(), 80),
-            ),
-            (
-                "https://proxy.example/tcp?target_host=example.com&target_port=8443",
-                ("example.com".to_string(), 8443),
-            ),
-        ] {
-            let uri: ::http::Uri = uri.parse().unwrap();
-            assert_eq!(parse_connect_tcp_target(&uri, None).unwrap(), expected);
-        }
-        // Short `h`/`p` aliases are not accepted: an `h`/`p`-only query is
-        // rejected as missing `target_host`.
-        let uri: ::http::Uri = "https://proxy.example/tcp?h=192.0.2.1&p=80"
-            .parse()
-            .unwrap();
-        assert!(parse_connect_tcp_target(&uri, None).is_err());
-    }
-
-    #[test]
-    fn query_target_rejects_duplicates() {
+    fn query_target_form_is_not_accepted_without_a_template() {
         for uri in [
+            "https://proxy.example/tcp?target_host=192.0.2.1&target_port=80",
+            "https://proxy.example/tcp?h=192.0.2.1&p=80",
             "https://proxy.example/tcp?target_host=one.example&target_host=two.example&target_port=80",
-            "https://proxy.example/tcp?target_host=one.example&target_port=80&target_port=81",
         ] {
             let uri: ::http::Uri = uri.parse().unwrap();
             assert!(parse_connect_tcp_target(&uri, None).is_err());

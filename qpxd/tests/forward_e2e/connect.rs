@@ -930,7 +930,7 @@ pub(super) async fn forward_h2_connect_tcp_relays_bytes_and_half_closes() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-pub(super) async fn forward_h2_connect_tcp_query_target_maps_server_fin() -> Result<()> {
+pub(super) async fn forward_h2_connect_tcp_template_target_maps_server_fin() -> Result<()> {
     use tokio::io::AsyncWriteExt;
 
     let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -942,16 +942,17 @@ pub(super) async fn forward_h2_connect_tcp_query_target_maps_server_fin() -> Res
         Ok::<_, anyhow::Error>(())
     });
 
-    let dir = temp_dir("qpxd-forward-h2-connect-tcp-query-e2e")?;
-    let cfg = dir.join("forward-h2-connect-tcp-query.yaml");
-    let (port, _qpxd) =
-        spawn_qpxd_on_random_port(&cfg, dir.join("forward-h2-connect-tcp-query.log"), |port| {
-            forward_h2_connect_tcp_config(port, "allowed_destination_cidrs: [127.0.0.1/32]")
-        })?;
+    let dir = temp_dir("qpxd-forward-h2-connect-tcp-template-e2e")?;
+    let cfg = dir.join("forward-h2-connect-tcp-template.yaml");
+    let (port, _qpxd) = spawn_qpxd_on_random_port(
+        &cfg,
+        dir.join("forward-h2-connect-tcp-template.log"),
+        |port| forward_h2_connect_tcp_config(port, "allowed_destination_cidrs: [127.0.0.1/32]"),
+    )?;
 
-    // Query-form target: the proxy authority stays the local listener.
+    // Draft template target: the proxy authority stays the local listener.
     let uri: http::Uri =
-        format!("https://localhost:{port}/tcp?target_host=127.0.0.1&target_port={target_port}")
+        format!("https://localhost:{port}/.well-known/masque/tcp/127.0.0.1/{target_port}/")
             .parse()?;
     let (mut upload, mut download) = open_h2_connect_tcp_stream(port, uri, Vec::new()).await?;
 
