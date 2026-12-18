@@ -134,13 +134,13 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         sleep(manager_pass_delay(state.as_ref(), SystemTime::now())).await;
     }
 }
-pub(crate) fn acme_directory_url(acme: &AcmeConfig) -> String {
+pub(crate) fn acme_directory_url(acme: &AcmeConfig) -> Result<String> {
     acme.directory_url
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or("https://acme-v02.api.letsencrypt.org/directory")
-        .to_string()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("acme.directory_url must be set when acme.enabled=true"))
 }
 
 fn desired_acme_snis(config: &Config) -> Vec<String> {
@@ -2439,32 +2439,36 @@ mod tests {
     }
 
     #[test]
-    fn directory_url_defaults_to_production() {
-        assert_eq!(
-            acme_directory_url(&base_acme_config()),
-            "https://acme-v02.api.letsencrypt.org/directory"
-        );
-    }
-
-    #[test]
     fn directory_url_honors_explicit_endpoint() {
         let staging = "https://acme-staging-v02.api.letsencrypt.org/directory";
         let config = AcmeConfig {
             directory_url: Some(format!("  {staging}  ")),
             ..base_acme_config()
         };
-        assert_eq!(acme_directory_url(&config), staging);
+        assert_eq!(acme_directory_url(&config).expect("directory url"), staging);
     }
 
     #[test]
-    fn directory_url_ignores_blank_explicit_url() {
+    fn directory_url_rejects_missing_endpoint() {
+        let err = acme_directory_url(&base_acme_config()).expect_err("must fail");
+        assert!(
+            err.to_string()
+                .contains("acme.directory_url must be set when acme.enabled=true"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn directory_url_rejects_blank_endpoint() {
         let config = AcmeConfig {
             directory_url: Some("   ".to_string()),
             ..base_acme_config()
         };
-        assert_eq!(
-            acme_directory_url(&config),
-            "https://acme-v02.api.letsencrypt.org/directory"
+        let err = acme_directory_url(&config).expect_err("must fail");
+        assert!(
+            err.to_string()
+                .contains("acme.directory_url must be set when acme.enabled=true"),
+            "unexpected error: {err}"
         );
     }
 
@@ -2871,6 +2875,7 @@ mod tests {
 acme:
   enabled: true
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   challenge: http-01
   http01_listen: 127.0.0.1:18080
 edges:

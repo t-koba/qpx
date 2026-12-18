@@ -546,6 +546,7 @@ acme:
   enabled: true
   email: ops@example.com
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18081
 state_dir: /tmp/qpx-capability-test
 edges:

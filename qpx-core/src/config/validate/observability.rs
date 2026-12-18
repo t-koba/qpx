@@ -284,19 +284,21 @@ pub(super) fn validate_acme_config(config: &Config, acme: &AcmeConfig) -> Result
         ));
     }
 
-    if let Some(dir) = acme.directory_url.as_deref() {
-        let raw = dir.trim();
-        if raw.is_empty() {
-            return Err(anyhow!("acme.directory_url must not be empty when set"));
-        }
-        let url =
-            url::Url::parse(raw).map_err(|e| anyhow!("acme.directory_url is invalid: {e}"))?;
-        if url.scheme() != "http" && url.scheme() != "https" {
-            return Err(anyhow!(
-                "acme.directory_url must use http:// or https:// (got {})",
-                url.scheme()
-            ));
-        }
+    let Some(dir) = acme.directory_url.as_deref() else {
+        return Err(anyhow!(
+            "acme.directory_url must be set when acme.enabled=true (no compiled-in ACME directory default)"
+        ));
+    };
+    let raw = dir.trim();
+    if raw.is_empty() {
+        return Err(anyhow!("acme.directory_url must not be empty when set"));
+    }
+    let url = url::Url::parse(raw).map_err(|e| anyhow!("acme.directory_url is invalid: {e}"))?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err(anyhow!(
+            "acme.directory_url must use http:// or https:// (got {})",
+            url.scheme()
+        ));
     }
     Ok(())
 }

@@ -127,7 +127,7 @@ pub fn init(
 
     let rt = Arc::new(AcmeRuntime {
         operational_config_provider: config_provider,
-        directory_url: provisioner::acme_directory_url(acme),
+        directory_url: provisioner::acme_directory_url(acme)?,
         challenge: acme.challenge.clone(),
         renew_before_days: acme.renew_before_days,
         contact_email: acme.email.clone(),

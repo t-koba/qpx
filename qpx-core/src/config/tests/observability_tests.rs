@@ -200,6 +200,7 @@ acme:
   enabled: true
   challenge: bogus
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
 edges:
 - kind: forward
@@ -230,6 +231,7 @@ acme:
   enabled: true
   challenge: dns-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
 edges:
 - kind: reverse
   name: reverse
@@ -269,6 +271,7 @@ acme:
   enabled: true
   challenge: dns-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   dns_hook:
     set_command: "true"
     clear_command: "true"
@@ -309,6 +312,7 @@ acme:
   enabled: true
   challenge: dns-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   dns_hook:
     set_command: "true"
     clear_command: "true"
@@ -354,6 +358,7 @@ acme:
   enabled: true
   challenge: http-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
   {field}: 0
 edges:
@@ -389,6 +394,7 @@ acme:
   enabled: true
   challenge: http-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
   failure_backoff_max_secs: 3599
 edges:
@@ -415,6 +421,7 @@ acme:
   enabled: true
   challenge: http-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
   failure_backoff_initial_secs: 90000
 edges:
@@ -448,6 +455,7 @@ acme:
   enabled: true
   challenge: http-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
   failure_backoff_initial_secs: 60
   failure_backoff_max_secs: 120
@@ -472,6 +480,7 @@ acme:
   enabled: true
   challenge: http-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
   http01_listen: 127.0.0.1:18080
 edges:
 - kind: forward
@@ -503,6 +512,7 @@ acme:
   enabled: true
   challenge: tls-alpn-01
   terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
 edges:
 - kind: forward
   name: forward
@@ -518,6 +528,61 @@ edges:
             "acme.challenge=tls-alpn-01 requires at least one ACME-managed reverse TLS certificate"
         ),
         "unexpected error: {err}"
+    );
+}
+
+#[cfg(feature = "tls-rustls")]
+#[test]
+fn load_config_requires_acme_directory_url() {
+    let dir = unique_tmp_dir();
+    fs::create_dir_all(&dir).expect("mkdir");
+    let cfg = dir.join("acme-no-directory.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  http01_listen: 127.0.0.1:18080
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let err = load_config(&cfg).expect_err("must reject missing directory_url");
+    assert!(
+        err.to_string().contains(
+            "acme.directory_url must be set when acme.enabled=true (no compiled-in ACME directory default)"
+        ),
+        "unexpected error: {err}"
+    );
+    let cfg = dir.join("acme-with-directory.yaml");
+    write_config(
+        &cfg,
+        r#"state_dir: /tmp/qpx-acme-test
+acme:
+  enabled: true
+  challenge: http-01
+  terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
+  http01_listen: 127.0.0.1:18080
+edges:
+- kind: forward
+  name: forward
+  listen: 127.0.0.1:18081
+  default_action:
+    type: direct"#,
+    )
+    .expect("write");
+    let loaded = load_config(&cfg).expect("load config");
+    fs::remove_dir_all(&dir).ok();
+    assert_eq!(
+        loaded.acme.as_ref().unwrap().directory_url.as_deref(),
+        Some("https://acme.example/directory")
     );
 }
 

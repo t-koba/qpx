@@ -106,7 +106,9 @@
   request data. qpxd's reverse WebDAV route still does not authenticate users or apply per-user ACLs;
   use an identity-aware WebDAV backend or gateway for those policies.
 - The ACME `staging` flag is removed: set `directory_url` explicitly for a staging
-  directory; omitting it uses Let's Encrypt production.
+  directory.
+- ACME now requires `acme.directory_url` when `acme.enabled` is true; the compiled-in
+  Let's Encrypt directory default is removed.
 - ACME failure backoff is configurable via `acme.failure_backoff_initial_secs`
   (default `3600`) and `acme.failure_backoff_max_secs` (default `86400`); both
   must be at least `1` and the effective max must be at least the effective initial.
