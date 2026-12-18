@@ -112,10 +112,6 @@ fn finalized_response(method: &Method, status: StatusCode) -> OwnerResponse<Body
     )
 }
 
-fn finalized_head_response(status: StatusCode) -> OwnerResponse<Body> {
-    finalized_response(&Method::HEAD, status)
-}
-
 async fn bind_loopback() -> (TcpListener, std::net::SocketAddr) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -1310,17 +1306,26 @@ async fn static_successful_connect_205_omits_content_length() {
 }
 
 #[tokio::test]
-async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
-    for (status, expected_length) in [
-        (StatusCode::NO_CONTENT, None),
-        (StatusCode::NOT_MODIFIED, Some("content-length: 7")),
+async fn static_finalized_no_body_statuses_keep_their_http1_framing() {
+    for (method, status, expected_length) in [
+        (&Method::HEAD, StatusCode::NO_CONTENT, None),
+        (
+            &Method::HEAD,
+            StatusCode::NOT_MODIFIED,
+            Some("content-length: 7"),
+        ),
+        (
+            &Method::GET,
+            StatusCode::NOT_MODIFIED,
+            Some("content-length: 7"),
+        ),
     ] {
-        let response = finalized_head_response(status)
+        let response = finalized_response(method, status)
             .into_http_for_codec()
             .expect("codec response");
         let (parts, _body) = response.into_parts();
         let (raw, _) = send_static_response_wire(
-            &Method::HEAD,
+            method,
             owned_static_response(parts.status, parts.headers, Bytes::new()),
         )
         .await;
@@ -1328,31 +1333,13 @@ async fn static_finalized_head_omits_204_length_and_preserves_304_length() {
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        assert_eq!(content_length_lines(&raw), expected, "status {status}");
+        assert_eq!(content_length_lines(&raw), expected, "{method} {status}");
         assert!(
             !raw.windows(b"Trailer:".len())
                 .any(|window| window == b"Trailer:")
         );
+        assert!(raw.ends_with(b"\r\n\r\n"), "{method} {status}");
     }
-}
-
-#[tokio::test]
-async fn static_finalized_get_304_preserves_content_length() {
-    let response = finalized_response(&Method::GET, StatusCode::NOT_MODIFIED)
-        .into_http_for_codec()
-        .expect("codec response");
-    let (parts, _body) = response.into_parts();
-    let (raw, _) = send_static_response_wire(
-        &Method::GET,
-        owned_static_response(parts.status, parts.headers, Bytes::new()),
-    )
-    .await;
-    assert_eq!(content_length_lines(&raw), ["content-length: 7"]);
-    assert!(
-        !raw.windows(b"Trailer:".len())
-            .any(|window| window == b"Trailer:")
-    );
-    assert!(raw.ends_with(b"\r\n\r\n"));
 }
 
 #[tokio::test]
