@@ -82,6 +82,22 @@ fn module_test_context_for_runtime(
     )
 }
 
+fn test_session_init(
+    proxy_kind: crate::http::dispatch::ProxyKind,
+) -> HttpModuleSessionInit<'static> {
+    HttpModuleSessionInit {
+        proxy_kind,
+        proxy_name: "test-proxy",
+        scope_name: "test-scope",
+        route_name: Some("test-route"),
+        remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
+        sni: None,
+        identity_user: None,
+        cache_policy: None,
+        cache_default_scheme: Some("http"),
+    }
+}
+
 #[tokio::test]
 async fn empty_module_chain_is_a_context_free_identity_transform() {
     let runtime = module_test_runtime();
@@ -153,17 +169,7 @@ fn request_inactive_modules_skip_session_allocation_without_skipping_applicable_
     let chain = compile_http_modules(&configs, &default_http_module_registry()).expect("chain");
     let runtime = module_test_runtime();
     let state = runtime.state();
-    let init = || HttpModuleSessionInit {
-        proxy_kind: crate::http::dispatch::ProxyKind::Reverse,
-        proxy_name: "test-proxy",
-        scope_name: "test-scope",
-        route_name: Some("test-route"),
-        remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-        sni: None,
-        identity_user: None,
-        cache_policy: None,
-        cache_default_scheme: Some("http"),
-    };
+    let init = || test_session_init(crate::http::dispatch::ProxyKind::Reverse);
 
     let ordinary = OwnerRequest::from_http(
         Request::builder()
@@ -220,17 +226,7 @@ async fn response_compression_marks_absent_identity_before_gzip_variant() {
     let chain = compile_http_modules(&configs, &default_http_module_registry()).expect("chain");
     let runtime = module_test_runtime();
     let state = runtime.state();
-    let init = || HttpModuleSessionInit {
-        proxy_kind: crate::http::dispatch::ProxyKind::Reverse,
-        proxy_name: "test-proxy",
-        scope_name: "test-scope",
-        route_name: Some("test-route"),
-        remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-        sni: None,
-        identity_user: None,
-        cache_policy: None,
-        cache_default_scheme: Some("http"),
-    };
+    let init = || test_session_init(crate::http::dispatch::ProxyKind::Reverse);
     let body = "x".repeat(2048);
     let response = || {
         Response::builder()
@@ -1557,16 +1553,8 @@ async fn upstream_module_stage_validates_replaced_http11_body_trailers() {
             .body(Body::from("original"))
             .expect("request"),
     );
-    let mut execution = chain.start_for_request(&state, &request, || HttpModuleSessionInit {
-        proxy_kind: crate::http::dispatch::ProxyKind::Forward,
-        proxy_name: "test-proxy",
-        scope_name: "test-scope",
-        route_name: Some("test-route"),
-        remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-        sni: None,
-        identity_user: None,
-        cache_policy: None,
-        cache_default_scheme: Some("http"),
+    let mut execution = chain.start_for_request(&state, &request, || {
+        test_session_init(crate::http::dispatch::ProxyKind::Forward)
     });
 
     execution
