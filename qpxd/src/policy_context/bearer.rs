@@ -971,16 +971,6 @@ impl JwksSource {
                         }
                     };
 
-                    let selected = match select_jwks_key(Some(&fetched), kid, algorithm) {
-                        Ok(selected) => selected,
-                        Err(error) => {
-                            if !unknown_kid {
-                                self.cache.lock().failed_refresh_at = None;
-                            }
-                            guard.finish_with(fetched).await;
-                            return Err(error);
-                        }
-                    };
                     {
                         let mut cache = self.cache.lock();
                         if unknown_kid {
@@ -998,6 +988,13 @@ impl JwksSource {
                             }
                         }
                     }
+                    let selected = match select_jwks_key(Some(&fetched), kid, algorithm) {
+                        Ok(selected) => selected,
+                        Err(error) => {
+                            guard.finish_with(fetched).await;
+                            return Err(error);
+                        }
+                    };
                     guard.finish_with(fetched).await;
                     return selected.ok_or_else(|| anyhow!("JWT signing key was not found"));
                 }
@@ -2985,6 +2982,36 @@ security:
             .await
             .expect_err("ambiguous key must be rejected");
         assert_invalid_token(&error);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_jwks_selection_is_cached_without_refetch() {
+        let state = test_runtime_state();
+        let signer = Es256Signer::generate();
+        let jwks = serde_json::to_string(&json!({
+            "keys": [signer.jwk("new"), signer.jwk("new")]
+        }))
+        .unwrap();
+        let (addr, mut requests) = spawn_authority(vec![ServerAction::json_with_cache_control(
+            jwks,
+            Some("max-age=3600"),
+        )])
+        .await;
+        let identity = jwt_identity(&format!("http://{addr}/jwks"), &["ES256"], 30);
+        let token = signer.sign("new", &jwt_payload());
+        let headers = authorization_headers(&format!("Bearer {token}"));
+        for _ in 0..2 {
+            let error = identity
+                .extract(&state, &headers, None)
+                .await
+                .expect_err("ambiguous key must be rejected");
+            assert_invalid_token(&error);
+        }
+        assert!(requests.try_recv().is_ok(), "initial JWKS fetch");
+        assert!(
+            requests.try_recv().is_err(),
+            "ambiguous selection must not refetch the authority"
+        );
     }
 
     #[tokio::test]
