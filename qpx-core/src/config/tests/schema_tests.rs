@@ -1,9 +1,15 @@
 use super::*;
 
+fn validator() -> &'static jsonschema::Validator {
+    static VALIDATOR: std::sync::OnceLock<jsonschema::Validator> = std::sync::OnceLock::new();
+    VALIDATOR.get_or_init(|| {
+        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles")
+    })
+}
+
 #[test]
 fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let bearer = |cache_max_entries| {
         serde_json::json!({
             "edges": [],
@@ -82,8 +88,7 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
 
 #[test]
 fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config = |dpop: serde_json::Value| {
         serde_json::json!({
             "edges": [{
@@ -177,8 +182,7 @@ fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
 
 #[test]
 fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let valid = serde_json::json!({
         "edges": [{
             "kind": "forward",
@@ -255,8 +259,7 @@ fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
 
 #[test]
 fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for runtime in [
         serde_json::json!({}),
         serde_json::json!({
@@ -325,8 +328,7 @@ fn canonical_schema_runtime_rejects_unknown_keys_like_loader() {
     // schema must reject unknown runtime keys too; otherwise schema-valid
     // configs fail to boot. Nested runtime objects (h3_request_body_drain,
     // sse) already reject unknown fields in both schema and serde.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config =
         serde_json::json!({"edges": [], "runtime": {"future_runtime_field": {"enabled": true}}});
     assert!(!validator.is_valid(&config), "schema accepted {config}");
@@ -340,8 +342,7 @@ fn canonical_schema_runtime_rejects_unknown_keys_like_loader() {
 fn canonical_schema_upgrade_drain_deadline_matches_loader_bounds() {
     // The schema must reject 0 exactly like the loader (>= 1 when set);
     // otherwise schema consumers accept a deadline the daemon refuses.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for runtime in [
         serde_json::json!({"upgrade_drain_deadline_secs": null}),
         serde_json::json!({"upgrade_drain_deadline_secs": 1}),
@@ -365,8 +366,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
     // Every runtime field the loader rejects at 0 ("must be >= 1" in
     // validate/core.rs) must also reject 0/-1 in the canonical schema;
     // otherwise schema consumers accept configs the daemon refuses.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     const FIELDS: &[&str] = &[
         "acceptor_tasks_per_listener",
         "body_channel_capacity",
@@ -440,8 +440,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
 fn canonical_schema_metrics_io_timeout_matches_loader() {
     // The schema must reject 0 exactly like the loader (>= 1 when set);
     // otherwise schema consumers accept a timeout the daemon refuses.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for metrics in [
         serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": null}),
         serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 1}),
@@ -492,8 +491,7 @@ fn canonical_schema_h2_h3_window_bounds_match_loader() {
     // varints (1..=2^62-1), and HTTP/2 initial windows are signed 31-bit
     // (1..=2^31-1). The exported schema must reject the same out-of-range
     // values, otherwise schema-valid configs fail to boot.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     // (field, below-min invalid, min valid, max valid, above-max invalid)
     let cases: &[(&str, u64, u64, u64, u64)] = &[
         (
@@ -574,8 +572,7 @@ fn canonical_schema_runtime_maximums_match_loader() {
     // Loader caps (validate/core.rs): observed/retry body bytes at 64 MiB,
     // gRPC trailer bytes at 1 MiB, gRPC stream duration at 30 days. The
     // schema previously allowed usize/u64::MAX for all of them.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let cases: &[(&str, u64)] = &[
         (
             "max_reverse_retry_template_body_bytes",
@@ -625,8 +622,7 @@ fn canonical_schema_conditional_bounds_match_loader_gating() {
     // serde-defaults to false, so the schema encodes these as base minimum 0
     // plus if/then on `enabled == true`. Log output rotation_count is
     // validated unconditionally, so its minimum 1 stays unconditional.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
 
     // --- exporter: disabled (or absent `enabled`) accepts 0s in both ---
     for exporter in [
@@ -839,8 +835,7 @@ fn cache_writeback_concurrency_matches_schema_and_loader() {
 
 #[test]
 fn canonical_schema_telemetry_matches_serde_contract() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "telemetry": {
@@ -928,8 +923,7 @@ fn canonical_schema_telemetry_matches_serde_contract() {
 
 #[test]
 fn canonical_schema_security_matches_serde_root_contract() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "security": {
@@ -961,8 +955,7 @@ fn canonical_schema_security_matches_serde_root_contract() {
 
 #[test]
 fn canonical_schema_identity_sources_match_loader() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "security": {
@@ -1106,8 +1099,7 @@ fn canonical_schema_identity_sources_match_loader() {
 
 #[test]
 fn canonical_schema_signed_assertion_matches_loader() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config = |assertion: serde_json::Value| {
         serde_json::json!({
             "edges": [],
@@ -1260,8 +1252,7 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
             .and_then(serde_json::Value::as_u64),
         Some(86400)
     );
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for value in [serde_json::json!(0), serde_json::json!(-1)] {
         for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
             let config = serde_json::json!({"edges": [], "acme": {(field): value}});
@@ -1278,8 +1269,7 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
 
 #[test]
 fn canonical_schema_accepts_null_for_optional_fields() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let cases = [
         (
             "root state directory",
@@ -1698,8 +1688,7 @@ fn canonical_schema_exposes_browser_origin_policies() {
 
 #[test]
 fn canonical_schema_accepts_hsts_max_age_zero() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config = serde_json::json!({
         "edges": [{
             "kind": "reverse",
@@ -1717,7 +1706,7 @@ fn canonical_schema_accepts_hsts_max_age_zero() {
 
 #[test]
 fn response_priority_is_boolean_on_forward_and_reverse_edges() {
-    let validator = jsonschema::validator_for(&canonical_schema_value()).expect("schema");
+    let validator = validator();
     for mut edge in [
         serde_json::json!({"kind":"forward", "default_action":{"type":"direct"}}),
         serde_json::json!({"kind":"reverse"}),
@@ -1736,8 +1725,7 @@ fn response_priority_is_boolean_on_forward_and_reverse_edges() {
 fn canonical_schema_otel_sample_percent_matches_loader() {
     // Loader (validate/observability.rs) rejects otel.sample_percent > 100
     // unconditionally; the schema previously had no maximum.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for (value, valid) in [(0_u64, true), (100_u64, true), (101_u64, false)] {
         let config =
             serde_json::json!({"edges": [], "telemetry": {"otel": {"sample_percent": value}}});
@@ -1762,8 +1750,7 @@ fn canonical_schema_decision_service_bounds_match_loader() {
     // capability.constraints.max_timeout_override_ms,
     // cache.max_entries and cache.ttl_ms >= 1 when set. The schema
     // previously left `decisions` fully permissive.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let service_with = |service: serde_json::Value| serde_json::json!({"edges": [], "security": {"decisions": {"services": [service]}}});
     let mut base = serde_json::json!({
         "name": "d", "endpoint": "https://decider.example.test",
@@ -1872,8 +1859,7 @@ fn canonical_schema_decision_service_bounds_match_loader() {
 
 #[test]
 fn canonical_schema_auth_is_basic_only_and_strict() {
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for (config, valid) in [
         (serde_json::json!({"edges": []}), true),
         (
@@ -1950,8 +1936,7 @@ fn canonical_schema_auth_is_basic_only_and_strict() {
 fn canonical_schema_destination_confidence_matches_loader() {
     // Loader (validate/security.rs validate_destination_min_confidence)
     // rejects min_confidence.* > 100; each field is optional.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for field in ["category", "reputation", "application"] {
         for (value, valid) in [(100_u64, true), (101_u64, false)] {
             let mut confidence = serde_json::Map::new();
@@ -1981,8 +1966,7 @@ fn canonical_schema_destination_confidence_matches_loader() {
 fn canonical_schema_http_guard_profile_limits_match_loader() {
     // Loader (validate/security.rs validate_http_guard_profiles) rejects
     // each limit == 0 when set; every limit is optional.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let sections: &[(&str, &[&str])] = &[
         (
             "limits",
@@ -2041,8 +2025,7 @@ fn canonical_schema_destination_override_confidence_matches_loader() {
     // Loader (validate/security.rs validate_destination_resolution_override)
     // applies the same min_confidence.* <= 100 cap to edge and route
     // destination_resolution overrides; each field is optional.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for (value, valid) in [(100_u64, true), (101_u64, false)] {
         let config = serde_json::json!({"edges": [
             {
@@ -2081,8 +2064,7 @@ fn canonical_schema_destination_override_confidence_matches_loader() {
 fn canonical_schema_ftp_bounds_match_loader() {
     // Loader (validate/listeners.rs) rejects each ftp limit == 0;
     // FtpConfig is always present, so the bounds are unconditional.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for field in ["max_request_body_bytes", "max_download_bytes", "timeout_ms"] {
         for (value, valid) in [(0_u64, false), (1_u64, true)] {
             let config = serde_json::json!({"edges": [{
@@ -2115,8 +2097,7 @@ fn canonical_schema_ftp_bounds_match_loader() {
 fn canonical_schema_connect_udp_bounds_match_loader() {
     // Loader (validate/listeners.rs) rejects each connect_udp limit == 0
     // whenever connect_udp is present, regardless of http3.enabled.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     for field in ["idle_timeout_secs", "max_capsule_buffer_bytes"] {
         for (value, valid) in [(0_u64, false), (1_u64, true)] {
             let config = serde_json::json!({"edges": [{
@@ -2144,8 +2125,7 @@ fn canonical_schema_connect_ip_bounds_match_loader() {
     // Loader (validate/listeners.rs) requires connect_ip mtu >= 1280 and
     // each limit > 0 whenever connect_ip is present. The template and CIDR
     // shape checks stay loader-only; only the numeric edges are mirrored.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let connect_ip_with = |patch: serde_json::Value| -> serde_json::Value {
         let mut connect_ip = serde_json::json!({
             "uri_template": "https://proxy.example.test/masque?target={target}&ipproto={ipproto}",
@@ -2188,8 +2168,7 @@ fn canonical_schema_edge_cache_bounds_match_loader_gating() {
     // validate/listeners.rs) only checks the policy when cache.enabled is
     // true; disabled or absent policies accept zeros. The schema mirrors this
     // with the f00ad000 if/then pattern on enabled.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let caches = serde_json::json!([{
         "name": "c1", "endpoint": "redis://127.0.0.1:6379",
     }]);
@@ -2249,8 +2228,7 @@ fn canonical_schema_route_cache_bounds_match_loader_gating() {
     // Same enabled gating as the edge cache, on reverse routes
     // (validate/reverse.rs). Local-response targets cannot enable cache, so
     // the route uses an upstream target with a direct URL ref.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let caches = serde_json::json!([{
         "name": "c1", "endpoint": "redis://127.0.0.1:6379",
     }]);
@@ -2302,8 +2280,7 @@ fn canonical_schema_rate_limit_fields_match_loader() {
     // edges and rules) rejects each present limit == 0 regardless of
     // `enabled`; absent fields pass. Cross-field presence rules
     // (burst requires rps, enabled requires a section) stay loader-only.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with = |rate_limit: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
@@ -2381,8 +2358,7 @@ fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
     // 1..=999999999999999 (private MAX_STRUCTURED_INTEGER) and quota.amount
     // is required in the same range; traffic profiles wrap the same shape
     // with a required name.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let edge_with_quota = |quota: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
@@ -2488,8 +2464,7 @@ fn canonical_schema_resilience_retry_bounds_match_loader() {
     // reverse routes: attempts/threshold >= 1, budget percent 1..=100 and
     // burst_tokens 1..=u32::MAX/100. The threshold-vs-runtime-cap and the
     // upstream retry-budget ban are cross-field and stay loader-only.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with = |resilience: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2584,8 +2559,7 @@ fn canonical_schema_outlier_ejection_bounds_match_loader() {
     // success_rate min_hosts must be >= 2 (one host has no peer). Absent
     // fields pass. ejection max_ms >= base_ms is cross-field and stays
     // loader-only.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with = |resilience: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2700,8 +2674,7 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
     // validate_endpoint_lifecycle_config): the four health limits are >= 1,
     // expected_status entries are 100..=599 (non-empty when set), and each
     // lifecycle limit is >= 1 when set.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with = |health: serde_json::Value, lifecycle: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2794,8 +2767,7 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
 fn canonical_schema_mirror_and_weight_bounds_match_loader() {
     // Loader (validate/reverse.rs): mirror percent is 1..=100,
     // max_mirror_body_bytes >= 1 when set, and weighted backend weight >= 1.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let upstream = "http://127.0.0.1:8080";
     for (mirror, valid, label) in [
         (
@@ -2875,8 +2847,7 @@ fn canonical_schema_http_module_settings_match_loader() {
     // parsed settings: compression levels/counts, subrequest timeout and
     // required max_response_bytes, and cache_purge response_status. Other
     // types and absent settings stay permissive on both sides.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     // cache_purge modules require cache.enabled on the edge
     // (validate/listeners.rs), so every case carries an enabled cache.
     let config_with = |module_type: &str, settings: serde_json::Value| {
@@ -3140,8 +3111,7 @@ fn canonical_schema_cache_backend_kind_bounds_match_loader() {
     // timeout_ms/max_object_bytes >= 1 for every kind; commit_lock_stripes,
     // max_bytes (>= 1048576, required) and sweep_interval_secs >= 1 only for
     // kind == "disk" (the default kind is redis, so absent kind is non-disk).
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with =
         |backend: serde_json::Value| serde_json::json!({"edges": [], "caches": [backend]});
     let disk_base = serde_json::json!({
@@ -3237,8 +3207,7 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
     // >= 1 when discovery is present and port is >= 1 when set;
     // min_ttl <= max_ttl is cross-field and stays loader-only. Upstream
     // resilience shares the route-level rules.
-    let validator =
-        jsonschema::validator_for(&canonical_schema_value()).expect("canonical schema compiles");
+    let validator = validator();
     let config_with =
         |upstream: serde_json::Value| serde_json::json!({"edges": [], "upstreams": [upstream]});
     let base = serde_json::json!({"name": "u", "url": "http://127.0.0.1:8080"});
