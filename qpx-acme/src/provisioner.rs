@@ -1391,6 +1391,7 @@ mod tests {
         should_renew_at(not_before, not_after, renew_before_days, SystemTime::now())
     }
 
+    #[cfg(unix)]
     fn record_failure(state: &AcmeRuntime, sni: &str, now: SystemTime) {
         deferrals(state).record_failure(
             sni,
