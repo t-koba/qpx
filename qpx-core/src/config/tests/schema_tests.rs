@@ -31,8 +31,7 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
     };
     for capacity in [1, 1024] {
         let config = bearer(capacity);
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+        assert_schema_and_serde_agree(&config, true);
     }
     let config = bearer(0);
     assert!(!validator.is_valid(&config), "schema accepted {config}");
@@ -74,8 +73,7 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
                 }
             }]}
         });
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+        assert_schema_and_serde_agree(&config, true);
     }
     let mut zero_refresh = jwt.clone();
     zero_refresh["security"]["identity_sources"][0]["bearer"]["source"]["jwks_refresh_cooldown_seconds"] =
@@ -184,8 +182,7 @@ fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
             "connect_tcp": {"enabled": true}
         }]
     });
-    assert!(validator.is_valid(&valid), "schema rejected {valid}");
-    assert!(serde_json::from_value::<crate::config::Config>(valid).is_ok());
+    assert_schema_and_serde_agree(&valid, true);
 
     let removed_h3_field = serde_json::json!({
         "edges": [{
@@ -200,8 +197,7 @@ fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
             }
         }]
     });
-    assert!(!validator.is_valid(&removed_h3_field));
-    assert!(serde_json::from_value::<crate::config::Config>(removed_h3_field).is_err());
+    assert_schema_and_serde_agree(&removed_h3_field, false);
 
     for flag in [true, false] {
         let explicit = serde_json::json!({
@@ -240,13 +236,11 @@ fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
             "connect_tcp": {"enabled": true, "typo": true}
         }]
     });
-    assert!(!validator.is_valid(&unknown_connect_tcp_field));
-    assert!(serde_json::from_value::<crate::config::Config>(unknown_connect_tcp_field).is_err());
+    assert_schema_and_serde_agree(&unknown_connect_tcp_field, false);
 }
 
 #[test]
 fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
-    let validator = validator();
     for runtime in [
         serde_json::json!({}),
         serde_json::json!({
@@ -279,8 +273,7 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
         serde_json::json!({"h3_request_body_drain": {"mode": "bounded"}}),
     ] {
         let config = serde_json::json!({"edges": [], "runtime": runtime});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+        assert_schema_and_serde_agree(&config, true);
     }
     for runtime in [
         serde_json::json!({"worker_threads": "auto"}),
@@ -304,8 +297,7 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
         serde_json::json!({"sse": {"future_field": true}}),
     ] {
         let config = serde_json::json!({"edges": [], "runtime": runtime});
-        assert!(!validator.is_valid(&config), "schema accepted {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_err());
+        assert_schema_and_serde_agree(&config, false);
     }
 }
 
@@ -381,8 +373,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
             assert!(!validator.is_valid(&config), "schema accepted {config}");
         }
         let config = serde_json::json!({"edges": [], "runtime": {(*field): 1}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
+        assert_schema_and_serde_agree(&config, true);
     }
     // metrics.max_concurrent_connections carries the same loader bound.
     for (value, valid) in [(0, false), (1, true)] {
@@ -412,8 +403,7 @@ fn canonical_schema_metrics_io_timeout_matches_loader() {
         serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 5000}),
     ] {
         let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(serde_json::from_value::<crate::config::Config>(config.clone()).is_ok());
+        assert_schema_and_serde_agree(&config, true);
         assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
     }
     for metrics in [
@@ -427,6 +417,17 @@ fn canonical_schema_metrics_io_timeout_matches_loader() {
             "loader accepted {config}"
         );
     }
+}
+
+/// Both the JSON Schema and the typed serde contract must agree with `valid`.
+fn assert_schema_and_serde_agree(config: &serde_json::Value, valid: bool) {
+    let validator = validator();
+    assert_eq!(validator.is_valid(config), valid, "schema: {config}");
+    assert_eq!(
+        serde_json::from_value::<crate::config::Config>(config.clone()).is_ok(),
+        valid,
+        "serde: {config}"
+    );
 }
 
 /// Both the JSON Schema and the typed loader must agree with `valid`.
@@ -812,7 +813,6 @@ fn cache_writeback_concurrency_matches_schema_and_loader() {
 
 #[test]
 fn canonical_schema_telemetry_matches_serde_contract() {
-    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "telemetry": {
@@ -838,15 +838,13 @@ fn canonical_schema_telemetry_matches_serde_contract() {
             }
         }
     });
-    assert!(validator.is_valid(&valid));
-    assert!(serde_json::from_value::<crate::config::Config>(valid).is_ok());
+    assert_schema_and_serde_agree(&valid, true);
 
     let unknown_root_field = serde_json::json!({
         "edges": [],
         "telemetry": {"typo": true}
     });
-    assert!(!validator.is_valid(&unknown_root_field));
-    assert!(serde_json::from_value::<crate::config::Config>(unknown_root_field).is_err());
+    assert_schema_and_serde_agree(&unknown_root_field, false);
 
     let removed_identity_match = serde_json::json!({
         "edges": [{
@@ -861,22 +859,19 @@ fn canonical_schema_telemetry_matches_serde_contract() {
             }]
         }]
     });
-    assert!(!validator.is_valid(&removed_identity_match));
-    assert!(serde_json::from_value::<crate::config::Config>(removed_identity_match).is_err());
+    assert_schema_and_serde_agree(&removed_identity_match, false);
 
     let unknown_access_log_field = serde_json::json!({
         "edges": [],
         "telemetry": {"access_log": {"typo": true}}
     });
-    assert!(!validator.is_valid(&unknown_access_log_field));
-    assert!(serde_json::from_value::<crate::config::Config>(unknown_access_log_field).is_err());
+    assert_schema_and_serde_agree(&unknown_access_log_field, false);
 
     let missing_metrics_listener = serde_json::json!({
         "edges": [],
         "telemetry": {"metrics": {}}
     });
-    assert!(!validator.is_valid(&missing_metrics_listener));
-    assert!(serde_json::from_value::<crate::config::Config>(missing_metrics_listener).is_err());
+    assert_schema_and_serde_agree(&missing_metrics_listener, false);
 
     let malformed_nested_values = [
         serde_json::json!({
@@ -893,14 +888,12 @@ fn canonical_schema_telemetry_matches_serde_contract() {
         }),
     ];
     for malformed in malformed_nested_values {
-        assert!(!validator.is_valid(&malformed));
-        assert!(serde_json::from_value::<crate::config::Config>(malformed).is_err());
+        assert_schema_and_serde_agree(&malformed, false);
     }
 }
 
 #[test]
 fn canonical_schema_security_matches_serde_root_contract() {
-    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "security": {
@@ -912,22 +905,19 @@ fn canonical_schema_security_matches_serde_root_contract() {
             "upstream_trust_profiles": []
         }
     });
-    assert!(validator.is_valid(&valid));
-    assert!(serde_json::from_value::<crate::config::Config>(valid).is_ok());
+    assert_schema_and_serde_agree(&valid, true);
 
     let unknown_root_field = serde_json::json!({
         "edges": [],
         "security": {"typo": true}
     });
-    assert!(!validator.is_valid(&unknown_root_field));
-    assert!(serde_json::from_value::<crate::config::Config>(unknown_root_field).is_err());
+    assert_schema_and_serde_agree(&unknown_root_field, false);
 
     let null_non_optional_field = serde_json::json!({
         "edges": [],
         "security": {"auth": null}
     });
-    assert!(!validator.is_valid(&null_non_optional_field));
-    assert!(serde_json::from_value::<crate::config::Config>(null_non_optional_field).is_err());
+    assert_schema_and_serde_agree(&null_non_optional_field, false);
 }
 
 #[test]
@@ -1055,8 +1045,7 @@ fn canonical_schema_identity_sources_match_loader() {
             }]}
         }),
     ] {
-        assert!(!validator.is_valid(&invalid), "schema accepted {invalid}");
-        assert!(serde_json::from_value::<crate::config::Config>(invalid).is_err());
+        assert_schema_and_serde_agree(&invalid, false);
     }
     let invalid_algorithm = serde_json::json!({
         "edges": [],
