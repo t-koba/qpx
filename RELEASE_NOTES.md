@@ -99,6 +99,7 @@
   outside qpx; token/session issuance, local identity allow/deny rules, directory authentication,
   and identity audit remain outside qpx. qid remains responsible for identity issuance, sessions,
   tokens, and user-level decisions.
+- `match --tls` now alone selects TLS passthrough modeling in `qpxd match`; passing `--sni` without `--tls` models a plain (non-TLS) connection.
 - By default, mapped identity headers are stripped when no configured source trusts the direct
   peer; shared headers remain available to a source that trusts the peer, while identity mapping
   still checks the selected source. `strip_from_untrusted: false` preserves headers as ordinary

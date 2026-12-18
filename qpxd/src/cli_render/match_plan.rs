@@ -20,9 +20,8 @@ pub(crate) fn render_match_plan(
             runtime::CompiledEdge::Reverse(reverse) if reverse.name.as_ref() == request.edge => {
                 // The runtime evaluates passthrough whenever a ClientHello is
                 // present; SNI is optional inside one. Model that with the
-                // explicit transport flag, keeping SNI presence as an implicit
-                // signal for backward compatibility.
-                if request.tls || request.ctx.sni.is_some() {
+                // explicit transport flag.
+                if request.tls {
                     for route in reverse.tls_passthrough_routes.iter() {
                         if route.matches(&request.ctx) {
                             output.push_str(&format!("edge: {}\n", reverse.name));

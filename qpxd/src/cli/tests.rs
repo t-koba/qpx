@@ -400,7 +400,7 @@ fn match_transport_precedence_state() -> RuntimeState {
 fn match_renderer_prefers_tls_passthrough_over_http_catch_all() {
     let state = match_transport_precedence_state();
 
-    let output = render_test_match_plan(
+    let output = render_test_match_plan_with_tls(
         state.plan.as_ref(),
         "tls-edge",
         qpx_core::rules::RuleMatchContext {
@@ -409,6 +409,7 @@ fn match_renderer_prefers_tls_passthrough_over_http_catch_all() {
             sni: Some("db.example.com"),
             ..Default::default()
         },
+        true,
     )
     .expect("match render");
 
