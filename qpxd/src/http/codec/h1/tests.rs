@@ -2772,6 +2772,24 @@ async fn read_http1_response_text(stream: &mut TcpStream) -> String {
     String::from_utf8(raw).expect("utf8")
 }
 
+/// Read until the peer closes, tolerating the Windows abrupt-close kinds
+/// (WSAECONNABORTED surfaces as ConnectionAborted instead of a clean EOF).
+async fn read_to_close(stream: &mut TcpStream) -> Vec<u8> {
+    let mut raw = Vec::new();
+    match stream.read_to_end(&mut raw).await {
+        Ok(_) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Err(err) => panic!("read close: {err}"),
+    }
+    raw
+}
+
 #[tokio::test]
 async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
     // An already-expired connection processes nothing: the first request head
@@ -2800,20 +2818,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
         .write_all(b"GET / HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
         .await
         .expect("write request");
-    let mut raw = Vec::new();
-    // Windows surfaces an abrupt close as ConnectionAborted (WSAECONNABORTED)
-    // instead of a clean EOF; both prove the server closed the connection.
-    match stream.read_to_end(&mut raw).await {
-        Ok(_) => {}
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::ConnectionAborted
-                    | std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::BrokenPipe
-            ) => {}
-        Err(err) => panic!("read close: {err}"),
-    }
+    let raw = read_to_close(&mut stream).await;
     assert!(raw.is_empty(), "expired connection must not respond");
 
     // A live connection serves requests until the cap passes, then closes
@@ -2852,20 +2857,7 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
         .write_all(b"GET /second HTTP/1.1\r\nHost: age.test\r\nConnection: keep-alive\r\n\r\n")
         .await
         .expect("write second");
-    let mut raw = Vec::new();
-    // Windows surfaces an abrupt close as ConnectionAborted (WSAECONNABORTED)
-    // instead of a clean EOF; both prove the server closed the connection.
-    match stream.read_to_end(&mut raw).await {
-        Ok(_) => {}
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::ConnectionAborted
-                    | std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::BrokenPipe
-            ) => {}
-        Err(err) => panic!("read close: {err}"),
-    }
+    let raw = read_to_close(&mut stream).await;
     assert!(
         !raw.windows(9).any(|window| window == b"HTTP/1.1 "),
         "expired connection must not serve another request: {raw:?}"
