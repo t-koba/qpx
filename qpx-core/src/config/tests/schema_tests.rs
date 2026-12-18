@@ -88,7 +88,6 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
 
 #[test]
 fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
-    let validator = validator();
     let config = |dpop: serde_json::Value| {
         serde_json::json!({
             "edges": [{
@@ -112,12 +111,6 @@ fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
                 }
             }]}
         })
-    };
-    let load_via_loader = |config: &serde_json::Value| {
-        crate::config::load_config_value(
-            serde_yaml::to_value(config).expect("yaml"),
-            "schema dpop test",
-        )
     };
     for (dpop, valid, label) in [
         (serde_json::json!({}), true, "defaults"),
@@ -170,13 +163,7 @@ fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
         ),
     ] {
         let config = config(dpop);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
 
@@ -440,6 +427,18 @@ fn canonical_schema_metrics_io_timeout_matches_loader() {
             "loader accepted {config}"
         );
     }
+}
+
+/// Both the JSON Schema and the typed loader must agree with `valid`.
+fn assert_schema_and_loader_agree(config: &serde_json::Value, valid: bool, label: &str) {
+    let validator = validator();
+    assert_eq!(validator.is_valid(config), valid, "{label} in {config}");
+    let loaded = load_via_loader(config);
+    assert_eq!(
+        loaded.is_ok(),
+        valid,
+        "{label} loader agreement: {loaded:?}"
+    );
 }
 
 fn load_via_loader(
@@ -2341,7 +2340,6 @@ fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
     // 1..=999999999999999 (private MAX_STRUCTURED_INTEGER) and quota.amount
     // is required in the same range; traffic profiles wrap the same shape
     // with a required name.
-    let validator = validator();
     let edge_with_quota = |quota: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
@@ -2409,13 +2407,7 @@ fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
         ),
     ] {
         let config = edge_with_quota(quota);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     for (profile, valid, label) in [
         (
@@ -2431,13 +2423,7 @@ fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
     ] {
         let config =
             serde_json::json!({"edges": [], "traffic": {"rate_limit_profiles": [profile]}});
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
 
@@ -2521,13 +2507,7 @@ fn canonical_schema_resilience_retry_bounds_match_loader() {
         ),
     ] {
         let config = config_with(resilience);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     let config = config_with(serde_json::json!({}));
     assert!(validator.is_valid(&config), "schema rejected {config}");
@@ -2542,7 +2522,6 @@ fn canonical_schema_outlier_ejection_bounds_match_loader() {
     // success_rate min_hosts must be >= 2 (one host has no peer). Absent
     // fields pass. ejection max_ms >= base_ms is cross-field and stays
     // loader-only.
-    let validator = validator();
     let config_with = |resilience: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2641,13 +2620,7 @@ fn canonical_schema_outlier_ejection_bounds_match_loader() {
         ),
     ] {
         let config = config_with(resilience);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
 
@@ -2657,7 +2630,6 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
     // validate_endpoint_lifecycle_config): the four health limits are >= 1,
     // expected_status entries are 100..=599 (non-empty when set), and each
     // lifecycle limit is >= 1 when set.
-    let validator = validator();
     let config_with = |health: serde_json::Value, lifecycle: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2709,13 +2681,7 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
         ),
     ] {
         let config = config_with(health, serde_json::Value::Null);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     for (lifecycle, valid, label) in [
         (
@@ -2736,13 +2702,7 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
         ),
     ] {
         let config = config_with(serde_json::Value::Null, lifecycle);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
 
@@ -2792,13 +2752,7 @@ fn canonical_schema_mirror_and_weight_bounds_match_loader() {
                 "mirrors": [mirror],
             }],
         }]});
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     for (weight, valid) in [(0_u64, false), (1_u64, true)] {
         let config = serde_json::json!({"edges": [{
@@ -2921,13 +2875,7 @@ fn canonical_schema_http_module_settings_match_loader() {
         ),
     ] {
         let config = config_with("response_compression", settings);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     // Integer type agreement: explicit null and fractional values cannot
     // deserialize as the loader's integer settings (usize/u32/i32) and must
@@ -3009,13 +2957,7 @@ fn canonical_schema_http_module_settings_match_loader() {
         ),
     ] {
         let config = config_with("subrequest", settings);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
     for (status, valid) in [
         (199_u64, false),
@@ -3094,7 +3036,6 @@ fn canonical_schema_cache_backend_kind_bounds_match_loader() {
     // timeout_ms/max_object_bytes >= 1 for every kind; commit_lock_stripes,
     // max_bytes (>= 1048576, required) and sweep_interval_secs >= 1 only for
     // kind == "disk" (the default kind is redis, so absent kind is non-disk).
-    let validator = validator();
     let config_with =
         |backend: serde_json::Value| serde_json::json!({"edges": [], "caches": [backend]});
     let disk_base = serde_json::json!({
@@ -3174,13 +3115,7 @@ fn canonical_schema_cache_backend_kind_bounds_match_loader() {
         ),
     ] {
         let config = config_with(backend);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
 
@@ -3190,7 +3125,6 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
     // >= 1 when discovery is present and port is >= 1 when set;
     // min_ttl <= max_ttl is cross-field and stays loader-only. Upstream
     // resilience shares the route-level rules.
-    let validator = validator();
     let config_with =
         |upstream: serde_json::Value| serde_json::json!({"edges": [], "upstreams": [upstream]});
     let base = serde_json::json!({"name": "u", "url": "http://127.0.0.1:8080"});
@@ -3242,12 +3176,6 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
         (base.clone(), true, "upstream minimal"),
     ] {
         let config = config_with(upstream);
-        assert_eq!(validator.is_valid(&config), valid, "{label} in {config}");
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{label} loader agreement: {loaded:?}"
-        );
+        assert_schema_and_loader_agree(&config, valid, label);
     }
 }
