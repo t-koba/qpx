@@ -278,7 +278,7 @@ configured CIDR is rejected.
 | 4918 | native | resources, properties, locks, atomic COPY/MOVE, bounded multistatus | qpx-webdav unit and DAV integration lane |
 | 5323 | native | bounded basicsearch | qpx-webdav search tests and DAV integration lane |
 | 3253 | native | version resource, checkout/checkin/update/merge state | qpx-webdav version tests |
-| 3744 | native | qpx-webdav ACL evaluation over a caller-supplied verified context; the library does not authenticate users | qpx-webdav ACL tests |
+| 3744 | native | qpx-webdav ACL evaluation over a caller-supplied verified context: a resource without its own ACL inherits the nearest ancestor collection's, denying by default, so a collection ACL protects its members and their searches; ACE inheritance flags and protected ACLs are not modeled; the library does not authenticate users | qpx-webdav ACL tests |
 | 4791 | native | calendar collection/query/free-busy and iCalendar validation | qpx-webdav CalDAV tests and CalDAV integration lane |
 | 5689 | native | Extended MKCOL | qpx-webdav tests |
 | 5842 | native | BIND/UNBIND/REBIND and cycle rejection | qpx-webdav binding tests |

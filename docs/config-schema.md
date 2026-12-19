@@ -247,7 +247,7 @@ edges:
 properties, locks, and versions, and must stay outside `root`. The origin serves
 RFC 4918 resources, properties, locks, and atomic COPY/MOVE with bounded
 multistatus output, plus CalDAV (RFC 4791), versioning (RFC 3253), ACL
-evaluation (RFC 3744), Extended MKCOL (RFC 5689), BIND/UNBIND/REBIND (RFC 5842),
+evaluation (RFC 3744, inherited from the nearest ancestor collection), Extended MKCOL (RFC 5689), BIND/UNBIND/REBIND (RFC 5842),
 and bounded SEARCH (RFC 5323); [`docs/http-rfc-compliance.md`](http-rfc-compliance.md)
 lists the contract per RFC. `max_depth` bounds PROPFIND depth,
 `max_multistatus_entries` bounds one multistatus response, and
