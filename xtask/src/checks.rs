@@ -406,9 +406,8 @@ pub(crate) fn check_qpx_core_tls_baseline(root: &Path) -> Result<()> {
     let allowed = qpx_core_tls_allowed().collect::<BTreeSet<_>>();
     let mut violations = Vec::new();
     for name in dependencies.keys() {
-        let is_tlsish = name.contains("tls")
-            || name.contains("rustls")
-            || matches!(name.as_str(), "rcgen" | "webpki-roots" | "lru");
+        let is_tlsish =
+            name.contains("tls") || matches!(name.as_str(), "rcgen" | "webpki-roots" | "lru");
         if is_tlsish && !allowed.contains(name.as_str()) {
             violations.push(name.clone());
         }
