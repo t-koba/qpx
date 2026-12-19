@@ -67,7 +67,7 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
 
 pub fn ipc_shm_dir() -> Result<PathBuf> {
     let base = ShmRingBuffer::default_shm_dir();
-    ensure_secure_dir(&base)?;
+    crate::secure_dir::ensure_trusted_dir(&base, "IPC SHM base").map_err(IpcShmError::from)?;
     let ipc = base.join("ipc");
     ensure_secure_dir(&ipc)?;
     Ok(ipc)

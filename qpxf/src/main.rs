@@ -207,6 +207,6 @@ fn ensure_unix_socket_parent_secure(path: &Path) -> Result<()> {
     else {
         return Ok(());
     };
-    qpx_core::secure_dir::ensure_private_dir(parent, "qpxf Unix socket")?;
+    qpx_core::secure_dir::ensure_trusted_dir(parent, "qpxf Unix socket")?;
     Ok(())
 }

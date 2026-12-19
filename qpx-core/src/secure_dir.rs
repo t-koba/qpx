@@ -3,8 +3,10 @@
 //! A directory chain is only private when every existing component is a real
 //! directory owned by root or the current user and is not writable by another
 //! local user. Callers that keep sensitive material in a directory (shared
-//! memory rings, capture files, logs, sockets) use [`ensure_private_dir`] so
-//! one implementation owns those checks and their error vocabulary.
+//! memory rings, capture files, logs) use [`ensure_private_dir`], and callers
+//! that only need a trusted parent (socket directories, shared runtime bases)
+//! use [`ensure_trusted_dir`], so one implementation owns those checks and
+//! their error vocabulary.
 
 use std::fs;
 use std::io;
@@ -145,17 +147,37 @@ pub enum SecureDirError {
     },
 }
 
-/// Ensures `path` exists as a chain of private directories and is trusted.
+/// Ensures `path` exists as a chain of trusted directories.
 ///
 /// Every component from the path root is inspected. Missing components are
 /// created owner-only. Existing components must be directories owned by root
 /// or the current user and must not be writable by other users. Symlinks are
 /// followed only when root or the current user owns them, and their targets
-/// are validated like any other component. On Unix the final target is
-/// restricted to mode `0700`.
+/// are validated like any other component. Existing permissions are left
+/// unchanged, so shared parents such as `/tmp`, `/run` or `XDG_RUNTIME_DIR`
+/// stay as the host configured them.
+///
+/// Use this for the parent of a private file (a socket directory) or a shared
+/// runtime base. Use [`ensure_private_dir`] when the directory itself holds
+/// private data.
+///
+/// `label` names the directory's purpose in every error message.
+pub fn ensure_trusted_dir(path: &Path, label: &str) -> Result<(), SecureDirError> {
+    ensure_dir_chain(path, label, false)
+}
+
+/// Ensures `path` exists as a chain of private directories and is trusted.
+///
+/// Validated like [`ensure_trusted_dir`], and on Unix the final target is also
+/// restricted to mode `0700` so pre-existing loose permissions on a private
+/// data directory do not expose its contents.
 ///
 /// `label` names the directory's purpose in every error message.
 pub fn ensure_private_dir(path: &Path, label: &str) -> Result<(), SecureDirError> {
+    ensure_dir_chain(path, label, true)
+}
+
+fn ensure_dir_chain(path: &Path, label: &str, restrict: bool) -> Result<(), SecureDirError> {
     for component in path.components() {
         if matches!(component, Component::ParentDir) {
             return Err(SecureDirError::ParentDir {
@@ -210,7 +232,10 @@ pub fn ensure_private_dir(path: &Path, label: &str) -> Result<(), SecureDirError
         }
         reject_untrusted_dir_component(&current, &meta, label)?;
     }
-    set_private_dir_permissions(path, label)
+    if restrict {
+        set_private_dir_permissions(path, label)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -336,6 +361,35 @@ fn set_private_dir_permissions(_path: &Path, _label: &str) -> Result<(), SecureD
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_dir_keeps_shared_parent_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).expect("create shared dir");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).expect("share dir");
+        ensure_trusted_dir(&shared, "test").expect("trusted shared dir");
+        assert_eq!(
+            fs::metadata(&shared)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o1777
+        );
+        ensure_private_dir(&shared, "test").expect("private dir");
+        assert_eq!(
+            fs::metadata(&shared)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o700
+        );
+    }
 
     #[test]
     fn rejects_parent_dir_components() {
