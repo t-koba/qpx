@@ -2048,9 +2048,7 @@ fn write_cached_object_sync(
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
-        if let Some(parent) = path.parent() {
-            invalidate_ensured_dir(parent);
-        }
+        invalidate_ensured_dir(parent);
     }
     result.map(|write| (write, value, metadata))
 }
