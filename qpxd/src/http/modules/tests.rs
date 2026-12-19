@@ -1249,52 +1249,44 @@ async fn assert_module_finalized_trailers(response: super::HttpModuleResponse) {
 }
 
 #[tokio::test]
-async fn module_explicit_and_frame_forwarded_trailers_are_sanitized_by_finalization() {
-    use super::{Body as ModuleBody, HttpModuleResponse};
+async fn module_body_paths_are_sanitized_by_finalization() {
+    use super::{Body as ModuleBody, HttpModuleRequest, HttpModuleResponse};
+
     let replay = || ModuleBody::replay_chunks(module_test_chunks(), Some(module_test_trailers()));
-    assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, replay())).await;
-
-    let mut input = replay();
-    let (mut sender, out) = ModuleBody::channel_with_capacity(3);
-    while let Some(frame) = input.next_frame().await {
-        sender.send_frame(frame.unwrap()).await.unwrap();
-    }
-    drop(sender);
-    let mut response = HttpModuleResponse::new(StatusCode::OK, ModuleBody::empty());
-    response.set_body(out);
-    assert_module_finalized_trailers(response).await;
-}
-
-#[tokio::test]
-async fn module_transport_sanitized_assertion_is_not_trusted_after_moves_or_wrapping() {
-    use super::{HttpModuleRequest, HttpModuleResponse};
-    // Model a transport body whose producer incorrectly asserted trust. Module
-    // request/response body moves and wrapping must not launder that assertion
-    // into finalization.
-    let trailers = module_test_trailer_map;
-    for via_request in [false, true] {
-        let raw =
-            Body::replay_chunks(module_test_chunks(), Some(trailers())).mark_trailers_sanitized();
-        let body = if via_request {
-            let mut request = OwnerRequest::new(raw);
+    let replay_map = || Body::replay_chunks(module_test_chunks(), Some(module_test_trailer_map()));
+    // Explicit and forwarded trailers are sanitized at finalization; asserted
+    // transport trust is not laundered by module body moves or wrapping.
+    for body in [
+        replay(),
+        {
+            let mut input = replay();
+            let (mut sender, out) = ModuleBody::channel_with_capacity(3);
+            while let Some(frame) = input.next_frame().await {
+                sender.send_frame(frame.unwrap()).await.unwrap();
+            }
+            drop(sender);
+            out
+        },
+        {
+            let mut request = OwnerRequest::new(replay_map().mark_trailers_sanitized());
             let mut request = HttpModuleRequest::new(&mut request);
             let body = request.take_body();
             request.set_body(body);
             assert!(!request.as_owner().body().trailers_are_sanitized());
             request.take_body()
-        } else {
+        },
+        {
+            let raw = replay_map().mark_trailers_sanitized();
             let mut response = HttpModuleResponse::from_inner(hyper::Response::new(raw));
             let body = response.take_body();
             response.set_body(body);
             assert!(!response.as_owner_mut().body().trailers_are_sanitized());
             response.take_body()
-        };
+        },
+        ModuleBody::wrap(replay_map().mark_trailers_sanitized()),
+    ] {
         assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, body)).await;
     }
-    let wrapped = super::Body::wrap(
-        Body::replay_chunks(module_test_chunks(), Some(trailers())).mark_trailers_sanitized(),
-    );
-    assert_module_finalized_trailers(super::HttpModuleResponse::new(StatusCode::OK, wrapped)).await;
 }
 
 #[test]
