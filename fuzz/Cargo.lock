@@ -2171,7 +2171,6 @@ dependencies = [
  "crossbeam-channel",
  "dirs-next",
  "http",
- "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "opentelemetry",
