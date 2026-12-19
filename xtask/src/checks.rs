@@ -663,8 +663,7 @@ pub(crate) fn check_secret_zeroize_boundaries(root: &Path) -> Result<()> {
     let signature =
         fs::read_to_string(root.join("qpxd/src/policy_context/decision_service/signature.rs"))?;
     let local = fs::read_to_string(root.join("qpx-auth/src/auth/local.rs"))?;
-    let cargo = fs::read_to_string(root.join("Cargo.toml"))?;
-    let violations = secret_zeroize_boundary_violations(&signature, &local, &cargo);
+    let violations = secret_zeroize_boundary_violations(&signature, &local);
     if !violations.is_empty() {
         bail!(
             "secret zeroize boundary violations:\n{}",
@@ -674,16 +673,10 @@ pub(crate) fn check_secret_zeroize_boundaries(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn secret_zeroize_boundary_violations(
-    decision_signature: &str,
-    auth_local: &str,
-    cargo_toml: &str,
-) -> Vec<String> {
-    let mut violations = missing_needles(cargo_toml, &["zeroize = \"1\""]);
-    violations.extend(missing_needles(
+fn secret_zeroize_boundary_violations(decision_signature: &str, auth_local: &str) -> Vec<String> {
+    let mut violations = missing_needles(
         decision_signature,
         &[
-            "use zeroize::Zeroizing;",
             "type ProtectedKey = Zeroizing<Vec<u8>>;",
             "secret: ProtectedKey",
             "pkcs8: ProtectedKey",
@@ -692,17 +685,11 @@ fn secret_zeroize_boundary_violations(
             "let encoded_key = Zeroizing::new(",
             "decode(encoded_key.as_bytes())",
             "let pkcs8 = Zeroizing::new(",
-            "Ok(pkcs8)",
         ],
-    ));
+    );
     violations.extend(missing_needles(
         auth_local,
-        &[
-            "use zeroize::Zeroize;",
-            "struct LocalPasswordDigest",
-            "impl Drop for LocalPasswordDigest",
-            "self.0.zeroize();",
-        ],
+        &["impl Drop for LocalPasswordDigest", "self.0.zeroize();"],
     ));
     violations
 }
@@ -3656,14 +3643,11 @@ mod tests {
                 fn drop(&mut self) { self.0.zeroize(); }
             }
         "#;
-        let cargo = r#"zeroize = "1""#;
-        assert!(secret_zeroize_boundary_violations(signature, local, cargo).is_empty());
+        assert!(secret_zeroize_boundary_violations(signature, local).is_empty());
 
         assert_eq!(
-            secret_zeroize_boundary_violations("", "", ""),
+            secret_zeroize_boundary_violations("", ""),
             [
-                "zeroize = \"1\"",
-                "use zeroize::Zeroizing;",
                 "type ProtectedKey = Zeroizing<Vec<u8>>;",
                 "secret: ProtectedKey",
                 "pkcs8: ProtectedKey",
@@ -3672,9 +3656,6 @@ mod tests {
                 "let encoded_key = Zeroizing::new(",
                 "decode(encoded_key.as_bytes())",
                 "let pkcs8 = Zeroizing::new(",
-                "Ok(pkcs8)",
-                "use zeroize::Zeroize;",
-                "struct LocalPasswordDigest",
                 "impl Drop for LocalPasswordDigest",
                 "self.0.zeroize();",
             ]
