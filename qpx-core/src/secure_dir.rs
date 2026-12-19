@@ -168,7 +168,7 @@ pub fn ensure_trusted_dir(path: &Path, label: &str) -> Result<(), SecureDirError
 
 /// Ensures `path` exists as a chain of private directories and is trusted.
 ///
-/// Validated like [`ensure_trusted_dir`](crate::secure_dir::ensure_trusted_dir), and on Unix the final target is also
+/// Validated like [`ensure_trusted_dir`], and on Unix the final target is also
 /// restricted to mode `0700` so pre-existing loose permissions on a private
 /// data directory do not expose its contents.
 ///
