@@ -2912,7 +2912,7 @@ mod tests {
 
     #[test]
     fn metric_cardinality_policy_flags_forbidden_labels() {
-        let path = Path::new("qpxd/src/metrics.rs");
+        let path = Path::new("metrics.rs");
         assert_eq!(
             metric_cardinality_policy_violations_for_file(
                 path,
@@ -2921,21 +2921,17 @@ mod tests {
                     "route" => allowed,
                     "grpc_method" => forbidden,
                     "header_value" => forbidden,
+                    "listener" => a,
+                    "protocol" => c,
+                    "stage" => d,
                 }
                 "grpc_method" // documentation alone is ignored
                 "#,
             ),
             [
-                "qpxd/src/metrics.rs uses forbidden metric label grpc_method",
-                "qpxd/src/metrics.rs uses forbidden metric label header_value",
+                "metrics.rs uses forbidden metric label grpc_method",
+                "metrics.rs uses forbidden metric label header_value",
             ]
-        );
-        assert!(
-            metric_cardinality_policy_violations_for_file(
-                path,
-                r#""listener" => a, "route" => b, "protocol" => c, "stage" => d"#
-            )
-            .is_empty()
         );
     }
 
