@@ -626,10 +626,10 @@ edges:
 async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_request() -> Result<()>
 {
     // Idle expiry: after one fast response, send nothing more. The server
-    // must close at the 1000 ms cap on its own, well before the 10 s header
-    // timeout, so the client observes EOF without sending a second request.
-    // A 100 ms cap raced the first round trip on loaded runners: when it
-    // fired before the response head was written, the response arrived
+    // must close at the cap on its own, well before the 10 s header timeout,
+    // so the client observes EOF without sending a second request. The cap
+    // must stay far above a loaded runner's first round trip: when it fires
+    // before the response head is written, the response arrives
     // close-delimited without content-length.
     let origin_listener = StdTcpListener::bind(("127.0.0.1", 0)).context("bind origin")?;
     origin_listener.set_nonblocking(true)?;
@@ -650,7 +650,7 @@ async fn reverse_max_connection_duration_closes_idle_keep_alive_without_new_requ
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-  max_connection_duration_ms: 1000
+  max_connection_duration_ms: 3000
 edges:
 - kind: reverse
   name: reverse
