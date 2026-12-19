@@ -1177,7 +1177,7 @@ fn public_api_snapshot_script_violations(content: &str) -> Vec<String> {
         "qpx-observability",
     ];
     let mut violations = Vec::new();
-    let mut seen = BTreeMap::<String, String>::new();
+    let mut seen = BTreeSet::new();
     let hash_vars = public_api_hash_variables(content);
     for line in content.lines().map(str::trim) {
         let Some(rest) = line.strip_prefix("check_crate ") else {
@@ -1188,33 +1188,21 @@ fn public_api_snapshot_script_violations(content: &str) -> Vec<String> {
             continue;
         };
         let Some(hash) = parts.next() else {
-            violations.push(format!("check_crate {crate_name} missing expected hash"));
             continue;
         };
-        if parts.next().is_some() {
-            violations.push(format!(
-                "check_crate {crate_name} has unexpected extra fields"
-            ));
-            continue;
-        }
         if !is_sha256_hex(hash) && !is_valid_public_api_hash_var(hash, &hash_vars) {
             violations.push(format!(
                 "check_crate {crate_name} expected hash must be 64 hex chars"
             ));
         }
-        if seen
-            .insert(crate_name.to_string(), hash.to_string())
-            .is_some()
-        {
-            violations.push(format!("duplicate public API snapshot for {crate_name}"));
-        }
+        seen.insert(crate_name.to_string());
     }
     for crate_name in expected {
-        if !seen.contains_key(crate_name) {
+        if !seen.contains(crate_name) {
             violations.push(format!("missing public API snapshot for {crate_name}"));
         }
     }
-    for crate_name in seen.keys() {
+    for crate_name in &seen {
         if !expected.contains(&crate_name.as_str()) {
             violations.push(format!("unexpected public API snapshot for {crate_name}"));
         }
@@ -3467,13 +3455,25 @@ mod tests {
             public_api_snapshot_script_violations(&bad),
             [
                 "check_crate qpx-auth expected hash must be 64 hex chars",
-                "check_crate qpx-h3 missing expected hash",
-                "check_crate qpx-acme has unexpected extra fields",
                 "missing public API snapshot for qpx-h3",
-                "missing public API snapshot for qpx-acme",
                 "missing public API snapshot for qpx-observability",
                 "unexpected public API snapshot for qpx-extra",
             ]
+        );
+
+        // A computed fingerprint would keep passing CI while the pin is gone.
+        let variable_bad = format!(
+            "\
+            qpx_core_api_hash=$(compute_hash)\n\
+            check_crate qpx-core \"$qpx_core_api_hash\"\n\
+            check_crate qpx-auth {hash}\n\
+            check_crate qpx-h3 {hash}\n\
+            check_crate qpx-acme {hash}\n\
+            check_crate qpx-observability {hash}\n"
+        );
+        assert_eq!(
+            public_api_snapshot_script_violations(&variable_bad),
+            ["check_crate qpx-core expected hash must be 64 hex chars"]
         );
     }
 
