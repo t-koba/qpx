@@ -69,7 +69,9 @@ case "$CLIENT" in
   chromium)
     : "${CHROMIUM_BIN:?CHROMIUM_BIN is required}"
     chromium_status=0
-    timeout 45 "$CHROMIUM_BIN" --headless --disable-gpu --no-sandbox \
+    # A browser cold start is far more variable than the CLI clients above;
+    # a timeout kill here is a false red, not an H3 failure.
+    timeout 90 "$CHROMIUM_BIN" --headless --disable-gpu --no-sandbox \
       --enable-quic --origin-to-force-quic-on="localhost:${H3_PORT}" \
       --log-net-log="$TMP_DIR/chromium-netlog.json" \
       --ignore-certificate-errors-spki-list="$SPKI_HASH" --dump-dom "$URL" >"$TMP_DIR/client.out" || chromium_status=$?
