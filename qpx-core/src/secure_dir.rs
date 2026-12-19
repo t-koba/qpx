@@ -3,9 +3,9 @@
 //! A directory chain is only private when every existing component is a real
 //! directory owned by root or the current user and is not writable by another
 //! local user. Callers that keep sensitive material in a directory (shared
-//! memory rings, capture files, logs) use [`ensure_private_dir`], and callers
+//! memory rings, capture files, logs) use [`ensure_private_dir`](crate::secure_dir::ensure_private_dir), and callers
 //! that only need a trusted parent (socket directories, shared runtime bases)
-//! use [`ensure_trusted_dir`], so one implementation owns those checks and
+//! use [`ensure_trusted_dir`](crate::secure_dir::ensure_trusted_dir), so one implementation owns those checks and
 //! their error vocabulary.
 
 use std::fs;
@@ -168,7 +168,7 @@ pub fn ensure_trusted_dir(path: &Path, label: &str) -> Result<(), SecureDirError
 
 /// Ensures `path` exists as a chain of private directories and is trusted.
 ///
-/// Validated like [`ensure_trusted_dir`], and on Unix the final target is also
+/// Validated like [`ensure_trusted_dir`](crate::secure_dir::ensure_trusted_dir), and on Unix the final target is also
 /// restricted to mode `0700` so pre-existing loose permissions on a private
 /// data directory do not expose its contents.
 ///
