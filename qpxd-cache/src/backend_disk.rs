@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2075,19 +2075,10 @@ fn temp_path(parent: &Path) -> PathBuf {
 }
 
 fn ensure_private_dir(path: &Path) -> Result<()> {
-    if path
-        .components()
-        .any(|component| component == Component::ParentDir)
-    {
-        return Err(anyhow!(
-            "disk cache path must not contain parent traversal: {}",
-            path.display()
-        ));
-    }
     // Cache-miss writebacks rebuild the directory chain on every store; a
     // process-wide memo of verified parents keeps repeat writes off the
-    // mkdir/stat path. The walk itself is the security boundary (symlink and
-    // type checks), so only full successful walks are memoized.
+    // mkdir/stat path. The shared owner is the security boundary (symlink,
+    // type, ownership and mode checks), so only successful calls are memoized.
     let ensured = ENSURED_PRIVATE_DIRS
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
     if ensured
@@ -2097,45 +2088,7 @@ fn ensure_private_dir(path: &Path) -> Result<()> {
     {
         return Ok(());
     }
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if matches!(component, Component::Prefix(_) | Component::RootDir) {
-            continue;
-        }
-        match fs::create_dir(&current) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let meta = fs::symlink_metadata(&current)?;
-                if meta.file_type().is_symlink() {
-                    return Err(anyhow!(
-                        "refusing symlinked disk cache path component {}",
-                        current.display()
-                    ));
-                }
-                if !meta.is_dir() {
-                    return Err(anyhow!(
-                        "disk cache path component is not a directory: {}",
-                        current.display()
-                    ));
-                }
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to create disk cache directory {}",
-                        current.display()
-                    )
-                });
-            }
-        }
-    }
+    qpx_core::secure_dir::ensure_private_dir(path, "disk cache")?;
     if let Ok(mut set) = ensured.lock()
         && set.len() < ENSURED_PRIVATE_DIR_LIMIT
     {
@@ -2255,7 +2208,7 @@ mod tests {
         let child = root.join("untrusted");
         let target = child.join("..").join("objects");
         let error = ensure_private_dir(&target).expect_err("reject parent traversal");
-        assert!(error.to_string().contains("parent traversal"));
+        assert!(error.to_string().contains("parent-directory component"));
         assert!(!child.exists());
         let _ = fs::remove_dir_all(root);
     }
@@ -2308,7 +2261,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn private_directory_creation_still_rejects_symlink_components_and_traversal() {
+    fn private_directory_creation_follows_trusted_symlink_and_rejects_traversal() {
         use std::os::unix::fs::symlink;
 
         let root = temp_dir("symlink-component");
@@ -2318,26 +2271,21 @@ mod tests {
         symlink(&real, &link).expect("create symlink component");
         let target = link.join("objects");
 
-        let error = ensure_private_dir(&target).expect_err("reject symlinked component");
+        ensure_private_dir(&target).expect("follow symlink owned by current user");
+        assert!(real.join("objects").is_dir());
         assert!(
-            error
-                .to_string()
-                .contains("refusing symlinked disk cache path component")
-        );
-        assert!(!target.exists());
-        assert!(
-            !ENSURED_PRIVATE_DIRS
+            ENSURED_PRIVATE_DIRS
                 .get()
                 .expect("memo initialized")
                 .lock()
                 .expect("memo lock")
                 .contains(target.as_os_str().as_encoded_bytes()),
-            "a rejected path must never be memoized"
+            "a validated path must be memoized"
         );
 
         let traversal = link.join("..").join("objects");
         let error = ensure_private_dir(&traversal).expect_err("reject parent traversal");
-        assert!(error.to_string().contains("parent traversal"));
+        assert!(error.to_string().contains("parent-directory component"));
         assert!(!root.join("objects").exists());
         let _ = fs::remove_dir_all(root);
     }
@@ -3528,20 +3476,15 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn disk_backend_rejects_symlink_root() {
+    async fn disk_backend_follows_trusted_symlink_root() {
         use std::os::unix::fs::symlink;
 
         let dir = temp_dir("symlink-target");
         let link = dir.with_extension("link");
         symlink(&dir, &link).expect("symlink");
-        let err = match DiskCacheBackend::new(cfg(link.clone(), 1024 * 1024)) {
-            Ok(_) => panic!("symlink root must be rejected"),
-            Err(err) => err,
-        };
-        assert!(
-            err.to_string().contains("symlinked disk cache path"),
-            "unexpected error: {err}"
-        );
+        let backend = DiskCacheBackend::new(cfg(link.clone(), 1024 * 1024))
+            .expect("trusted symlink root is followed");
+        drop(backend);
         let _ = fs::remove_file(link);
         let _ = fs::remove_dir_all(dir);
     }

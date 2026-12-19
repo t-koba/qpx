@@ -43,6 +43,8 @@ pub mod prefilter;
 pub mod redaction;
 /// Compiled rule-side utilities such as header mutations and observation flags.
 pub mod rules;
+/// Secure creation and validation of private directory chains.
+pub mod secure_dir;
 /// Secure file creation/opening helpers for sensitive generated material.
 pub mod secure_file;
 /// Shared-memory ring buffer used by capture/export paths.

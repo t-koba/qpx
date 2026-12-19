@@ -22,7 +22,6 @@ metrics-exporter-prometheus.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
-libc.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

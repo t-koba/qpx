@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use qpx_core::exporter::{CaptureDirection, CapturePlane};
 use std::collections::{HashMap, VecDeque};
@@ -394,116 +394,13 @@ fn should_rotate_capture_file(current_size: u64, block_len: u64, rotate_bytes: u
 fn ensure_dir_secure(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        ensure_secure_dir_components(dir, "save dir")?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("failed to chmod {}", dir.display()))?;
+        qpx_core::secure_dir::ensure_private_dir(dir, "save dir")?;
     }
     #[cfg(not(unix))]
     {
+        use anyhow::Context;
         ensure_not_symlink(dir, "save dir")?;
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn ensure_secure_dir_components(dir: &Path, label: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut current = PathBuf::new();
-    for component in dir.components() {
-        current.push(component.as_os_str());
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    current = resolve_trusted_symlink_component(&current, &meta, label)?;
-                    continue;
-                }
-                if !meta.is_dir() {
-                    return Err(anyhow!(
-                        "{label} component is not a directory: {}",
-                        current.display()
-                    ));
-                }
-                reject_untrusted_dir_component(&current, &meta, label)?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current)
-                    .with_context(|| format!("failed to create {}", current.display()))?;
-                fs::set_permissions(&current, fs::Permissions::from_mode(0o700))
-                    .with_context(|| format!("failed to chmod {}", current.display()))?;
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn resolve_trusted_symlink_component(
-    path: &Path,
-    meta: &fs::Metadata,
-    label: &str,
-) -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-
-    // SAFETY: geteuid has no preconditions and only reads process credentials.
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "{label} path must not contain untrusted symlink component: {}",
-            path.display()
-        ));
-    }
-    let resolved =
-        fs::canonicalize(path).with_context(|| format!("failed to resolve {}", path.display()))?;
-    let resolved_meta = fs::metadata(&resolved)?;
-    if !resolved_meta.is_dir() {
-        return Err(anyhow!(
-            "{label} symlink target is not a directory: {}",
-            resolved.display()
-        ));
-    }
-    reject_untrusted_dir_component(&resolved, &resolved_meta, label)?;
-    Ok(resolved)
-}
-
-#[cfg(unix)]
-fn reject_untrusted_dir_component(path: &Path, meta: &fs::Metadata, label: &str) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let mode = meta.mode();
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let sticky_bit = u32::from(libc::S_ISVTX);
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    let sticky_bit = libc::S_ISVTX;
-    let sticky = mode & sticky_bit != 0;
-    // SAFETY: geteuid has no preconditions and only reads process credentials.
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing {label} ancestor directory not owned by root or current user: {}",
-            path.display()
-        ));
-    }
-    if sticky && mode & 0o022 != 0 && meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing sticky writable {label} ancestor directory not owned by root or current user: {}",
-            path.display()
-        ));
-    }
-    if mode & 0o002 != 0 && !sticky {
-        return Err(anyhow!(
-            "refusing attacker-writable {label} ancestor directory {}",
-            path.display()
-        ));
-    }
-    if !sticky && mode & 0o020 != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing group-writable {label} ancestor directory not owned by current user: {}",
-            path.display()
-        ));
     }
     Ok(())
 }
