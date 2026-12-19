@@ -719,13 +719,23 @@ impl<S: WebDavStore> WebDavService<S> {
         resource: &ResourceId,
         properties: &[DeadProperty],
     ) -> Result<bool> {
+        self.acl_allows_privilege(
+            context,
+            dav_privilege_for_method(method),
+            resource,
+            properties,
+        )
+    }
+
+    fn acl_allows_privilege(
+        &self,
+        context: &WebDavRequestContext,
+        privilege: DavPrivilege,
+        resource: &ResourceId,
+        properties: &[DeadProperty],
+    ) -> Result<bool> {
         let Some(policy) = self.effective_acl_policy(resource, properties)? else {
             return Ok(true);
-        };
-        let privilege = match method.as_str() {
-            "GET" | "HEAD" | "PROPFIND" | "SEARCH" | "OPTIONS" => DavPrivilege::Read,
-            "ACL" => DavPrivilege::WriteAcl,
-            _ => DavPrivilege::Write,
         };
         Ok(policy.allows(context, privilege))
     }
@@ -1241,9 +1251,9 @@ impl<S: WebDavStore> WebDavService<S> {
             .properties(source)?
             .iter()
             .any(|property| is_acl_property(&property.namespace, &property.name))
-            && !self.acl_allows_properties(
+            && !self.acl_allows_privilege(
                 context,
-                &Method::from_bytes(b"ACL").expect("ACL method"),
+                DavPrivilege::WriteAcl,
                 &destination,
                 &destination_access.properties,
             )?
@@ -2204,6 +2214,15 @@ fn is_protected_live_property(property: &DeadProperty) -> bool {
 fn is_acl_property(namespace: &str, name: &str) -> bool {
     (namespace == "DAV:" && name == "acl")
         || (namespace == ACL_POLICY_NAMESPACE && name == ACL_POLICY_NAME)
+}
+
+/// ACL privilege a method requires on a resource.
+fn dav_privilege_for_method(method: &Method) -> DavPrivilege {
+    match method.as_str() {
+        "GET" | "HEAD" | "PROPFIND" | "SEARCH" | "OPTIONS" => DavPrivilege::Read,
+        "ACL" => DavPrivilege::WriteAcl,
+        _ => DavPrivilege::Write,
+    }
 }
 
 fn is_protected_property_name(namespace: &str, name: &str) -> bool {
