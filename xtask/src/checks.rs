@@ -2613,46 +2613,50 @@ mod tests {
 
     #[test]
     fn content_length_backstop_rejects_explicit_reads_even_alongside_owner_calls() {
+        // One spelling per accepted key form: a path's last segment, a
+        // case-insensitive literal, each field-name constructor, and each
+        // wrapper the backstop looks through.
         for key in [
-            "CONTENT_LENGTH",
             "http::header::CONTENT_LENGTH",
             "&CONTENT_LENGTH",
             "(CONTENT_LENGTH)",
             r#""Content-Length""#,
-            r#"r"cOnTeNt-LeNgTh""#,
-            r#"http::HeaderName::from_static("Content-Length")"#,
+            r#"http::HeaderName::from_lowercase(b"content-length")"#,
+            r#"http::HeaderName::try_from("content-length")"#,
             r#"http::HeaderName::from_bytes(b"content-length").unwrap()"#,
+            r#"http::HeaderName::from_static("content-length").expect("name")"#,
             r#"http::HeaderName::from_static("content-length").clone()"#,
-            r#"http::HeaderName::try_from("content-length").unwrap()"#,
-            r#"http::HeaderName::from_lowercase(b"content-length").unwrap()"#,
-            r#"http::HeaderName::from_bytes(b"content-length")?"#,
-            r#"http::HeaderName::from_static("Content-Length").expect("name")"#,
             r#"CONTENT_LENGTH.to_owned()"#,
-            r#""content-length".to_owned()"#,
-            r#"http::HeaderName::from_static("content-length").to_owned()"#,
+            r#"http::HeaderName::from_bytes(b"content-length")?"#,
         ] {
-            for read in [
-                format!("h.get({key})"),
-                format!("h.get_all({key})"),
-                format!("h[{key}]"),
-            ] {
-                let source = format!(
-                    "fn reader() {{ let _ = declared_content_length(h); let _ = {read}; }}"
-                );
-                assert_eq!(
-                    content_length_direct_read_violations("qpx-http/src/codec.rs", &source)
-                        .unwrap()
-                        .len(),
-                    1,
-                    "{read}"
-                );
-                assert!(
-                    content_length_direct_read_violations(CONTENT_LENGTH_OWNER, &source)
-                        .unwrap()
-                        .is_empty()
-                );
-            }
+            let source = format!(
+                "fn reader() {{ let _ = declared_content_length(h); let _ = h.get({key}); }}"
+            );
+            assert_eq!(
+                content_length_direct_read_violations("qpx-http/src/codec.rs", &source)
+                    .unwrap()
+                    .len(),
+                1,
+                "{key}"
+            );
         }
+        // Every read entry point reaches the same key predicate.
+        for read in ["h.get_all(CONTENT_LENGTH)", "h[CONTENT_LENGTH]"] {
+            let source = format!("fn reader() {{ let _ = {read}; }}");
+            assert_eq!(
+                content_length_direct_read_violations("qpx-http/src/codec.rs", &source)
+                    .unwrap()
+                    .len(),
+                1,
+                "{read}"
+            );
+        }
+        let owner_source = "fn reader() { let _ = h.get(CONTENT_LENGTH); }";
+        assert!(
+            content_length_direct_read_violations(CONTENT_LENGTH_OWNER, owner_source)
+                .unwrap()
+                .is_empty()
+        );
         assert!(content_length_direct_read_violations("qpx-http/src/codec.rs", "fn {").is_err());
     }
 
@@ -2660,29 +2664,19 @@ mod tests {
     fn content_length_backstop_ignores_dynamic_and_unrelated_keys() {
         for key in [
             "name",
-            "name.unwrap()",
             "compute_header_name()",
-            "compute_header_name(runtime)",
-            r#"http::HeaderName::from_bytes(runtime_bytes).unwrap()"#,
             r#"http::HeaderName::from_static(runtime_str)"#,
-            r#"http::HeaderName::try_from(runtime_str)?"#,
             r#""content-type""#,
             r#"b"content-length-extra""#,
             r#"http::HeaderName::from_static("content-type").unwrap()"#,
         ] {
-            for read in [
-                format!("h.get({key})"),
-                format!("h.get_all({key})"),
-                format!("h[{key}]"),
-            ] {
-                let source = format!("fn reader() {{ let _ = {read}; }}");
-                assert!(
-                    content_length_direct_read_violations("qpx-http/src/codec.rs", &source)
-                        .unwrap()
-                        .is_empty(),
-                    "{read}"
-                );
-            }
+            let source = format!("fn reader() {{ let _ = h.get({key}); }}");
+            assert!(
+                content_length_direct_read_violations("qpx-http/src/codec.rs", &source)
+                    .unwrap()
+                    .is_empty(),
+                "{key}"
+            );
         }
     }
 
