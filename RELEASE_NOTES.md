@@ -23,6 +23,10 @@
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
   incomplete connections.
+- WebDAV ACLs inherit from the nearest collection with a stored policy and filter search
+  results to readable members; ACL metadata is written only by the `ACL` method, so
+  `PROPPATCH`, extended `MKCOL`/`MKCALENDAR` and `COPY`/`MOVE` cannot set or transplant a
+  policy (a copy or move carrying one needs `WriteAcl` at the destination).
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
 - Forward raw HTTP/1 response bodies from direct origins and upstream proxies use
   the configured `runtime.upstream_http_timeout_ms` idle timeout instead of a

@@ -1234,6 +1234,22 @@ impl<S: WebDavStore> WebDavService<S> {
         )? {
             return response(StatusCode::FORBIDDEN, Vec::new());
         }
+        // A copy or move carries the source's ACL metadata; writing an ACL
+        // requires WriteAcl at the destination, not just Write.
+        if self
+            .store
+            .properties(source)?
+            .iter()
+            .any(|property| is_acl_property(&property.namespace, &property.name))
+            && !self.acl_allows_properties(
+                context,
+                &Method::from_bytes(b"ACL").expect("ACL method"),
+                &destination,
+                &destination_access.properties,
+            )?
+        {
+            return response(StatusCode::FORBIDDEN, Vec::new());
+        }
         let overwrite = match headers
             .get(&OrdinaryHeaderName::try_from("overwrite").expect("WebDAV field is ordinary"))
             .and_then(|value| value.to_str().ok())
@@ -2182,19 +2198,27 @@ fn is_protected_live_property(property: &DeadProperty) -> bool {
     is_protected_property_name(&property.namespace, &property.name)
 }
 
+/// Properties that carry authorization policy. They are written only by the
+/// ACL method: a property update, an extended collection creation or a
+/// resource copy must never set or move them.
+fn is_acl_property(namespace: &str, name: &str) -> bool {
+    (namespace == "DAV:" && name == "acl")
+        || (namespace == ACL_POLICY_NAMESPACE && name == ACL_POLICY_NAME)
+}
+
 fn is_protected_property_name(namespace: &str, name: &str) -> bool {
-    namespace == "DAV:"
-        && matches!(
-            name,
-            "acl"
-                | "creationdate"
-                | "getcontentlength"
-                | "getetag"
-                | "getlastmodified"
-                | "lockdiscovery"
-                | "resourcetype"
-                | "supportedlock"
-        )
+    is_acl_property(namespace, name)
+        || (namespace == "DAV:"
+            && matches!(
+                name,
+                "creationdate"
+                    | "getcontentlength"
+                    | "getetag"
+                    | "getlastmodified"
+                    | "lockdiscovery"
+                    | "resourcetype"
+                    | "supportedlock"
+            ))
 }
 
 fn multistatus_property_response(
@@ -3241,6 +3265,162 @@ mod tests {
         assert_eq!(
             send("GET", "/docs/secret.txt", &[], Vec::new(), &alice),
             StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn dav_acl_policy_is_not_writable_as_a_dead_property() {
+        let directory = tempdir().unwrap();
+        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
+        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
+        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let anonymous = WebDavRequestContext::default();
+        let alice = WebDavRequestContext {
+            subject: Some("alice".to_owned()),
+            ..Default::default()
+        };
+        let bob = WebDavRequestContext {
+            subject: Some("bob".to_owned()),
+            ..Default::default()
+        };
+        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+            service
+                .handle(
+                    http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(body)
+                        .map(Request::from_http)
+                        .unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        };
+        assert_eq!(
+            send("MKCOL", "/c", Vec::new(), &anonymous),
+            StatusCode::CREATED
+        );
+        let collection_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:write/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+        assert_eq!(
+            send("ACL", "/c", collection_acl, &anonymous),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("PUT", "/c/member.txt", b"member".to_vec(), &alice),
+            StatusCode::CREATED
+        );
+        // bob has Write on the collection but not WriteAcl: neither a property
+        // update nor an extended collection creation may set the policy.
+        let escalation = br#"<D:propertyupdate xmlns:D="DAV:" xmlns:Q="urn:qpx:webdav:internal"><D:set><D:prop><Q:acl-policy-v1>{"entries":[{"principal":{"href":"bob"},"grant":true,"privileges":["all"]}]}</Q:acl-policy-v1></D:prop></D:set></D:propertyupdate>"#.to_vec();
+        assert_eq!(
+            send("PROPPATCH", "/c", escalation, &bob),
+            StatusCode::FORBIDDEN
+        );
+        let mkcol = br#"<D:mkcol xmlns:D="DAV:" xmlns:Q="urn:qpx:webdav:internal"><D:set><D:prop><Q:acl-policy-v1>{"entries":[]}</Q:acl-policy-v1></D:prop></D:set></D:mkcol>"#.to_vec();
+        let mkcol_status = service
+            .handle(
+                http::Request::builder()
+                    .method("MKCOL")
+                    .uri("/c/sub")
+                    .header("content-type", "application/xml")
+                    .body(mkcol)
+                    .map(Request::from_http)
+                    .unwrap(),
+                &bob,
+            )
+            .unwrap()
+            .status();
+        assert_eq!(mkcol_status, StatusCode::FORBIDDEN);
+        // The enforced policy is unchanged.
+        assert_eq!(
+            send("GET", "/c/member.txt", Vec::new(), &bob),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send("GET", "/c/member.txt", Vec::new(), &alice),
+            StatusCode::OK
+        );
+    }
+
+    #[test]
+    fn dav_copy_carries_acl_only_with_write_acl_at_destination() {
+        let directory = tempdir().unwrap();
+        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
+        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
+        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let anonymous = WebDavRequestContext::default();
+        let alice = WebDavRequestContext {
+            subject: Some("alice".to_owned()),
+            ..Default::default()
+        };
+        let bob = WebDavRequestContext {
+            subject: Some("bob".to_owned()),
+            ..Default::default()
+        };
+        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+            service
+                .handle(
+                    http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(body)
+                        .map(Request::from_http)
+                        .unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        };
+        let copy = |source: &str, destination: &str, context: &WebDavRequestContext| {
+            service
+                .handle(
+                    http::Request::builder()
+                        .method("COPY")
+                        .uri(source)
+                        .header("destination", destination)
+                        .body(Vec::new())
+                        .map(Request::from_http)
+                        .unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        };
+        assert_eq!(
+            send("MKCOL", "/vault", Vec::new(), &anonymous),
+            StatusCode::CREATED
+        );
+        let vault_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:write/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+        assert_eq!(send("ACL", "/vault", vault_acl, &anonymous), StatusCode::OK);
+        for name in ["plain.txt", "secret.txt"] {
+            assert_eq!(
+                send("PUT", &format!("/{name}"), b"content".to_vec(), &anonymous),
+                StatusCode::CREATED
+            );
+        }
+        let secret_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+        assert_eq!(
+            send("ACL", "/secret.txt", secret_acl, &anonymous),
+            StatusCode::OK
+        );
+        // A resource without ACL metadata copies for a Write principal.
+        assert_eq!(
+            copy("/plain.txt", "/vault/plain-copy.txt", &bob),
+            StatusCode::CREATED
+        );
+        // Carrying the source ACL would need WriteAcl at the destination.
+        assert_eq!(
+            copy("/secret.txt", "/vault/secret-copy.txt", &bob),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send("GET", "/vault/secret-copy.txt", Vec::new(), &alice),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            copy("/secret.txt", "/vault/secret-copy.txt", &alice),
+            StatusCode::CREATED
         );
     }
 
