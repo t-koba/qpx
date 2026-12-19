@@ -2401,11 +2401,7 @@ mod tests {
             .put(
                 "ns",
                 "index",
-                &serde_json::to_vec(&VariantIndex {
-                    search_path: None,
-                    variants: vec![key.to_string()],
-                })
-                .unwrap(),
+                &serde_json::to_vec(&variant_index(&[key])).unwrap(),
                 600,
             )
             .await
@@ -2829,10 +2825,7 @@ mod tests {
     async fn disk_backend_reuses_decoded_cache_records_and_invalidates_on_write() {
         let dir = temp_dir("decoded-records");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let first_index = VariantIndex {
-            search_path: None,
-            variants: vec!["v1".to_string()],
-        };
+        let first_index = variant_index(&["v1"]);
         backend
             .put(
                 "ns",
@@ -2855,10 +2848,7 @@ mod tests {
             .expect("repeated index");
         assert!(std::sync::Arc::ptr_eq(&first, &repeated));
 
-        let second_index = VariantIndex {
-            search_path: None,
-            variants: vec!["v2".to_string()],
-        };
+        let second_index = variant_index(&["v2"]);
         backend
             .put(
                 "ns",
@@ -2910,16 +2900,9 @@ mod tests {
     async fn disk_backend_write_invalidates_decoded_records_after_hot_replacement() {
         let dir = temp_dir("decoded-invalidation-order");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let old = serde_json::to_vec(&VariantIndex {
-            search_path: None,
-            variants: vec!["v1".to_string()],
-        })
-        .expect("encode old index");
-        let replacement = serde_json::to_vec(&VariantIndex {
-            search_path: None,
-            variants: vec!["v2".to_string()],
-        })
-        .expect("encode replacement index");
+        let old = serde_json::to_vec(&variant_index(&["v1"])).expect("encode old index");
+        let replacement =
+            serde_json::to_vec(&variant_index(&["v2"])).expect("encode replacement index");
         backend
             .put("ns", "index", &old, 60)
             .await
@@ -2978,10 +2961,7 @@ mod tests {
         let dir = temp_dir("decoded-record-release");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
 
-        let index = VariantIndex {
-            search_path: None,
-            variants: vec!["v1".to_string()],
-        };
+        let index = variant_index(&["v1"]);
         backend
             .put(
                 "ns",
@@ -3017,10 +2997,7 @@ mod tests {
         let old_metadata = std::sync::Arc::downgrade(&first);
         drop(first);
 
-        let replacement = VariantIndex {
-            search_path: None,
-            variants: vec!["v2".to_string()],
-        };
+        let replacement = variant_index(&["v2"]);
         backend
             .put(
                 "ns",
@@ -3181,11 +3158,7 @@ mod tests {
             .put(
                 "ns",
                 "index",
-                &serde_json::to_vec(&VariantIndex {
-                    search_path: None,
-                    variants: vec![variant_key.to_string()],
-                })
-                .expect("encode index"),
+                &serde_json::to_vec(&variant_index(&[variant_key])).expect("encode index"),
                 60,
             )
             .await
@@ -3441,14 +3414,15 @@ mod tests {
         }
     }
 
+    fn variant_index(variants: &[&str]) -> VariantIndex {
+        VariantIndex {
+            search_path: None,
+            variants: variants.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
     fn variant_raw() -> Bytes {
-        Bytes::from(
-            serde_json::to_vec(&VariantIndex {
-                search_path: None,
-                variants: vec!["v1".to_string()],
-            })
-            .expect("encode index"),
-        )
+        Bytes::from(serde_json::to_vec(&variant_index(&["v1"])).expect("encode index"))
     }
 
     fn metadata_raw(body_len: u64) -> Bytes {
@@ -3549,10 +3523,7 @@ mod tests {
             namespace: Arc::from("other"),
             key: Arc::from("other-index"),
             raw: variant_raw(),
-            value: Arc::new(VariantIndex {
-                search_path: None,
-                variants: Vec::new(),
-            }),
+            value: Arc::new(variant_index(&[])),
         });
         let colliding_metadata = Arc::new(DecodedMetadataEntry {
             namespace: Arc::from("other"),
@@ -3621,10 +3592,7 @@ mod tests {
             namespace: Arc::from("ns"),
             key: Arc::from("index"),
             raw: variant_raw(),
-            value: Arc::new(VariantIndex {
-                search_path: None,
-                variants: Vec::new(),
-            }),
+            value: Arc::new(variant_index(&[])),
         });
         let metadata = Arc::new(DecodedMetadataEntry {
             namespace: Arc::from("ns"),
