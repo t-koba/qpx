@@ -977,7 +977,6 @@ fn secure_file_write_boundary_violations(
     if !open_secure_options.contains("validate_secure_file_handle(&file, path)?")
         || !open_secure_options.contains("file.set_permissions")
         || open_secure_options.contains("fs::set_permissions(path")
-        || open_secure_options.contains("std::fs::set_permissions(path")
     {
         violations.push("secure output helper must validate and chmod the opened fd".to_string());
     }
