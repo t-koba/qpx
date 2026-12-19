@@ -1962,15 +1962,6 @@ fn write_header(file: &mut File, header: &DiskCacheHeader) -> Result<u64> {
     Ok(DISK_CACHE_MAGIC.len() as u64 + 4 + raw.len() as u64)
 }
 
-#[cfg(test)]
-fn write_cached_bytes_sync(
-    path: &Path,
-    value: Bytes,
-    ttl_secs: u64,
-) -> Result<(DiskCacheWrite, Bytes)> {
-    write_cached_object_sync(path, value, None, ttl_secs).map(|(write, value, _)| (write, value))
-}
-
 /// Writes one disk cache object: `[magic][header][body][meta trailer]`. The
 /// optional envelope metadata trailer keeps a response to a single file so a
 /// cache miss creates one file instead of two.

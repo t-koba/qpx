@@ -617,7 +617,7 @@ mod tests {
             })
             .await;
             // Private setup completes the publisher's rename under its guard.
-            write_cached_bytes_sync(&path, Bytes::from_static(b"fresh"), 60).unwrap();
+            write_cached_object_sync(&path, Bytes::from_static(b"fresh"), None, 60).unwrap();
             drop(object);
             cleanup.await;
             assert_eq!(cleaner.get("ns", "key").await.unwrap().unwrap(), "fresh");
