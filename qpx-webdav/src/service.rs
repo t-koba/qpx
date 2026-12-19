@@ -824,7 +824,7 @@ impl<S: WebDavStore> WebDavService<S> {
             resource: resource.clone(),
             body: self.store.read(resource)?.to_vec(),
             content_type: metadata.content_type,
-            properties: self.store.properties(resource)?,
+            properties: versioned_properties(self.store.properties(resource)?),
             created_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
         })?;
         Ok(version_name)
@@ -854,14 +854,13 @@ impl<S: WebDavStore> WebDavService<S> {
         };
         self.store
             .put(resource, &version.body, version.content_type.as_deref())?;
-        let names = self
-            .store
-            .properties(resource)?
+        let names = versioned_properties(self.store.properties(resource)?)
             .into_iter()
             .map(|property| (property.namespace, property.name))
             .collect::<Vec<_>>();
         self.store.remove_properties(resource, &names)?;
-        self.store.set_properties(resource, &version.properties)?;
+        self.store
+            .set_properties(resource, &versioned_properties(version.properties))?;
         if merge {
             self.create_version(resource)?;
         }
@@ -2216,6 +2215,15 @@ fn is_acl_property(namespace: &str, name: &str) -> bool {
         || (namespace == ACL_POLICY_NAMESPACE && name == ACL_POLICY_NAME)
 }
 
+/// Dead properties a version carries: ACL metadata is policy written only by
+/// the ACL method, so version capture and restore leave it untouched.
+fn versioned_properties(properties: Vec<DeadProperty>) -> Vec<DeadProperty> {
+    properties
+        .into_iter()
+        .filter(|property| !is_acl_property(&property.namespace, &property.name))
+        .collect()
+}
+
 /// ACL privilege a method requires on a resource.
 fn dav_privilege_for_method(method: &Method) -> DavPrivilege {
     match method.as_str() {
@@ -3441,6 +3449,102 @@ mod tests {
             copy("/secret.txt", "/vault/secret-copy.txt", &alice),
             StatusCode::CREATED
         );
+    }
+
+    #[test]
+    fn dav_version_restore_keeps_acl_metadata() {
+        let directory = tempdir().unwrap();
+        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
+        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
+        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let anonymous = WebDavRequestContext::default();
+        let alice = WebDavRequestContext {
+            subject: Some("alice".to_owned()),
+            ..Default::default()
+        };
+        let bob = WebDavRequestContext {
+            subject: Some("bob".to_owned()),
+            ..Default::default()
+        };
+        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+            service
+                .handle(
+                    http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(body)
+                        .map(Request::from_http)
+                        .unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        };
+        let policy = |bob_privilege: &str| {
+            format!(
+                r#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:{bob_privilege}/></D:privilege></D:grant></D:ace></D:acl>"#
+            )
+            .into_bytes()
+        };
+        assert_eq!(
+            send("PUT", "/doc.txt", b"v1".to_vec(), &anonymous),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            send("ACL", "/doc.txt", policy("all"), &anonymous),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("VERSION-CONTROL", "/doc.txt", Vec::new(), &bob),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("CHECKOUT", "/doc.txt", Vec::new(), &bob),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("CHECKIN", "/doc.txt", Vec::new(), &bob),
+            StatusCode::CREATED
+        );
+        let resource = service.resource_for_path("/doc.txt").unwrap();
+        let version = service.store.versions(&resource).unwrap()[0]
+            .version_name
+            .clone();
+        assert_eq!(
+            send("CHECKOUT", "/doc.txt", Vec::new(), &alice),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("ACL", "/doc.txt", policy("write"), &alice),
+            StatusCode::OK
+        );
+        let acl_properties = || {
+            service
+                .store
+                .properties(&resource)
+                .unwrap()
+                .into_iter()
+                .filter(|property| is_acl_property(&property.namespace, &property.name))
+                .map(|property| (property.namespace, property.name, property.value_xml))
+                .collect::<Vec<_>>()
+        };
+        let before = acl_properties();
+        // A version captured with a broader ACL must not restore it: ACL
+        // metadata is written only by the ACL method.
+        let update = service
+            .handle(
+                http::Request::builder()
+                    .method("UPDATE")
+                    .uri("/doc.txt")
+                    .header("version-name", &version)
+                    .body(Vec::new())
+                    .map(Request::from_http)
+                    .unwrap(),
+                &bob,
+            )
+            .unwrap();
+        assert_eq!(update.status(), StatusCode::OK);
+        assert_eq!(acl_properties(), before);
     }
 
     #[test]
