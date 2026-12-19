@@ -190,6 +190,11 @@ fn ensure_dir_chain(path: &Path, label: &str, restrict: bool) -> Result<(), Secu
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
+        // A Windows prefix (`C:`, `\\?\C:`) is not a path by itself: it only becomes
+        // inspectable once the root component follows, so nothing exists yet.
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         let meta = match fs::symlink_metadata(&current) {
             Ok(meta) => meta,
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -404,6 +409,17 @@ mod tests {
         fs::write(&file, b"data").expect("write file");
         let err = ensure_private_dir(&file, "test").unwrap_err();
         assert!(matches!(err, SecureDirError::NotDirectory { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn accepts_verbatim_canonical_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Windows canonical paths are verbatim (`\\?\C:\...`): the prefix alone is
+        // not an inspectable path, so the chain walk must not stop on it.
+        let canonical = fs::canonicalize(dir.path()).expect("canonicalize");
+        ensure_trusted_dir(&canonical, "test").expect("verbatim path");
+        ensure_private_dir(&canonical, "test").expect("verbatim path");
     }
 
     #[cfg(unix)]
