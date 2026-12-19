@@ -36,12 +36,8 @@ pub(crate) struct Deferrals {
 
 impl Deferrals {
     fn next_deadline(&self) -> Option<SystemTime> {
-        let issuance = self.issuance.values().copied().min();
-        let failure = self.failure.values().map(|(until, _)| *until).min();
-        match (issuance, failure) {
-            (Some(issuance), Some(failure)) => Some(issuance.min(failure)),
-            (issuance, failure) => issuance.or(failure),
-        }
+        let failure = self.failure.values().map(|(until, _)| *until);
+        self.issuance.values().copied().chain(failure).min()
     }
 
     // The manager pass owns expiry, including for SNIs no longer configured.
