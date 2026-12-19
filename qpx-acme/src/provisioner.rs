@@ -513,51 +513,37 @@ async fn ensure_certificate(state: &AcmeRuntime, account: &Account, sni: &str) -
         .await
         .with_context(|| "acme new_order failed")?;
 
+    // Challenge material stays available until the order is ready; the block
+    // owns every error path and cleanup runs once when it ends.
     let mut cleanups: Vec<ChallengeCleanup> = Vec::new();
-    let mut authorizations = order.authorizations();
-    while let Some(result) = authorizations.next().await {
-        let mut authz = match result {
-            Ok(v) => v,
-            Err(err) => {
-                cleanup_challenges(state, cleanups).await;
-                return Err(err.into());
+    let status: Result<OrderStatus> = async {
+        let mut authorizations = order.authorizations();
+        while let Some(result) = authorizations.next().await {
+            let mut authz = result?;
+            if authz.status == instant_acme::AuthorizationStatus::Valid {
+                continue;
             }
-        };
-        if authz.status == instant_acme::AuthorizationStatus::Valid {
-            continue;
-        }
-        let challenge_type = configured_challenge_type(state)?;
-        let mut challenge = match authz.challenge(challenge_type) {
-            Some(challenge) => challenge,
-            None => {
-                let err = anyhow!(
+            let challenge_type = configured_challenge_type(state)?;
+            let Some(mut challenge) = authz.challenge(challenge_type) else {
+                return Err(anyhow!(
                     "no {} challenge for authorization",
                     configured_challenge_name(state)
-                );
-                cleanup_challenges(state, cleanups).await;
-                return Err(err);
-            }
-        };
-        if let Err(err) = prepare_challenge(state, &challenge, &mut cleanups).await {
-            cleanup_challenges(state, cleanups).await;
-            return Err(err);
+                ));
+            };
+            prepare_challenge(state, &challenge, &mut cleanups).await?;
+            challenge
+                .set_ready()
+                .await
+                .with_context(|| "acme challenge set_ready failed")?;
         }
-        if let Err(err) = challenge
-            .set_ready()
+        order
+            .poll_ready(&RetryPolicy::default())
             .await
-            .with_context(|| "acme challenge set_ready failed")
-        {
-            cleanup_challenges(state, cleanups).await;
-            return Err(err);
-        }
+            .with_context(|| "acme order poll_ready failed")
     }
-
-    let status_res = order
-        .poll_ready(&RetryPolicy::default())
-        .await
-        .with_context(|| "acme order poll_ready failed");
+    .await;
     cleanup_challenges(state, cleanups).await;
-    let status = status_res?;
+    let status = status?;
     if status != OrderStatus::Ready {
         return Err(anyhow!("acme order not ready (status={:?})", status));
     }
