@@ -2912,25 +2912,47 @@ mod tests {
     #[test]
     fn metric_cardinality_policy_flags_forbidden_labels() {
         let path = Path::new("metrics.rs");
-        assert_eq!(
+        // Keep this table independent of METRIC_CARDINALITY_FORBIDDEN_LABELS:
+        // dropping a label from the policy must fail here instead of silently
+        // shrinking the test with it.
+        let forbidden = [
+            "path",
+            "full_path",
+            "authority",
+            "peer_ip",
+            "user_id",
+            "user",
+            "grpc_service",
+            "grpc_method",
+            "connect_procedure",
+            "header",
+            "header_value",
+        ];
+        assert_eq!(METRIC_CARDINALITY_FORBIDDEN_LABELS, forbidden.as_slice());
+        for label in forbidden {
+            assert_eq!(
+                metric_cardinality_policy_violations_for_file(
+                    path,
+                    &format!("match label {{ \"{label}\" => value }}"),
+                ),
+                [format!("metrics.rs uses forbidden metric label {label}")],
+                "{label}"
+            );
+        }
+        assert!(
             metric_cardinality_policy_violations_for_file(
                 path,
                 r#"
                 match label {
                     "route" => allowed,
-                    "grpc_method" => forbidden,
-                    "header_value" => forbidden,
                     "listener" => a,
                     "protocol" => c,
                     "stage" => d,
                 }
                 "grpc_method" // documentation alone is ignored
                 "#,
-            ),
-            [
-                "metrics.rs uses forbidden metric label grpc_method",
-                "metrics.rs uses forbidden metric label header_value",
-            ]
+            )
+            .is_empty()
         );
     }
 
