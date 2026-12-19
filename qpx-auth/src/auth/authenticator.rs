@@ -4,7 +4,7 @@ use super::{AuthResult, Authenticator};
 use qpx_core::config::{AuthConfig, CaptureRedactionConfig};
 
 #[cfg(feature = "basic-auth")]
-use super::util::{constant_time_eq_digest, escape_quoted_header_value, sha256_digest};
+use super::util::{escape_quoted_header_value, sha256_digest};
 #[cfg(feature = "basic-auth")]
 use base64::Engine;
 #[cfg(feature = "basic-auth")]
@@ -163,7 +163,7 @@ impl Authenticator {
         if username.is_empty()
             || password.is_empty()
             || entry.is_none()
-            || !constant_time_eq_digest(stored, &candidate)
+            || !qpx_core::constant_time::constant_time_eq(stored, &candidate)
         {
             return None;
         }

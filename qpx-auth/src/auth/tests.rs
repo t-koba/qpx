@@ -11,13 +11,6 @@ fn quoted_header_escape_escapes_quote_and_backslash() {
 
 #[cfg(feature = "basic-auth")]
 #[test]
-fn basic_constant_time_compare_handles_different_lengths() {
-    assert!(super::util::constant_time_eq_digest(&[0; 32], &[0; 32]));
-    assert!(!super::util::constant_time_eq_digest(&[0; 32], &[1; 32]));
-}
-
-#[cfg(feature = "basic-auth")]
-#[test]
 fn audit_uri_redaction_covers_percent_encoded_sensitive_query_keys() {
     let auth = Authenticator::new_with_audit_redaction(
         &AuthConfig::default(),
