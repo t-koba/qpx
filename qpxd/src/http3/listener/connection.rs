@@ -16,7 +16,6 @@ use tracing::{info, warn};
 // default aligned with the HTTP/1 default and HTTP/2 cap; HTTP/1 runtime
 // overrides do not affect HTTP/3. The h3 crate defaults to VarInt::MAX when
 // unset, so keep an explicit HTTP/3 cap.
-pub(crate) const H3_MAX_FIELD_SECTION_SIZE: u64 = 128 * 1024;
 
 pub(crate) async fn serve_endpoint<H: H3RequestHandler>(
     endpoint: quinn::Endpoint,
@@ -142,7 +141,7 @@ async fn serve_connection<H: H3RequestHandler>(
         // optional, and sending one after trailers has exposed platform-specific
         // trailer-drain flakes in the h3 client used by the e2e tests.
         .send_grease(false)
-        .max_field_section_size(H3_MAX_FIELD_SECTION_SIZE)
+        .max_field_section_size(crate::http3::H3_MAX_FIELD_SECTION_SIZE)
         .enable_extended_connect(handler.enable_extended_connect())
         .enable_datagram(handler.enable_datagram());
     // Kept for the age-cap draining close below; the adapter above holds its

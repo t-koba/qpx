@@ -19,7 +19,7 @@ pub(crate) use dns::resolve_upstream_socket_addr;
 pub(crate) use dns::{
     discover_origin_endpoints, dns_query_timeout, dns_ttl_fallback, nameserver_cache_ttl,
 };
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[cfg(feature = "http3-backend-h3")]
 pub(crate) use http_backend::H3OriginPool;
 #[cfg(all(test, feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 pub(crate) use http_backend::complete_http_response;

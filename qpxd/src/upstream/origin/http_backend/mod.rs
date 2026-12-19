@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant};
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[cfg(feature = "http3-backend-h3")]
 use tracing::warn;
 
 use crate::http::capture::cache_flow::CacheResponseReceipt;
@@ -34,7 +34,7 @@ use super::dispatch::{OriginScheme, origin_scheme};
 use super::ipc_backend::proxy_ipc_with_interim;
 
 mod backend_h2;
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[cfg(feature = "http3-backend-h3")]
 mod h3_pool;
 mod metrics;
 mod pool;
@@ -204,7 +204,7 @@ thread_local! {
 use self::backend_h2::{
     prepare_proxy_h2_request, send_h2_request_with_sender_with_response_body_timeout,
 };
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+#[cfg(feature = "http3-backend-h3")]
 pub(crate) use self::h3_pool::H3OriginPool;
 pub(crate) use self::pool::DirectOriginPools;
 use self::pool::{HttpsConnectionAcquisition, acquire_https_connection, https_origin_pool_key};
@@ -342,9 +342,9 @@ pub(crate) async fn proxy_http_with_interim_timeout(
         options.cache_started,
         qpx_http::now_millis,
         async |headers| {
-            #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+            #[cfg(feature = "http3-backend-h3")]
             h3_pool::record_h3_alt_svc(origin, headers).await;
-            #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+            #[cfg(not(feature = "http3-backend-h3"))]
             let _ = headers;
         },
     )
@@ -362,13 +362,13 @@ pub(crate) async fn complete_http_response(
     // Sample both clocks at the response head, before local work such as Alt-Svc recording.
     let receipt =
         cache_started.map(|started| CacheResponseReceipt::capture_at(started, now_millis()));
-    #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+    #[cfg(not(feature = "http3-backend-h3"))]
     {
         let _ = origin;
         let _ = trust;
         let _ = &record_h3_alt_svc;
     }
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+    #[cfg(feature = "http3-backend-h3")]
     if origin_scheme(origin)
         .is_ok_and(|scheme| matches!(scheme, OriginScheme::Https | OriginScheme::Wss))
         && trust.is_none()
@@ -387,7 +387,7 @@ async fn proxy_h3(
     trust: Option<&CompiledUpstreamTlsTrust>,
     timeout_dur: std::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+    #[cfg(feature = "http3-backend-h3")]
     {
         h3_pool::proxy_h3_origin(
             &pools.h3_origin,
@@ -399,7 +399,7 @@ async fn proxy_h3(
         )
         .await
     }
-    #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+    #[cfg(not(feature = "http3-backend-h3"))]
     {
         let _ = (pools, req, origin, proxy_name, trust, timeout_dur);
         Err(anyhow::anyhow!(
@@ -795,9 +795,9 @@ async fn proxy_https_with_options_with_response_body_timeout(
     verify_upstream_cert: bool,
     options: HttpOriginOptions<'_>,
 ) -> Result<Http1ResponseWithInterim> {
-    #[cfg(not(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))))]
+    #[cfg(not(feature = "http3-backend-h3"))]
     let _ = options.timeout;
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
+    #[cfg(feature = "http3-backend-h3")]
     if verify_upstream_cert
         && trust.is_none()
         && h3_pool::request_can_use_alt_svc_h3(&req)

@@ -1,8 +1,8 @@
 use super::OriginEndpoint;
 use crate::http::codec::h2::parse_declared_content_length;
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
+use crate::http3::H3_MAX_FIELD_SECTION_SIZE;
 use crate::http3::codec::http_headers_to_h1;
-use crate::http3::listener::H3_MAX_FIELD_SECTION_SIZE;
 use crate::http3::quic::{
     build_h3_client_config, enforce_h3_connection_trust, extract_h3_connection_certificate_info,
 };
