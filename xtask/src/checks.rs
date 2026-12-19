@@ -1195,6 +1195,15 @@ fn public_api_snapshot_script_violations(content: &str) -> Vec<String> {
                 "check_crate {crate_name} expected hash must be 64 hex chars"
             ));
         }
+        // Only a trailing comment may follow the hash: a shell operator there
+        // (`|| true`, `;`, a redirect) would let the pin fail open while this
+        // meta-check stays green.
+        match parts.next() {
+            None | Some("#") => {}
+            Some(extra) => violations.push(format!(
+                "check_crate {crate_name} has unexpected trailing token: {extra}"
+            )),
+        }
         seen.insert(crate_name.to_string());
     }
     for crate_name in expected {
@@ -3439,7 +3448,8 @@ mod tests {
             check_crate qpx-auth {hash}\n\
             check_crate qpx-h3 \"$qpx_h3_api_hash\"\n\
             check_crate qpx-acme {hash}\n\
-            check_crate qpx-observability {hash}\n"
+            check_crate qpx-observability {hash}\n\
+            check_crate qpx-core {hash} # pinned comment\n"
         );
         assert!(public_api_snapshot_script_violations(&variable_good).is_empty());
 
@@ -3449,12 +3459,15 @@ mod tests {
             check_crate qpx-auth short\n\
             check_crate qpx-h3\n\
             check_crate qpx-acme {hash} extra\n\
+            check_crate qpx-core {hash} || true\n\
             check_crate qpx-extra {hash}\n"
         );
         assert_eq!(
             public_api_snapshot_script_violations(&bad),
             [
                 "check_crate qpx-auth expected hash must be 64 hex chars",
+                "check_crate qpx-acme has unexpected trailing token: extra",
+                "check_crate qpx-core has unexpected trailing token: ||",
                 "missing public API snapshot for qpx-h3",
                 "missing public API snapshot for qpx-observability",
                 "unexpected public API snapshot for qpx-extra",
