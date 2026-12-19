@@ -139,7 +139,9 @@ sys.exit(int(os.environ.get("TIMEOUT_STATUS", status)))
         )
         self.assertTrue(self.trace.exists(), (result.returncode, result.stdout, result.stderr))
         calls = json.loads(self.trace.read_text())
-        client_calls = [args for args in calls if args and args[0] == "45"]
+        # The recorded argv is [timeout-seconds, command, ...]; match on the
+        # command, not on the seconds, which are a tuning value.
+        client_calls = [args for args in calls if len(args) > 1 and args[1] == str(self.bin / "chromium")]
         self.assertEqual(len(client_calls), 1)
         args = client_calls[0]
         self.assertEqual(args[1], str(self.bin / "chromium"))
@@ -151,7 +153,7 @@ sys.exit(int(os.environ.get("TIMEOUT_STATUS", status)))
         self.assertEqual(len(logs), 1)
         self.assertEqual(Path(logs[0].split("=", 1)[1]).name, "chromium-netlog.json")
         self.assertFalse(any("capture-mode" in arg for arg in args))
-        probe_calls = [args for args in calls if args[:2] == ["2", "bash"]]
+        probe_calls = [args for args in calls if len(args) > 1 and args[1] == "bash"]
         probe_expected = (
             overrides.get("CLIENT_STATUS", "0") == "0"
             and "TIMEOUT_STATUS" not in overrides
