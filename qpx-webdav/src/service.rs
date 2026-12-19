@@ -240,7 +240,7 @@ impl<S: WebDavStore> WebDavService<S> {
             "DELETE" => self.delete(&resource, request.headers()),
             "MKCOL" => self.mkcol(&resource, request.headers(), request.body()),
             "MKCALENDAR" => self.mkcalendar(&resource, request.headers(), request.body()),
-            "PROPFIND" => self.propfind(&resource, request.headers(), request.body()),
+            "PROPFIND" => self.propfind(context, &resource, request.headers(), request.body()),
             "PROPPATCH" => self.proppatch(&resource, request.headers(), request.body()),
             "LOCK" => self.lock(&resource, request.headers(), request.body()),
             "UNLOCK" => self.unlock(&resource, request.headers()),
@@ -514,6 +514,7 @@ impl<S: WebDavStore> WebDavService<S> {
 
     fn propfind(
         &self,
+        context: &WebDavRequestContext,
         resource: &ResourceId,
         headers: &Headers,
         body: &[u8],
@@ -530,11 +531,12 @@ impl<S: WebDavStore> WebDavService<S> {
         if resources.len() > self.max_multistatus_entries {
             return response(StatusCode::INSUFFICIENT_STORAGE, Vec::new());
         }
-        self.multistatus_resources(resources)
+        self.multistatus_resources(context, resources)
     }
 
     fn multistatus_resources(
         &self,
+        context: &WebDavRequestContext,
         resources: impl IntoIterator<Item = ResourceId>,
     ) -> Result<Response<Vec<u8>>> {
         let mut xml =
@@ -545,6 +547,9 @@ impl<S: WebDavStore> WebDavService<S> {
                 continue;
             };
             let properties = self.store.properties(&resolved)?;
+            if !self.acl_allows_properties(context, &Method::GET, &resolved, &properties)? {
+                continue;
+            }
             let is_calendar = properties.iter().any(|property| {
                 property.namespace == CALDAV_NAMESPACE && property.name == CALENDAR_MARKER
             });
@@ -639,15 +644,11 @@ impl<S: WebDavStore> WebDavService<S> {
         }
         let mut matches = Vec::new();
         for resource in resources {
-            let access = self.store.resource_access_context(&resource)?;
-            if !self.acl_allows_properties(context, &Method::GET, &resource, &access.properties)? {
-                continue;
-            }
             if self.search_matches(&resource, &query.predicate)? {
                 matches.push(resource);
             }
         }
-        self.multistatus_resources(matches)
+        self.multistatus_resources(context, matches)
     }
 
     fn search_matches(&self, resource: &ResourceId, predicate: &SearchPredicate) -> Result<bool> {
@@ -3101,7 +3102,7 @@ mod tests {
     }
 
     #[test]
-    fn dav_search_does_not_disclose_unreadable_members() {
+    fn dav_propfind_and_search_do_not_disclose_unreadable_members() {
         let directory = tempdir().unwrap();
         let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
         let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
@@ -3177,6 +3178,23 @@ mod tests {
             send("ACL", "/open/secret.txt", acl("alice"), &alice),
             StatusCode::OK
         );
+        // Depth:1 PROPFIND on the collection discloses only readable members.
+        let propfind = service
+            .handle(
+                http::Request::builder()
+                    .method("PROPFIND")
+                    .uri("/open")
+                    .header("depth", "1")
+                    .body(Vec::new())
+                    .map(Request::from_http)
+                    .unwrap(),
+                &bob,
+            )
+            .unwrap();
+        assert_eq!(propfind.status(), StatusCode::MULTI_STATUS);
+        let propfind_body = String::from_utf8_lossy(&propfind.into_head_and_body().1).into_owned();
+        assert!(propfind_body.contains("list.txt"));
+        assert!(!propfind_body.contains("secret.txt"));
         let search =
             br#"<D:searchrequest xmlns:D="DAV:"><D:basicsearch><D:from><D:scope><D:href>/open</D:href></D:scope></D:from><D:where><D:contains>needle</D:contains></D:where></D:basicsearch></D:searchrequest>"#;
         let response = service
