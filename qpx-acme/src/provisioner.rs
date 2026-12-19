@@ -1162,12 +1162,6 @@ fn reject_untrusted_ancestor(path: &Path, meta: &fs::Metadata) -> Result<()> {
             path.display()
         ));
     }
-    if sticky && mode & 0o022 != 0 && meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing sticky writable ACME ancestor directory not owned by root or current user: {}",
-            path.display()
-        ));
-    }
     if mode & 0o002 != 0 && !sticky {
         return Err(anyhow!(
             "refusing attacker-writable ACME ancestor directory {}",
