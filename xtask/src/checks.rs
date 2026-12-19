@@ -2603,8 +2603,9 @@ mod tests {
         fs::remove_file(member.join("Cargo.toml")).expect("remove the member manifest");
         let error = external_wildcard_dependency_violations(&root)
             .expect_err("a member without a manifest must fail closed");
+        let manifest = member.join("Cargo.toml");
         assert!(
-            error.to_string().contains("member/Cargo.toml"),
+            error.to_string().contains(&manifest.display().to_string()),
             "unexpected error: {error}"
         );
         fs::remove_dir_all(&root).expect("remove the fixture workspace");
