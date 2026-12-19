@@ -1243,11 +1243,12 @@ impl<S: WebDavStore> WebDavService<S> {
         }
         // A copy or move carries the source's ACL metadata; writing an ACL
         // requires WriteAcl at the destination, not just Write.
-        if self
+        let source_has_acl = self
             .store
             .properties(source)?
             .iter()
-            .any(|property| is_acl_property(&property.namespace, &property.name))
+            .any(|property| is_acl_property(&property.namespace, &property.name));
+        if source_has_acl
             && !self.acl_allows_privilege(
                 context,
                 DavPrivilege::WriteAcl,
@@ -1299,12 +1300,29 @@ impl<S: WebDavStore> WebDavService<S> {
                 return Err(error);
             }
         } else if source_metadata.is_collection && depth == "0" {
+            // A depth-0 copy replaces the destination collection but keeps the
+            // destination's ACL unless the source carries its own.
+            let destination_acl = if destination_exists && !source_has_acl {
+                self.store
+                    .properties(&destination)?
+                    .into_iter()
+                    .filter(|property| is_acl_property(&property.namespace, &property.name))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             if destination_exists {
                 self.store.delete(&destination)?;
                 self.store.remove_resource_metadata(&destination)?;
             }
             self.store.create_collection(&destination)?;
             if let Err(error) = self.store.copy_resource_metadata(source, &destination) {
+                let _ = self.store.delete(&destination);
+                return Err(error);
+            }
+            if !destination_acl.is_empty()
+                && let Err(error) = self.store.set_properties(&destination, &destination_acl)
+            {
                 let _ = self.store.delete(&destination);
                 return Err(error);
             }
@@ -3575,6 +3593,135 @@ mod tests {
             before
         );
         assert!(reopened.properties(&empty_destination).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dav_copy_depth_zero_collection_preserves_destination_acl_with_write_only() {
+        let directory = tempdir().unwrap();
+        let metadata_path = directory.path().join("metadata.redb");
+        let destination = ResourceId::parse("/destination").unwrap();
+        let transplant = ResourceId::parse("/transplant").unwrap();
+        let source_acl_resource = ResourceId::parse("/source-acl").unwrap();
+        let acl_properties = |properties: Vec<DeadProperty>| {
+            properties
+                .into_iter()
+                .filter(|property| is_acl_property(&property.namespace, &property.name))
+                .map(|property| (property.namespace, property.name, property.value_xml))
+                .collect::<Vec<_>>()
+        };
+        let (
+            destination_before,
+            destination_after,
+            transplant_before,
+            transplant_after,
+            source_acl,
+        ) = {
+            let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
+            let metadata = RedbMetadataStore::open(&metadata_path).unwrap();
+            let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+            let anonymous = WebDavRequestContext::default();
+            let alice = WebDavRequestContext {
+                subject: Some("alice".to_owned()),
+                ..Default::default()
+            };
+            let bob = WebDavRequestContext {
+                subject: Some("bob".to_owned()),
+                ..Default::default()
+            };
+            let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+                service
+                    .handle(
+                        http::Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .body(body)
+                            .map(Request::from_http)
+                            .unwrap(),
+                        context,
+                    )
+                    .unwrap()
+                    .status()
+            };
+            let copy_depth_zero = |source: &str, target: &str, context: &WebDavRequestContext| {
+                service
+                    .handle(
+                        http::Request::builder()
+                            .method("COPY")
+                            .uri(source)
+                            .header("destination", target)
+                            .header("depth", "0")
+                            .body(Vec::new())
+                            .map(Request::from_http)
+                            .unwrap(),
+                        context,
+                    )
+                    .unwrap()
+                    .status()
+            };
+            for collection in ["/destination", "/transplant", "/source"] {
+                assert_eq!(
+                    send("MKCOL", collection, Vec::new(), &anonymous),
+                    StatusCode::CREATED
+                );
+            }
+            let destination_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:write/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+            for collection in ["/destination", "/transplant"] {
+                assert_eq!(
+                    send("ACL", collection, destination_acl.clone(), &anonymous),
+                    StatusCode::OK
+                );
+            }
+            let destination_before =
+                acl_properties(service.store.properties(&destination).unwrap());
+            let transplant_before = acl_properties(service.store.properties(&transplant).unwrap());
+            assert_eq!(destination_before.len(), 2);
+            assert_eq!(transplant_before.len(), 2);
+            // bob has Write at the destination but not WriteAcl: a depth-0
+            // overwrite may not remove the destination's ACL metadata.
+            assert_eq!(
+                copy_depth_zero("/source", "/destination", &bob),
+                StatusCode::NO_CONTENT
+            );
+            let destination_after = acl_properties(service.store.properties(&destination).unwrap());
+            assert_eq!(
+                send("MKCOL", "/source-acl", Vec::new(), &anonymous),
+                StatusCode::CREATED
+            );
+            let source_acl_body = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+            assert_eq!(
+                send("ACL", "/source-acl", source_acl_body, &anonymous),
+                StatusCode::OK
+            );
+            let source_acl =
+                acl_properties(service.store.properties(&source_acl_resource).unwrap());
+            // A source that carries its own ACL is transplanted when the
+            // principal holds WriteAcl at the destination.
+            assert_eq!(
+                copy_depth_zero("/source-acl", "/transplant", &alice),
+                StatusCode::NO_CONTENT
+            );
+            let transplant_after = acl_properties(service.store.properties(&transplant).unwrap());
+            (
+                destination_before,
+                destination_after,
+                transplant_before,
+                transplant_after,
+                source_acl,
+            )
+        };
+        assert_eq!(destination_after, destination_before);
+        assert_eq!(transplant_after, source_acl);
+        assert_ne!(transplant_after, transplant_before);
+        // Restart consistency: redb holds the same ACL metadata served before.
+        let reopened = RedbMetadataStore::open(&metadata_path).unwrap();
+        assert_eq!(
+            acl_properties(reopened.properties(&destination).unwrap()),
+            destination_before
+        );
+        assert_eq!(
+            acl_properties(reopened.properties(&transplant).unwrap()),
+            source_acl
+        );
     }
 
     #[test]
