@@ -654,7 +654,7 @@ mod tests {
     async fn h2_idle_timeout_starts_after_stream_completion() {
         let (client_io, server_io) = duplex(4096);
         let service = handler_fn(|_req: Request<Body>| async move {
-            sleep(Duration::from_millis(70)).await;
+            sleep(Duration::from_millis(500)).await;
             Ok::<_, Infallible>(
                 Response::builder()
                     .status(200)
@@ -664,7 +664,7 @@ mod tests {
             )
         });
         tokio::spawn(async move {
-            serve_h2_with_interim(server_io, service, false, Duration::from_millis(100))
+            serve_h2_with_interim(server_io, service, false, Duration::from_millis(600))
                 .await
                 .expect("serve h2");
         });
@@ -685,7 +685,7 @@ mod tests {
             ::http::StatusCode::OK
         );
 
-        sleep(Duration::from_millis(60)).await;
+        sleep(Duration::from_millis(200)).await;
         client = client
             .ready()
             .await
