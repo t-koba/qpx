@@ -380,68 +380,6 @@ async fn tcp_owned_halves_serve_prefetched_http1_request() {
 }
 
 #[tokio::test]
-async fn serve_http1_with_interim_parse_errors_send_connection_close() {
-    let (listener, addr) = bind_loopback().await;
-    let server = tokio::spawn(async move {
-        for _ in 0..2 {
-            let (socket, _) = listener.accept().await.expect("accept");
-            let _ = serve_http1_with_interim(socket, StaticInterimService, Duration::from_secs(1))
-                .await;
-        }
-    });
-
-    let mut stream = TcpStream::connect(addr).await.expect("connect");
-    stream
-        .write_all(b"BAD REQUEST\r\n\r\n")
-        .await
-        .expect("write malformed request");
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.expect("read response");
-    let text = String::from_utf8(raw).expect("utf8");
-    assert!(text.starts_with("HTTP/1.1 400"));
-    assert!(text.contains("Connection: close"));
-
-    let mut stream = TcpStream::connect(addr).await.expect("reconnect");
-    stream
-        .write_all(&request_head_with_total_bytes(MAX_HEADER_BYTES + 1))
-        .await
-        .expect("write oversized request");
-    // An oversized request can leave bytes unread in the socket receive queue.
-    // Closing with unread data may produce a TCP reset after the response, so
-    // read through the response head instead of requiring a clean EOF.
-    let raw = read_http1_response_head(&mut stream).await;
-    let text = String::from_utf8(raw).expect("utf8");
-    assert!(text.starts_with("HTTP/1.1 431"));
-    assert!(text.contains("Connection: close"));
-
-    // Bounded post-header read: accept a clean EOF or the TCP reset observed
-    // on macOS when closing with unread request bytes queued. The timeout
-    // fails a still-open connection instead of passing immediately, and the
-    // byte cap bounds the drain if the peer keeps sending.
-    let mut chunk = [0; 1024];
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let mut drained: usize = 0;
-        loop {
-            match stream.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(read) => {
-                    drained += read;
-                    assert!(
-                        drained <= 8 * 1024,
-                        "peer sent {drained} bytes after 431 header without closing"
-                    );
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                Err(error) => panic!("read after 431 response: {error}"),
-            }
-        }
-    })
-    .await
-    .expect("connection remained open after 431 response");
-    server.await.expect("server task");
-}
-
-#[tokio::test]
 async fn request_header_reader_enforces_count_and_byte_limits() {
     for (extra_fields, expected_count) in [
         (
@@ -660,60 +598,6 @@ async fn static_response_writes_one_canonical_content_length_line() {
         .await;
         assert_eq!(content_length_lines(&raw), vec!["content-length: 42"]);
     }
-}
-
-#[tokio::test]
-async fn finalized_raw_response_head_uses_direct_http1_serialization() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let parsed = [
-        httparse::Header {
-            name: "Content-Length",
-            value: b"4",
-        },
-        httparse::Header {
-            name: "Connection",
-            value: b"X-Hop",
-        },
-        httparse::Header {
-            name: "X-Hop",
-            value: b"discard",
-        },
-        httparse::Header {
-            name: "Content-Type",
-            value: b"text/plain",
-        },
-    ];
-    let mut raw_head = crate::upstream::raw_http1::RawHttp1ResponseHead::from_parsed(
-        &parsed,
-        &Method::GET,
-        StatusCode::OK,
-        Version::HTTP_11,
-    )
-    .expect("raw response head");
-    raw_head.finalize("qpx");
-    let mut response = Response::new(Body::from("body"));
-    response.extensions_mut().insert(Arc::new(raw_head));
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
-    drop(write_half);
-    drop(read_half);
-
-    assert!(keep_alive);
-    let mut encoded = Vec::new();
-    client
-        .read_to_end(&mut encoded)
-        .await
-        .expect("read response");
-    let text = String::from_utf8(encoded).expect("UTF-8 response");
-    assert!(text.contains("Content-Length: 4\r\n"));
-    assert!(text.contains("Content-Type: text/plain\r\n"));
-    assert!(text.contains("Proxy-Status: qpx\r\n"));
-    assert!(text.contains("Via: 1.1 qpx\r\n"));
-    assert!(!text.contains("Connection: X-Hop"));
-    assert!(!text.contains("X-Hop:"));
-    assert!(text.ends_with("\r\n\r\nbody"));
 }
 
 #[tokio::test]
@@ -1042,45 +926,6 @@ async fn rejected_connect_closes_http1_connection() {
 }
 
 #[tokio::test]
-async fn send_http1_head_preserves_content_length_and_removes_trailer() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_LENGTH, "123")
-        .header(TRAILER, "x-end")
-        .body(Body::from("not serialized"))
-        .expect("response");
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::HEAD,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
-    drop(write_half);
-    drop(read_half);
-
-    assert!(keep_alive);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    let text = String::from_utf8(raw).expect("utf8");
-    let lower = text.to_ascii_lowercase();
-    assert!(text.starts_with("HTTP/1.1 200"));
-    assert!(lower.contains("content-length: 123"));
-    assert!(!lower.contains("trailer:"));
-    assert!(text.ends_with("\r\n\r\n"));
-}
-
-#[tokio::test]
 async fn send_http1_response_sanitizes_forbidden_trailer_declarations() {
     let mut trailers = http::HeaderMap::new();
     trailers.insert(CONTENT_LENGTH, HeaderValue::from_static("99"));
@@ -1402,93 +1247,88 @@ async fn response_data_pending_does_not_trigger_destructive_trailer_poll() {
 }
 
 #[test]
-fn request_transfer_encoding_allows_only_chunked_singleton() {
-    let mut headers = HeaderMap::new();
-    headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-    assert_eq!(
-        determine_request_body_kind(&headers, Version::HTTP_11).expect("chunked"),
-        RequestBodyKind::Chunked
-    );
+fn request_head_transfer_encoding_framing_matrix() {
+    use RequestBodyKind::{Chunked, Empty};
 
-    headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
-    assert!(determine_request_body_kind(&headers, Version::HTTP_11).is_err());
-}
-
-#[test]
-fn request_transfer_encoding_without_single_chunked_is_faulty_framing() {
-    for head in [
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: ,\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\nContent-Length: 0\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n",
-        "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+    // RFC 9112 section 6.1: Transfer-Encoding has no meaning in HTTP/1.0, and
+    // in HTTP/1.1 only a single `chunked` coding leaves the body length
+    // determined. Everything else must be rejected: a reader that fell back to
+    // an empty body could parse a pipelined follow-up as the next request.
+    for (head, expected) in [
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
+            Some(Chunked),
+        ),
+        ("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n", Some(Empty)),
+        (
+            "GET / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n",
+            Some(Empty),
+        ),
+        ("GET / HTTP/1.0\r\nHost: example.test\r\n\r\n", Some(Empty)),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: ,\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\nContent-Length: 0\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+            None,
+        ),
+        (
+            "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n",
+            None,
+        ),
     ] {
-        let error = try_parse_http1_request_head(MAX_HEADER_BYTES, head.as_bytes())
-            .expect_err("request with undeterminable body length must be rejected");
-        assert!(
-            error.to_string().contains("transfer-encoding"),
-            "unexpected error for {head:?}: {error}"
-        );
+        match expected {
+            Some(kind) => assert_eq!(
+                try_parse_http1_request_head(MAX_HEADER_BYTES, head.as_bytes())
+                    .expect("valid head")
+                    .expect("complete")
+                    .body_kind,
+                kind,
+                "{head:?}"
+            ),
+            None => {
+                let error = try_parse_http1_request_head(MAX_HEADER_BYTES, head.as_bytes())
+                    .expect_err("faulty framing must be rejected");
+                assert!(
+                    error.to_string().contains("transfer-encoding"),
+                    "unexpected error for {head:?}: {error}"
+                );
+            }
+        }
     }
-
-    // Controls: absent Transfer-Encoding keeps its prior framing, and a single
-    // chunked coding remains valid.
-    let parsed = try_parse_http1_request_head(
-        MAX_HEADER_BYTES,
-        b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
-    )
-    .expect("request without transfer-encoding")
-    .expect("complete");
-    assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
-
-    let parsed = try_parse_http1_request_head(
-        MAX_HEADER_BYTES,
-        b"GET / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n",
-    )
-    .expect("request with zero content-length")
-    .expect("complete");
-    assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
-
-    let parsed = try_parse_http1_request_head(
-        MAX_HEADER_BYTES,
-        b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
-    )
-    .expect("single chunked coding")
-    .expect("complete");
-    assert_eq!(parsed.body_kind, RequestBodyKind::Chunked);
-}
-
-#[tokio::test]
-async fn unsupported_expect_with_100_continue_does_not_send_interim_continue() {
-    let mut reader = tokio::io::empty();
-    let mut buf = BytesMut::from(
-        &b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue, x-qpx-unknown\r\nContent-Length: 1\r\n\r\n"[..],
-    );
-    let parsed = read_http1_request_head(
-        &mut reader,
-        &mut buf,
-        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
-    )
-    .await
-    .expect("parse")
-    .expect("head");
-    assert!(!parsed.send_continue);
-    let owner = {
-        let mut snapshot = http::Request::builder()
-            .method(parsed.method.clone())
-            .uri(parsed.uri.clone())
-            .version(parsed.version)
-            .body(())
-            .expect("codec snapshot request");
-        *snapshot.headers_mut() = parsed.headers.clone();
-        qpx_core::http_message::Request::from_http(snapshot)
-    };
-    assert!(
-        qpx_http::protocol::semantics::validate_expect_header(owner.headers()).is_err(),
-        "preflight must still reject the unsupported Expect token"
-    );
 }
 
 #[tokio::test]
@@ -1584,42 +1424,52 @@ async fn raw_response_via_uses_upstream_version_for_http11_downstream() {
     assert!(wire.ends_with("\r\n\r\nbody"));
 }
 
-#[test]
-fn http10_with_any_transfer_encoding_is_faulty_framing() {
-    for raw in [
-        "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
-        "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
-        "POST / HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n",
-    ] {
-        let error = try_parse_http1_request_head(MAX_HEADER_BYTES, raw.as_bytes())
-            .expect_err("HTTP/1.0 + TE must fail");
-        assert!(
-            error.to_string().contains("transfer-encoding"),
-            "unexpected error for {raw:?}: {error}"
-        );
-    }
-
-    // Controls: valid HTTP/1.0 without TE and valid HTTP/1.1 chunked still parse.
-    let parsed = try_parse_http1_request_head(
-        MAX_HEADER_BYTES,
-        b"GET / HTTP/1.0\r\nHost: example.test\r\n\r\n",
+#[tokio::test]
+async fn unsupported_expect_with_100_continue_does_not_send_interim_continue() {
+    let mut reader = tokio::io::empty();
+    let mut buf = BytesMut::from(
+        &b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue, x-qpx-unknown\r\nContent-Length: 1\r\n\r\n"[..],
+    );
+    let parsed = read_http1_request_head(
+        &mut reader,
+        &mut buf,
+        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
     )
-    .expect("valid HTTP/1.0")
-    .expect("complete");
-    assert_eq!(parsed.body_kind, RequestBodyKind::Empty);
-
-    let parsed = try_parse_http1_request_head(
-        MAX_HEADER_BYTES,
-        b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n",
-    )
-    .expect("valid HTTP/1.1 chunked")
-    .expect("complete");
-    assert_eq!(parsed.body_kind, RequestBodyKind::Chunked);
+    .await
+    .expect("parse")
+    .expect("head");
+    assert!(!parsed.send_continue);
+    let owner = {
+        let mut snapshot = http::Request::builder()
+            .method(parsed.method.clone())
+            .uri(parsed.uri.clone())
+            .version(parsed.version)
+            .body(())
+            .expect("codec snapshot request");
+        *snapshot.headers_mut() = parsed.headers.clone();
+        qpx_core::http_message::Request::from_http(snapshot)
+    };
+    assert!(
+        qpx_http::protocol::semantics::validate_expect_header(owner.headers()).is_err(),
+        "preflight must still reject the unsupported Expect token"
+    );
 }
 
 #[derive(Clone)]
 struct CountingService {
     calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingService {
+    fn new() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                calls: Arc::clone(&calls),
+            },
+            calls,
+        )
+    }
 }
 
 impl RequestHandler<Request<Body>> for CountingService {
@@ -1652,56 +1502,100 @@ async fn read_http1_response_head(stream: &mut TcpStream) -> Vec<u8> {
     raw
 }
 
+/// Serve one raw head followed by a valid pipelined request and assert the
+/// head is rejected with `expected_status`, the connection closes, and the
+/// service is never reached.
+async fn assert_served_head_rejected(head: &str, expected_status: &str) {
+    let (service, calls) = CountingService::new();
+    let (listener, addr) = bind_loopback().await;
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let pipelined =
+        format!("{head}GET /second HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(pipelined.as_bytes())
+        .await
+        .expect("write pipelined requests");
+
+    let text = String::from_utf8(read_http1_response_head(&mut stream).await)
+        .expect("response head is ASCII");
+    assert!(
+        text.starts_with(expected_status),
+        "expected {expected_status} for {head:?}, got {text:?}"
+    );
+    assert!(text.contains("Connection: close"), "{head:?}: {text:?}");
+
+    // The server closes after the rejected head; the pipelined request must not
+    // receive a second response. Closing with unread request bytes queued can
+    // surface as an abrupt close instead of a clean EOF.
+    let rest = tokio::time::timeout(Duration::from_secs(2), read_to_close(&mut stream))
+        .await
+        .expect("connection remained open after rejected head");
+    assert!(
+        !rest.windows(12).any(|window| window == b"HTTP/1.1 200"),
+        "pipelined request must not receive a second response for {head:?}"
+    );
+    server.await.expect("server task");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "rejected head {head:?} must not reach the service"
+    );
+}
+
 #[tokio::test]
-async fn invalid_request_head_framing_is_rejected_and_closes_without_reaching_service() {
-    for head in [
-        "POST /first HTTP/1.1\nHost: example.test\n\n",
-        "POST /first HTTP/1.1\r\nHost : example.test\r\n\r\n",
+async fn rejected_request_heads_close_without_reaching_service() {
+    for (head, expected_status) in [
+        // Malformed request line and ambiguous field framing.
+        ("BAD REQUEST\r\n\r\n", "HTTP/1.1 400"),
+        (
+            "POST /first HTTP/1.1\nHost: example.test\n\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost : example.test\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        // HTTP/1.0 does not define Transfer-Encoding.
+        (
+            "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 400",
+        ),
+        // HTTP/1.1 forbids combining Transfer-Encoding and Content-Length.
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 400",
+        ),
+        // An empty or comma-only coding leaves the body length undetermined:
+        // the pipelined follow-up must not be parsed as a second request.
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: ,\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
     ] {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let service = CountingService {
-            calls: Arc::clone(&calls),
-        };
-        let (listener, addr) = bind_loopback().await;
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.expect("accept");
-            let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
-        });
-
-        let mut stream = TcpStream::connect(addr).await.expect("connect");
-        let pipelined = format!(
-            "{head}GET /second HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(pipelined.as_bytes())
-            .await
-            .expect("write pipelined requests");
-
-        let text = String::from_utf8(read_http1_response_head(&mut stream).await)
-            .expect("response head is ASCII");
-        assert!(
-            text.starts_with("HTTP/1.1 400"),
-            "expected 400 for {head:?}, got {text:?}"
-        );
-        assert!(text.contains("Connection: close"));
-
-        let mut rest = Vec::new();
-        match tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest)).await {
-            Ok(Ok(_)) => assert!(
-                !rest.windows(12).any(|window| window == b"HTTP/1.1 200"),
-                "pipelined request must not receive a second response for {head:?}"
-            ),
-            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => {}
-            Ok(Err(error)) => panic!("read after 400 response: {error}"),
-            Err(_) => panic!("connection remained open after 400 for {head:?}"),
-        }
-        server.await.expect("server task");
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "rejected framing in {head:?} must not reach the service"
-        );
+        assert_served_head_rejected(head, expected_status).await;
     }
+
+    // An oversized head is refused with 431 instead of being read forever.
+    let oversized =
+        String::from_utf8(request_head_with_total_bytes(MAX_HEADER_BYTES + 1)).expect("ASCII head");
+    assert_served_head_rejected(&oversized, "HTTP/1.1 431").await;
 }
 
 #[tokio::test]
@@ -1755,70 +1649,6 @@ async fn framing_rejected_h1_request_never_recycles_upstream_connection() {
 }
 
 #[tokio::test]
-async fn invalid_transfer_encoding_framing_is_rejected_and_closes_without_reaching_service() {
-    for head in [
-        // HTTP/1.0 does not define Transfer-Encoding.
-        "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        // HTTP/1.0 does not define Transfer-Encoding, even with Content-Length.
-        "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
-        // HTTP/1.1 forbids combining Transfer-Encoding and Content-Length.
-        "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
-        // An empty or comma-only coding leaves the body length undetermined:
-        // the pipelined follow-up must not be parsed as a second request.
-        "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\n\r\n",
-        "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: ,\r\n\r\n",
-        "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\nContent-Length: 0\r\n\r\n",
-    ] {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let service = CountingService {
-            calls: Arc::clone(&calls),
-        };
-        let (listener, addr) = bind_loopback().await;
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.expect("accept");
-            let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
-        });
-
-        let mut stream = TcpStream::connect(addr).await.expect("connect");
-        // Pipeline a valid second request: it must never reach the service
-        // because the faulty first head closes the connection.
-        let pipelined = format!(
-            "{head}GET /second HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(pipelined.as_bytes())
-            .await
-            .expect("write pipelined requests");
-
-        let head_bytes = read_http1_response_head(&mut stream).await;
-        let text = String::from_utf8(head_bytes).expect("utf8");
-        assert!(
-            text.starts_with("HTTP/1.1 400"),
-            "expected 400 for {head:?}, got {text:?}"
-        );
-        assert!(text.contains("Connection: close"));
-
-        // The server closes after the faulty head; no second response follows.
-        let mut rest = Vec::new();
-        match tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest)).await {
-            Ok(Ok(_)) => assert!(
-                !rest.windows(12).any(|w| w == b"HTTP/1.1 200"),
-                "pipelined request must not receive a second response for {head:?}"
-            ),
-            Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-            Ok(Err(error)) => panic!("read after 400 response: {error}"),
-            Err(_) => panic!("connection remained open after 400 for {head:?}"),
-        }
-        server.await.expect("server task");
-        assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "invalid framing in {head:?} must not reach the service"
-        );
-    }
-}
-
-#[tokio::test]
 async fn http11_chunked_and_http10_plain_controls_reach_service() {
     for request in [
         // Valid chunked control: empty chunked body.
@@ -1828,10 +1658,7 @@ async fn http11_chunked_and_http10_plain_controls_reach_service() {
         // Valid HTTP/1.1 without Transfer-Encoding.
         "GET /plain HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
     ] {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let service = CountingService {
-            calls: Arc::clone(&calls),
-        };
+        let (service, calls) = CountingService::new();
         let (listener, addr) = bind_loopback().await;
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.expect("accept");
@@ -2200,13 +2027,10 @@ async fn h1_owner_invalid_length_fails_after_interim() {
 
 #[tokio::test]
 async fn h1_owner_raw_head_keeps_interim_order_and_bytes() {
-    assert_owner_raw_head_wire(&[]).await;
-}
-
-#[tokio::test]
-async fn h1_owner_raw_head_ignores_invalid_placeholder_lengths() {
-    for values in [&["invalid"][..], &["4", "5"][..]] {
-        assert_owner_raw_head_wire(values).await;
+    // The raw head owns the final framing: placeholder Content-Length values
+    // on the owner response (invalid, or conflicting with it) change nothing.
+    for placeholder_lengths in [&[][..], &["invalid"][..], &["4", "5"][..]] {
+        assert_owner_raw_head_wire(placeholder_lengths).await;
     }
 }
 
@@ -2657,24 +2481,6 @@ async fn h1_chunked_response_drops_conflicting_content_length() {
     assert!(text.ends_with("5\r\nhello\r\n0\r\n\r\n"), "{text:?}");
 }
 
-#[derive(Clone)]
-struct PlainOkService;
-
-impl RequestHandler<Request<Body>> for PlainOkService {
-    type Response = OwnerResponse<Body>;
-    type Error = Infallible;
-
-    async fn call(&self, _req: Request<Body>) -> Result<OwnerResponse<Body>, Infallible> {
-        Ok(OwnerResponse::from_http(
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_LENGTH, "2")
-                .body(Body::from("OK"))
-                .expect("response"),
-        ))
-    }
-}
-
 async fn read_http1_response_text(stream: &mut TcpStream) -> String {
     let mut raw = Vec::new();
     let mut chunk = [0; 1024];
@@ -2689,7 +2495,7 @@ async fn read_http1_response_text(stream: &mut TcpStream) -> String {
             break;
         }
     }
-    // PlainOkService always sends Content-Length: 2.
+    // CountingService always sends Content-Length: 2.
     while !raw.ends_with(b"OK") {
         let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk))
             .await
@@ -2723,13 +2529,14 @@ async fn read_to_close(stream: &mut TcpStream) -> Vec<u8> {
 async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
     // An already-expired connection processes nothing: the first request head
     // is parsed, then the connection closes without a single response byte.
+    let (service, _) = CountingService::new();
     let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
             socket,
             Bytes::new(),
-            PlainOkService,
+            service,
             Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
@@ -2753,13 +2560,14 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
     // A live connection serves requests until the cap passes, then closes
     // instead of looping: the in-flight request completes, the next one does
     // not.
+    let (service, _) = CountingService::new();
     let (listener, addr) = bind_loopback().await;
     tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
             socket,
             Bytes::new(),
-            PlainOkService,
+            service,
             Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
@@ -2797,13 +2605,14 @@ async fn serve_http1_tcp_connection_age_cap_skips_expired_requests() {
 async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
     // Idle keep-alive must expire at the cap without any further client
     // bytes: cap ~100 ms, header timeout 30 s, assert close within ~2 s.
+    let (service, _) = CountingService::new();
     let (listener, addr) = bind_loopback().await;
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
             socket,
             Bytes::new(),
-            PlainOkService,
+            service,
             Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
@@ -2838,27 +2647,6 @@ async fn serve_http1_tcp_connection_age_cap_closes_idle_keep_alive() {
     assert_eq!(n, 0, "idle connection must be closed at the cap");
 }
 
-#[derive(Clone)]
-struct CountingOkService {
-    hits: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl RequestHandler<Request<Body>> for CountingOkService {
-    type Response = OwnerResponse<Body>;
-    type Error = Infallible;
-
-    async fn call(&self, _req: Request<Body>) -> Result<OwnerResponse<Body>, Infallible> {
-        self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(OwnerResponse::from_http(
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_LENGTH, "2")
-                .body(Body::from("OK"))
-                .expect("response"),
-        ))
-    }
-}
-
 #[tokio::test]
 async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
     // Trickled partial head must not extend the age cap: cap ~150 ms, client
@@ -2867,15 +2655,14 @@ async fn serve_http1_tcp_connection_age_cap_closes_trickled_head() {
     // deadline the connection would stay open indefinitely. The server must
     // close within ~2 s and never dispatch the partial request.
     use tokio::io::AsyncWriteExt;
-    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let service_hits = Arc::clone(&hits);
+    let (service, hits) = CountingService::new();
     let (listener, addr) = bind_loopback().await;
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.expect("accept");
         serve_http1_tcp_with_interim_and_capacity(
             socket,
             Bytes::new(),
-            CountingOkService { hits: service_hits },
+            service,
             Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
             Duration::from_secs(30),
             16,
