@@ -984,39 +984,6 @@ impl DiskCacheBackend {
         }
     }
 
-    async fn write_bytes(
-        &self,
-        namespace: &str,
-        key: &str,
-        path: &Path,
-        value: &[u8],
-        ttl_secs: u64,
-    ) -> Result<()> {
-        let write_path = path.to_path_buf();
-        let value = Bytes::copy_from_slice(value);
-        let object = self.lock_object(path).await?;
-        let (write, value) = tokio::task::spawn_blocking(move || {
-            // A cancelled async caller must not unlock a still-running rename.
-            let _object = object;
-            write_cached_bytes_sync(write_path.as_path(), value, ttl_secs)
-        })
-        .await
-        .context("disk cache writer task failed")??;
-        self.remember_write(path.to_path_buf(), write.total_len, write.expires_at_ms)
-            .await?;
-        self.hot_insert(
-            namespace,
-            key,
-            path.to_path_buf(),
-            value,
-            write.expires_at_ms,
-            write.body_offset,
-        )
-        .await;
-        self.release_decoded_records(namespace, key);
-        Ok(())
-    }
-
     async fn write_body_stream(
         &self,
         namespace: &str,
@@ -1531,10 +1498,15 @@ impl CacheBackend for DiskCacheBackend {
         if value.len() as u64 > self.max_bytes {
             return Err(anyhow!("disk cache object exceeds backend max_bytes"));
         }
-        self.ensure_background_sweep();
-        let path = self.path_for(namespace, key);
-        self.write_bytes(namespace, key, &path, value, ttl_secs)
-            .await
+        self.put_object(
+            namespace,
+            key,
+            &CachedBody::Memory(Bytes::copy_from_slice(value)),
+            ttl_secs,
+        )
+        .await?;
+        self.release_decoded_records(namespace, key);
+        Ok(())
     }
 
     async fn put_object(
@@ -1990,6 +1962,7 @@ fn write_header(file: &mut File, header: &DiskCacheHeader) -> Result<u64> {
     Ok(DISK_CACHE_MAGIC.len() as u64 + 4 + raw.len() as u64)
 }
 
+#[cfg(test)]
 fn write_cached_bytes_sync(
     path: &Path,
     value: Bytes,
