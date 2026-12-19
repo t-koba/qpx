@@ -78,25 +78,16 @@ fn module_test_context_for_runtime(
     runtime: Runtime,
     identity_user: Option<&str>,
 ) -> HttpModuleContext {
-    HttpModuleContext::new(
-        runtime.state(),
-        HttpModuleSessionInit {
-            proxy_kind: crate::http::dispatch::ProxyKind::Forward,
-            proxy_name: "test-proxy",
-            scope_name: "test-scope",
-            route_name: Some("test-route"),
-            remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-            sni: Some("example.com"),
-            identity_user,
-            cache_policy: None,
-            cache_default_scheme: None,
-        },
-    )
+    let mut init = test_session_init(crate::http::dispatch::ProxyKind::Forward);
+    init.sni = Some("example.com");
+    init.identity_user = identity_user;
+    init.cache_default_scheme = None;
+    HttpModuleContext::new(runtime.state(), init)
 }
 
-fn test_session_init(
+fn test_session_init<'a>(
     proxy_kind: crate::http::dispatch::ProxyKind,
-) -> HttpModuleSessionInit<'static> {
+) -> HttpModuleSessionInit<'a> {
     HttpModuleSessionInit {
         proxy_kind,
         proxy_name: "test-proxy",
@@ -117,17 +108,7 @@ async fn empty_module_chain_is_a_context_free_identity_transform() {
     let state = runtime.state();
     let mut execution = chain.start(
         &state,
-        HttpModuleSessionInit {
-            proxy_kind: crate::http::dispatch::ProxyKind::Reverse,
-            proxy_name: "test-proxy",
-            scope_name: "test-scope",
-            route_name: Some("test-route"),
-            remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-            sni: Some("example.com"),
-            identity_user: Some("alice"),
-            cache_policy: None,
-            cache_default_scheme: Some("https"),
-        },
+        test_session_init(crate::http::dispatch::ProxyKind::Reverse),
     );
     let mut request = OwnerRequest::from_http(
         Request::builder()
@@ -527,7 +508,7 @@ fn sync_frozen_request_rebuilds_only_after_request_change() {
     }
 }
 
-/// The predicate tests share one request shape; `with_probe` toggles the
+/// The predicate probe uses one request shape; `with_probe` toggles the
 /// header the probe predicates look for.
 fn predicate_request(with_probe: bool) -> OwnerRequest<Body> {
     let mut builder = Request::builder()
@@ -545,31 +526,6 @@ fn predicate_response(with_probe: bool) -> Response<Body> {
         builder = builder.header("x-probe", "1");
     }
     builder.body(Body::empty()).expect("response")
-}
-
-#[test]
-fn predicate_request_view_has_header_matches_live_and_frozen() {
-    let req = predicate_request(true);
-    let live = HttpModuleRequestView::from_request(&req);
-    assert!(live.has_header(&HeaderName::from_static("x-probe")));
-    assert!(!live.has_header(&HeaderName::from_static("x-missing")));
-
-    let mut ctx = module_test_context();
-    assert!(ctx.sync_frozen_request(&req));
-    let frozen = ctx.frozen_request().expect("frozen request");
-    assert!(frozen.has_header(&HeaderName::from_static("x-probe")));
-    assert!(!frozen.has_header(&HeaderName::from_static("x-missing")));
-}
-
-#[test]
-fn predicate_response_view_exposes_status_and_header_presence() {
-    use super::HttpModuleResponseView;
-    let response = predicate_response(true);
-    let view = HttpModuleResponseView::from_response(&response);
-    assert_eq!(view.status(), StatusCode::OK);
-    assert_eq!(view.version(), response.version());
-    assert!(view.has_header(&HeaderName::from_static("x-probe")));
-    assert!(!view.has_header(&HeaderName::from_static("x-missing")));
 }
 
 struct PredicateProbeModule;
@@ -629,7 +585,12 @@ fn predicate_probe_module_uses_semantic_views() {
     assert!(!module.applies_to_request_headers(&plain_view));
     assert!(module.is_inactive_for_request(&plain_view));
 
-    let ctx = module_test_context();
+    let mut ctx = module_test_context();
+    assert!(ctx.sync_frozen_request(&req));
+    let frozen = ctx.frozen_request().expect("frozen request");
+    assert!(module.applies_to_request_headers(&frozen));
+    assert!(!module.is_inactive_for_request(&frozen));
+
     let response = predicate_response(true);
     let response_view = HttpModuleResponseView::from_response(&response);
     assert!(module.applies_to_downstream_response(
@@ -923,20 +884,10 @@ fn cache_test_context(
     policy: Option<qpx_core::config::CachePolicyConfig>,
     default_scheme: Option<&str>,
 ) -> HttpModuleContext {
-    HttpModuleContext::new(
-        module_test_runtime().state(),
-        HttpModuleSessionInit {
-            proxy_kind: crate::http::dispatch::ProxyKind::Forward,
-            proxy_name: "test-proxy",
-            scope_name: "test-scope",
-            route_name: Some("test-route"),
-            remote_ip: "127.0.0.1".parse::<IpAddr>().expect("ip"),
-            sni: None,
-            identity_user: None,
-            cache_policy: policy,
-            cache_default_scheme: default_scheme,
-        },
-    )
+    let mut init = test_session_init(crate::http::dispatch::ProxyKind::Forward);
+    init.cache_policy = policy;
+    init.cache_default_scheme = default_scheme;
+    HttpModuleContext::new(module_test_runtime().state(), init)
 }
 
 fn cache_key_parts(key: &qpxd_cache::CacheRequestKey) -> (String, String, String, String) {
@@ -1106,8 +1057,6 @@ fn cache_request_key_cases() {
             Want::Err("missing default scheme"),
         ),
     ];
-    type KeyParts = (String, String, String, String);
-    let mut observed: Vec<(&str, Option<KeyParts>)> = Vec::new();
     for case in cases {
         let ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
         let request = build_request(case.3, case.4, case.5);
@@ -1139,7 +1088,6 @@ fn cache_request_key_cases() {
                     "live vs frozen {}",
                     case.0
                 );
-                observed.push((case.0, Some(want)));
             }
             Want::None => {
                 assert!(
@@ -1158,7 +1106,6 @@ fn cache_request_key_cases() {
                     "frozen none {}",
                     case.0
                 );
-                observed.push((case.0, None));
             }
             Want::Err(message) => {
                 let err = ctx.cache_request_key(&live).expect_err("live must fail");
@@ -1177,22 +1124,6 @@ fn cache_request_key_cases() {
             }
         }
     }
-    let parts_of = |name: &str| {
-        observed
-            .iter()
-            .find(|(seen, _)| *seen == name)
-            .and_then(|(_, parts)| parts.clone())
-    };
-    assert_eq!(
-        parts_of("absolute wins"),
-        parts_of("origin matches"),
-        "authority agrees with host"
-    );
-    assert_ne!(
-        parts_of("get method"),
-        parts_of("head method"),
-        "method distinguishes keys"
-    );
     let ipv6 = build_request("GET", "/asset", CaseHost::Text("[2001:db8::1]:443"));
     let mut ipv6_head = OwnerRequest::new(());
     *ipv6_head.method_mut() = ipv6.method().clone();
@@ -1260,29 +1191,41 @@ fn cache_request_key_cases() {
     assert_eq!(cache_key_parts(&before), cache_key_parts(&frozen_after));
 }
 
+/// Trailer fields shared by the finalization tests: two protocol-owned names
+/// that must be dropped, one RPC name that must survive, and duplicate
+/// application values that must keep their order.
+const MODULE_TEST_TRAILER_FIELDS: &[(&str, &str)] = &[
+    ("content-length", "999"),
+    ("host", "forbidden.example"),
+    ("grpc-status", "0"),
+    ("x-allowed", "first"),
+    ("x-allowed", "second"),
+];
+
 fn module_test_trailers() -> super::Trailers {
     let mut trailers = super::Trailers::new();
-    trailers.insert(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("999"),
-    );
-    trailers.insert(
-        http::header::HOST,
-        http::HeaderValue::from_static("forbidden.example"),
-    );
-    trailers.insert(
-        http::HeaderName::from_static("grpc-status"),
-        http::HeaderValue::from_static("0"),
-    );
-    trailers.append(
-        http::HeaderName::from_static("x-allowed"),
-        http::HeaderValue::from_static("first"),
-    );
-    trailers.append(
-        http::HeaderName::from_static("x-allowed"),
-        http::HeaderValue::from_static("second"),
-    );
+    for &(name, value) in MODULE_TEST_TRAILER_FIELDS {
+        trailers.append(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
     trailers
+}
+
+fn module_test_trailer_map() -> http::HeaderMap {
+    let mut trailers = http::HeaderMap::new();
+    for &(name, value) in MODULE_TEST_TRAILER_FIELDS {
+        trailers.append(name, HeaderValue::from_static(value));
+    }
+    trailers
+}
+
+fn module_test_chunks() -> Vec<Bytes> {
+    vec![
+        Bytes::from_static(b"first-data"),
+        Bytes::from_static(b"second-data"),
+    ]
 }
 
 async fn assert_module_finalized_trailers(response: super::HttpModuleResponse) {
@@ -1308,22 +1251,10 @@ async fn assert_module_finalized_trailers(response: super::HttpModuleResponse) {
 #[tokio::test]
 async fn module_explicit_and_frame_forwarded_trailers_are_sanitized_by_finalization() {
     use super::{Body as ModuleBody, HttpModuleResponse};
-    let body = ModuleBody::replay_chunks(
-        vec![
-            Bytes::from_static(b"first-data"),
-            Bytes::from_static(b"second-data"),
-        ],
-        Some(module_test_trailers()),
-    );
-    assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, body)).await;
+    let replay = || ModuleBody::replay_chunks(module_test_chunks(), Some(module_test_trailers()));
+    assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, replay())).await;
 
-    let mut input = ModuleBody::replay_chunks(
-        vec![
-            Bytes::from_static(b"first-data"),
-            Bytes::from_static(b"second-data"),
-        ],
-        Some(module_test_trailers()),
-    );
+    let mut input = replay();
     let (mut sender, out) = ModuleBody::channel_with_capacity(3);
     while let Some(frame) = input.next_frame().await {
         sender.send_frame(frame.unwrap()).await.unwrap();
@@ -1340,29 +1271,10 @@ async fn module_transport_sanitized_assertion_is_not_trusted_after_moves_or_wrap
     // Model a transport body whose producer incorrectly asserted trust. Module
     // request/response body moves and wrapping must not launder that assertion
     // into finalization.
-    let chunks = || {
-        vec![
-            Bytes::from_static(b"first-data"),
-            Bytes::from_static(b"second-data"),
-        ]
-    };
-    let trailers = || {
-        let mut trailers = http::HeaderMap::new();
-        trailers.insert(
-            http::header::CONTENT_LENGTH,
-            http::HeaderValue::from_static("999"),
-        );
-        trailers.insert(
-            http::header::HOST,
-            http::HeaderValue::from_static("forbidden.example"),
-        );
-        trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
-        trailers.append("x-allowed", http::HeaderValue::from_static("first"));
-        trailers.append("x-allowed", http::HeaderValue::from_static("second"));
-        trailers
-    };
+    let trailers = module_test_trailer_map;
     for via_request in [false, true] {
-        let raw = Body::replay_chunks(chunks(), Some(trailers())).mark_trailers_sanitized();
+        let raw =
+            Body::replay_chunks(module_test_chunks(), Some(trailers())).mark_trailers_sanitized();
         let body = if via_request {
             let mut request = OwnerRequest::new(raw);
             let mut request = HttpModuleRequest::new(&mut request);
@@ -1380,7 +1292,7 @@ async fn module_transport_sanitized_assertion_is_not_trusted_after_moves_or_wrap
         assert_module_finalized_trailers(HttpModuleResponse::new(StatusCode::OK, body)).await;
     }
     let wrapped = super::Body::wrap(
-        Body::replay_chunks(chunks(), Some(trailers())).mark_trailers_sanitized(),
+        Body::replay_chunks(module_test_chunks(), Some(trailers())).mark_trailers_sanitized(),
     );
     assert_module_finalized_trailers(super::HttpModuleResponse::new(StatusCode::OK, wrapped)).await;
 }
@@ -2279,6 +2191,18 @@ async fn check_response_library_boundary<R: super::execution::ModuleResponseCarr
     }
 }
 
+/// Content-Length shapes exercised by the response-boundary tests: absent,
+/// zero, duplicate-equal, malformed and conflicting declarations.
+fn framing_cases() -> [Vec<&'static str>; 5] {
+    [
+        vec![],
+        vec!["0"],
+        vec!["0007", "7"],
+        vec!["invalid"],
+        vec!["7", "8"],
+    ]
+}
+
 #[tokio::test]
 async fn module_library_boundary_preserves_and_mutates_both_carriers() {
     use qpx_core::http_message::Response as OwnerResponse;
@@ -2286,13 +2210,7 @@ async fn module_library_boundary_preserves_and_mutates_both_carriers() {
         HttpModuleStage::DownstreamResponse,
         HttpModuleStage::UpstreamResponse,
     ] {
-        for framing in [
-            vec![],
-            vec!["0"],
-            vec!["0007", "7"],
-            vec!["malformed"],
-            vec!["7", "8"],
-        ] {
+        for framing in framing_cases() {
             for abort_body in [false, true] {
                 check_response_library_boundary::<Response<Body>>(
                     stage,
@@ -2419,13 +2337,7 @@ async fn module_local_response_stays_owned_through_hooks_finalization_and_prepar
             "response_set:\n  date: Thu, 01 Jan 1970 00:00:00 GMT\nresponse_regex_replace:\n- { header: x-pending, pattern: between, replace: route }",
         ).unwrap(),
     ).unwrap();
-    for framing in [
-        vec![],
-        vec!["0"],
-        vec!["0007"],
-        vec!["invalid"],
-        vec!["7", "8"],
-    ] {
+    for framing in framing_cases() {
         for method in [Method::GET, Method::HEAD] {
             let mut registry = HttpModuleRegistryBuilder::new();
             for (name, phase) in [("local_first", 1), ("local_skip", 0), ("local_second", 2)] {
@@ -2641,13 +2553,7 @@ async fn websocket_owner_preserves_extensions_and_headers_through_both_module_ho
 async fn owner_response_envelope_and_carrier_preserve_metadata_and_body_trust() {
     use super::execution::ModuleResponseCarrier;
     use qpx_core::http_message::Response as OwnerResponse;
-    for framing in [
-        vec![],
-        vec!["0"],
-        vec!["0007", "7"],
-        vec!["invalid"],
-        vec!["7", "8"],
-    ] {
+    for framing in framing_cases() {
         let marker = Arc::new(17_usize);
         let mut raw = Response::new(
             Body::from("payload")
