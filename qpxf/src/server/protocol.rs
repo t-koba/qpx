@@ -1072,6 +1072,13 @@ mod tests {
             filled_bytes += fill_chunk.len();
         }
         assert!(filled_bytes > 0, "response ring must have been filled");
+        // Leave no room at all: a chunk-sized fill can leave up to a chunk
+        // minus one byte free, which a small body chunk would still fit into.
+        while rings
+            .res_ring
+            .try_push(&[0u8])
+            .expect("fill response ring to the last byte")
+        {}
 
         let mut meta: IpcRequestMeta = serde_json::from_value(serde_json::json!({
             "method": "GET",
