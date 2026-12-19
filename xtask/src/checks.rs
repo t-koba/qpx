@@ -301,22 +301,61 @@ fn dependency_policy_config_violations(value: &toml::Value) -> Vec<String> {
     violations
 }
 
+const DEPENDENCY_SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// Every dependency table a manifest declares, named by its TOML path: the
+/// plain sections, their `[target.<cfg>.*]` variants and the workspace root's
+/// `[workspace.dependencies]`.
+fn dependency_tables(manifest: &toml::Value) -> Vec<(String, &toml::Table)> {
+    let mut tables = Vec::new();
+    for section in DEPENDENCY_SECTIONS {
+        if let Some(deps) = manifest.get(section).and_then(toml::Value::as_table) {
+            tables.push((section.to_string(), deps));
+        }
+    }
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        for (target, config) in targets {
+            for section in DEPENDENCY_SECTIONS {
+                if let Some(deps) = config.get(section).and_then(toml::Value::as_table) {
+                    tables.push((format!("target.{target}.{section}"), deps));
+                }
+            }
+        }
+    }
+    if let Some(deps) = manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    {
+        tables.push(("workspace.dependencies".to_string(), deps));
+    }
+    tables
+}
+
 fn external_wildcard_dependency_violations(root: &Path) -> Result<Vec<String>> {
-    let mut violations = Vec::new();
+    let mut manifests = Vec::new();
     for member in workspace_member_crates(root)? {
         let manifest_path = root.join(&member).join("Cargo.toml");
         let content = fs::read_to_string(&manifest_path)
             .with_context(|| format!("failed to read {}", manifest_path.display()))?;
         let manifest: toml::Value = toml::from_str(&content)
             .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
-        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-            let Some(deps) = manifest.get(section).and_then(toml::Value::as_table) else {
-                continue;
-            };
+        manifests.push((format!("{member}/Cargo.toml"), manifest));
+    }
+    let workspace_path = root.join("Cargo.toml");
+    let content = fs::read_to_string(&workspace_path)
+        .with_context(|| format!("failed to read {}", workspace_path.display()))?;
+    let workspace_manifest: toml::Value = toml::from_str(&content)
+        .with_context(|| format!("failed to parse {}", workspace_path.display()))?;
+    manifests.push(("Cargo.toml".to_string(), workspace_manifest));
+
+    let mut violations = Vec::new();
+    for (label, manifest) in manifests {
+        for (section, deps) in dependency_tables(&manifest) {
             for (name, dep) in deps {
                 if dependency_is_external_wildcard(dep) {
                     violations.push(format!(
-                        "{member}/Cargo.toml {section}.{name} must use workspace, path, or an explicit version"
+                        "{label} {section}.{name} must use workspace, path, or an explicit version"
                     ));
                 }
             }
@@ -2513,7 +2552,7 @@ mod tests {
     }
 
     #[test]
-    fn external_wildcard_violations_cover_every_member_dependency_section() {
+    fn external_wildcard_violations_cover_every_manifest_dependency_section() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -2525,7 +2564,7 @@ mod tests {
         fs::create_dir_all(&member).expect("create the fixture workspace");
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"member\"]\n",
+            "[workspace]\nmembers = [\"member\"]\n\n[workspace.dependencies]\nworkspace-loose = \"*\"\nworkspace-pinned = \"1\"\n",
         )
         .expect("write the workspace manifest");
         fs::write(
@@ -2541,6 +2580,9 @@ mod tests {
 
             [build-dependencies]
             build-loose = { git = "https://example.invalid/qpx", rev = "abc" }
+
+            [target.'cfg(unix)'.dependencies]
+            target-loose = "*"
             "#,
         )
         .expect("write the member manifest");
@@ -2552,6 +2594,8 @@ mod tests {
                 "member/Cargo.toml dependencies.loose must use workspace, path, or an explicit version",
                 "member/Cargo.toml dev-dependencies.dev-loose must use workspace, path, or an explicit version",
                 "member/Cargo.toml build-dependencies.build-loose must use workspace, path, or an explicit version",
+                "member/Cargo.toml target.cfg(unix).dependencies.target-loose must use workspace, path, or an explicit version",
+                "Cargo.toml workspace.dependencies.workspace-loose must use workspace, path, or an explicit version",
             ]
         );
 
