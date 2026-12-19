@@ -44,6 +44,9 @@ qpx runs continuous performance regression tests. These CI results are used to d
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
   mirroring, HTTP/3 termination, HTTP/3 passthrough, and `qpxf` IPC targets.
+- **WebDAV / CalDAV origin**: serve filesystem-backed WebDAV collections with
+  properties, locks, versions, and CalDAV from a reverse route's `webdav`
+  target, backed by a named `origins.webdav` entry.
 - **Transparent proxy**: Linux `SO_ORIGINAL_DST` plus metadata fallback
   routing, with optional TLS MITM inspection.
 - **Policy inputs**: traffic and protocol facts, provider-neutral external

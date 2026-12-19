@@ -22,7 +22,7 @@ validate a concrete config file.
 - `edges[]`: forward, reverse, and transparent entry points.
 
 Reverse routes use exactly one typed `target`: `upstream`, `weighted`, `ipc`,
-`local_response`, or `tls_passthrough`.
+`local_response`, `webdav`, or `tls_passthrough`.
 
 Reverse-route `path_rewrite` (`strip_prefix`, `add_prefix`, `regex`) is a
 mechanical transformation of the raw request path, not an authorization or
@@ -215,6 +215,48 @@ security:
           groups: groups
           groups_separator: ","
 ```
+
+### WebDAV and CalDAV origins
+
+`origins.webdav` declares named origin servers that a reverse route serves with
+a `webdav` target:
+
+```yaml
+origins:
+  webdav:
+  - name: documents
+    root: /var/lib/qpx/dav
+    metadata: /var/lib/qpx/dav.redb
+    max_depth: 32                      # default
+    max_multistatus_entries: 10000      # default
+    max_lock_timeout_seconds: 86400     # default
+edges:
+- kind: reverse
+  name: dav
+  listen: 127.0.0.1:8080
+  routes:
+  - match:
+      path:
+      - /dav/**
+    target:
+      type: webdav
+      origin: documents
+```
+
+`root` is the served collection tree. `metadata` is the Redb database for
+properties, locks, and versions, and must stay outside `root`. The origin serves
+RFC 4918 resources, properties, locks, and atomic COPY/MOVE with bounded
+multistatus output, plus CalDAV (RFC 4791), versioning (RFC 3253), ACL
+evaluation (RFC 3744), Extended MKCOL (RFC 5689), BIND/UNBIND/REBIND (RFC 5842),
+and bounded SEARCH (RFC 5323); [`docs/http-rfc-compliance.md`](http-rfc-compliance.md)
+lists the contract per RFC. `max_depth` bounds PROPFIND depth,
+`max_multistatus_entries` bounds one multistatus response, and
+`max_lock_timeout_seconds` caps requested lock timeouts.
+
+The filesystem store pins `root` at open and rejects symlinks during reads and
+traversal. ACL evaluation uses only the verified request context its caller
+supplies: the origin does not authenticate users, so user-specific WebDAV
+access needs an identity-aware WebDAV backend or gateway in front of it.
 
 Cache backends support `redis`, `http`, and `disk` kinds. `disk` backends use
 `path`, `max_bytes`, and optional `sweep_interval_secs`; the path is created as
