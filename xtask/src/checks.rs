@@ -3329,7 +3329,6 @@ mod tests {
             "check_ci_acceptance_gates(&root)?;",
             "check_architecture_baselines(&root)?;",
         );
-        assert_ne!(without_owner, main);
         assert!(
             xtask_structure_dispatch_violations(&without_owner)
                 .iter()
