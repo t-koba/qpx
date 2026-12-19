@@ -2379,19 +2379,9 @@ mod tests {
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).unwrap();
         let key = "obj:primary:default:generation:1";
         let envelope = CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
-            body: CachedBody::default(),
-            body_len: 4,
             stored_at_ms: now_ms(),
-            initial_age_secs: 0,
-            response_delay_secs: 0,
             freshness_lifetime_secs: 600,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
+            ..test_envelope(4)
         };
         backend
             .put_response(
@@ -2886,24 +2876,7 @@ mod tests {
         assert!(!std::sync::Arc::ptr_eq(&first, &replaced));
         assert_eq!(replaced.variants, vec!["v2"]);
 
-        let envelope = CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(vec![(
-                "content-type".to_string(),
-                "text/plain".to_string(),
-            )]),
-            body: CachedBody::default(),
-            body_len: 7,
-            stored_at_ms: 1,
-            initial_age_secs: 0,
-            response_delay_secs: 0,
-            freshness_lifetime_secs: 60,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
-        };
+        let envelope = text_envelope(7);
         backend
             .put(
                 "ns",
@@ -3026,24 +2999,7 @@ mod tests {
         let old_index = std::sync::Arc::downgrade(&first);
         drop(first);
 
-        let envelope = CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(vec![(
-                "content-type".to_string(),
-                "text/plain".to_string(),
-            )]),
-            body: CachedBody::default(),
-            body_len: 7,
-            stored_at_ms: 1,
-            initial_age_secs: 0,
-            response_delay_secs: 0,
-            freshness_lifetime_secs: 60,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
-        };
+        let envelope = text_envelope(7);
         let encode_envelope = |value: &CachedResponseEnvelope| {
             super::super::types::encode_cached_response_metadata(value).expect("encode metadata")
         };
@@ -3100,27 +3056,12 @@ mod tests {
     async fn disk_backend_put_response_replacement_releases_decoded_metadata() {
         let dir = temp_dir("response-decoded-record-release");
         let backend = DiskCacheBackend::new(cfg(dir.clone(), 1024 * 1024)).expect("backend");
-        let envelope = |body_len| CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
-            body: CachedBody::default(),
-            body_len,
-            stored_at_ms: 1,
-            initial_age_secs: 0,
-            response_delay_secs: 0,
-            freshness_lifetime_secs: 60,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
-        };
         let options = || BodyStreamWriteOptions {
             max_body_bytes: 1024,
             body_read_timeout: Duration::from_secs(1),
             ttl_secs: 60,
         };
-        let first = envelope(4);
+        let first = test_envelope(4);
         backend
             .put_response(
                 "ns",
@@ -3141,7 +3082,7 @@ mod tests {
         let old = std::sync::Arc::downgrade(&decoded);
         drop(decoded);
 
-        let replacement = envelope(5);
+        let replacement = test_envelope(5);
         backend
             .put_response(
                 "ns",
@@ -3177,7 +3118,7 @@ mod tests {
             "decoded metadata retained after retire_response_metadata"
         );
 
-        let retired = envelope(6);
+        let retired = test_envelope(6);
         backend
             .put_response(
                 "ns",
@@ -3216,24 +3157,7 @@ mod tests {
         let body_key = cache_body_storage_key(variant_key);
         assert_eq!(hot_slot("ns", "index"), hot_slot("ns", variant_key));
         assert_ne!(hot_slot("ns", "index"), hot_slot("ns", body_key.as_str()));
-        let mut envelope = CachedResponseEnvelope {
-            status: 200,
-            headers: crate::types::CachedHeaders::from_pairs(vec![(
-                "content-type".to_string(),
-                "text/plain".to_string(),
-            )]),
-            body: CachedBody::default(),
-            body_len: 7,
-            stored_at_ms: 1,
-            initial_age_secs: 0,
-            response_delay_secs: 0,
-            freshness_lifetime_secs: 60,
-            vary_headers: Vec::new(),
-            vary_values: Vec::new(),
-            response_directives: Default::default(),
-            date_is_origin: false,
-            response_header_values: Default::default(),
-        };
+        let mut envelope = text_envelope(7);
         backend
             .put_object(
                 "ns",
@@ -3489,18 +3413,8 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    fn variant_raw() -> Bytes {
-        Bytes::from(
-            serde_json::to_vec(&VariantIndex {
-                search_path: None,
-                variants: vec!["v1".to_string()],
-            })
-            .expect("encode index"),
-        )
-    }
-
-    fn metadata_raw(body_len: u64) -> Bytes {
-        super::super::types::encode_cached_response_metadata(&CachedResponseEnvelope {
+    fn test_envelope(body_len: u64) -> CachedResponseEnvelope {
+        CachedResponseEnvelope {
             status: 200,
             headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
             body: CachedBody::default(),
@@ -3514,9 +3428,33 @@ mod tests {
             response_directives: Default::default(),
             date_is_origin: false,
             response_header_values: Default::default(),
-        })
-        .expect("encode metadata")
-        .into()
+        }
+    }
+
+    fn text_envelope(body_len: u64) -> CachedResponseEnvelope {
+        CachedResponseEnvelope {
+            headers: crate::types::CachedHeaders::from_pairs(vec![(
+                "content-type".to_string(),
+                "text/plain".to_string(),
+            )]),
+            ..test_envelope(body_len)
+        }
+    }
+
+    fn variant_raw() -> Bytes {
+        Bytes::from(
+            serde_json::to_vec(&VariantIndex {
+                search_path: None,
+                variants: vec!["v1".to_string()],
+            })
+            .expect("encode index"),
+        )
+    }
+
+    fn metadata_raw(body_len: u64) -> Bytes {
+        super::super::types::encode_cached_response_metadata(&test_envelope(body_len))
+            .expect("encode metadata")
+            .into()
     }
 
     #[tokio::test]
@@ -3622,18 +3560,7 @@ mod tests {
             raw: metadata_raw(9),
             value: Arc::new(CachedResponseEnvelope {
                 status: 204,
-                headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
-                body: CachedBody::default(),
-                body_len: 9,
-                stored_at_ms: 1,
-                initial_age_secs: 0,
-                response_delay_secs: 0,
-                freshness_lifetime_secs: 60,
-                vary_headers: Vec::new(),
-                vary_values: Vec::new(),
-                response_directives: Default::default(),
-                date_is_origin: false,
-                response_header_values: Default::default(),
+                ..test_envelope(9)
             }),
         });
         backend.decoded_variants[variant_slot].store(Some(colliding_variant.clone()));
@@ -3705,18 +3632,7 @@ mod tests {
             raw: metadata_raw(4),
             value: Arc::new(CachedResponseEnvelope {
                 status: 204,
-                headers: crate::types::CachedHeaders::from_pairs(Vec::new()),
-                body: CachedBody::default(),
-                body_len: 4,
-                stored_at_ms: 1,
-                initial_age_secs: 0,
-                response_delay_secs: 0,
-                freshness_lifetime_secs: 60,
-                vary_headers: Vec::new(),
-                vary_values: Vec::new(),
-                response_directives: Default::default(),
-                date_is_origin: false,
-                response_header_values: Default::default(),
+                ..test_envelope(4)
             }),
         });
 
