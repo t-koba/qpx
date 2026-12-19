@@ -26,8 +26,9 @@
 - WebDAV ACLs inherit from the nearest collection with a stored policy and filter search
   results to readable members; ACL metadata is written only by the `ACL` method, so
   `PROPPATCH`, extended `MKCOL`/`MKCALENDAR` and `COPY`/`MOVE` cannot set or transplant a
-  policy (a copy or move carrying one needs `WriteAcl` at the destination), and version
-  capture and restore leave ACL metadata untouched.
+  policy (a copy or move carrying one needs `WriteAcl` at the destination, and a move
+  without one keeps the destination's policy), and version capture and restore leave
+  ACL metadata untouched.
 - HTTP/1 chunked transfers no longer carry a 1GiB cumulative framing cap; totals above 1GiB stream with bounded buffers and remain subject only to deployment body policy.
 - Forward raw HTTP/1 response bodies from direct origins and upstream proxies use
   the configured `runtime.upstream_http_timeout_ms` idle timeout instead of a

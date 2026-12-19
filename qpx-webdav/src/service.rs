@@ -2,6 +2,7 @@ use crate::caldav::{
     CALDAV_NAMESPACE, CALENDAR_MARKER, CalendarInstant, format_datetime, parse_datetime,
     validate_calendar,
 };
+use crate::metadata::{ACL_POLICY_NAME, ACL_POLICY_NAMESPACE, is_acl_property};
 use crate::{
     AclPolicy, BindingAlreadyExists, DavPrivilege, DeadProperty, LockDepth, LockRecord, LockScope,
     ResourceId, VersionRecord, WebDavStore,
@@ -36,9 +37,6 @@ pub struct WebDavRequestContext {
 }
 
 type Authorizer = dyn Fn(&WebDavRequestContext, &ResourceId, &Method) -> AclDecision + Send + Sync;
-
-const ACL_POLICY_NAMESPACE: &str = "urn:qpx:webdav:internal";
-const ACL_POLICY_NAME: &str = "acl-policy-v1";
 
 fn acl_policy(properties: &[DeadProperty]) -> Result<Option<AclPolicy>> {
     properties
@@ -2207,14 +2205,6 @@ fn is_protected_live_property(property: &DeadProperty) -> bool {
     is_protected_property_name(&property.namespace, &property.name)
 }
 
-/// Properties that carry authorization policy. They are written only by the
-/// ACL method: a property update, an extended collection creation or a
-/// resource copy must never set or move them.
-fn is_acl_property(namespace: &str, name: &str) -> bool {
-    (namespace == "DAV:" && name == "acl")
-        || (namespace == ACL_POLICY_NAMESPACE && name == ACL_POLICY_NAME)
-}
-
 /// Dead properties a version carries: ACL metadata is policy written only by
 /// the ACL method, so version capture and restore leave it untouched.
 fn versioned_properties(properties: Vec<DeadProperty>) -> Vec<DeadProperty> {
@@ -3449,6 +3439,142 @@ mod tests {
             copy("/secret.txt", "/vault/secret-copy.txt", &alice),
             StatusCode::CREATED
         );
+    }
+
+    #[test]
+    fn dav_move_preserves_destination_acl_with_write_only() {
+        let directory = tempdir().unwrap();
+        let metadata_path = directory.path().join("metadata.redb");
+        let destination = ResourceId::parse("/destination.txt").unwrap();
+        let empty_destination = ResourceId::parse("/empty-destination.txt").unwrap();
+        let acl_properties = |properties: Vec<DeadProperty>| {
+            properties
+                .into_iter()
+                .filter(|property| is_acl_property(&property.namespace, &property.name))
+                .map(|property| (property.namespace, property.name, property.value_xml))
+                .collect::<Vec<_>>()
+        };
+        let (before, after, empty_after) = {
+            let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
+            let metadata = RedbMetadataStore::open(&metadata_path).unwrap();
+            let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+            let anonymous = WebDavRequestContext::default();
+            let alice = WebDavRequestContext {
+                subject: Some("alice".to_owned()),
+                ..Default::default()
+            };
+            let bob = WebDavRequestContext {
+                subject: Some("bob".to_owned()),
+                ..Default::default()
+            };
+            let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+                service
+                    .handle(
+                        http::Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .body(body)
+                            .map(Request::from_http)
+                            .unwrap(),
+                        context,
+                    )
+                    .unwrap()
+                    .status()
+            };
+            let move_to = |source: &str, target: &str, context: &WebDavRequestContext| {
+                service
+                    .handle(
+                        http::Request::builder()
+                            .method("MOVE")
+                            .uri(source)
+                            .header("destination", target)
+                            .body(Vec::new())
+                            .map(Request::from_http)
+                            .unwrap(),
+                        context,
+                    )
+                    .unwrap()
+                    .status()
+            };
+            assert_eq!(
+                send("PUT", "/source.txt", b"source".to_vec(), &anonymous),
+                StatusCode::CREATED
+            );
+            assert_eq!(
+                send(
+                    "PUT",
+                    "/destination.txt",
+                    b"destination".to_vec(),
+                    &anonymous
+                ),
+                StatusCode::CREATED
+            );
+            let destination_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:write/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+            assert_eq!(
+                send("ACL", "/destination.txt", destination_acl, &alice),
+                StatusCode::OK
+            );
+            let marker = br#"<D:propertyupdate xmlns:D="DAV:" xmlns:T="urn:test"><D:set><D:prop><T:marker>source</T:marker></D:prop></D:set></D:propertyupdate>"#.to_vec();
+            assert_eq!(
+                send("PROPPATCH", "/source.txt", marker, &anonymous),
+                StatusCode::MULTI_STATUS
+            );
+            let before = acl_properties(service.store.properties(&destination).unwrap());
+            assert_eq!(before.len(), 2);
+            // bob has Write at the destination but not WriteAcl: the move may
+            // neither replace nor remove the destination's ACL metadata.
+            assert_eq!(
+                move_to("/source.txt", "/destination.txt", &bob),
+                StatusCode::NO_CONTENT
+            );
+            let after = service.store.properties(&destination).unwrap();
+            assert!(
+                after
+                    .iter()
+                    .any(|property| property.namespace == "urn:test" && property.name == "marker")
+            );
+            // A move of a property-less source onto a property-less
+            // destination removes the destination row instead of leaving redb
+            // and the snapshot disagreeing.
+            assert_eq!(
+                send("PUT", "/empty-source.txt", b"source".to_vec(), &anonymous),
+                StatusCode::CREATED
+            );
+            assert_eq!(
+                send(
+                    "PUT",
+                    "/empty-destination.txt",
+                    b"destination".to_vec(),
+                    &anonymous
+                ),
+                StatusCode::CREATED
+            );
+            let stale = br#"<D:propertyupdate xmlns:D="DAV:" xmlns:T="urn:test"><D:set><D:prop><T:stale>destination</T:stale></D:prop></D:set></D:propertyupdate>"#.to_vec();
+            assert_eq!(
+                send("PROPPATCH", "/empty-destination.txt", stale, &anonymous),
+                StatusCode::MULTI_STATUS
+            );
+            assert_eq!(
+                service.store.properties(&empty_destination).unwrap().len(),
+                1
+            );
+            assert_eq!(
+                move_to("/empty-source.txt", "/empty-destination.txt", &bob),
+                StatusCode::NO_CONTENT
+            );
+            let empty_after = service.store.properties(&empty_destination).unwrap();
+            (before, after, empty_after)
+        };
+        assert_eq!(acl_properties(after), before);
+        assert!(empty_after.is_empty());
+        // Restart consistency: redb holds the same property lists the
+        // in-memory snapshot served before the restart.
+        let reopened = RedbMetadataStore::open(&metadata_path).unwrap();
+        assert_eq!(
+            acl_properties(reopened.properties(&destination).unwrap()),
+            before
+        );
+        assert!(reopened.properties(&empty_destination).unwrap().is_empty());
     }
 
     #[test]

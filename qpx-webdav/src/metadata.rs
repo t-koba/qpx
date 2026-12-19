@@ -11,6 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+pub(crate) const ACL_POLICY_NAMESPACE: &str = "urn:qpx:webdav:internal";
+pub(crate) const ACL_POLICY_NAME: &str = "acl-policy-v1";
+
 const PROPERTIES: TableDefinition<&str, &[u8]> = TableDefinition::new("webdav_properties_v1");
 const LOCKS: TableDefinition<&str, &[u8]> = TableDefinition::new("webdav_locks_v1");
 const VERSIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("webdav_versions_v1");
@@ -93,6 +96,14 @@ impl RedbMetadataStore {
         }
         self.snapshot.store(Arc::new(snapshot));
     }
+}
+
+/// Properties that carry authorization policy. They are written only by the
+/// ACL method: a property update, an extended collection creation or a
+/// resource move must never set, replace or remove them.
+pub(crate) fn is_acl_property(namespace: &str, name: &str) -> bool {
+    (namespace == "DAV:" && name == "acl")
+        || (namespace == ACL_POLICY_NAMESPACE && name == ACL_POLICY_NAME)
 }
 
 fn load_properties(database: &Database) -> Result<HashMap<ResourceId, Vec<DeadProperty>>> {
@@ -323,13 +334,27 @@ impl WebDavMetadataStore for RedbMetadataStore {
 
     fn move_resource_metadata(&self, source: &ResourceId, destination: &ResourceId) -> Result<()> {
         let _snapshot_write = self.snapshot_write_lock.lock();
-        let properties = self.read_properties(source)?;
+        let mut properties = self.read_properties(source)?;
+        // ACL metadata belongs to the destination unless the source itself
+        // carries an ACL: a move without one must not replace or remove it.
+        if !properties
+            .iter()
+            .any(|property| is_acl_property(&property.namespace, &property.name))
+        {
+            properties.extend(
+                self.read_properties(destination)?
+                    .into_iter()
+                    .filter(|property| is_acl_property(&property.namespace, &property.name)),
+            );
+        }
         let content_type = self.snapshot.load().content_types.get(source).cloned();
         let transaction = self.database.begin_write()?;
         {
             let mut table = transaction.open_table(PROPERTIES)?;
             table.remove(source.as_str())?;
-            if !properties.is_empty() {
+            if properties.is_empty() {
+                table.remove(destination.as_str())?;
+            } else {
                 let encoded = serde_json::to_vec(&properties)?;
                 table.insert(destination.as_str(), encoded.as_slice())?;
             }
