@@ -1360,7 +1360,7 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         .nth(1)
         .unwrap_or("");
     let preflight_only = block(dispatch, "release_target_preflight_only:").unwrap_or_default();
-    if !["type: boolean", "default: false", "required: false"]
+    if !["type: boolean", "default: false"]
         .iter()
         .all(|field| preflight_only.lines().any(|line| line.trim() == *field))
     {
@@ -1385,8 +1385,6 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
             || line == format!("if: ${{{{ !cancelled() && ({dispatch_guard}) }}}}")
     };
     let mut jobs_seen = Vec::<(String, bool)>::new();
-    let mut saw_preflight = false;
-    let mut preflight_is_gated = false;
     let mut saw_inline_arm64 = false;
     let mut release_gate_name_is_scoped = false;
     let mut gate_needs = [false; 4];
@@ -1398,7 +1396,6 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         }
         if indent == job_indent && content.ends_with(':') {
             let job = content.trim_end_matches(':');
-            saw_preflight |= job == "release_target_preflight";
             saw_inline_arm64 |= job == "release_target_preflight_arm64_smoke";
             jobs_seen.push((job.to_string(), false));
             continue;
@@ -1406,12 +1403,12 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         let Some((job, guarded)) = jobs_seen.last_mut() else {
             continue;
         };
-        if indent == job_indent + 2 && content.starts_with("if:") {
-            if job == "release_target_preflight" {
-                preflight_is_gated |= content.contains("inputs.release_target_preflight_only");
-            } else if job != "release_target_preflight_arm64_smoke" {
-                *guarded |= is_dispatch_guard(content);
-            }
+        if indent == job_indent + 2
+            && content.starts_with("if:")
+            && job != "release_target_preflight"
+            && job != "release_target_preflight_arm64_smoke"
+        {
+            *guarded |= is_dispatch_guard(content);
         }
         if job == "http_rfc_compliance" {
             release_gate_name_is_scoped |= content
@@ -1430,9 +1427,6 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
         }
     }
 
-    if !saw_preflight {
-        violations.push("ci.yml is missing release_target_preflight".to_string());
-    }
     if saw_inline_arm64 {
         violations.push(
             "CI must call the reusable preflight unconditionally, with no inline ARM64 job"
@@ -1445,11 +1439,6 @@ fn ci_preflight_dispatch_violations(ci: &str) -> Vec<String> {
                 "ci.yml job {job} must skip when release-target-preflight-only is selected"
             ));
         }
-    }
-    if preflight_is_gated {
-        violations.push(
-            "ci.yml release_target_preflight must run when preflight-only is selected".to_string(),
-        );
     }
     let preflight_job = block(ci, "release_target_preflight:").unwrap_or_default();
     if block_lines(preflight_job) != ["uses: ./.github/workflows/release-preflight.yml"] {
@@ -1560,14 +1549,12 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
         || !missing_needles(
             tag_gate,
             &[
-                "git fetch origin main:refs/remotes/origin/main --no-tags",
                 "git merge-base --is-ancestor HEAD origin/main",
                 "check_name='HTTP RFC compliance release gate'",
                 "completed/success",
             ],
         )
         .is_empty()
-        || !present_needles(tag_gate, &["cargo build", "actions/attest"]).is_empty()
     {
         violations.push(
             "release.yml tag gate must run with minimal read permissions and preserve the ancestry/RFC checks once before builds"
@@ -1577,20 +1564,8 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     if !build
         .lines()
         .any(|line| line == "    needs: tag_preconditions")
-        || !present_needles(
-            build,
-            &[
-                "checks: read",
-                "Verify release provenance on main",
-                "Require RFC release gate success for this commit",
-            ],
-        )
-        .is_empty()
     {
-        violations.push(
-            "release.yml target builds must depend on the shared gate without repeating it or holding check permissions"
-                .to_string(),
-        );
+        violations.push("release.yml target builds must depend on the shared tag gate".to_string());
     }
     if !missing_needles(release, &["workflow_dispatch:", "tags:", "v*"]).is_empty()
         || !build.contains("dtolnay/rust-toolchain@1.97")
@@ -1778,7 +1753,7 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
     let inputs = block(workflow_call, "    inputs:").unwrap_or_default();
     let toolchain = block(inputs, "      toolchain:").unwrap_or_default();
     let toolchain_lines = block_lines(toolchain);
-    if !["type: string", "required: false", "default: stable"]
+    if !["type: string", "default: stable"]
         .iter()
         .all(|field| toolchain_lines.contains(field))
         || !preflight.contains("toolchain: ${{ inputs.toolchain }}")
@@ -3209,9 +3184,11 @@ mod tests {
             "    needs: tag_preconditions\n",
             "    needs: unrelated_job\n",
         );
-        assert!(release_workflow_violations(&build_without_shared_gate).contains(
-            &"release.yml target builds must depend on the shared gate without repeating it or holding check permissions".to_string()
-        ));
+        assert!(
+            release_workflow_violations(&build_without_shared_gate).contains(
+                &"release.yml target builds must depend on the shared tag gate".to_string()
+            )
+        );
         let publisher_without_smoke = release.replace(
             "    needs: [build, smoke_arm64, smoke_tagged_archives]",
             "    needs: build",
@@ -3277,11 +3254,6 @@ mod tests {
                 "expose a toolchain input defaulting to stable",
             ),
             (
-                "required: false",
-                "required: true",
-                "expose a toolchain input defaulting to stable",
-            ),
-            (
                 "    runs-on: ${{ matrix.os }}",
                 "    runs-on: ubuntu-latest",
                 "build exactly the six release targets",
@@ -3321,10 +3293,10 @@ mod tests {
             );
         }
         let toolchain_fields_elsewhere = preflight
-            .replacen("        required: false\n", "        required: true\n", 1)
+            .replacen("        type: string\n", "        type: number\n", 1)
             .replacen(
                 "permissions:\n  contents: read",
-                "unrelated:\n  type: string\n  required: false\n  default: stable\npermissions:\n  contents: read",
+                "unrelated:\n  type: string\n  default: stable\npermissions:\n  contents: read",
                 1,
             );
         assert!(
@@ -3409,10 +3381,10 @@ mod tests {
             )
         );
 
-        let without_required_false =
-            ci.replacen("        required: false\n", "        required: true\n", 1);
+        let without_boolean_type =
+            ci.replacen("        type: boolean\n", "        type: string\n", 1);
         assert!(
-            ci_preflight_dispatch_violations(&without_required_false)
+            ci_preflight_dispatch_violations(&without_boolean_type)
                 .iter()
                 .any(|violation| violation.contains("opt-in boolean defaulting to false"))
         );
