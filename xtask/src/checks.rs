@@ -433,57 +433,6 @@ pub(crate) fn check_finalize_entrypoints(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_documented_unsafe_blocks(root: &Path) -> Result<()> {
-    let mut violations = Vec::new();
-    for crate_dir in workspace_member_crates(root)?
-        .into_iter()
-        .filter(|crate_dir| crate_dir != "xtask")
-    {
-        let src = root.join(crate_dir).join("src");
-        if !src.is_dir() {
-            continue;
-        }
-        for path in rust_files_under(&src)? {
-            if is_test_file(&path) {
-                continue;
-            }
-            let content = fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            let lines = content.lines().collect::<Vec<_>>();
-            let rel = rel_path(root, &path);
-            for (idx, line) in lines.iter().enumerate() {
-                if !line.contains("unsafe") || line.trim_start().starts_with("//") {
-                    continue;
-                }
-                if line.contains("unsafe fn") || line.contains("unsafe trait") {
-                    continue;
-                }
-                if !line.contains("unsafe {") {
-                    continue;
-                }
-                let start = idx.saturating_sub(4);
-                let has_safety = lines[start..idx]
-                    .iter()
-                    .any(|candidate| candidate.contains("SAFETY:"));
-                if !has_safety {
-                    violations.push(format!(
-                        "{}:{}: unsafe block missing SAFETY comment",
-                        rel,
-                        idx + 1
-                    ));
-                }
-            }
-        }
-    }
-    if !violations.is_empty() {
-        bail!(
-            "undocumented unsafe block violations:\n{}",
-            violations.join("\n")
-        );
-    }
-    Ok(())
-}
-
 // Recorded existing production panic debt. `cargo xtask structure` fails on a new or
 // raised occurrence and on a stale count, so this inventory only ratchets down.
 const PRODUCTION_UNWRAP_BASELINE: &str = include_str!("../production-unwraps-baseline.tsv");

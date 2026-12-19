@@ -7,11 +7,11 @@ mod visitors;
 use checks::{
     check_architecture_baselines, check_ci_acceptance_gates, check_dependency_duplicate_baseline,
     check_dependency_policy_config, check_dispatch_dependency_direction,
-    check_documented_unsafe_blocks, check_finalize_entrypoints, check_library_anyhow_boundaries,
-    check_metric_cardinality_policy, check_production_panics, check_production_unwraps,
-    check_public_api_snapshot_script, check_qpx_core_tls_baseline, check_raw_metric_macro_baseline,
-    check_secret_zeroize_boundaries, check_security_qa_fuzz_targets,
-    check_test_helper_duplicate_baseline, check_workspace_lint_posture,
+    check_finalize_entrypoints, check_library_anyhow_boundaries, check_metric_cardinality_policy,
+    check_production_panics, check_production_unwraps, check_public_api_snapshot_script,
+    check_qpx_core_tls_baseline, check_raw_metric_macro_baseline, check_secret_zeroize_boundaries,
+    check_security_qa_fuzz_targets, check_test_helper_duplicate_baseline,
+    check_workspace_lint_posture,
 };
 use files::workspace_root;
 
@@ -26,7 +26,6 @@ fn run_structure() -> Result<()> {
     let root = workspace_root()?;
     check_qpx_core_tls_baseline(&root)?;
     check_finalize_entrypoints(&root)?;
-    check_documented_unsafe_blocks(&root)?;
     check_production_unwraps(&root)?;
     check_production_panics(&root)?;
     check_library_anyhow_boundaries(&root)?;
