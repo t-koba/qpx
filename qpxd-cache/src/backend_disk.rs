@@ -265,11 +265,7 @@ fn same_bytes_allocation(left: &Bytes, right: &Bytes) -> bool {
 }
 
 fn same_arc_option<T>(left: Option<&std::sync::Arc<T>>, right: &Option<std::sync::Arc<T>>) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
-        _ => false,
-    }
+    left.map(std::sync::Arc::as_ptr) == right.as_ref().map(std::sync::Arc::as_ptr)
 }
 
 // Replaces one decoded slot only if it still holds the observed entry and no
