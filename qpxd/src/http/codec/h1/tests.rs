@@ -484,27 +484,6 @@ async fn send_http1_response_with_interim_preserves_upgrade_connection_header() 
     assert!(!text.contains("Connection: close"));
 }
 
-#[tokio::test]
-async fn content_length_response_does_not_repoll_completed_body() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_LENGTH, "8")
-        .body(Body::wrap(CompleteAfterDataBody { emitted: false }))
-        .expect("response");
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
-    drop(write_half);
-    drop(read_half);
-
-    assert!(keep_alive);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    assert!(raw.ends_with(b"\r\n\r\ncomplete"));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn static_response_recycles_header_storage() {
     let mut retained = Vec::new();
@@ -1225,27 +1204,6 @@ async fn send_http1_response_stops_when_response_body_limit_is_exceeded() {
     assert!(!text.ends_with("abcde"));
 }
 
-#[tokio::test]
-async fn response_data_pending_does_not_trigger_destructive_trailer_poll() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_LENGTH, "7")
-        .body(Body::wrap(PendingThenDataBody { state: 0 }))
-        .expect("response");
-    let mut head_buf = BytesMut::new();
-
-    let keep_alive = send_get_response(&mut write_half, response, &mut head_buf).await;
-    drop(write_half);
-    drop(read_half);
-
-    assert!(keep_alive);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    assert!(raw.ends_with(b"\r\n\r\ndelayed"));
-}
-
 #[test]
 fn request_head_transfer_encoding_framing_matrix() {
     use RequestBodyKind::{Chunked, Empty};
@@ -1902,22 +1860,40 @@ async fn h1_owner_conversion_preserves_ordinary_framing() {
 }
 
 #[tokio::test]
-async fn h1_streamed_response_content_length_mismatch_preserves_error_order() {
-    for (declared, expected_error, expected_wire_body) in [
+async fn h1_streamed_response_body_preserves_framing_and_error_order() {
+    for (declared, body, expected_error, expected_wire_tail) in [
         (
             "9",
-            "response body ended before declared content-length was satisfied",
+            Body::wrap(OneFrameThenEofBody { emitted: false }),
+            Some("response body ended before declared content-length was satisfied"),
             Some(b"complete".as_slice()),
         ),
-        ("7", "response body exceeded declared content-length", None),
+        (
+            "7",
+            Body::wrap(OneFrameThenEofBody { emitted: false }),
+            Some("response body exceeded declared content-length"),
+            None,
+        ),
+        (
+            "8",
+            Body::wrap(CompleteAfterDataBody { emitted: false }),
+            None,
+            Some(b"\r\n\r\ncomplete".as_slice()),
+        ),
+        (
+            "7",
+            Body::wrap(PendingThenDataBody { state: 0 }),
+            None,
+            Some(b"\r\n\r\ndelayed".as_slice()),
+        ),
     ] {
         let response = Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_LENGTH, declared)
-            .body(Body::wrap(OneFrameThenEofBody { emitted: false }))
+            .body(body)
             .expect("streamed response");
         let (mut client, mut server) = tokio::io::duplex(4096);
-        let error = send_http1_response_with_interim(
+        let result = send_http1_response_with_interim(
             &mut server,
             Version::HTTP_11,
             &Method::GET,
@@ -1928,9 +1904,17 @@ async fn h1_streamed_response_content_length_mismatch_preserves_error_order() {
             Duration::from_secs(30),
             &mut BytesMut::new(),
         )
-        .await
-        .expect_err("declared and streamed body lengths differ");
-        assert!(error.to_string().contains(expected_error), "{error}");
+        .await;
+        match expected_error {
+            Some(expected_error) => {
+                let error = result.expect_err("declared and streamed body lengths differ");
+                assert!(error.to_string().contains(expected_error), "{error}");
+            }
+            None => assert!(
+                result.expect("streamed body is polled to its end"),
+                "a fully framed response keeps the connection alive"
+            ),
+        }
         drop(server);
 
         let mut wire = Vec::new();
@@ -1938,14 +1922,15 @@ async fn h1_streamed_response_content_length_mismatch_preserves_error_order() {
             .read_to_end(&mut wire)
             .await
             .expect("read response bytes");
-        match expected_wire_body {
-            Some(body) => {
+        match expected_wire_tail {
+            Some(expected_tail) => {
                 assert!(wire.starts_with(b"HTTP/1.1 200 OK\r\n"));
+                let content_length = format!("content-length: {declared}\r\n");
                 assert!(
-                    wire.windows(b"content-length: 9\r\n".len())
-                        .any(|window| { window.eq_ignore_ascii_case(b"content-length: 9\r\n") })
+                    wire.windows(content_length.len())
+                        .any(|window| window.eq_ignore_ascii_case(content_length.as_bytes()))
                 );
-                assert!(wire.ends_with(body), "underflow bytes: {wire:?}");
+                assert!(wire.ends_with(expected_tail), "written bytes: {wire:?}");
             }
             None => assert!(
                 wire.is_empty(),
