@@ -15,10 +15,9 @@ fn real_child_retries_collision_then_signals_own_readiness() -> Result<()> {
     let wrong_peer = std::net::TcpListener::bind("127.0.0.1:0")?;
     let occupied = wrong_peer.local_addr()?.port();
     let attempts = std::cell::Cell::new(0);
-    let (port, mut handle) = spawn_qpxd_on_random_port_with(
+    let (port, mut handle) = spawn_qpxd_on_random_ports_with(
         &config_path,
         dir.path().join("qpxd.log"),
-        config,
         || {
             let attempt = attempts.get();
             attempts.set(attempt + 1);
@@ -28,6 +27,9 @@ fn real_child_retries_collision_then_signals_own_readiness() -> Result<()> {
                 pick_free_tcp_port()
             }
         },
+        |port| *port,
+        |port| config(*port),
+        "warn",
         "port",
     )?;
     assert!(attempts.get() >= 2, "must retry the real bind collision");

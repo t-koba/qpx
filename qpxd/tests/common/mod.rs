@@ -97,10 +97,6 @@ fn pick_free_tcp_udp_port() -> Result<u16> {
     ))
 }
 
-pub fn spawn_qpxd(config_path: &Path, ready_port: u16, log_path: PathBuf) -> Result<QpxdHandle> {
-    spawn_qpxd_with_log_filter(config_path, ready_port, log_path, "warn")
-}
-
 pub fn spawn_qpxd_with_log_filter(
     config_path: &Path,
     ready_port: u16,
@@ -156,28 +152,88 @@ pub fn spawn_qpxd_on_random_port(
     log_path: PathBuf,
     make_config: impl Fn(u16) -> String,
 ) -> Result<(u16, QpxdHandle)> {
-    spawn_qpxd_on_random_port_with(
+    spawn_qpxd_on_random_ports_with(
         config_path,
         log_path,
-        make_config,
         pick_free_tcp_port,
+        |port| *port,
+        |port| make_config(*port),
+        "warn",
         "port",
     )
 }
 
-fn spawn_qpxd_on_random_port_with(
+#[allow(
+    dead_code,
+    reason = "shared integration support is compiled into tests that do not start HTTP/3"
+)]
+pub fn spawn_qpxd_on_random_tcp_udp_port(
     config_path: &Path,
     log_path: PathBuf,
     make_config: impl Fn(u16) -> String,
-    pick_port: impl Fn() -> Result<u16>,
-    failure_label: &str,
 ) -> Result<(u16, QpxdHandle)> {
+    spawn_qpxd_on_random_ports_with(
+        config_path,
+        log_path,
+        pick_free_tcp_udp_port,
+        |port| *port,
+        |port| make_config(*port),
+        "warn",
+        "tcp/udp port",
+    )
+}
+
+#[allow(
+    dead_code,
+    reason = "shared integration support is compiled into tests that do not start HTTP/3"
+)]
+pub fn spawn_qpxd_on_random_tcp_udp_ports_with_log_filter(
+    config_path: &Path,
+    log_path: PathBuf,
+    filter: &str,
+    make_config: impl Fn(u16, u16) -> String,
+) -> Result<(u16, u16, QpxdHandle)> {
+    let (ports, handle) = spawn_qpxd_on_random_ports_with(
+        config_path,
+        log_path,
+        pick_free_tcp_and_udp_ports,
+        |ports| ports.0,
+        |ports| make_config(ports.0, ports.1),
+        filter,
+        "tcp/udp ports",
+    )?;
+    Ok((ports.0, ports.1, handle))
+}
+
+#[allow(
+    dead_code,
+    reason = "shared integration support is compiled into tests that do not start HTTP/3"
+)]
+fn pick_free_tcp_and_udp_ports() -> Result<(u16, u16)> {
+    let tcp_port = pick_free_tcp_port()?;
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", 0)).context("pick free udp port")?;
+    Ok((tcp_port, udp.local_addr()?.port()))
+}
+
+/// Starts qpxd with freshly picked ports, retrying only while the failure is
+/// a bind conflict. `P` is the port value handed back to the caller and to
+/// `make_config`; `ready_port` names the port the readiness check connects to.
+fn spawn_qpxd_on_random_ports_with<P>(
+    config_path: &Path,
+    log_path: PathBuf,
+    pick_ports: impl Fn() -> Result<P>,
+    ready_port: impl Fn(&P) -> u16,
+    make_config: impl Fn(&P) -> String,
+    filter: &str,
+    failure_label: &str,
+) -> Result<(P, QpxdHandle)> {
     let mut last_err: Option<anyhow::Error> = None;
     for _ in 0..PORT_PICK_ATTEMPTS {
-        let port = pick_port()?;
-        fs::write(config_path, make_config(port)).context("write qpxd config")?;
-        match spawn_qpxd(config_path, port, log_path.clone()) {
-            Ok(handle) => return Ok((port, handle)),
+        let ports = pick_ports()?;
+        fs::write(config_path, make_config(&ports)).context("write qpxd config")?;
+        match spawn_qpxd_with_log_filter(config_path, ready_port(&ports), log_path.clone(), filter)
+        {
+            Ok(handle) => return Ok((ports, handle)),
             Err(err) => {
                 let log_retryable = fs::read_to_string(&log_path)
                     .ok()
@@ -199,24 +255,6 @@ fn spawn_qpxd_on_random_port_with(
             failure_label,
         )
     }))
-}
-
-#[allow(
-    dead_code,
-    reason = "shared integration support is compiled into tests that do not start HTTP/3"
-)]
-pub fn spawn_qpxd_on_random_tcp_udp_port(
-    config_path: &Path,
-    log_path: PathBuf,
-    make_config: impl Fn(u16) -> String,
-) -> Result<(u16, QpxdHandle)> {
-    spawn_qpxd_on_random_port_with(
-        config_path,
-        log_path,
-        make_config,
-        pick_free_tcp_udp_port,
-        "tcp/udp port",
-    )
 }
 
 fn wait_for_qpxd(
