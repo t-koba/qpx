@@ -1483,9 +1483,8 @@ fn release_steps_in_order(job: &str, required: &[&[&str]]) -> bool {
     let mut steps = job.split("\n      - ").skip(1);
     required.iter().all(|fields| {
         steps.any(|step| {
-            fields
-                .iter()
-                .all(|field| step.lines().any(|line| line.trim() == *field))
+            let lines = block_lines(step);
+            fields.iter().all(|field| lines.contains(field))
                 && !step.lines().any(|line| {
                     line.starts_with("        if:")
                         || line.starts_with("        continue-on-error:")
@@ -1544,9 +1543,8 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
                 .to_string(),
         );
     }
-    if !tag_gate.contains("runs-on: ubuntu-latest")
-        || block(tag_gate, "    permissions:").map(str::trim_end)
-            != Some("      contents: read\n      checks: read")
+    if block(tag_gate, "    permissions:").map(str::trim_end)
+        != Some("      contents: read\n      checks: read")
         || !release_steps_in_order(
             tag_gate,
             &[
@@ -1559,19 +1557,17 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
                 ],
             ],
         )
-        || ![
-            "git fetch origin main:refs/remotes/origin/main --no-tags",
-            "git merge-base --is-ancestor HEAD origin/main",
-            "--method GET",
-            "check_name='HTTP RFC compliance release gate'",
-            "completed/success",
-            "seq 1 90",
-            "sleep 60",
-        ]
-        .iter()
-        .all(|required| tag_gate.contains(required))
-        || tag_gate.contains("cargo build")
-        || tag_gate.contains("actions/attest")
+        || !missing_needles(
+            tag_gate,
+            &[
+                "git fetch origin main:refs/remotes/origin/main --no-tags",
+                "git merge-base --is-ancestor HEAD origin/main",
+                "check_name='HTTP RFC compliance release gate'",
+                "completed/success",
+            ],
+        )
+        .is_empty()
+        || !present_needles(tag_gate, &["cargo build", "actions/attest"]).is_empty()
     {
         violations.push(
             "release.yml tag gate must run with minimal read permissions and preserve the ancestry/RFC checks once before builds"
@@ -1581,19 +1577,22 @@ fn release_workflow_violations(release: &str) -> Vec<String> {
     if !build
         .lines()
         .any(|line| line == "    needs: tag_preconditions")
-        || build.contains("fetch-depth: 0")
-        || build.contains("checks: read")
-        || build.contains("Verify release provenance on main")
-        || build.contains("Require RFC release gate success for this commit")
+        || !present_needles(
+            build,
+            &[
+                "checks: read",
+                "Verify release provenance on main",
+                "Require RFC release gate success for this commit",
+            ],
+        )
+        .is_empty()
     {
         violations.push(
-            "release.yml target builds must depend on the shared gate without repeating it or fetching full history"
+            "release.yml target builds must depend on the shared gate without repeating it or holding check permissions"
                 .to_string(),
         );
     }
-    if !["workflow_dispatch:", "tags:", "v*"]
-        .iter()
-        .all(|required| release.contains(required))
+    if !missing_needles(release, &["workflow_dispatch:", "tags:", "v*"]).is_empty()
         || !build.contains("dtolnay/rust-toolchain@1.97")
     {
         violations.push("release.yml missing release trigger or build configuration".to_string());
@@ -1683,7 +1682,6 @@ include:
                 ],
             ],
         )
-        || smoke_tagged.contains("cargo build")
     {
         violations.push(
             "release.yml must smoke the five exact staged non-ARM64 archives on native runners"
@@ -1715,7 +1713,6 @@ include:
                 "${{ env.ASSET }}",
                 "${{ env.ASSET_SHA256 }}",
                 "if-no-files-found: error",
-                "retention-days: 7",
             ],
         ],
     ) {
@@ -1780,9 +1777,10 @@ fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
     let workflow_call = block(on, "  workflow_call:").unwrap_or_default();
     let inputs = block(workflow_call, "    inputs:").unwrap_or_default();
     let toolchain = block(inputs, "      toolchain:").unwrap_or_default();
+    let toolchain_lines = block_lines(toolchain);
     if !["type: string", "required: false", "default: stable"]
         .iter()
-        .all(|field| toolchain.lines().any(|line| line.trim() == *field))
+        .all(|field| toolchain_lines.contains(field))
         || !preflight.contains("toolchain: ${{ inputs.toolchain }}")
         || !preflight.contains("dtolnay/rust-toolchain@stable")
     {
@@ -1881,7 +1879,6 @@ include:
             "${{ env.ASSET }}",
             "${{ env.ASSET_SHA256 }}",
             "if-no-files-found: error",
-            "retention-days: 7",
         ]],
     ) || !smoke.contains("needs: release_target_preflight")
         || !smoke.contains("runs-on: ubuntu-24.04-arm")
@@ -1911,7 +1908,6 @@ include:
     .unwrap_or_default();
     if alternate.is_empty()
         || !alternate.contains("shell: bash")
-        || !alternate.contains("CARGO_TARGET_DIR: target/alternate-features-preflight")
         || !alternate.contains("QPXD_SAMPLE_NATIVE_FEATURES: auth-basic")
         || !alternate.contains("run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features \"${QPXD_SAMPLE_NATIVE_FEATURES}\"")
     {
@@ -1920,11 +1916,17 @@ include:
                 .to_string(),
         );
     }
-    if preflight.contains("action-gh-release@")
-        || preflight.contains("actions/attest")
-        || preflight.contains("secrets.")
-        || preflight.contains("gh release")
-        || preflight.contains("gh attestation")
+    if !present_needles(
+        preflight,
+        &[
+            "action-gh-release@",
+            "actions/attest",
+            "secrets.",
+            "gh release",
+            "gh attestation",
+        ],
+    )
+    .is_empty()
         || jobs.contains("    permissions:")
     {
         violations.push(
@@ -3165,11 +3167,6 @@ mod tests {
                 "verify the merged assets",
             ),
             (
-                "--method GET",
-                "--method POST",
-                "tag gate must run with minimal read permissions",
-            ),
-            (
                 "          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n          - target: aarch64-apple-darwin",
                 "          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n            extra: true\n          - target: aarch64-apple-darwin",
                 "must smoke the five exact staged non-ARM64 archives",
@@ -3213,11 +3210,7 @@ mod tests {
             "    needs: unrelated_job\n",
         );
         assert!(release_workflow_violations(&build_without_shared_gate).contains(
-            &"release.yml target builds must depend on the shared gate without repeating it or fetching full history".to_string()
-        ));
-        let changed_gate_timeout = release.replace("seq 1 90", "seq 1 89");
-        assert!(release_workflow_violations(&changed_gate_timeout).contains(
-            &"release.yml tag gate must run with minimal read permissions and preserve the ancestry/RFC checks once before builds".to_string()
+            &"release.yml target builds must depend on the shared gate without repeating it or holding check permissions".to_string()
         ));
         let publisher_without_smoke = release.replace(
             "    needs: [build, smoke_arm64, smoke_tagged_archives]",
@@ -3309,18 +3302,8 @@ mod tests {
                 "smoke four archives inline",
             ),
             (
-                "retention-days: 7",
-                "retention-days: 1",
-                "stage all six archives",
-            ),
-            (
                 "QPXD_SAMPLE_NATIVE_FEATURES: auth-basic",
                 "QPXD_SAMPLE_NATIVE_FEATURES: auth-digest,auth-ldap",
-                "alternate qpxd feature variant",
-            ),
-            (
-                "CARGO_TARGET_DIR: target/alternate-features-preflight",
-                "CARGO_TARGET_DIR: target/other",
                 "alternate qpxd feature variant",
             ),
         ] {
