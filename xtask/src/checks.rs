@@ -138,12 +138,7 @@ pub(crate) fn check_dependency_policy_config(root: &Path) -> Result<()> {
     let value: toml::Value = toml::from_str(&content)
         .with_context(|| format!("failed to parse {}", deny_path.display()))?;
     let mut violations = dependency_policy_config_violations(&value);
-    let cargo_path = root.join("Cargo.toml");
-    let cargo_content = fs::read_to_string(&cargo_path)
-        .with_context(|| format!("failed to read {}", cargo_path.display()))?;
-    let cargo: toml::Value = toml::from_str(&cargo_content)
-        .with_context(|| format!("failed to parse {}", cargo_path.display()))?;
-    violations.extend(external_wildcard_dependency_violations(root, &cargo)?);
+    violations.extend(external_wildcard_dependency_violations(root)?);
     if !violations.is_empty() {
         bail!(
             "dependency policy config violations:\n{}",
@@ -306,28 +301,10 @@ fn dependency_policy_config_violations(value: &toml::Value) -> Vec<String> {
     violations
 }
 
-fn external_wildcard_dependency_violations(
-    root: &Path,
-    cargo: &toml::Value,
-) -> Result<Vec<String>> {
-    let Some(members) = cargo
-        .get("workspace")
-        .and_then(toml::Value::as_table)
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array)
-    else {
-        return Ok(vec!["Cargo.toml missing workspace.members".to_string()]);
-    };
-
+fn external_wildcard_dependency_violations(root: &Path) -> Result<Vec<String>> {
     let mut violations = Vec::new();
-    for member in members.iter().filter_map(toml::Value::as_str) {
-        if member.contains('*') {
-            continue;
-        }
-        let manifest_path = root.join(member).join("Cargo.toml");
-        if !manifest_path.exists() {
-            continue;
-        }
+    for member in workspace_member_crates(root)? {
+        let manifest_path = root.join(&member).join("Cargo.toml");
         let content = fs::read_to_string(&manifest_path)
             .with_context(|| format!("failed to read {}", manifest_path.display()))?;
         let manifest: toml::Value = toml::from_str(&content)
@@ -354,9 +331,10 @@ fn dependency_is_external_wildcard(dep: &toml::Value) -> bool {
         toml::Value::Table(table) => {
             !table.contains_key("workspace")
                 && !table.contains_key("path")
-                && table.get("version").is_none_or(|version| {
-                    version.as_str().is_none_or(|version| version.trim() == "*")
-                })
+                && table
+                    .get("version")
+                    .and_then(toml::Value::as_str)
+                    .is_none_or(|version| version.trim() == "*")
         }
         _ => false,
     }
@@ -2497,6 +2475,96 @@ fn path_is_anyhow_name(path: &syn::Path, name: &str, imports_anyhow_name: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_wildcard_classification_keeps_each_distinct_case() {
+        // (dependency spec, rejected because it is an external wildcard)
+        let cases = [
+            ("\"*\"", true),
+            ("\" * \"", true),
+            ("\"1\"", false),
+            ("{}", true), // no version: a git or bare table has nothing pinned
+            ("{ version = \"*\" }", true),
+            ("{ version = \"1\" }", false),
+            ("{ version = 1 }", true), // malformed version fails closed
+            ("{ workspace = true }", false),
+            ("{ path = \"../qpx-core\" }", false),
+            (
+                "{ git = \"https://example.invalid/qpx\", rev = \"abc\" }",
+                true,
+            ),
+            (
+                "{ git = \"https://example.invalid/qpx\", version = \"1\" }",
+                false,
+            ),
+            (
+                "{ package = \"renamed\", version = \"*\", optional = true }",
+                true,
+            ),
+        ];
+        for (spec, expected) in cases {
+            let document: toml::Value = toml::from_str(&format!("dep = {spec}")).unwrap();
+            assert_eq!(
+                dependency_is_external_wildcard(&document["dep"]),
+                expected,
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_wildcard_violations_cover_every_member_dependency_section() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "qpx-xtask-wildcards-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let member = root.join("member");
+        fs::create_dir_all(&member).expect("create the fixture workspace");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member\"]\n",
+        )
+        .expect("write the workspace manifest");
+        fs::write(
+            member.join("Cargo.toml"),
+            r#"
+            [dependencies]
+            loose = "*"
+            inherited = { workspace = true }
+            local = { path = "../member" }
+
+            [dev-dependencies]
+            dev-loose = { version = "*" }
+
+            [build-dependencies]
+            build-loose = { git = "https://example.invalid/qpx", rev = "abc" }
+            "#,
+        )
+        .expect("write the member manifest");
+        let violations =
+            external_wildcard_dependency_violations(&root).expect("the fixture is readable");
+        assert_eq!(
+            violations,
+            [
+                "member/Cargo.toml dependencies.loose must use workspace, path, or an explicit version",
+                "member/Cargo.toml dev-dependencies.dev-loose must use workspace, path, or an explicit version",
+                "member/Cargo.toml build-dependencies.build-loose must use workspace, path, or an explicit version",
+            ]
+        );
+
+        // A member directory without a manifest must fail closed, not be skipped.
+        fs::remove_file(member.join("Cargo.toml")).expect("remove the member manifest");
+        let error = external_wildcard_dependency_violations(&root)
+            .expect_err("a member without a manifest must fail closed");
+        assert!(
+            error.to_string().contains("member/Cargo.toml"),
+            "unexpected error: {error}"
+        );
+        fs::remove_dir_all(&root).expect("remove the fixture workspace");
+    }
 
     #[test]
     fn content_length_backstop_rejects_explicit_reads_even_alongside_owner_calls() {
