@@ -105,7 +105,7 @@ check_crate() {
 # shared public claim-mapping type used by both Bearer and signed assertions (replacing the
 # Bearer-only claims name). qpx verifies external credentials/assertions and maps them into
 # its decision-service context; qid retains identity issuance, sessions and user policy.
-check_crate qpx-core f13c7d1a138fd6bfd9971e66dfba5ba741f49de876d95ff39751f9706d2c1ec6
+check_crate qpx-core 269628e909cd7a1d050c54430664b85c328b7631f3813fccb0c1012fabec87ea
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
