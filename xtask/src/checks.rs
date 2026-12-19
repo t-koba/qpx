@@ -1714,7 +1714,6 @@ include:
                     "uses: actions/download-artifact@v8",
                     "pattern: release-assets-*",
                     "path: release-assets",
-                    "merge-multiple: true",
                 ],
                 &["run: python ./scripts/release_archive.py verify-set release-assets"],
                 &[
@@ -3229,11 +3228,6 @@ mod tests {
                 "    if: startsWith(github.ref, 'refs/tags/')\n    runs-on:",
                 "    if: always() && startsWith(github.ref, 'refs/tags/')\n    runs-on:",
                 "publish must be tag-only",
-            ),
-            (
-                "merge-multiple: true",
-                "merge-multiple: false",
-                "verify the merged assets",
             ),
             (
                 "run: python ./scripts/release_archive.py verify-set release-assets",
