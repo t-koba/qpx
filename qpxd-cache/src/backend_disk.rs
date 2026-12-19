@@ -1819,9 +1819,7 @@ fn cache_file_id_from_path(root: &Path, path: &Path) -> Option<DiskCacheFileId> 
     }
     let mut digest = [0_u8; 32];
     for (index, pair) in encoded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        digest[index] = decode_hex_nibble(pair[0])?
-            .checked_mul(16)?
-            .checked_add(decode_hex_nibble(pair[1])?)?;
+        digest[index] = (decode_hex_nibble(pair[0])? << 4) | decode_hex_nibble(pair[1])?;
     }
     let id = DiskCacheFileId(digest);
     // The stem is already the canonical lowercase hex of the id, so comparing
