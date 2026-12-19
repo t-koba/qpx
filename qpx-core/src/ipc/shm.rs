@@ -118,25 +118,25 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for component in dir.components() {
         current.push(component.as_os_str());
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    current = resolve_trusted_symlink_component(&current, &meta)?;
-                    continue;
-                }
-                if !meta.is_dir() {
-                    return Err(IpcShmError::NotDirectory {
-                        path: current.clone(),
-                    });
-                }
-                reject_untrusted_dir_component(&current, &meta)?;
-            }
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|source| IpcShmError::CreateDir {
+                match fs::create_dir(&current) {
+                    Ok(()) => set_private_dir_permissions(&current)?,
+                    // Another qpx process may create the same shared directory
+                    // first; its directory is validated below like any existing one.
+                    Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(source) => {
+                        return Err(IpcShmError::CreateDir {
+                            path: current.clone(),
+                            source,
+                        });
+                    }
+                }
+                fs::symlink_metadata(&current).map_err(|source| IpcShmError::InspectPath {
                     path: current.clone(),
                     source,
-                })?;
-                set_private_dir_permissions(&current)?;
+                })?
             }
             Err(source) => {
                 return Err(IpcShmError::InspectPath {
@@ -144,7 +144,17 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
                     source,
                 });
             }
+        };
+        if meta.file_type().is_symlink() {
+            current = resolve_trusted_symlink_component(&current, &meta)?;
+            continue;
         }
+        if !meta.is_dir() {
+            return Err(IpcShmError::NotDirectory {
+                path: current.clone(),
+            });
+        }
+        reject_untrusted_dir_component(&current, &meta)?;
     }
     Ok(())
 }
