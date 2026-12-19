@@ -2264,8 +2264,7 @@ fn collect_public_anyhow_items(
             }
             syn::Item::Type(item)
                 if is_public(&item.vis)
-                    && (type_path_is_anyhow_error(item.ty.as_ref(), imports_anyhow_error)
-                        || type_path_is_anyhow_result(item.ty.as_ref(), imports_anyhow_result)
+                    && (type_path_is_anyhow_result(item.ty.as_ref(), imports_anyhow_result)
                         || type_contains_anyhow_error(item.ty.as_ref(), imports_anyhow_error)) =>
             {
                 violations.push(format!("{rel}: pub type {module_path}{}", item.ident));
@@ -2416,13 +2415,6 @@ fn use_tree_mentions_name(tree: &syn::UseTree, imported_name: &str) -> bool {
         syn::UseTree::Path(path) => use_tree_mentions_name(path.tree.as_ref(), imported_name),
         _ => false,
     }
-}
-
-fn type_path_is_anyhow_error(ty: &Type, imports_anyhow_error: bool) -> bool {
-    let Type::Path(path) = ty else {
-        return false;
-    };
-    path_is_anyhow_name(&path.path, "Error", imports_anyhow_error)
 }
 
 fn type_path_is_anyhow_result(ty: &Type, imports_anyhow_result: bool) -> bool {
@@ -3787,6 +3779,11 @@ mod tests {
                 "imported public result alias",
                 "use anyhow::Result;\npub type BadAlias<T> = Result<T>;",
                 &["test.rs: pub type BadAlias"],
+            ),
+            (
+                "public anyhow error alias",
+                "pub type Bad = anyhow::Error;",
+                &["test.rs: pub type Bad"],
             ),
             (
                 "public anyhow reexport",
