@@ -1,6 +1,6 @@
 # Forward/Reverse Dispatch Refactor Spike
 
-This note records the Phase 3g spike from `plan-p3.md`: forward and reverse HTTP
+This note records the forward/reverse dispatch refactor spike: forward and reverse HTTP
 dispatch share several mechanics, but they should not be fully merged. The safe
 target is a shared library of request dispatch stages plus thin mode-specific
 orchestration.
