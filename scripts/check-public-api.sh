@@ -105,13 +105,18 @@ check_crate() {
 # shared public claim-mapping type used by both Bearer and signed assertions (replacing the
 # Bearer-only claims name). qpx verifies external credentials/assertions and maps them into
 # its decision-service context; qid retains identity issuance, sessions and user policy.
-check_crate qpx-core 269628e909cd7a1d050c54430664b85c328b7631f3813fccb0c1012fabec87ea
+# The draft-05 WebTransport relay is retired: RateLimitApplyTo::Webtransport* variants
+# and the RuntimeConfig webtransport stream/datagram channel capacities are gone.
+check_crate qpx-core c2bed3f6881ac9f163ec9cebc8967437ff689b68a37816d156c984335ffc3bde
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
 # qpx-h3 Settings exposes `max_connection_duration` (default None = unlimited)
 # for the opt-in downstream H3 connection age cap. BACKEND_NAME is gone: the
 # backend name is internal, with no public caller.
-check_crate qpx-h3 3ae59acba101bd7d3cf10777e71d0ba93df180ef863a617518c4094221edf05c
+# The same retirement removed Protocol::WebTransport, WebTransportSession, its bidi/uni
+# stream wrappers, the OpenStreams webtransport openers, the Settings webtransport
+# fields and RequestHandler::handle_webtransport_connect.
+check_crate qpx-h3 a308dec69c97adf196b89b952343b31502bacba41070109181811e007ec18b29
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97
