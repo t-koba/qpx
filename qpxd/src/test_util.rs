@@ -3,6 +3,12 @@ use std::net::SocketAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use qpx_core::config::{
+    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceContractConfig,
+    DecisionServiceDriver, DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
+    DecisionServiceSchemasConfig,
+};
+
 pub(crate) fn decode_gzip(bytes: &[u8]) -> String {
     let mut decoder = flate2::read::GzDecoder::new(bytes);
     let mut out = String::new();
@@ -240,4 +246,49 @@ pub(crate) fn changed_host_control() -> std::sync::Arc<qpx_core::rules::Compiled
         )
         .unwrap(),
     )
+}
+
+/// Decision-service configuration shared by authz tests: schema-mapped HTTP
+/// contract returning an enforceable decision and an optional rate-limit profile.
+pub(crate) fn test_decision_service_config(name: &str, endpoint: String) -> DecisionServiceConfig {
+    DecisionServiceConfig {
+        name: name.to_string(),
+        endpoint,
+        timeout_ms: 1_000,
+        max_response_bytes: 1024 * 1024,
+        contract: DecisionServiceContractConfig {
+            driver: DecisionServiceDriver::SchemaMappedHttp,
+            profile_id: "test".to_string(),
+            contract_id: None,
+            schemas: DecisionServiceSchemasConfig::default(),
+        },
+        schema_resolution: Default::default(),
+        request_mapping: Vec::new(),
+        response_mapping: vec![
+            DecisionServiceMappingRuleConfig {
+                target_document: DecisionServiceMappingTargetDocument::EnforceableEffect,
+                target: "/decision".to_string(),
+                source: Some("$.decision_response.decision".to_string()),
+                literal: None,
+                value_map: Default::default(),
+                optional: false,
+            },
+            DecisionServiceMappingRuleConfig {
+                target_document: DecisionServiceMappingTargetDocument::EnforceableEffect,
+                target: "/rate_limit_profile".to_string(),
+                source: Some("$.decision_response.rate_limit_profile".to_string()),
+                literal: None,
+                value_map: Default::default(),
+                optional: true,
+            },
+        ],
+        pep_signal: Default::default(),
+        capability: DecisionServiceCapabilityConfig {
+            effects: vec!["allow".to_string(), "rate_limit_profile".to_string()],
+            ..Default::default()
+        },
+        auth: Default::default(),
+        cache: Default::default(),
+        signal_extensions: serde_json::Value::Object(Default::default()),
+    }
 }
