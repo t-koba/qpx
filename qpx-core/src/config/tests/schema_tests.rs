@@ -3166,18 +3166,3 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
         assert_schema_and_loader_agree(&config, valid, label);
     }
 }
-
-#[test]
-fn derived_schema_root_matches_the_config_input_schema() {
-    let hand = canonical_schema_value();
-    let derived = crate::config::types::derived_schema_for_test();
-    let keys = |value: &serde_json::Value| -> std::collections::BTreeSet<String> {
-        value["properties"]
-            .as_object()
-            .expect("schema root has properties")
-            .keys()
-            .cloned()
-            .collect()
-    };
-    assert_eq!(keys(&hand), keys(&derived));
-}

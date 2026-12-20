@@ -632,7 +632,132 @@ enum RouteTargetConfig {
 }
 
 #[cfg(test)]
-pub(crate) fn derived_schema_for_test() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(ConfigInputFields))
-        .expect("the config input schema is a JSON value")
+mod input_schema_parity {
+    //! `canonical_schema_value` is still hand-written while the schema is migrated to
+    //! being derived from the input types. This ratchet keeps the derived schema in step:
+    //! the drift list below records properties the hand-written schema still omits and
+    //! must only shrink - fixing one makes this test fail until its entry is removed.
+    use super::*;
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    const KNOWN_DRIFT: &[&str] = &[
+        "derived-only .identity.auth_realm",
+        "derived-only .identity.generated_user_agent",
+        "derived-only .identity.metrics_prefix",
+        "derived-only .identity.proxy_name",
+        "derived-only .messages.blocked",
+        "derived-only .messages.cache_miss",
+        "derived-only .messages.connect_udp_disabled",
+        "derived-only .messages.forbidden",
+        "derived-only .messages.ftp_disabled",
+        "derived-only .messages.proxy_auth_required",
+        "derived-only .messages.proxy_error",
+        "derived-only .messages.reverse_error",
+        "derived-only .messages.trace_disabled",
+        "derived-only .messages.unsupported_ftp_method",
+        "derived-only .messages.upstream_connect_udp_failed",
+        "derived-only .security.destination.defaults.conflict_mode",
+        "derived-only .security.destination.defaults.merge_mode",
+        "derived-only .security.destination.defaults.precedence",
+    ];
+
+    fn resolve<'a>(doc: &'a Value, mut node: &'a Value) -> &'a Value {
+        for _ in 0..16 {
+            let Some(reference) = node.get("$ref").and_then(|v| v.as_str()) else {
+                return node;
+            };
+            let name = reference.strip_prefix("#/$defs/").expect("local refs only");
+            node = &doc["$defs"][name];
+        }
+        panic!("$ref cycle");
+    }
+
+    fn property_keys(doc: &Value, node: &Value, out: &mut BTreeSet<String>) {
+        let node = resolve(doc, node);
+        if let Some(properties) = node.get("properties").and_then(|v| v.as_object()) {
+            out.extend(properties.keys().cloned());
+        }
+        for key in ["anyOf", "allOf", "oneOf"] {
+            if let Some(branches) = node.get(key).and_then(|v| v.as_array()) {
+                for branch in branches {
+                    property_keys(doc, branch, out);
+                }
+            }
+        }
+    }
+
+    fn first_properties(doc: &Value, node: &Value) -> Option<serde_json::Map<String, Value>> {
+        let node = resolve(doc, node);
+        if let Some(properties) = node.get("properties").and_then(|v| v.as_object()) {
+            return Some(properties.clone());
+        }
+        for key in ["anyOf", "allOf", "oneOf"] {
+            if let Some(branches) = node.get(key).and_then(|v| v.as_array()) {
+                for branch in branches {
+                    if let Some(properties) = first_properties(doc, branch) {
+                        return Some(properties);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn walk(
+        hand_doc: &Value,
+        derived_doc: &Value,
+        hand: &Value,
+        derived: &Value,
+        path: &str,
+        mismatches: &mut Vec<String>,
+    ) {
+        let mut hand_keys = BTreeSet::new();
+        property_keys(hand_doc, hand, &mut hand_keys);
+        let mut derived_keys = BTreeSet::new();
+        property_keys(derived_doc, derived, &mut derived_keys);
+        for key in hand_keys.difference(&derived_keys) {
+            mismatches.push(format!("hand-only {path}.{key}"));
+        }
+        for key in derived_keys.difference(&hand_keys) {
+            mismatches.push(format!("derived-only {path}.{key}"));
+        }
+        let (Some(hand_properties), Some(derived_properties)) = (
+            first_properties(hand_doc, hand),
+            first_properties(derived_doc, derived),
+        ) else {
+            return;
+        };
+        for (key, hand_child) in &hand_properties {
+            if let Some(derived_child) = derived_properties.get(key) {
+                walk(
+                    hand_doc,
+                    derived_doc,
+                    hand_child,
+                    derived_child,
+                    &format!("{path}.{key}"),
+                    mismatches,
+                );
+            }
+        }
+        if let (Some(hand_child), Some(derived_child)) = (hand.get("items"), derived.get("items")) {
+            walk(
+                hand_doc,
+                derived_doc,
+                hand_child,
+                derived_child,
+                &format!("{path}[]"),
+                mismatches,
+            );
+        }
+    }
+
+    #[test]
+    fn derived_input_schema_matches_the_hand_written_one() {
+        let hand = super::schema::canonical_schema_value();
+        let derived = serde_json::to_value(schemars::schema_for!(ConfigInputFields)).unwrap();
+        let mut mismatches = Vec::new();
+        walk(&hand, &derived, &hand, &derived, "", &mut mismatches);
+        assert_eq!(mismatches, KNOWN_DRIFT);
+    }
 }
