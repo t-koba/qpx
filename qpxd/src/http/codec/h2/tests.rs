@@ -469,61 +469,33 @@ async fn received_h2_content_length_fields(headers: http::HeaderMap) -> Vec<Stri
 }
 
 #[tokio::test]
-async fn h2_response_writes_one_canonical_content_length_field_for_a_comma_list() {
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // a comma list of equal members leaves as one field whose value is
-    // the resolved decimal.
-    let mut headers = http::HeaderMap::new();
-    headers.append(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("42, 42"),
-    );
+async fn h2_response_writes_one_canonical_content_length_field() {
+    // RFC 9110 section 8.6: a sender writes one decimal value, so a comma
+    // list or a repeated field leaves as one field with the resolved
+    // decimal, an already-canonical value passes through, and a response
+    // that carried no field carries none on the wire.
+    for (case, values, expected) in [
+        ("comma list", &["42, 42"][..], &["42"][..]),
+        ("two values", &["42", "42"][..], &["42"][..]),
+        ("single canonical", &["42"][..], &["42"][..]),
+        ("absent", &[][..], &[][..]),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        for value in values {
+            headers.append(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from_static(value),
+            );
+        }
 
-    let fields = received_h2_content_length_fields(headers).await;
+        let fields = received_h2_content_length_fields(headers).await;
 
-    assert_eq!(fields, vec!["42"]);
-}
-
-#[tokio::test]
-async fn h2_response_writes_one_canonical_content_length_field_for_two_values() {
-    // RFC 9110 section 8.6: the field is one field, so two values that
-    // carried it leave as one field whose value is the resolved decimal.
-    let mut headers = http::HeaderMap::new();
-    headers.append(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("42"),
-    );
-    headers.append(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("42"),
-    );
-
-    let fields = received_h2_content_length_fields(headers).await;
-
-    assert_eq!(fields, vec!["42"]);
-}
-
-#[tokio::test]
-async fn h2_response_keeps_a_single_content_length_value() {
-    // A value that already is the canonical one reaches the wire as it
-    // was received.
-    let mut headers = http::HeaderMap::new();
-    headers.append(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("42"),
-    );
-
-    let fields = received_h2_content_length_fields(headers).await;
-
-    assert_eq!(fields, vec!["42"]);
-}
-
-#[tokio::test]
-async fn h2_response_does_not_invent_a_content_length() {
-    // A response that carried no field carries none on the wire.
-    let fields = received_h2_content_length_fields(http::HeaderMap::new()).await;
-
-    assert!(fields.is_empty());
+        assert_eq!(
+            fields.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1399,52 +1371,102 @@ fn h2_header_list_cap_matches_h1_edge_cap() {
 }
 
 #[tokio::test]
-async fn h2_server_refuses_header_list_over_transport_cap() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr: SocketAddr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.expect("accept");
-        let mut builder = h2::server::Builder::new();
-        tune_h2_server_builder_with(&mut builder, H2ServerTuning::default());
-        let mut conn = builder
-            .handshake::<_, bytes::Bytes>(socket)
-            .await
-            .expect("handshake");
-        // An oversized header block must not surface as a servable request:
-        // the transport records Oversize and refuses the stream.
-        match conn.accept().await {
-            None => "closed".to_string(),
-            Some(Ok((_request, _respond))) => "accepted".to_string(),
-            Some(Err(err)) => format!("accept-err: {err}"),
-        }
-    });
+async fn h2_server_refuses_requests_over_the_edge_caps() {
+    // Each case stays under the byte cap except where it targets it, so a
+    // servable request would prove the cap is not wired. The transport
+    // refuses an oversized header block before it surfaces a request; the
+    // semantic boundary refuses the field-count cases after it does.
+    let cases: [(&str, fn() -> ::http::Request<()>, bool); 3] = [
+        (
+            "oversized header list",
+            || {
+                ::http::Request::builder()
+                    .method("GET")
+                    .uri("https://reverse_edges.test/oversize")
+                    // Over the 128 KiB transport cap, well under the 16 MiB
+                    // h2-crate default.
+                    .header("x-big", "a".repeat(200 * 1024))
+                    .body(())
+                    .expect("request")
+            },
+            false,
+        ),
+        (
+            "many tiny fields",
+            || {
+                // 200 distinct tiny headers total ~2 KiB: far under the byte
+                // cap, over the 128-field edge cap.
+                let mut builder = ::http::Request::builder()
+                    .method("GET")
+                    .uri("https://reverse_edges.test/many-tiny");
+                for i in 0..200 {
+                    builder = builder.header(format!("x-tiny-{i:04}"), "b");
+                }
+                builder.body(()).expect("request")
+            },
+            true,
+        ),
+        (
+            "cookie split",
+            || {
+                // 200 tiny `cookie` fields total ~800B: far under the byte
+                // cap, over the 128-field edge cap.
+                let mut builder = ::http::Request::builder()
+                    .method("GET")
+                    .uri("https://reverse_edges.test/many-cookie");
+                for i in 0..200 {
+                    builder = builder.header("cookie", format!("a{i:04}=b"));
+                }
+                builder.body(()).expect("request")
+            },
+            true,
+        ),
+    ];
+    for (case, build, convert) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr: SocketAddr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept");
+            let mut builder = h2::server::Builder::new();
+            tune_h2_server_builder_with(&mut builder, H2ServerTuning::default());
+            let mut conn = builder
+                .handshake::<_, bytes::Bytes>(socket)
+                .await
+                .expect("handshake");
+            match conn.accept().await {
+                None => "closed".to_string(),
+                Some(Ok((request, _respond))) => {
+                    if convert {
+                        match h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT) {
+                            Ok(_) => "accepted".to_string(),
+                            Err(err) => format!("convert-err: {err}"),
+                        }
+                    } else {
+                        "accepted".to_string()
+                    }
+                }
+                Some(Err(err)) => format!("accept-err: {err}"),
+            }
+        });
 
-    let socket = TcpStream::connect(addr).await.expect("connect");
-    let (mut client, connection) = h2::client::handshake(socket).await.expect("handshake");
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    client = client.ready().await.expect("ready");
-    // 200 KiB single header: over the 128 KiB transport cap, well under the
-    // 16 MiB h2-crate default, so acceptance would prove the cap is unset.
-    let big = "a".repeat(200 * 1024);
-    let request = ::http::Request::builder()
-        .method("GET")
-        .uri("https://reverse_edges.test/oversize")
-        .header("x-big", big)
-        .body(())
-        .expect("request");
-    let (response_future, _) = client.send_request(request, true).expect("send");
-    let client_outcome = match response_future.await {
-        Ok(_) => "accepted".to_string(),
-        Err(err) => format!("client-err: {err}"),
-    };
-    let server_outcome = server.await.expect("server");
-    assert_ne!(
-        server_outcome.as_str(),
-        "accepted",
-        "oversized H2 header list must be refused at the transport, got server={server_outcome} client={client_outcome}",
-    );
+        let socket = TcpStream::connect(addr).await.expect("connect");
+        let (client, connection) = h2::client::handshake(socket).await.expect("handshake");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut client = client.ready().await.expect("ready");
+        let (response_future, _) = client.send_request(build(), true).expect("send");
+        let client_outcome = match response_future.await {
+            Ok(_) => "accepted".to_string(),
+            Err(err) => format!("client-err: {err}"),
+        };
+        let server_outcome = server.await.expect("server");
+        assert_ne!(
+            server_outcome.as_str(),
+            "accepted",
+            "{case} must be refused at the edge cap, got server={server_outcome} client={client_outcome}",
+        );
+    }
 }
 
 #[test]
@@ -1470,60 +1492,6 @@ fn h2_header_count_cap_matches_h1_edge_cap() {
     assert_eq!(
         H2_MAX_HEADER_COUNT, 128,
         "H2 decoded-field cap must stay aligned with the H1 edge cap",
-    );
-}
-
-#[tokio::test]
-async fn h2_server_refuses_header_count_over_edge_cap() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr: SocketAddr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.expect("accept");
-        let mut builder = h2::server::Builder::new();
-        tune_h2_server_builder_with(&mut builder, H2ServerTuning::default());
-        let mut conn = builder
-            .handshake::<_, bytes::Bytes>(socket)
-            .await
-            .expect("handshake");
-        // Many tiny fields fit well within the 128 KiB byte cap but must not
-        // surface as a servable request: the semantic boundary refuses them.
-        match conn.accept().await {
-            None => "closed".to_string(),
-            Some(Ok((request, _respond))) => {
-                match h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT) {
-                    Ok(_) => "accepted".to_string(),
-                    Err(err) => format!("convert-err: {err}"),
-                }
-            }
-            Some(Err(err)) => format!("accept-err: {err}"),
-        }
-    });
-
-    let socket = TcpStream::connect(addr).await.expect("connect");
-    let (mut client, connection) = h2::client::handshake(socket).await.expect("handshake");
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    client = client.ready().await.expect("ready");
-    // 200 distinct tiny headers total ~2 KiB: far under the byte cap, over the
-    // 128-field edge cap, so acceptance would prove the count gap is open.
-    let mut builder = ::http::Request::builder()
-        .method("GET")
-        .uri("https://reverse_edges.test/many-tiny");
-    for i in 0..200 {
-        builder = builder.header(format!("x-tiny-{i:04}"), "b");
-    }
-    let request = builder.body(()).expect("request");
-    let (response_future, _) = client.send_request(request, true).expect("send");
-    let client_outcome = match response_future.await {
-        Ok(_) => "accepted".to_string(),
-        Err(err) => format!("client-err: {err}"),
-    };
-    let server_outcome = server.await.expect("server");
-    assert_ne!(
-        server_outcome.as_str(),
-        "accepted",
-        "many-tiny-header H2 request must be refused at the count ceiling, got server={server_outcome} client={client_outcome}",
     );
 }
 
@@ -1560,59 +1528,6 @@ async fn h2_request_preserves_cookie_occurrences_for_policy() {
         .unwrap();
     let _ = client.send_request(request, true).unwrap();
     server.await.unwrap();
-}
-
-#[tokio::test]
-async fn h2_server_refuses_cookie_split_over_edge_cap() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr: SocketAddr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.expect("accept");
-        let mut builder = h2::server::Builder::new();
-        tune_h2_server_builder_with(&mut builder, H2ServerTuning::default());
-        let mut conn = builder
-            .handshake::<_, bytes::Bytes>(socket)
-            .await
-            .expect("handshake");
-        // Count all 200 Cookie fields at the transport ceiling (H1 parity).
-        match conn.accept().await {
-            None => "closed".to_string(),
-            Some(Ok((request, _respond))) => {
-                match h2_request_to_hyper(request, H2_BODY_IDLE_TIMEOUT) {
-                    Ok(_) => "accepted".to_string(),
-                    Err(err) => format!("convert-err: {err}"),
-                }
-            }
-            Some(Err(err)) => format!("accept-err: {err}"),
-        }
-    });
-
-    let socket = TcpStream::connect(addr).await.expect("connect");
-    let (mut client, connection) = h2::client::handshake(socket).await.expect("handshake");
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    client = client.ready().await.expect("ready");
-    // 200 tiny `cookie` fields total ~800B: far under the byte cap, over the
-    // 128-field edge cap.
-    let mut builder = ::http::Request::builder()
-        .method("GET")
-        .uri("https://reverse_edges.test/many-cookie");
-    for i in 0..200 {
-        builder = builder.header("cookie", format!("a{i:04}=b"));
-    }
-    let request = builder.body(()).expect("request");
-    let (response_future, _) = client.send_request(request, true).expect("send");
-    let client_outcome = match response_future.await {
-        Ok(_) => "accepted".to_string(),
-        Err(err) => format!("client-err: {err}"),
-    };
-    let server_outcome = server.await.expect("server");
-    assert_ne!(
-        server_outcome.as_str(),
-        "accepted",
-        "cookie-split H2 request must be refused at the count ceiling, got server={server_outcome} client={client_outcome}",
-    );
 }
 
 #[test]
