@@ -1376,7 +1376,9 @@ async fn h2_server_refuses_requests_over_the_edge_caps() {
     // servable request would prove the cap is not wired. The transport
     // refuses an oversized header block before it surfaces a request; the
     // semantic boundary refuses the field-count cases after it does.
-    let cases: [(&str, fn() -> ::http::Request<()>, bool); 3] = [
+    // (case label, request builder, whether the semantic boundary converts it)
+    type Case = (&'static str, fn() -> ::http::Request<()>, bool);
+    let cases: [Case; 3] = [
         (
             "oversized header list",
             || {
