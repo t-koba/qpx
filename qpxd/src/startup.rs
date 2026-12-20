@@ -390,7 +390,7 @@ pub(crate) fn init_template_yaml(template: InitTemplate) -> &'static str {
 }
 
 pub(crate) fn print_config_schema(format: SchemaFormat) -> Result<()> {
-    let schema = qpx_core::config::canonical_schema_value();
+    let schema = qpx_core::config::input_schema_value();
     match format {
         SchemaFormat::Json => println!("{}", serde_json::to_string_pretty(&schema)?),
         SchemaFormat::Yaml => println!("{}", serde_yaml::to_string(&schema)?),

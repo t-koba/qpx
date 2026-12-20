@@ -72,6 +72,7 @@ pub use types::{
     UnknownLengthExactSizePolicy, UntrustedForwardedChainPolicy, UpstreamConfig,
     UpstreamDiscoveryConfig, UpstreamDiscoveryKind, UpstreamTlsTrustConfig,
     UpstreamTlsTrustProfileConfig, WebDavOriginConfig, XdpConfig, canonical_schema_value,
+    input_schema_value,
 };
 
 #[cfg(test)]

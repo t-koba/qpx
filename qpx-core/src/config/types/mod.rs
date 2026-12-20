@@ -29,7 +29,7 @@ pub use self::cache::{
 pub(crate) use self::canonical::derived_schema_for_test;
 pub use self::canonical::{
     DecisionConfig, HttpGlobalConfig, HttpModuleChainConfig, SecurityConfig, TelemetryConfig,
-    TrafficConfig, canonical_schema_value,
+    TrafficConfig, canonical_schema_value, input_schema_value,
 };
 pub use self::core::{
     GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode, IdentityConfig,

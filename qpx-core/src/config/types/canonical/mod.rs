@@ -104,6 +104,25 @@ mod schema;
 
 pub use schema::canonical_schema_value;
 
+/// The public configuration schema, derived from the input types.
+pub fn input_schema_value() -> serde_json::Value {
+    fn strip_titles(node: &mut serde_json::Value) {
+        match node {
+            serde_json::Value::Object(map) => {
+                map.remove("title");
+                map.values_mut().for_each(strip_titles);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip_titles),
+            _ => {}
+        }
+    }
+    let mut schema =
+        serde_json::to_value(schemars::schema_for!(ConfigInputFields)).expect("schema serializes");
+    strip_titles(&mut schema);
+    schema["title"] = serde_json::json!("qpxd canonical configuration");
+    schema
+}
+
 type ModuleChainRegistry = HashMap<String, Vec<HttpModuleConfig>>;
 
 fn build_module_chain_registry(chains: &[HttpModuleChainConfig]) -> Result<ModuleChainRegistry> {

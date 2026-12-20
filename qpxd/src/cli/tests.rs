@@ -65,7 +65,7 @@ fn init_templates_are_valid_canonical_configs() {
 
 #[test]
 fn schema_command_covers_canonical_cli_surface() {
-    let schema = qpx_core::config::canonical_schema_value();
+    let schema = qpx_core::config::input_schema_value();
     assert_eq!(
         schema
             .pointer("/$schema")
@@ -73,26 +73,21 @@ fn schema_command_covers_canonical_cli_surface() {
         Some("https://json-schema.org/draft/2020-12/schema")
     );
     assert_eq!(
-        schema.pointer("/required"),
-        None,
-        "no root field is required"
+        schema.pointer("/title").and_then(serde_json::Value::as_str),
+        Some("qpxd canonical configuration")
     );
-    assert!(schema.pointer("/$defs/capturePolicy").is_some());
-    assert!(schema.pointer("/$defs/routeTarget/oneOf").is_some());
-    assert!(schema.pointer("/$defs/ipcBodyLimit").is_some());
-    assert!(schema.pointer("/$defs/originalDst").is_some());
+    assert!(schema.pointer("/properties/edges").is_some());
     assert_eq!(
         schema
-            .pointer("/$defs/httpModule/additionalProperties")
+            .pointer("/$defs/HttpModuleConfig/additionalProperties")
             .and_then(serde_json::Value::as_bool),
         Some(false)
     );
     assert!(
         schema
-            .pointer("/$defs/httpModule/properties/settings")
+            .pointer("/$defs/HttpModuleConfig/properties/settings")
             .is_some()
     );
-    assert!(schema.pointer("/properties/edges/items/oneOf").is_some());
 
     let json = serde_json::to_string_pretty(&schema).expect("json schema render");
     assert!(json.contains("\"kind\""));
@@ -102,8 +97,8 @@ fn schema_command_covers_canonical_cli_surface() {
     assert!(json.contains("\"module_chains\""));
 
     let yaml = serde_yaml::to_string(&schema).expect("yaml schema render");
-    assert!(yaml.contains("capturePolicy"));
-    assert!(yaml.contains("routeTarget"));
+    assert!(yaml.contains("HttpModuleConfig"));
+    assert!(yaml.contains("EdgeInputConfig"));
 }
 
 #[test]
