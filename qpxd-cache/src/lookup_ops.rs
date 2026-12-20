@@ -105,72 +105,82 @@ pub async fn lookup(
 
     let namespace = cache_namespace(policy, "default");
     let namespace = namespace.as_str();
-    if can_use_hot_response_candidate(request_method, &req) {
-        let storage_key = key.primary_index_storage_key_arc();
-        let lookup_time_ms = now_millis();
-        if let Some(candidate) =
-            backend.get_response_candidate(namespace, storage_key.as_ref(), lookup_time_ms)?
-            && matches_candidate(
-                request_headers,
-                key.content_digest.as_deref(),
-                candidate.envelope.as_ref(),
-                policy,
-                &req,
-                request_method,
-            )
-            && matches!(
-                classify_for_request(&req, candidate.envelope.as_ref(), lookup_time_ms),
-                CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
-            )
-        {
-            return Ok(LookupOutcome::Hit(
-                response_from_envelope_for_request_with_body(
-                    request_method,
-                    &req,
+    let looked_up: Result<LookupOutcome> = async {
+        if can_use_hot_response_candidate(request_method, &req) {
+            let storage_key = key.primary_index_storage_key_arc();
+            let lookup_time_ms = now_millis();
+            if let Some(candidate) =
+                backend.get_response_candidate(namespace, storage_key.as_ref(), lookup_time_ms)?
+                && matches_candidate(
+                    request_headers,
+                    key.content_digest.as_deref(),
                     candidate.envelope.as_ref(),
-                    now_millis(),
-                    "HIT",
-                    candidate.body.body,
-                    candidate.body.len,
-                )?,
-            ));
-        }
-    }
-    let lookup = Lookup {
-        backend,
-        namespace,
-        requested_key: key,
-        request_method,
-        request_headers,
-        req: &req,
-        policy,
-        content_digest: key.content_digest.as_deref(),
-        revalidations,
-    };
-    if let Some(outcome) = lookup.exact(key).await? {
-        return Ok(outcome);
-    }
-    // A nonempty HEAD index may contain only unusable entries.
-    if *request_method == Method::HEAD
-        && let Some(outcome) = lookup.exact(&key.with_method_group("GET")).await?
-    {
-        return Ok(outcome);
-    }
-
-    // Inconsistent or inaccessible secondary state must not affect exact URI
-    // cache semantics, or turn a miss into an unvalidated cross-query hit.
-    match no_vary_search::candidates(backend.as_ref(), namespace, key).await {
-        Ok(candidates) => {
-            let candidates = candidates
-                .iter()
-                .map(|(key, variant, envelope)| (key, variant, envelope.as_ref()));
-            if let Some(outcome) = lookup.evaluate(candidates).await? {
-                return Ok(outcome);
+                    policy,
+                    &req,
+                    request_method,
+                )
+                && matches!(
+                    classify_for_request(&req, candidate.envelope.as_ref(), lookup_time_ms),
+                    CacheEntryDisposition::ServeFresh | CacheEntryDisposition::ServeStale
+                )
+            {
+                return Ok(LookupOutcome::Hit(
+                    response_from_envelope_for_request_with_body(
+                        request_method,
+                        &req,
+                        candidate.envelope.as_ref(),
+                        now_millis(),
+                        "HIT",
+                        candidate.body.body,
+                        candidate.body.len,
+                    )?,
+                ));
             }
         }
-        Err(error) => tracing::warn!(?error, "No-Vary-Search index lookup failed"),
+        let lookup = Lookup {
+            backend,
+            namespace,
+            requested_key: key,
+            request_method,
+            request_headers,
+            req: &req,
+            policy,
+            content_digest: key.content_digest.as_deref(),
+            revalidations,
+        };
+        if let Some(outcome) = lookup.exact(key).await? {
+            return Ok(outcome);
+        }
+        // A nonempty HEAD index may contain only unusable entries.
+        if *request_method == Method::HEAD
+            && let Some(outcome) = lookup.exact(&key.with_method_group("GET")).await?
+        {
+            return Ok(outcome);
+        }
+
+        // Inconsistent or inaccessible secondary state must not affect exact URI
+        // cache semantics, or turn a miss into an unvalidated cross-query hit.
+        match no_vary_search::candidates(backend.as_ref(), namespace, key).await {
+            Ok(candidates) => {
+                let candidates = candidates
+                    .iter()
+                    .map(|(key, variant, envelope)| (key, variant, envelope.as_ref()));
+                if let Some(outcome) = lookup.evaluate(candidates).await? {
+                    return Ok(outcome);
+                }
+            }
+            Err(error) => tracing::warn!(?error, "No-Vary-Search index lookup failed"),
+        }
+        Ok(miss_or_only_if_cached(&req))
     }
-    Ok(miss_or_only_if_cached(&req))
+    .await;
+    match looked_up {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            tracing::warn!(?error, "cache lookup failed; serving as a miss");
+            Ok(miss_or_only_if_cached(&req))
+        }
+    }
 }
 
 struct Lookup<'a> {

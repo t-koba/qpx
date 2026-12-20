@@ -1147,3 +1147,37 @@ async fn authorization_s_maxage_with_vary_is_partitioned_hit() {
         .expect("lookup");
     assert!(matches!(out_same, LookupOutcome::Hit(_)));
 }
+
+#[tokio::test]
+async fn backend_error_degrades_to_miss_and_respects_only_if_cached() {
+    let backend = Arc::new(MockBackend::new());
+    let mut backends: HashMap<String, Arc<dyn CacheBackend>> = HashMap::new();
+    backends.insert("b".to_string(), backend.clone());
+    let req = make_get_request("/backend-error");
+    let key = CacheRequestKey::for_lookup(&req, "http")
+        .expect("key")
+        .expect("some key");
+
+    backend.fail_next_get("");
+    let out = lookup(&req, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("a backend error must not fail the request");
+    assert!(matches!(out, LookupOutcome::Miss));
+
+    let mut only_cached = make_get_request("/backend-error");
+    only_cached.headers_mut().insert(
+        ord("cache-control"),
+        http::HeaderValue::from_static("only-if-cached"),
+    );
+    backend.fail_next_get("");
+    let out = lookup(
+        &only_cached,
+        &key,
+        &policy(),
+        &backends,
+        &test_revalidations(),
+    )
+    .await
+    .expect("a backend error must not fail the request");
+    assert!(matches!(out, LookupOutcome::OnlyIfCachedMiss));
+}
