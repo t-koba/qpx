@@ -32,6 +32,7 @@ pub struct LogOutputConfig {
     #[serde(default = "default_log_rotation")]
     pub rotation: String,
     #[serde(default = "default_log_rotation_count")]
+    #[schemars(range(min = 1))]
     pub rotation_count: usize,
 }
 
@@ -92,8 +93,10 @@ pub struct MetricsConfig {
     #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default = "default_metrics_max_concurrent_connections")]
+    #[schemars(range(min = 1))]
     pub max_concurrent_connections: usize,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub io_timeout_ms: Option<u64>,
 }
 
@@ -103,6 +106,7 @@ pub struct AcmeConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_acme_challenge")]
+    #[schemars(extend("enum" = ["http-01", "tls-alpn-01", "dns-01"]))]
     pub challenge: String,
     #[serde(default)]
     pub directory_url: Option<String>,
@@ -115,10 +119,13 @@ pub struct AcmeConfig {
     #[serde(default)]
     pub dns_hook: Option<AcmeDnsHookConfig>,
     #[serde(default = "default_acme_renew_before_days")]
+    #[schemars(range(min = 1))]
     pub renew_before_days: u64,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub failure_backoff_initial_secs: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub failure_backoff_max_secs: Option<u64>,
 }
 
@@ -159,6 +166,7 @@ pub struct AcmeDnsHookConfig {
     #[serde(default)]
     pub propagation_wait_secs: u64,
     #[serde(default = "default_acme_dns_hook_timeout_secs")]
+    #[schemars(range(min = 1))]
     pub timeout_secs: u64,
 }
 
@@ -174,6 +182,7 @@ pub struct OtelConfig {
     #[serde(default = "default_otel_level")]
     pub level: String,
     #[serde(default = "default_otel_sample_percent")]
+    #[schemars(range(max = 100))]
     pub sample_percent: u32,
     #[serde(default)]
     pub headers: HashMap<String, String>,

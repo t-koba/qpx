@@ -32,10 +32,13 @@ pub enum DestinationMergeMode {
 #[serde(deny_unknown_fields)]
 pub struct DestinationMinConfidenceConfig {
     #[serde(default)]
+    #[schemars(range(max = 100))]
     pub category: Option<u8>,
     #[serde(default)]
+    #[schemars(range(max = 100))]
     pub reputation: Option<u8>,
     #[serde(default)]
+    #[schemars(range(max = 100))]
     pub application: Option<u8>,
 }
 

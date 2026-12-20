@@ -691,65 +691,7 @@ mod input_schema_parity {
     /// Constraints the hand-written schema states that the derived schema does not
     /// carry yet. Entries are removed as the constraint moves onto the input types,
     /// never added: the list only shrinks.
-    const KNOWN_DRIFT: &[&str] = &[
-        ".acme.challenge:enum hand=[\"http-01\",\"tls-alpn-01\",\"dns-01\"]",
-        ".acme.dns_hook.timeout_secs:minimum hand=1 derived=0",
-        ".acme.failure_backoff_initial_secs:minimum hand=1 derived=0",
-        ".acme.failure_backoff_max_secs:minimum hand=1 derived=0",
-        ".acme.renew_before_days:minimum hand=1 derived=0",
-        ".runtime.acceptor_tasks_per_listener:maximum hand=18446744073709551615",
-        ".runtime.body_channel_capacity:maximum hand=18446744073709551615",
-        ".runtime.connect_handshake_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.datagram_channel_capacity:maximum hand=18446744073709551615",
-        ".runtime.dns_query_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.dns_ttl_fallback_secs:maximum hand=18446744073709551615",
-        ".runtime.h3_origin_pool_max_connections_per_origin:maximum hand=18446744073709551615",
-        ".runtime.h3_origin_pool_max_inflight_streams_per_connection:maximum hand=18446744073709551615",
-        ".runtime.h3_read_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.h3_request_body_drain.max_concurrent:maximum hand=18446744073709551615",
-        ".runtime.h3_request_body_drain.max_concurrent:minimum hand=1 derived=0",
-        ".runtime.h3_request_body_drain.timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.h3_request_body_drain.timeout_ms:minimum hand=1 derived=0",
-        ".runtime.h3_send_window_bytes:maximum hand=18446744073709551615",
-        ".runtime.http1_max_header_bytes:maximum hand=18446744073709551615",
-        ".runtime.http_header_read_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.idle_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.max_blocking_threads:maximum hand=18446744073709551615",
-        ".runtime.max_concurrent_connections:maximum hand=18446744073709551615",
-        ".runtime.max_connection_duration_ms:maximum hand=18446744073709551615",
-        ".runtime.max_ftp_concurrency:maximum hand=18446744073709551615",
-        ".runtime.max_grpc_message_bytes:maximum hand=18446744073709551615",
-        ".runtime.max_h3_request_body_bytes:maximum hand=18446744073709551615",
-        ".runtime.max_h3_response_body_bytes:maximum hand=18446744073709551615",
-        ".runtime.max_h3_streams_per_connection:maximum hand=18446744073709551615",
-        ".runtime.max_upstream_connection_duration_ms:maximum hand=18446744073709551615",
-        ".runtime.nameserver_cache_ttl_secs:maximum hand=18446744073709551615",
-        ".runtime.rate_limit_entry_ttl_secs:maximum hand=18446744073709551615",
-        ".runtime.sse.idle_timeout_ms:minimum hand=1 derived=0",
-        ".runtime.sse.max_event_id_bytes:maximum hand=4096",
-        ".runtime.sse.max_event_id_bytes:minimum hand=1 derived=0",
-        ".runtime.sse.max_line_bytes:maximum hand=65536",
-        ".runtime.sse.max_line_bytes:minimum hand=1 derived=0",
-        ".runtime.sse.max_stream_duration_ms:maximum hand=2592000000",
-        ".runtime.sse.max_stream_duration_ms:minimum hand=1 derived=0",
-        ".runtime.tls_peek_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.tunnel_idle_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.upgrade_drain_deadline_secs:maximum hand=18446744073709551615",
-        ".runtime.upgrade_wait_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.upstream_http_timeout_ms:maximum hand=18446744073709551615",
-        ".runtime.upstream_max_idle_connections_per_origin:maximum hand=18446744073709551615",
-        ".runtime.upstream_proxy_max_concurrent_per_endpoint:maximum hand=18446744073709551615",
-        ".runtime.worker_threads:maximum hand=18446744073709551615",
-        ".security.destination.defaults.min_confidence.application:maximum hand=100 derived=255",
-        ".security.destination.defaults.min_confidence.category:maximum hand=100 derived=255",
-        ".security.destination.defaults.min_confidence.reputation:maximum hand=100 derived=255",
-        ".telemetry.access_log.rotation_count:minimum hand=1 derived=0",
-        ".telemetry.audit_log.rotation_count:minimum hand=1 derived=0",
-        ".telemetry.metrics.io_timeout_ms:maximum hand=18446744073709551615",
-        ".telemetry.metrics.io_timeout_ms:minimum hand=1 derived=0",
-        ".telemetry.metrics.max_concurrent_connections:minimum hand=1 derived=0",
-        ".telemetry.otel.sample_percent:maximum hand=100",
-    ];
+    const KNOWN_DRIFT: &[&str] = &[];
 
     const CONSTRAINT_KEYS: [&str; 11] = [
         "minimum",
@@ -764,6 +706,22 @@ mod input_schema_parity {
         "const",
         "enum",
     ];
+
+    /// The largest value a Rust type can hold, as the JSON Schema format
+    /// schemars names it. A maximum equal to it states only the type's range.
+    fn type_maximum(format: Option<&str>) -> Option<u64> {
+        Some(match format? {
+            "uint8" => u64::from(u8::MAX),
+            "uint16" => u64::from(u16::MAX),
+            "uint32" => u64::from(u32::MAX),
+            "uint64" | "uint" => u64::MAX,
+            "int8" => i8::MAX as u64,
+            "int16" => i16::MAX as u64,
+            "int32" => i32::MAX as u64,
+            "int64" | "int" => i64::MAX as u64,
+            _ => return None,
+        })
+    }
 
     fn constraints_agree(hand: &Value, derived: &Value) -> bool {
         fn sorted(value: &Value) -> Value {
@@ -804,6 +762,12 @@ mod input_schema_parity {
                 (Some(h), Some(d)) if constraints_agree(h, d) => {}
                 (Some(h), Some(d)) => {
                     mismatches.push(format!("{path}:{key} hand={h} derived={d}"));
+                }
+                // A maximum equal to the field type's own range is implied.
+                (Some(h), None)
+                    if key == "maximum"
+                        && h.as_u64()
+                            == type_maximum(derived_node.get("format").and_then(Value::as_str)) => {
                 }
                 (Some(h), None) => mismatches.push(format!("{path}:{key} hand={h}")),
                 _ => {}

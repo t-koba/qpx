@@ -92,12 +92,16 @@ pub struct SseStreamingPolicy {
     #[serde(default = "default_sse_flush_policy")]
     pub flush_policy: SseFlushPolicy,
     #[serde(default = "default_sse_idle_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub idle_timeout_ms: u64,
     #[serde(default = "default_sse_max_stream_duration_ms")]
+    #[schemars(range(min = 1, max = 2592000000u64))]
     pub max_stream_duration_ms: u64,
     #[serde(default = "default_sse_max_line_bytes")]
+    #[schemars(range(min = 1, max = 65536))]
     pub max_line_bytes: usize,
     #[serde(default = "default_sse_max_event_id_bytes")]
+    #[schemars(range(min = 1, max = 4096))]
     pub max_event_id_bytes: usize,
 }
 
@@ -173,8 +177,10 @@ pub struct H3RequestBodyDrainConfig {
     #[serde(default)]
     pub mode: H3RequestBodyDrainMode,
     #[serde(default = "default_runtime_h3_request_body_drain_max_concurrent")]
+    #[schemars(range(min = 1))]
     pub max_concurrent: usize,
     #[serde(default = "default_runtime_h3_request_body_drain_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
 }
 
