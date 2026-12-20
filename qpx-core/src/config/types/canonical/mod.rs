@@ -688,6 +688,157 @@ mod input_schema_parity {
         None
     }
 
+    /// Constraints the hand-written schema states that the derived schema does not
+    /// carry yet. Entries are removed as the constraint moves onto the input types,
+    /// never added: the list only shrinks.
+    const KNOWN_DRIFT: &[&str] = &[
+        ".acme.challenge:enum hand=[\"http-01\",\"tls-alpn-01\",\"dns-01\"]",
+        ".acme.dns_hook.timeout_secs:minimum hand=1 derived=0",
+        ".acme.failure_backoff_initial_secs:minimum hand=1 derived=0",
+        ".acme.failure_backoff_max_secs:minimum hand=1 derived=0",
+        ".acme.renew_before_days:minimum hand=1 derived=0",
+        ".runtime.acceptor_tasks_per_listener:maximum hand=18446744073709551615",
+        ".runtime.acceptor_tasks_per_listener:minimum hand=1 derived=0",
+        ".runtime.body_channel_capacity:maximum hand=18446744073709551615",
+        ".runtime.body_channel_capacity:minimum hand=1 derived=0",
+        ".runtime.cache_writeback_concurrency:maximum hand=2305843009213693951",
+        ".runtime.cache_writeback_concurrency:minimum hand=1 derived=0",
+        ".runtime.connect_handshake_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.connect_handshake_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.datagram_channel_capacity:maximum hand=18446744073709551615",
+        ".runtime.datagram_channel_capacity:minimum hand=1 derived=0",
+        ".runtime.dns_query_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.dns_query_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.dns_ttl_fallback_secs:maximum hand=18446744073709551615",
+        ".runtime.dns_ttl_fallback_secs:minimum hand=1 derived=0",
+        ".runtime.h2_initial_connection_window_size_bytes:maximum hand=2147483647",
+        ".runtime.h2_initial_connection_window_size_bytes:minimum hand=1 derived=0",
+        ".runtime.h2_initial_stream_window_size_bytes:maximum hand=2147483647",
+        ".runtime.h2_initial_stream_window_size_bytes:minimum hand=1 derived=0",
+        ".runtime.h2_server_max_concurrent_streams:maximum hand=4294967295",
+        ".runtime.h2_server_max_concurrent_streams:minimum hand=1 derived=0",
+        ".runtime.h2_server_max_header_list_size_bytes:maximum hand=4294967295",
+        ".runtime.h2_server_max_header_list_size_bytes:minimum hand=1 derived=0",
+        ".runtime.h3_connection_receive_window_bytes:maximum hand=4611686018427387903",
+        ".runtime.h3_connection_receive_window_bytes:minimum hand=1 derived=0",
+        ".runtime.h3_max_uni_streams:maximum hand=4294967295",
+        ".runtime.h3_max_uni_streams:minimum hand=3 derived=0",
+        ".runtime.h3_origin_pool_max_connections_per_origin:maximum hand=18446744073709551615",
+        ".runtime.h3_origin_pool_max_connections_per_origin:minimum hand=1 derived=0",
+        ".runtime.h3_origin_pool_max_inflight_streams_per_connection:maximum hand=18446744073709551615",
+        ".runtime.h3_origin_pool_max_inflight_streams_per_connection:minimum hand=1 derived=0",
+        ".runtime.h3_read_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.h3_read_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.h3_request_body_drain.max_concurrent:maximum hand=18446744073709551615",
+        ".runtime.h3_request_body_drain.max_concurrent:minimum hand=1 derived=0",
+        ".runtime.h3_request_body_drain.timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.h3_request_body_drain.timeout_ms:minimum hand=1 derived=0",
+        ".runtime.h3_send_window_bytes:maximum hand=18446744073709551615",
+        ".runtime.h3_send_window_bytes:minimum hand=1 derived=0",
+        ".runtime.h3_stream_receive_window_bytes:maximum hand=4611686018427387903",
+        ".runtime.h3_stream_receive_window_bytes:minimum hand=1 derived=0",
+        ".runtime.http1_max_header_bytes:maximum hand=18446744073709551615",
+        ".runtime.http1_max_header_bytes:minimum hand=1 derived=0",
+        ".runtime.http_header_read_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.http_header_read_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.idle_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.idle_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.max_blocking_threads:maximum hand=18446744073709551615",
+        ".runtime.max_blocking_threads:minimum hand=1 derived=0",
+        ".runtime.max_concurrent_connections:maximum hand=18446744073709551615",
+        ".runtime.max_concurrent_connections:minimum hand=1 derived=0",
+        ".runtime.max_connection_duration_ms:maximum hand=18446744073709551615",
+        ".runtime.max_connection_duration_ms:minimum hand=1 derived=0",
+        ".runtime.max_ftp_concurrency:maximum hand=18446744073709551615",
+        ".runtime.max_ftp_concurrency:minimum hand=1 derived=0",
+        ".runtime.max_grpc_message_bytes:maximum hand=18446744073709551615",
+        ".runtime.max_grpc_message_bytes:minimum hand=1 derived=0",
+        ".runtime.max_grpc_stream_duration_ms:maximum hand=2592000000",
+        ".runtime.max_grpc_stream_duration_ms:minimum hand=1 derived=0",
+        ".runtime.max_grpc_web_trailer_bytes:maximum hand=1048576",
+        ".runtime.max_grpc_web_trailer_bytes:minimum hand=1 derived=0",
+        ".runtime.max_h3_request_body_bytes:maximum hand=18446744073709551615",
+        ".runtime.max_h3_request_body_bytes:minimum hand=1 derived=0",
+        ".runtime.max_h3_response_body_bytes:maximum hand=18446744073709551615",
+        ".runtime.max_h3_response_body_bytes:minimum hand=1 derived=0",
+        ".runtime.max_h3_streams_per_connection:maximum hand=18446744073709551615",
+        ".runtime.max_h3_streams_per_connection:minimum hand=1 derived=0",
+        ".runtime.max_observed_request_body_bytes:maximum hand=67108864",
+        ".runtime.max_observed_request_body_bytes:minimum hand=1 derived=0",
+        ".runtime.max_observed_response_body_bytes:maximum hand=67108864",
+        ".runtime.max_observed_response_body_bytes:minimum hand=1 derived=0",
+        ".runtime.max_reverse_retry_template_body_bytes:maximum hand=67108864",
+        ".runtime.max_reverse_retry_template_body_bytes:minimum hand=1 derived=0",
+        ".runtime.max_upstream_connection_duration_ms:maximum hand=18446744073709551615",
+        ".runtime.max_upstream_connection_duration_ms:minimum hand=1 derived=0",
+        ".runtime.nameserver_cache_ttl_secs:maximum hand=18446744073709551615",
+        ".runtime.nameserver_cache_ttl_secs:minimum hand=1 derived=0",
+        ".runtime.rate_limit_entry_ttl_secs:maximum hand=18446744073709551615",
+        ".runtime.rate_limit_entry_ttl_secs:minimum hand=1 derived=0",
+        ".runtime.sse.idle_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.sse.max_event_id_bytes:maximum hand=4096",
+        ".runtime.sse.max_event_id_bytes:minimum hand=1 derived=0",
+        ".runtime.sse.max_line_bytes:maximum hand=65536",
+        ".runtime.sse.max_line_bytes:minimum hand=1 derived=0",
+        ".runtime.sse.max_stream_duration_ms:maximum hand=2592000000",
+        ".runtime.sse.max_stream_duration_ms:minimum hand=1 derived=0",
+        ".runtime.tcp_backlog:maximum hand=2147483647",
+        ".runtime.tcp_backlog:minimum hand=1",
+        ".runtime.tls_peek_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.tls_peek_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.tunnel_idle_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.tunnel_idle_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.upgrade_drain_deadline_secs:maximum hand=18446744073709551615",
+        ".runtime.upgrade_drain_deadline_secs:minimum hand=1 derived=0",
+        ".runtime.upgrade_wait_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.upgrade_wait_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.upstream_http_timeout_ms:maximum hand=18446744073709551615",
+        ".runtime.upstream_http_timeout_ms:minimum hand=1 derived=0",
+        ".runtime.upstream_max_idle_connections_per_origin:maximum hand=18446744073709551615",
+        ".runtime.upstream_max_idle_connections_per_origin:minimum hand=1 derived=0",
+        ".runtime.upstream_proxy_max_concurrent_per_endpoint:maximum hand=18446744073709551615",
+        ".runtime.upstream_proxy_max_concurrent_per_endpoint:minimum hand=1 derived=0",
+        ".runtime.worker_threads:maximum hand=18446744073709551615",
+        ".runtime.worker_threads:minimum hand=1 derived=0",
+        ".security.destination.defaults.min_confidence.application:maximum hand=100 derived=255",
+        ".security.destination.defaults.min_confidence.category:maximum hand=100 derived=255",
+        ".security.destination.defaults.min_confidence.reputation:maximum hand=100 derived=255",
+        ".telemetry.access_log.rotation_count:minimum hand=1 derived=0",
+        ".telemetry.audit_log.rotation_count:minimum hand=1 derived=0",
+        ".telemetry.metrics.io_timeout_ms:maximum hand=18446744073709551615",
+        ".telemetry.metrics.io_timeout_ms:minimum hand=1 derived=0",
+        ".telemetry.metrics.max_concurrent_connections:minimum hand=1 derived=0",
+        ".telemetry.otel.sample_percent:maximum hand=100",
+    ];
+
+    const CONSTRAINT_KEYS: [&str; 11] = [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "pattern",
+        "const",
+        "enum",
+    ];
+
+    fn constraints_agree(hand: &Value, derived: &Value) -> bool {
+        fn sorted(value: &Value) -> Value {
+            match value {
+                Value::Array(items) => {
+                    let mut items = items.iter().map(sorted).collect::<Vec<_>>();
+                    items.sort_by_key(ToString::to_string);
+                    Value::Array(items)
+                }
+                other => other.clone(),
+            }
+        }
+        sorted(hand) == sorted(derived)
+    }
+
     fn walk(
         hand_doc: &Value,
         derived_doc: &Value,
@@ -705,6 +856,18 @@ mod input_schema_parity {
         }
         for key in derived_keys.difference(&hand_keys) {
             mismatches.push(format!("derived-only {path}.{key}"));
+        }
+        for key in CONSTRAINT_KEYS {
+            let hand_node = resolve(hand_doc, hand);
+            let derived_node = resolve(derived_doc, derived);
+            match (hand_node.get(key), derived_node.get(key)) {
+                (Some(h), Some(d)) if constraints_agree(h, d) => {}
+                (Some(h), Some(d)) => {
+                    mismatches.push(format!("{path}:{key} hand={h} derived={d}"));
+                }
+                (Some(h), None) => mismatches.push(format!("{path}:{key} hand={h}")),
+                _ => {}
+            }
         }
         let (Some(hand_properties), Some(derived_properties)) = (
             first_properties(hand_doc, hand),
@@ -742,6 +905,8 @@ mod input_schema_parity {
         let derived = serde_json::to_value(schemars::schema_for!(ConfigInputFields)).unwrap();
         let mut mismatches = Vec::new();
         walk(&hand, &derived, &hand, &derived, "", &mut mismatches);
-        assert!(mismatches.is_empty(), "{mismatches:?}");
+        mismatches.sort();
+        mismatches.dedup();
+        assert_eq!(mismatches, KNOWN_DRIFT);
     }
 }
