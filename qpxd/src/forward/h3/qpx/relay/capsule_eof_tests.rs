@@ -262,14 +262,22 @@ async fn connect_ip_local_device_capsule_eof() -> Result<()> {
             send_fragmented(&mut client.request_stream, residue).await?;
             client.request_stream.finish().await?;
             // The client FIN closes only its send direction; the device leg
-            // must also end before the relay propagates FIN back to H3.
-            drop(peer);
+            // must also end before the relay propagates FIN back to H3. For a
+            // malformed residue the relay resets the stream on the client FIN
+            // alone, so the peer stays open until the reset is observed: a
+            // device EOF first would send a FIN that can arrive before the
+            // reset and hide it from the reader.
+            let mut peer = Some(peer);
+            if residue.is_empty() {
+                drop(peer.take());
+            }
             let result = timeout(WAIT, relay).await??;
             assert_eq!(result.is_err(), !residue.is_empty(), "{residue:?}");
             if let Err(err) = result {
                 assert!(err.to_string().contains("incomplete capsule"));
             }
             assert_completion(&mut client.request_stream, !residue.is_empty()).await?;
+            drop(peer.take());
             server.abort();
             if let Some(task) = client.driver {
                 task.abort();
