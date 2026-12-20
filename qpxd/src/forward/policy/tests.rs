@@ -2,9 +2,8 @@ use super::*;
 use crate::runtime::Runtime;
 use hyper::HeaderMap;
 use qpx_core::config::{
-    ActionConfig, ActionKind, Config, HttpGlobalConfig, IdentityConfig, IngressEdgeConfig,
-    IngressEdgeMode, MatchConfig, MessagesConfig, RuleConfig, RuntimeConfig, SecurityConfig,
-    StreamingRequirement, TelemetryConfig, TrafficConfig, UnknownLengthExactSizePolicy,
+    ActionConfig, ActionKind, Config, IngressEdgeConfig, IngressEdgeMode, MatchConfig, RuleConfig,
+    RuntimeConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::Headers as OwnerHeaders;
 
