@@ -1,7 +1,6 @@
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, HalfOpenPolicy, HalfOpenState, LatencyWindow,
-    PassiveFailureCounters, PassiveFailureKind, Probe, SuccessRateCohort, SuccessRatePolicy,
-    SuccessRateWindow, monotonic_now_ms,
+    CohortRecord, EjectionReason, EndpointHealthCore, HalfOpenPolicy, PassiveFailureKind,
+    PassivePolicyView, Probe, SuccessRateCohort, SuccessRatePolicy, monotonic_now_ms,
 };
 use qpx_core::config::{
     DEFAULT_HEALTH_CHECK_COOLDOWN_MS, DEFAULT_HEALTH_CHECK_FAIL_THRESHOLD,
@@ -46,6 +45,23 @@ pub(super) struct PassiveHealthRuntime {
     pub(super) latency_threshold: Option<Duration>,
     pub(super) latency_min_samples: u64,
     pub(super) success_rate: Option<SuccessRatePolicy>,
+}
+
+impl<'a> From<&'a PassiveHealthRuntime> for PassivePolicyView<'a> {
+    fn from(policy: &'a PassiveHealthRuntime) -> Self {
+        Self {
+            consecutive_5xx: policy.consecutive_5xx,
+            consecutive_timeouts: policy.consecutive_timeouts,
+            consecutive_connect_errors: policy.consecutive_connect_errors,
+            consecutive_resets: policy.consecutive_resets,
+            ejection_base: policy.ejection_base,
+            ejection_max: Some(policy.ejection_max),
+            latency_threshold: policy.latency_threshold,
+            latency_min_samples: policy.latency_min_samples,
+            success_rate: policy.success_rate.as_ref(),
+            reset_passive_on_fast_latency: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -143,12 +159,8 @@ pub(super) struct UpstreamEndpoint {
     pub(super) target: String,
     pub(super) origin: OriginEndpoint,
     failures: AtomicU32,
-    recovery: HalfOpenState,
+    health: EndpointHealthCore,
     pub(super) inflight: AtomicUsize,
-    passive: PassiveFailureCounters,
-    adaptive: AdaptiveEjection,
-    success_window: SuccessRateWindow,
-    latency_window: LatencyWindow,
     recovery_start_ms: AtomicU64,
     warmup_until_ms: AtomicU64,
     drain_deadline_ms: AtomicU64,
@@ -165,12 +177,8 @@ impl UpstreamEndpoint {
             target: origin.label().to_string(),
             origin,
             failures: AtomicU32::new(0),
-            recovery: HalfOpenState::default(),
+            health: EndpointHealthCore::new(),
             inflight: AtomicUsize::new(0),
-            passive: PassiveFailureCounters::new(),
-            adaptive: AdaptiveEjection::new(),
-            success_window: SuccessRateWindow::new(),
-            latency_window: LatencyWindow::new(),
             recovery_start_ms: AtomicU64::new(0),
             warmup_until_ms: AtomicU64::new(0),
             drain_deadline_ms: AtomicU64::new(0),
@@ -179,11 +187,11 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
-        self.recovery.until() <= now_ms
+        self.health.is_healthy(now_ms)
     }
 
     pub(super) fn admits_probe(&self, policy: HalfOpenPolicy, now_ms: u64) -> bool {
-        self.recovery.admits(policy, now_ms)
+        self.health.recovery().admits(policy, now_ms)
     }
 
     /// Hold one in-flight attempt count, released exactly once: explicitly
@@ -197,13 +205,14 @@ impl UpstreamEndpoint {
         self: &Arc<Self>,
         policy: HalfOpenPolicy,
     ) -> Option<InflightAttemptGuard> {
-        let now = if self.recovery.until() == 0 {
+        let now = if self.health.recovery().until() == 0 {
             0
         } else {
             now_millis()
         };
         let probe = self
-            .recovery
+            .health
+            .recovery()
             .reserve(policy, now, &self.inflight, None)
             .ok()?;
         Some(InflightAttemptGuard {
@@ -218,7 +227,7 @@ impl UpstreamEndpoint {
         self: &Arc<Self>,
         policy: HalfOpenPolicy,
     ) -> Result<Option<InflightAttemptGuard>, ()> {
-        if self.recovery.until() == 0 {
+        if self.health.recovery().until() == 0 {
             return Ok(None);
         }
         self.try_hold_inflight(policy).map(Some).ok_or(())
@@ -229,7 +238,7 @@ impl UpstreamEndpoint {
     }
 
     fn refresh_admission_state(&self) {
-        let active = self.recovery.until() != 0
+        let active = self.health.recovery().until() != 0
             || self.recovery_start_ms.load(Ordering::Relaxed) != 0
             || self.warmup_until_ms.load(Ordering::Relaxed) != 0
             || self.drain_deadline_ms.load(Ordering::Relaxed) != 0;
@@ -250,7 +259,8 @@ impl UpstreamEndpoint {
         if !Self::allows_active_recovery(passive) {
             return None;
         }
-        self.recovery
+        self.health
+            .recovery()
             .active_probe(lifecycle.half_open, now_millis())
     }
 
@@ -272,10 +282,11 @@ impl UpstreamEndpoint {
         if !Self::allows_active_recovery(passive) {
             return;
         }
-        let recovered = self
-            .recovery
-            .recover(lifecycle.half_open, probe, true, now_millis());
-        self.passive.reset_all();
+        let recovered =
+            self.health
+                .recovery()
+                .recover(lifecycle.half_open, probe, true, now_millis());
+        self.health.reset_passive();
         if recovered {
             self.begin_recovery_window(lifecycle);
             super::metrics::upstream_probe_success();
@@ -290,9 +301,10 @@ impl UpstreamEndpoint {
         if self.failures.load(Ordering::Relaxed) == 0 && probe.is_none() {
             return;
         }
-        let recovered = self
-            .recovery
-            .recover(lifecycle.half_open, probe, false, now_millis());
+        let recovered =
+            self.health
+                .recovery()
+                .recover(lifecycle.half_open, probe, false, now_millis());
         self.failures.store(0, Ordering::Relaxed);
         if recovered {
             self.begin_recovery_window(lifecycle);
@@ -305,7 +317,7 @@ impl UpstreamEndpoint {
     }
 
     pub(super) fn mark_failure_at(&self, policy: &HealthCheckRuntime, now_ms: u64) {
-        self.recovery.reset_streak();
+        self.health.recovery().reset_streak();
         let fails = self
             .failures
             .fetch_add(1, Ordering::Relaxed)
@@ -353,62 +365,31 @@ impl UpstreamEndpoint {
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
     ) {
-        // Recover before closing any cohort: the close-time scan checks
-        // `is_healthy` and must see this recovery. Recording and scanning
-        // happen atomically below.
-        let recovered = self
-            .recovery
-            .recover(lifecycle.half_open, probe, false, now_millis());
-        self.passive.reset_all();
-        self.adaptive.note_success_and_maybe_trim();
-        if recovered {
-            self.begin_recovery_window(lifecycle);
-            super::metrics::upstream_probe_success();
-        }
-        let Some(passive) = passive else {
-            return;
-        };
-        let Some(success_rate) = passive.success_rate else {
-            return;
-        };
-        let Some(cohort) = cohort else {
-            self.success_window
-                .record_success(now_ms, success_rate.interval_ms);
-            return;
-        };
-        let Some(peers) = peers else {
-            let _: (bool, Option<()>) = cohort.record_success_and_compare(
-                &self.success_window,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64, u64) -> Option<(u64, ())>>,
-            );
-            return;
-        };
-        if !peers
-            .iter()
-            .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
-        {
-            let _: (bool, Option<()>) = cohort.record_success_and_compare(
-                &self.success_window,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64, u64) -> Option<(u64, ())>>,
-            );
-            return;
-        }
-        // Atomically close the interval and run its exact-once peer scan.
-        // The completed interval is chosen from group state: the maximum
-        // sampled start across peers in `[cursor, completed_start]`.
-        let _: (bool, Option<()>) = cohort.record_success_and_compare(
-            &self.success_window,
-            now_ms,
-            success_rate.interval_ms,
-            Some(|completed_start, cursor| {
+        let compare = peers.and_then(|peers| {
+            let passive = passive?;
+            let success_rate = passive.success_rate?;
+            if !peers
+                .iter()
+                .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
+            {
+                return None;
+            }
+            Some(move |completed_start: u64, cursor: u64| {
                 let start =
                     Self::scan_outliers(peers, passive, success_rate, completed_start, cursor);
                 Some((start, ()))
-            }),
+            })
+        });
+        self.health.mark_passive_success_at_with_cohort(
+            lifecycle.half_open,
+            probe,
+            passive.map(PassivePolicyView::from),
+            CohortRecord { cohort, compare },
+            now_ms,
+            || {
+                self.begin_recovery_window(lifecycle);
+                super::metrics::upstream_probe_success();
+            },
         );
     }
 
@@ -451,18 +432,12 @@ impl UpstreamEndpoint {
         policy: &PassiveHealthRuntime,
         now_ms: u64,
     ) -> (u32, u32) {
-        let Some(success_rate) = policy.success_rate else {
-            return (0, 0);
-        };
-        self.success_window.snapshot(
-            now_ms,
-            success_rate.interval_ms,
-            success_rate.include_local_failures,
-        )
+        self.health
+            .success_snapshot(&PassivePolicyView::from(policy), now_ms)
     }
 
     pub(super) fn latest_sampled_start(&self, lo: u64, hi: u64) -> Option<u64> {
-        self.success_window.latest_sampled_start(lo, hi)
+        self.health.latest_sampled_start(lo, hi)
     }
 
     fn completed_success_snapshot(
@@ -470,11 +445,8 @@ impl UpstreamEndpoint {
         policy: &PassiveHealthRuntime,
         start_ms: u64,
     ) -> (u32, u32) {
-        let Some(success_rate) = policy.success_rate else {
-            return (0, 0);
-        };
-        self.success_window
-            .snapshot_interval(start_ms, success_rate.include_local_failures)
+        self.health
+            .completed_success_snapshot(&PassivePolicyView::from(policy), start_ms)
     }
 
     #[cfg(test)]
@@ -516,84 +488,27 @@ impl UpstreamEndpoint {
         cohort: Option<&SuccessRateCohort>,
         now_ms: u64,
     ) {
-        self.recovery.reset_streak();
-        let Some(policy) = policy else {
-            return;
-        };
-        // Keep the consecutive/adaptive path before the close-time scan so
-        // the scan's `is_healthy` check sees these ejections, as before.
-        let threshold = match kind {
-            PassiveFailureKind::Http5xx => policy.consecutive_5xx,
-            PassiveFailureKind::Timeout => policy.consecutive_timeouts,
-            PassiveFailureKind::ConnectError => policy.consecutive_connect_errors,
-            PassiveFailureKind::Reset => policy.consecutive_resets,
-        };
-        // A failure of another kind interrupts consecutive streaks even when
-        // that kind has no configured threshold of its own.
-        self.passive.reset_except(kind);
-        if threshold == 0 {
-            // Without consecutive tracking this kind records nothing, but a
-            // peer-relative policy still needs the fixed adaptive decision.
-            if policy.success_rate.is_some() {
-                self.note_adaptive_failure(
-                    policy.ejection_base,
-                    policy.ejection_max,
-                    EjectionReason::from_passive_failure(kind),
-                );
+        let compare = peers.and_then(|peers| {
+            let policy = policy?;
+            let success_rate = policy.success_rate?;
+            if !peers
+                .iter()
+                .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
+            {
+                return None;
             }
-        } else {
-            let count = self.passive.increment(kind);
-            let reason = EjectionReason::from_passive_failure(kind);
-            self.note_adaptive_failure(policy.ejection_base, policy.ejection_max, reason);
-            if count >= threshold {
-                self.eject(policy.ejection_base, Some(policy.ejection_max), reason);
-                self.passive.reset_all();
-            }
-        }
-        let Some(success_rate) = policy.success_rate else {
-            return;
-        };
-        let Some(cohort) = cohort else {
-            self.success_window
-                .record_failure(kind, now_ms, success_rate.interval_ms);
-            return;
-        };
-        let Some(peers) = peers else {
-            let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-                &self.success_window,
-                kind,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64, u64) -> Option<(u64, ())>>,
-            );
-            return;
-        };
-        if !peers
-            .iter()
-            .any(|peer| std::ptr::eq(Arc::as_ptr(peer), self))
-        {
-            let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-                &self.success_window,
-                kind,
-                now_ms,
-                success_rate.interval_ms,
-                None::<fn(u64, u64) -> Option<(u64, ())>>,
-            );
-            return;
-        }
-        // Atomically close the interval and run its exact-once peer scan.
-        // The completed interval is chosen from group state: the maximum
-        // sampled start across peers in `[cursor, completed_start]`.
-        let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-            &self.success_window,
-            kind,
-            now_ms,
-            success_rate.interval_ms,
-            Some(|completed_start, cursor| {
+            Some(move |completed_start: u64, cursor: u64| {
                 let start =
                     Self::scan_outliers(peers, policy, success_rate, completed_start, cursor);
                 Some((start, ()))
-            }),
+            })
+        });
+        self.health.mark_passive_failure_at_with_cohort(
+            policy.map(PassivePolicyView::from),
+            kind,
+            CohortRecord { cohort, compare },
+            now_ms,
+            |reason| self.note_ejection(reason),
         );
     }
 
@@ -602,49 +517,21 @@ impl UpstreamEndpoint {
         policy: Option<&PassiveHealthRuntime>,
         elapsed: Duration,
     ) {
-        let Some(policy) = policy else {
-            return;
-        };
-        let Some(threshold) = policy.latency_threshold else {
-            return;
-        };
-        self.note_adaptive_latency(
-            policy.ejection_base,
-            policy.ejection_max,
-            threshold,
-            elapsed,
-        );
-        if self.latency_window.observe_and_meets_p95_threshold(
-            elapsed,
-            threshold,
-            policy.latency_min_samples,
-        ) {
-            self.eject(
-                policy.ejection_base,
-                Some(policy.ejection_max),
-                EjectionReason::Latency,
-            );
-        } else if elapsed < threshold {
-            self.passive.reset_all();
-        }
+        self.health
+            .mark_passive_latency(policy.map(PassivePolicyView::from), elapsed, |reason| {
+                self.note_ejection(reason)
+            });
     }
 
-    fn eject(&self, base: Duration, cap: Option<Duration>, reason: EjectionReason) {
-        self.eject_at(base, cap, reason, now_millis());
+    fn note_ejection(&self, reason: EjectionReason) {
+        self.admission_state_active.store(true, Ordering::Release);
+        super::metrics::upstream_ejection(reason.as_label());
     }
 
     fn eject_at(&self, base: Duration, cap: Option<Duration>, reason: EjectionReason, now_ms: u64) {
-        let shift = self.adaptive.next_backoff_shift();
-        let scaled_ms = (base.as_millis() as u64).saturating_mul(1u64 << shift);
-        let scaled_ms = match cap {
-            Some(cap) => scaled_ms.min(cap.as_millis().min(u128::from(u64::MAX)) as u64),
-            None => scaled_ms,
-        };
-        let until = now_ms.saturating_add(scaled_ms);
-        self.recovery.eject(until);
-        self.admission_state_active.store(true, Ordering::Release);
-        self.adaptive.reset();
-        super::metrics::upstream_ejection(reason.as_label());
+        self.health.eject_at(base, cap, reason, now_ms, |reason| {
+            self.note_ejection(reason);
+        });
     }
 
     pub(super) fn begin_recovery_window(&self, lifecycle: &EndpointLifecycleRuntime) {
@@ -719,37 +606,6 @@ impl UpstreamEndpoint {
     pub(super) fn recovery_start_ms(&self) -> u64 {
         self.recovery_start_ms.load(Ordering::Relaxed)
     }
-
-    fn note_adaptive_failure(
-        &self,
-        ejection_base: Duration,
-        ejection_cap: Duration,
-        _reason: EjectionReason,
-    ) {
-        if self.adaptive.note_failure() {
-            self.eject(
-                ejection_base,
-                Some(ejection_cap),
-                EjectionReason::SuccessRate,
-            );
-        } else {
-            self.adaptive.maybe_trim();
-        }
-    }
-
-    fn note_adaptive_latency(
-        &self,
-        ejection_base: Duration,
-        ejection_cap: Duration,
-        threshold: Duration,
-        elapsed: Duration,
-    ) {
-        if self.adaptive.note_latency(elapsed, threshold) {
-            self.eject(ejection_base, Some(ejection_cap), EjectionReason::Latency);
-        } else {
-            self.adaptive.maybe_trim();
-        }
-    }
 }
 
 /// Owns one in-flight attempt count on an endpoint; see
@@ -767,7 +623,7 @@ impl InflightAttemptGuard {
 
 impl Drop for InflightAttemptGuard {
     fn drop(&mut self) {
-        self.endpoint.recovery.release(self.probe);
+        self.endpoint.health.recovery().release(self.probe);
         self.endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -1001,7 +857,7 @@ mod tests {
             "probe success must not feed interval counters"
         );
         // Advance admission and recovery to the cooldown boundary without sleeping.
-        let until = failing.recovery.until();
+        let until = failing.health.recovery().until();
         let half_open = lifecycle.half_open;
         assert!(failing.try_hold_inflight(half_open).is_none());
         assert!(!failing.admits_probe(half_open, until - 1));
@@ -1009,13 +865,15 @@ mod tests {
         let guard = InflightAttemptGuard {
             endpoint: failing.clone(),
             probe: failing
-                .recovery
+                .health
+                .recovery()
                 .reserve(half_open, until, &failing.inflight, None)
                 .unwrap(),
         };
         assert!(
             failing
-                .recovery
+                .health
+                .recovery()
                 .recover(half_open, guard.release(), false, until)
         );
     }
@@ -1320,7 +1178,11 @@ mod tests {
     }
 
     fn ejection_span_ms(endpoint: &UpstreamEndpoint) -> u64 {
-        endpoint.recovery.until().saturating_sub(now_millis())
+        endpoint
+            .health
+            .recovery()
+            .until()
+            .saturating_sub(now_millis())
     }
 
     #[test]
@@ -1352,7 +1214,7 @@ mod tests {
 
         endpoint.mark_response_success(None, &EndpointLifecycleRuntime::default());
 
-        assert_eq!(endpoint.adaptive.successes(), 0);
+        assert_eq!(endpoint.health.adaptive().successes(), 0);
         assert!(!endpoint.has_time_dependent_admission_state());
         assert!(endpoint.is_healthy(now_millis()));
     }
@@ -1381,19 +1243,19 @@ mod tests {
             let endpoint = Arc::new(UpstreamEndpoint::new("http://example".to_string()));
             let healthy = endpoint.try_hold_inflight(lifecycle.half_open).unwrap();
             endpoint.mark_failure_at(&policy, 1);
-            let until = endpoint.recovery.until();
+            let until = endpoint.health.recovery().until();
             let success = || {
                 let guard = endpoint.try_hold_inflight(lifecycle.half_open).unwrap();
                 endpoint.mark_response_success(guard.release(), &lifecycle);
             };
             endpoint.mark_response_success(healthy.release(), &lifecycle);
-            assert_eq!(endpoint.recovery.until(), until);
+            assert_eq!(endpoint.health.recovery().until(), until);
             for _ in 1..required {
                 success();
-                assert_eq!(endpoint.recovery.until(), until);
+                assert_eq!(endpoint.health.recovery().until(), until);
             }
             success();
-            assert_eq!(endpoint.recovery.until(), 0);
+            assert_eq!(endpoint.health.recovery().until(), 0);
             assert!(endpoint.is_healthy(now_millis()));
         }
     }
@@ -1437,14 +1299,14 @@ mod tests {
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Reset, None);
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_eq!(
-            endpoint.recovery.until(),
+            endpoint.health.recovery().until(),
             0,
             "an unconfigured reset interrupts the 5xx streak"
         );
 
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx, None);
         assert_ne!(
-            endpoint.recovery.until(),
+            endpoint.health.recovery().until(),
             0,
             "two adjacent 5xx failures still eject"
         );

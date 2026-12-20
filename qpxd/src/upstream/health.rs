@@ -4,6 +4,9 @@ use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::Instant;
 use tokio::time::Duration;
 
+mod core;
+pub(crate) use core::{CohortRecord, EndpointHealthCore, PassivePolicyView};
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HalfOpenPolicy {
     pub(crate) max_probes: usize,

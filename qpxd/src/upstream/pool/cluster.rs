@@ -2,9 +2,9 @@ use super::ConnectionPool;
 use super::resolved::{EndpointConcurrencyPermit, ResolvedUpstreamProxy};
 use crate::runtime::now_millis;
 use crate::upstream::health::{
-    AdaptiveEjection, EjectionReason, HalfOpenPolicy, HalfOpenState,
-    LATENCY_P95_DEFAULT_MIN_SAMPLES, LatencyWindow, PassiveFailureCounters, PassiveFailureKind,
-    Probe, SuccessRateCohort, SuccessRatePolicy, SuccessRateWindow, monotonic_now_ms,
+    CohortRecord, EjectionReason, EndpointHealthCore, HalfOpenPolicy,
+    LATENCY_P95_DEFAULT_MIN_SAMPLES, PassiveFailureKind, PassivePolicyView, Probe,
+    SuccessRateCohort, SuccessRatePolicy, monotonic_now_ms,
 };
 use crate::upstream::http1::{UpstreamProxyEndpoint, parse_upstream_proxy_endpoint};
 use crate::upstream::origin::discover_origin_endpoints;
@@ -29,6 +29,23 @@ pub(super) struct PassiveHealthPolicy {
     pub(super) latency_threshold: Option<Duration>,
     pub(super) latency_min_samples: u64,
     pub(super) success_rate: Option<SuccessRatePolicy>,
+}
+
+impl<'a> From<&'a PassiveHealthPolicy> for PassivePolicyView<'a> {
+    fn from(policy: &'a PassiveHealthPolicy) -> Self {
+        Self {
+            consecutive_5xx: policy.consecutive_5xx,
+            consecutive_timeouts: policy.consecutive_timeouts,
+            consecutive_connect_errors: policy.consecutive_connect_errors,
+            consecutive_resets: policy.consecutive_resets,
+            ejection_base: policy.max_ejection,
+            ejection_max: None,
+            latency_threshold: policy.latency_threshold,
+            latency_min_samples: policy.latency_min_samples,
+            success_rate: policy.success_rate.as_ref(),
+            reset_passive_on_fast_latency: false,
+        }
+    }
 }
 
 impl PassiveHealthPolicy {
@@ -102,11 +119,7 @@ pub(super) struct DynamicDiscovery {
 #[derive(Debug)]
 pub(super) struct ManagedUpstreamEndpoint {
     pub(super) endpoint: UpstreamProxyEndpoint,
-    pub(super) recovery: HalfOpenState,
-    passive: PassiveFailureCounters,
-    adaptive: AdaptiveEjection,
-    success_window: SuccessRateWindow,
-    latency_window: LatencyWindow,
+    pub(super) health: EndpointHealthCore,
     pub(super) inflight: AtomicUsize,
 }
 
@@ -114,17 +127,13 @@ impl ManagedUpstreamEndpoint {
     pub(super) fn new(endpoint: UpstreamProxyEndpoint) -> Self {
         Self {
             endpoint,
-            recovery: HalfOpenState::default(),
-            passive: PassiveFailureCounters::new(),
-            adaptive: AdaptiveEjection::new(),
-            success_window: SuccessRateWindow::new(),
-            latency_window: LatencyWindow::new(),
+            health: EndpointHealthCore::new(),
             inflight: AtomicUsize::new(0),
         }
     }
 
     pub(super) fn is_healthy(&self, now_ms: u64) -> bool {
-        self.recovery.until() <= now_ms
+        self.health.is_healthy(now_ms)
     }
 
     /// Track inflight even without a concurrency cap for half-open recovery.
@@ -134,7 +143,8 @@ impl ManagedUpstreamEndpoint {
         max_concurrency: Option<usize>,
         half_open: HalfOpenPolicy,
     ) -> Result<Option<Probe>, ()> {
-        self.recovery
+        self.health
+            .recovery()
             .reserve(half_open, now_ms, &self.inflight, max_concurrency)
     }
 
@@ -190,60 +200,25 @@ impl ManagedUpstreamEndpoint {
     ) where
         F: FnOnce(u64, u64) -> Option<(u64, ())>,
     {
-        // Recover before closing any cohort: the close-time scan checks
-        // `is_healthy` and must see this recovery. Recording and scanning
-        // happen atomically below, so the order between recovery and the
-        // record itself does not affect bucket contents.
-        let recovered = self.recovery.recover(
+        self.health.mark_passive_success_at_with_cohort(
             policy.map(|p| p.half_open).unwrap_or_default(),
             probe,
-            false,
-            now_millis(),
-        );
-        self.passive.reset_all();
-        self.adaptive.note_success_and_maybe_trim();
-        if recovered {
-            super::metrics::probe_success();
-        }
-        let Some(policy) = policy else {
-            return;
-        };
-        let Some(success_rate) = policy.success_rate else {
-            return;
-        };
-        let Some(cohort) = cohort else {
-            self.success_window
-                .record_success(now_ms, success_rate.interval_ms);
-            return;
-        };
-        // Atomically close the interval and run its exact-once peer scan:
-        // a later rollover cannot replace the retained prior bucket between
-        // the record and the comparison. Same-interval outcomes without a
-        // pending cohort stay on the shared fast path inside the cohort.
-        // The completed interval is chosen by `compare` from group state.
-        let _: (bool, Option<()>) = cohort.record_success_and_compare(
-            &self.success_window,
+            policy.map(PassivePolicyView::from),
+            CohortRecord { cohort, compare },
             now_ms,
-            success_rate.interval_ms,
-            compare,
+            super::metrics::probe_success,
         );
     }
 
     /// Current interval `(successes, failures)` for diagnostics and tests.
     #[cfg(test)]
     pub(super) fn success_snapshot(&self, policy: &PassiveHealthPolicy, now_ms: u64) -> (u32, u32) {
-        let Some(success_rate) = policy.success_rate else {
-            return (0, 0);
-        };
-        self.success_window.snapshot(
-            now_ms,
-            success_rate.interval_ms,
-            success_rate.include_local_failures,
-        )
+        self.health
+            .success_snapshot(&PassivePolicyView::from(policy), now_ms)
     }
 
     pub(super) fn latest_sampled_start(&self, lo: u64, hi: u64) -> Option<u64> {
-        self.success_window.latest_sampled_start(lo, hi)
+        self.health.latest_sampled_start(lo, hi)
     }
 
     pub(super) fn completed_success_snapshot(
@@ -251,11 +226,8 @@ impl ManagedUpstreamEndpoint {
         policy: &PassiveHealthPolicy,
         start_ms: u64,
     ) -> (u32, u32) {
-        let Some(success_rate) = policy.success_rate else {
-            return (0, 0);
-        };
-        self.success_window
-            .snapshot_interval(start_ms, success_rate.include_local_failures)
+        self.health
+            .completed_success_snapshot(&PassivePolicyView::from(policy), start_ms)
     }
 
     #[cfg(test)]
@@ -305,53 +277,12 @@ impl ManagedUpstreamEndpoint {
     ) where
         F: FnOnce(u64, u64) -> Option<(u64, ())>,
     {
-        self.recovery.reset_streak();
-        let Some(policy) = policy else {
-            return;
-        };
-        // Keep the consecutive/adaptive path before the close-time scan so
-        // the scan's `is_healthy` check sees these ejections, as before.
-        // Bucket recording happens atomically with the scan below.
-        let threshold = match kind {
-            PassiveFailureKind::Http5xx => policy.consecutive_5xx,
-            PassiveFailureKind::Timeout => policy.consecutive_timeouts,
-            PassiveFailureKind::ConnectError => policy.consecutive_connect_errors,
-            PassiveFailureKind::Reset => policy.consecutive_resets,
-        };
-        // A failure of another kind interrupts consecutive streaks even when
-        // that kind has no configured threshold of its own.
-        self.passive.reset_except(kind);
-        if threshold == 0 {
-            // Without consecutive tracking this kind records nothing, but a
-            // peer-relative policy still needs the fixed adaptive decision.
-            if policy.success_rate.is_some() {
-                self.note_adaptive_failure(policy.max_ejection);
-            }
-        } else {
-            let count = self.passive.increment(kind);
-            let reason = EjectionReason::from_passive_failure(kind);
-            self.note_adaptive_failure(policy.max_ejection);
-            if count >= threshold {
-                self.eject(policy.max_ejection, reason);
-                self.passive.reset_all();
-            }
-        }
-        let Some(success_rate) = policy.success_rate else {
-            return;
-        };
-        let Some(cohort) = cohort else {
-            self.success_window
-                .record_failure(kind, now_ms, success_rate.interval_ms);
-            return;
-        };
-        // Atomically close the interval and run its exact-once peer scan.
-        // The completed interval is chosen by `compare` from group state.
-        let _: (bool, Option<()>) = cohort.record_failure_and_compare(
-            &self.success_window,
+        self.health.mark_passive_failure_at_with_cohort(
+            policy.map(PassivePolicyView::from),
             kind,
+            CohortRecord { cohort, compare },
             now_ms,
-            success_rate.interval_ms,
-            compare,
+            |reason| super::metrics::ejection(reason.as_label()),
         );
     }
 
@@ -360,50 +291,17 @@ impl ManagedUpstreamEndpoint {
         policy: Option<&PassiveHealthPolicy>,
         elapsed: Duration,
     ) {
-        let Some(policy) = policy else {
-            return;
-        };
-        let Some(threshold) = policy.latency_threshold else {
-            return;
-        };
-        self.note_adaptive_latency(policy.max_ejection, threshold, elapsed);
-        if self.latency_window.observe_and_meets_p95_threshold(
-            elapsed,
-            threshold,
-            policy.latency_min_samples,
-        ) {
-            self.eject(policy.max_ejection, EjectionReason::Latency);
-        }
+        self.health
+            .mark_passive_latency(policy.map(PassivePolicyView::from), elapsed, |reason| {
+                super::metrics::ejection(reason.as_label())
+            });
     }
 
     pub(super) fn eject(&self, duration: Duration, reason: EjectionReason) {
-        let shift = self.adaptive.next_backoff_shift();
-        let scaled_ms = (duration.as_millis() as u64).saturating_mul(1u64 << shift);
-        let until = now_millis().saturating_add(scaled_ms);
-        self.recovery.eject(until);
-        self.adaptive.reset();
-        super::metrics::ejection(reason.as_label());
-    }
-
-    fn note_adaptive_failure(&self, max_ejection: Duration) {
-        if self.adaptive.note_failure() {
-            self.eject(max_ejection, EjectionReason::SuccessRate);
-        } else {
-            self.adaptive.maybe_trim();
-        }
-    }
-
-    fn note_adaptive_latency(
-        &self,
-        max_ejection: Duration,
-        threshold: Duration,
-        elapsed: Duration,
-    ) {
-        if self.adaptive.note_latency(elapsed, threshold) {
-            self.eject(max_ejection, EjectionReason::Latency);
-        } else {
-            self.adaptive.maybe_trim();
-        }
+        self.health
+            .eject_at(duration, None, reason, now_millis(), |reason| {
+                super::metrics::ejection(reason.as_label())
+            });
     }
 }
 
@@ -831,7 +729,7 @@ mod half_open_tests {
         let endpoint = ManagedUpstreamEndpoint::new(
             parse_upstream_proxy_endpoint("http://127.0.0.1:3128").unwrap(),
         );
-        endpoint.recovery.eject(100);
+        endpoint.health.recovery().eject(100);
         let reserve = |now| endpoint.try_reserve(now, None, policy.half_open);
         assert!(reserve(99).is_err());
         // No traffic in the initial window. The next attempt opens a fresh one.
@@ -851,7 +749,7 @@ mod half_open_tests {
         endpoint.mark_passive_failure(Some(&policy), PassiveFailureKind::Http5xx);
         success(second);
         assert!(reserve(121).is_err());
-        endpoint.recovery.release(first);
+        endpoint.health.recovery().release(first);
         endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
         success(reserve(121).unwrap());
         assert_eq!(reserve(122), Ok(None));
@@ -876,7 +774,7 @@ mod half_open_tests {
         });
 
         let healthy = cluster.select().unwrap();
-        healthy.endpoint.recovery.eject(1);
+        healthy.endpoint.health.recovery().eject(1);
         healthy.mark_http_response(hyper::StatusCode::OK, Duration::ZERO);
         drop(healthy);
         let first = cluster.select().expect("first half-open probe");
@@ -889,7 +787,7 @@ mod half_open_tests {
             .select()
             .expect("a new probe after the first finishes");
         next.mark_http_response(hyper::StatusCode::OK, Duration::ZERO);
-        assert_eq!(next.endpoint.recovery.until(), 0);
+        assert_eq!(next.endpoint.health.recovery().until(), 0);
         assert!(cluster.select().is_ok());
     }
 }

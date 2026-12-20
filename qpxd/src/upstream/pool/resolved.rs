@@ -20,7 +20,7 @@ pub(super) struct EndpointConcurrencyPermit {
 
 impl Drop for EndpointConcurrencyPermit {
     fn drop(&mut self) {
-        self.endpoint.recovery.release(self.probe);
+        self.endpoint.health.recovery().release(self.probe);
         self.endpoint.inflight.fetch_sub(1, Ordering::Relaxed);
     }
 }
