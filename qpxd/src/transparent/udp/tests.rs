@@ -3,9 +3,8 @@ use crate::http3::capsule::encode_quic_varint;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
 use crate::runtime::Runtime;
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, Config, Http3IngressEdgeConfig, IdentityConfig,
-    IngressEdgeConfig, IngressEdgeMode, MatchConfig, MessagesConfig, RuleConfig, RuntimeConfig,
-    TlsFingerprintMatchConfig,
+    ActionConfig, ActionKind, AuthConfig, Config, Http3IngressEdgeConfig, IngressEdgeConfig,
+    IngressEdgeMode, MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -174,11 +173,6 @@ fn build_quic_client_initial(server_name: &str, alpn: Option<&[u8]>) -> Vec<u8> 
 
 fn runtime_for_quic_block(ja4: &str) -> Runtime {
     Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -189,9 +183,6 @@ fn runtime_for_quic_block(ja4: &str) -> Runtime {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "transparent".to_string(),
             mode: IngressEdgeMode::Transparent,
@@ -249,8 +240,7 @@ fn runtime_for_quic_block(ja4: &str) -> Runtime {
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime")
 }

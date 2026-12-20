@@ -37,11 +37,6 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
         spawn_decision_service_server(r#"{"decision":"allow","rate_limit_profile":"missing"}"#)
             .await;
     let runtime = Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -55,9 +50,6 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -92,8 +84,7 @@ async fn decision_service_unknown_rate_limit_profile_fails_closed() {
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime");
     let request = http::Request::builder()

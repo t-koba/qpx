@@ -111,10 +111,6 @@ fn route_state_compacts_refresh_queues_for_repeated_keys() {
 
 fn test_config() -> qpx_core::config::Config {
     qpx_core::config::Config {
-        state_dir: None,
-        identity: Default::default(),
-        messages: Default::default(),
-        runtime: Default::default(),
         telemetry: qpx_core::config::TelemetryConfig {
             system_log: Default::default(),
             access_log: Default::default(),
@@ -133,12 +129,7 @@ fn test_config() -> qpx_core::config::Config {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
-        edges: Vec::new(),
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Default::default()
     }
 }
 

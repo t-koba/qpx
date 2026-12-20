@@ -11,11 +11,6 @@ fn tls_runtime(rules: Vec<RuleConfig>) -> Runtime {
     qpx_core::tls::init_rustls_crypto_provider().expect("crypto provider");
 
     Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -26,9 +21,6 @@ fn tls_runtime(rules: Vec<RuleConfig>) -> Runtime {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "transparent".to_string(),
             mode: IngressEdgeMode::Transparent,
@@ -67,8 +59,7 @@ fn tls_runtime(rules: Vec<RuleConfig>) -> Runtime {
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime")
 }

@@ -11,18 +11,10 @@ use qpx_core::http_message::Headers as OwnerHeaders;
 #[tokio::test]
 async fn staged_policy_does_not_request_body_for_later_size_rule_after_header_match() {
     let config = Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
         runtime: RuntimeConfig {
             unknown_length_exact_size: UnknownLengthExactSizePolicy::Buffer,
             ..RuntimeConfig::default()
         },
-        telemetry: TelemetryConfig::default(),
-        security: SecurityConfig::default(),
-        http: HttpGlobalConfig::default(),
-        traffic: TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -101,8 +93,7 @@ async fn staged_policy_does_not_request_body_for_later_size_rule_after_header_ma
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     };
     let runtime = Runtime::new(config).expect("runtime");
     let context_headers = HeaderMap::new();

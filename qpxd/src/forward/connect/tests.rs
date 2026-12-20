@@ -3,20 +3,14 @@ use super::*;
 use crate::tls::TlsClientHelloInfo;
 use http::{Response, Uri};
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, CertificateMatchConfig, Config, IdentityConfig,
-    IngressEdgeConfig, IngressEdgeMode, MatchConfig, MessagesConfig, RuleConfig, RuntimeConfig,
-    TlsFingerprintMatchConfig,
+    ActionConfig, ActionKind, AuthConfig, CertificateMatchConfig, Config, IngressEdgeConfig,
+    IngressEdgeMode, MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
 };
 use qpx_core::http_message::Headers;
 use qpx_core::tls::UpstreamCertificateInfo;
 
 fn connect_config() -> Config {
     Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -27,9 +21,6 @@ fn connect_config() -> Config {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -82,8 +73,7 @@ fn connect_config() -> Config {
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     }
 }
 
@@ -214,11 +204,6 @@ async fn connect_client_hello_policy_uses_protocol_cookie_view() {
 #[tokio::test]
 async fn connect_upstream_cert_policy_can_block_after_client_hello() {
     let runtime = Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -229,9 +214,6 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -280,8 +262,7 @@ async fn connect_upstream_cert_policy_can_block_after_client_hello() {
             destination_resolution: None,
             http_modules: Vec::new(),
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime");
     let sanitized_headers = Headers::new();

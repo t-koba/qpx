@@ -3,9 +3,8 @@ use crate::runtime::Runtime;
 use crate::test_util::{decode_gzip, spawn_http1_send_request};
 use hyper::Request;
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, Config, EdgeConfig, IdentityConfig, IngressEdgeConfig,
-    IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingRequirement,
-    UnknownLengthExactSizePolicy,
+    ActionConfig, ActionKind, AuthConfig, Config, EdgeConfig, IngressEdgeConfig, IngressEdgeMode,
+    StreamingRequirement, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::{Body, to_bytes};
@@ -17,11 +16,6 @@ fn mitm_runtime(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Runtim
 
 fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config {
     Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -32,9 +26,6 @@ fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config 
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -66,8 +57,7 @@ fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config 
             destination_resolution: None,
             http_modules,
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     }
 }
 

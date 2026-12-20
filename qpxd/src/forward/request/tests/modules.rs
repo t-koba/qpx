@@ -10,11 +10,6 @@ async fn forward_http_module_compresses_responses() {
     )
     .await;
     let runtime = Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -25,9 +20,6 @@ async fn forward_http_module_compresses_responses() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -75,8 +67,7 @@ settings:
                 .expect("http module config"),
             ],
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime");
     let request = http::Request::builder()
@@ -121,11 +112,6 @@ async fn forward_http_module_subrequest_can_short_circuit() {
     )
     .await;
     let runtime = Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -136,9 +122,6 @@ async fn forward_http_module_subrequest_can_short_circuit() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -187,8 +170,7 @@ settings:
                 .expect("http module config"),
             ],
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime");
     let request = http::Request::builder()
@@ -287,11 +269,6 @@ async fn forward_custom_http_module_registry_adds_response_header() {
         .build();
     let runtime = daemon
         .build_runtime(Config {
-            state_dir: None,
-            identity: IdentityConfig::default(),
-            messages: MessagesConfig::default(),
-            runtime: RuntimeConfig::default(),
-            telemetry: qpx_core::config::TelemetryConfig::default(),
             security: qpx_core::config::SecurityConfig {
                 auth: AuthConfig::default(),
                 identity_sources: Vec::new(),
@@ -302,9 +279,6 @@ async fn forward_custom_http_module_registry_adds_response_header() {
                 named_sets: Vec::new(),
                 upstream_trust_profiles: Vec::new(),
             },
-            http: qpx_core::config::HttpGlobalConfig::default(),
-            traffic: qpx_core::config::TrafficConfig::default(),
-            acme: None,
             edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
                 name: "forward".to_string(),
                 mode: IngressEdgeMode::Forward,
@@ -344,8 +318,7 @@ settings:
                     .expect("http module config"),
                 ],
             })],
-            upstreams: Vec::new(),
-            caches: Vec::new(),
+            ..Config::default()
         })
         .expect("runtime");
     let request = http::Request::builder()

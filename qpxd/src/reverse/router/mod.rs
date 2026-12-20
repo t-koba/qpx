@@ -235,21 +235,13 @@ impl ReverseRouter {
         http_module_registry: &HttpModuleRegistry,
     ) -> Result<Self> {
         let runtime_config = qpx_core::config::Config {
-            state_dir: None,
-            identity: Default::default(),
-            messages: Default::default(),
             runtime: qpx_core::config::RuntimeConfig {
                 unknown_length_exact_size: qpx_core::config::UnknownLengthExactSizePolicy::Buffer,
                 ..Default::default()
             },
-            telemetry: Default::default(),
-            security: Default::default(),
-            http: Default::default(),
-            traffic: Default::default(),
-            acme: None,
             edges: vec![qpx_core::config::EdgeConfig::Reverse(config.clone())],
             upstreams: upstream_configs.to_vec(),
-            caches: Vec::new(),
+            ..Default::default()
         };
         let state = crate::runtime::RuntimeState::build_with_http_module_registry(
             runtime_config,

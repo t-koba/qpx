@@ -14,10 +14,10 @@ use qpx_core::config::{
     DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
     DecisionServiceSchemasConfig, DestinationDimensionMatchConfig, DestinationMatchConfig,
     HeaderControl, HttpPolicyConfig, HttpResponseCacheEffectsConfig, HttpResponseEffectsConfig,
-    HttpResponseRuleConfig, IdentityConfig, LocalResponseConfig, MatchConfig, MessagesConfig,
-    NamedSetConfig, NamedSetKind, PolicyContextConfig, RateLimitConfig, RateLimitProfileConfig,
-    ReverseEdgeConfig, ReverseRouteConfig, RpcMatchConfig, RuntimeConfig, StreamingConfig,
-    StreamingRequirement, UnknownLengthExactSizePolicy, UpstreamConfig,
+    HttpResponseRuleConfig, LocalResponseConfig, MatchConfig, NamedSetConfig, NamedSetKind,
+    PolicyContextConfig, RateLimitConfig, RateLimitProfileConfig, ReverseEdgeConfig,
+    ReverseRouteConfig, RpcMatchConfig, RuntimeConfig, StreamingConfig, StreamingRequirement,
+    UnknownLengthExactSizePolicy, UpstreamConfig,
 };
 use qpx_core::prefilter::MatchPrefilterContext;
 use qpx_core::rules::CompiledHeaderControl;

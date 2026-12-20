@@ -3,9 +3,9 @@ use crate::http::codec::interim::{H2_PREFACE, serve_h2_with_interim, sniff_h2_pr
 use crate::runtime::Runtime;
 use crate::tls::TlsClientHelloInfo;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, IdentityConfig,
-    MatchConfig, MessagesConfig, ReverseEdgeConfig, ReverseRouteConfig, RuleConfig, RuntimeConfig,
-    SystemLogConfig, TlsFingerprintMatchConfig, UpstreamConfig,
+    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, MatchConfig,
+    ReverseEdgeConfig, ReverseRouteConfig, RuleConfig, SystemLogConfig, TlsFingerprintMatchConfig,
+    UpstreamConfig,
 };
 use qpx_observability::access_log::{AccessLogContext, AccessLogService};
 use std::future::poll_fn;
@@ -90,10 +90,6 @@ fn build_reloadable_reverse_with_options(
     access_log.output.enabled = access_log_enabled;
     access_log.output.format = "combined".to_string();
     let config = Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
         telemetry: qpx_core::config::TelemetryConfig {
             system_log: SystemLogConfig::default(),
             access_log,
@@ -112,12 +108,9 @@ fn build_reloadable_reverse_with_options(
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![upstream_cfg],
-        caches: Vec::new(),
+        ..Config::default()
     };
     let runtime = Runtime::new(config).expect("runtime");
     ReloadableReverse::new(

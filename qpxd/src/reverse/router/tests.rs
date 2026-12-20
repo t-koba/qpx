@@ -816,18 +816,8 @@ fn compiled_reverse_fixture(
     };
     let registry = crate::http::modules::default_http_module_registry();
     let runtime_config = qpx_core::config::Config {
-        state_dir: None,
-        identity: Default::default(),
-        messages: Default::default(),
-        runtime: Default::default(),
-        telemetry: Default::default(),
-        security: Default::default(),
-        http: Default::default(),
-        traffic: Default::default(),
-        acme: None,
         edges: vec![EdgeConfig::Reverse(cfg.clone())],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Default::default()
     };
     let state = crate::runtime::RuntimeState::build_with_http_module_registry(
         runtime_config,

@@ -121,11 +121,6 @@ fn build_reloadable_reverse_with_filter(
         tls_passthrough_routes: Vec::new(),
     };
     let config = Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -154,11 +149,8 @@ fn build_reloadable_reverse_with_filter(
             },
             ..Default::default()
         },
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     };
     let runtime = Runtime::new(config).expect("runtime");
     ReloadableReverse::new(

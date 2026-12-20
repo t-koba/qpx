@@ -6,8 +6,7 @@ use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use qpx_core::config::{
-    AuthConfig, Config, HttpModuleConfig, IdentityConfig, MessagesConfig, RuntimeConfig,
-    SubrequestModuleConfig, SubrequestPhase,
+    AuthConfig, Config, HttpModuleConfig, RuntimeConfig, SubrequestModuleConfig, SubrequestPhase,
 };
 use qpx_core::http_message::{OrdinaryHeaderName, Request as OwnerRequest};
 use qpx_http::body::Body;
@@ -34,11 +33,7 @@ fn module_test_runtime() -> Runtime {
 
 fn module_test_runtime_with_config(runtime: RuntimeConfig) -> Runtime {
     Runtime::new(Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
         runtime,
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -49,12 +44,7 @@ fn module_test_runtime_with_config(runtime: RuntimeConfig) -> Runtime {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
-        edges: Vec::new(),
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     })
     .expect("runtime")
 }

@@ -2,9 +2,8 @@ use super::*;
 use crate::test_util::{decode_gzip, spawn_static_http_server};
 use qpx_core::config::{
     ActionConfig, ActionKind, AuthConfig, Config, EdgeConfig, HttpGuardJsonConfig,
-    HttpGuardLimitsConfig, HttpGuardProfileConfig, IdentityConfig, IngressEdgeConfig,
-    IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingConfig, StreamingRequirement,
-    UnknownLengthExactSizePolicy,
+    HttpGuardLimitsConfig, HttpGuardProfileConfig, IngressEdgeConfig, IngressEdgeMode,
+    StreamingConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::to_bytes;
@@ -32,11 +31,6 @@ fn transparent_test_config(
     http_modules: Vec<qpx_core::config::HttpModuleConfig>,
 ) -> Config {
     Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -51,8 +45,6 @@ fn transparent_test_config(
             guard_profiles,
             ..Default::default()
         },
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "transparent".to_string(),
             mode: IngressEdgeMode::Transparent,
@@ -84,8 +76,7 @@ fn transparent_test_config(
             destination_resolution: None,
             http_modules,
         })],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     }
 }
 

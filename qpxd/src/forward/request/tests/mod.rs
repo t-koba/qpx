@@ -7,9 +7,9 @@ use qpx_core::config::{
     DecisionServiceConfig, DecisionServiceContractConfig, DecisionServiceDriver,
     DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
     DecisionServiceSchemasConfig, HttpModuleConfig, HttpPolicyConfig, HttpResponseEffectsConfig,
-    HttpResponseRuleConfig, IdentityConfig, IngressEdgeConfig, IngressEdgeMode,
-    LocalResponseConfig, MatchConfig, MessagesConfig, PolicyContextConfig, RpcMatchConfig,
-    RuleConfig, RuntimeConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
+    HttpResponseRuleConfig, IngressEdgeConfig, IngressEdgeMode, LocalResponseConfig, MatchConfig,
+    PolicyContextConfig, RpcMatchConfig, RuleConfig, RuntimeConfig, StreamingRequirement,
+    UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_http::body::to_bytes;

@@ -500,10 +500,6 @@ mod tests {
 
     fn config_with_edges(edges: Vec<EdgeConfig>) -> Config {
         Config {
-            state_dir: None,
-            identity: Default::default(),
-            messages: Default::default(),
-            runtime: Default::default(),
             telemetry: qpx_core::config::TelemetryConfig {
                 system_log: Default::default(),
                 access_log: Default::default(),
@@ -522,12 +518,8 @@ mod tests {
                 named_sets: Vec::new(),
                 upstream_trust_profiles: Vec::new(),
             },
-            http: Default::default(),
-            traffic: Default::default(),
-            acme: None,
             edges,
-            upstreams: Vec::new(),
-            caches: Vec::new(),
+            ..Config::default()
         }
     }
 

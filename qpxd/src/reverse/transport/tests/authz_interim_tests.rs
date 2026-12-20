@@ -62,11 +62,6 @@ async fn reverse_decision_service_rate_limit_profile_is_enforced() {
         tls_passthrough_routes: Vec::new(),
     };
     let config = Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -80,7 +75,6 @@ async fn reverse_decision_service_rate_limit_profile_is_enforced() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
         traffic: qpx_core::config::TrafficConfig {
             rate_limit_profiles: vec![RateLimitProfileConfig {
                 name: "reverse-profile".to_string(),
@@ -99,10 +93,8 @@ async fn reverse_decision_service_rate_limit_profile_is_enforced() {
                 },
             }],
         },
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     };
     let runtime = Runtime::new(config).expect("runtime");
     let reverse = crate::reverse::ReloadableReverse::new(
@@ -208,11 +200,6 @@ async fn handle_request_with_interim_returns_early_hints_for_h3_downstream() {
         resilience: None,
     };
     let config = Config {
-        state_dir: None,
-        identity: IdentityConfig::default(),
-        messages: MessagesConfig::default(),
-        runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -223,12 +210,9 @@ async fn handle_request_with_interim_returns_early_hints_for_h3_downstream() {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![upstream_cfg],
-        caches: Vec::new(),
+        ..Config::default()
     };
     let runtime = Runtime::new(config).expect("runtime");
     let reverse = crate::reverse::ReloadableReverse::new(

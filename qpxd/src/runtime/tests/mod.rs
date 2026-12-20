@@ -15,11 +15,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 fn base_config() -> Config {
     Config {
-        state_dir: None,
-        identity: Default::default(),
-        messages: Default::default(),
-        runtime: Default::default(),
-        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -30,12 +25,7 @@ fn base_config() -> Config {
             named_sets: Vec::new(),
             upstream_trust_profiles: Vec::new(),
         },
-        http: qpx_core::config::HttpGlobalConfig::default(),
-        traffic: qpx_core::config::TrafficConfig::default(),
-        acme: None,
-        edges: Vec::new(),
-        upstreams: Vec::new(),
-        caches: Vec::new(),
+        ..Config::default()
     }
 }
 
