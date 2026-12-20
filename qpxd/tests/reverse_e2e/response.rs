@@ -356,19 +356,29 @@ async fn read_raw_http1_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>
         .context("missing response status")?
         .parse()
         .context("invalid response status")?;
-    let content_length: usize = text
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse().ok())?
-        })
-        .context("missing content-length")?;
-    let mut body = vec![0u8; content_length];
-    timeout(Duration::from_secs(5), stream.read_exact(&mut body))
-        .await
-        .context("response body timed out")??;
+    let content_length: Option<usize> = text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())?
+    });
+    let mut body = Vec::new();
+    match content_length {
+        Some(len) => {
+            body.resize(len, 0);
+            timeout(Duration::from_secs(5), stream.read_exact(&mut body))
+                .await
+                .context("response body timed out")??;
+        }
+        None => {
+            // A connection-age close can land between the head and the body,
+            // leaving the response close-delimited. Reading to EOF keeps the
+            // status and body assertions meaningful instead of racing the cap.
+            timeout(Duration::from_secs(5), stream.read_to_end(&mut body))
+                .await
+                .context("close-delimited response body timed out")??;
+        }
+    }
     Ok((status, body))
 }
 
