@@ -1,9 +1,6 @@
 use crate::rate_limit::RateLimitContext;
 use crate::udp_session_handoff::*;
-use qpx_core::config::{
-    AccessLogConfig, AuditLogConfig, AuthConfig, Config, IdentityConfig, MessagesConfig,
-    RuntimeConfig, SystemLogConfig,
-};
+use qpx_core::config::{AuthConfig, Config, IdentityConfig, MessagesConfig, RuntimeConfig};
 use std::fs;
 
 fn test_config() -> Config {
@@ -12,14 +9,7 @@ fn test_config() -> Config {
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),

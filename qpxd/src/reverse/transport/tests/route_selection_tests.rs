@@ -119,14 +119,7 @@ async fn route_size_match_does_not_buffer_known_length_incremental_request() {
             unknown_length_exact_size: UnknownLengthExactSizePolicy::Buffer,
             ..RuntimeConfig::default()
         },
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -303,14 +296,7 @@ async fn selected_body_dependent_route_enforces_route_request_limit_after_observ
             unknown_length_exact_size: UnknownLengthExactSizePolicy::Buffer,
             ..RuntimeConfig::default()
         },
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -463,14 +449,7 @@ async fn route_match_uses_destination_category() {
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),

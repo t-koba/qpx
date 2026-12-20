@@ -1,10 +1,10 @@
 use super::*;
 use crate::test_util::{decode_gzip, spawn_static_http_server};
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, EdgeConfig,
-    HttpGuardJsonConfig, HttpGuardLimitsConfig, HttpGuardProfileConfig, IdentityConfig,
-    IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingConfig,
-    StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy,
+    ActionConfig, ActionKind, AuthConfig, Config, EdgeConfig, HttpGuardJsonConfig,
+    HttpGuardLimitsConfig, HttpGuardProfileConfig, IdentityConfig, IngressEdgeConfig,
+    IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingConfig, StreamingRequirement,
+    UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::to_bytes;
@@ -36,14 +36,7 @@ fn transparent_test_config(
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),

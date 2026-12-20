@@ -3,9 +3,9 @@ use crate::runtime::Runtime;
 use crate::test_util::{decode_gzip, spawn_http1_send_request};
 use hyper::Request;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, EdgeConfig,
-    IdentityConfig, IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig,
-    StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy,
+    ActionConfig, ActionKind, AuthConfig, Config, EdgeConfig, IdentityConfig, IngressEdgeConfig,
+    IngressEdgeMode, MessagesConfig, RuntimeConfig, StreamingRequirement,
+    UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::OrdinaryHeaderName;
 use qpx_http::body::{Body, to_bytes};
@@ -21,14 +21,7 @@ fn mitm_config(http_modules: Vec<qpx_core::config::HttpModuleConfig>) -> Config 
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),

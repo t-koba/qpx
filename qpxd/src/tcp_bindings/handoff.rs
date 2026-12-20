@@ -354,9 +354,8 @@ fn duplicate_listener_for_handoff(
 mod tests {
     use crate::tcp_bindings::{PendingTcpBindings, handoff::*};
     use qpx_core::config::{
-        AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config,
-        IdentityConfig, IngressEdgeConfig, IngressEdgeMode, MessagesConfig, RuntimeConfig,
-        SystemLogConfig,
+        ActionConfig, ActionKind, AuthConfig, Config, IdentityConfig, IngressEdgeConfig,
+        IngressEdgeMode, MessagesConfig, RuntimeConfig,
     };
 
     fn test_config() -> Config {
@@ -370,14 +369,7 @@ mod tests {
             identity: IdentityConfig::default(),
             messages: MessagesConfig::default(),
             runtime,
-            telemetry: qpx_core::config::TelemetryConfig {
-                system_log: SystemLogConfig::default(),
-                access_log: AccessLogConfig::default(),
-                audit_log: AuditLogConfig::default(),
-                metrics: None,
-                otel: None,
-                exporter: None,
-            },
+            telemetry: qpx_core::config::TelemetryConfig::default(),
             security: qpx_core::config::SecurityConfig {
                 auth: AuthConfig::default(),
                 identity_sources: Vec::new(),

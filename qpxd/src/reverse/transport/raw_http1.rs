@@ -1337,9 +1337,9 @@ mod tests {
         cache_dir: &std::path::Path,
     ) -> crate::reverse::ReloadableReverse {
         use qpx_core::config::{
-            AccessLogConfig, AuditLogConfig, CacheBackendConfig, CachePolicyConfig, Config,
-            IdentityConfig, MessagesConfig, ReverseEdgeConfig, ReverseRouteConfig,
-            ReverseRouteTargetConfig, RuntimeConfig, SystemLogConfig, UpstreamConfig,
+            CacheBackendConfig, CachePolicyConfig, Config, IdentityConfig, MessagesConfig,
+            ReverseEdgeConfig, ReverseRouteConfig, ReverseRouteTargetConfig, RuntimeConfig,
+            UpstreamConfig,
         };
 
         let route = ReverseRouteConfig {
@@ -1413,14 +1413,7 @@ mod tests {
             identity: IdentityConfig::default(),
             messages: MessagesConfig::default(),
             runtime: RuntimeConfig::default(),
-            telemetry: qpx_core::config::TelemetryConfig {
-                system_log: SystemLogConfig::default(),
-                access_log: AccessLogConfig::default(),
-                audit_log: AuditLogConfig::default(),
-                metrics: None,
-                otel: None,
-                exporter: None,
-            },
+            telemetry: qpx_core::config::TelemetryConfig::default(),
             security: Default::default(),
             http: qpx_core::config::HttpGlobalConfig::default(),
             traffic: qpx_core::config::TrafficConfig::default(),

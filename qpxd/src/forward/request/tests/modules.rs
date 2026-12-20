@@ -14,14 +14,7 @@ async fn forward_http_module_compresses_responses() {
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -132,14 +125,7 @@ async fn forward_http_module_subrequest_can_short_circuit() {
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime: RuntimeConfig::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
@@ -305,14 +291,7 @@ async fn forward_custom_http_module_registry_adds_response_header() {
             identity: IdentityConfig::default(),
             messages: MessagesConfig::default(),
             runtime: RuntimeConfig::default(),
-            telemetry: qpx_core::config::TelemetryConfig {
-                system_log: SystemLogConfig::default(),
-                access_log: AccessLogConfig::default(),
-                audit_log: AuditLogConfig::default(),
-                metrics: None,
-                otel: None,
-                exporter: None,
-            },
+            telemetry: qpx_core::config::TelemetryConfig::default(),
             security: qpx_core::config::SecurityConfig {
                 auth: AuthConfig::default(),
                 identity_sources: Vec::new(),

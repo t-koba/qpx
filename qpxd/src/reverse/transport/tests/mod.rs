@@ -9,15 +9,15 @@ use crate::runtime::Runtime;
 use crate::test_util::{decode_gzip, spawn_static_http_server};
 use http::{Method, header::CONTENT_LENGTH};
 use qpx_core::config::{
-    AccessLogConfig, AuditLogConfig, AuthConfig, CertificateMatchConfig, Config,
-    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceContractConfig,
-    DecisionServiceDriver, DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
+    AuthConfig, CertificateMatchConfig, Config, DecisionServiceCapabilityConfig,
+    DecisionServiceConfig, DecisionServiceContractConfig, DecisionServiceDriver,
+    DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
     DecisionServiceSchemasConfig, DestinationDimensionMatchConfig, DestinationMatchConfig,
     HeaderControl, HttpPolicyConfig, HttpResponseCacheEffectsConfig, HttpResponseEffectsConfig,
     HttpResponseRuleConfig, IdentityConfig, LocalResponseConfig, MatchConfig, MessagesConfig,
     NamedSetConfig, NamedSetKind, PolicyContextConfig, RateLimitConfig, RateLimitProfileConfig,
     ReverseEdgeConfig, ReverseRouteConfig, RpcMatchConfig, RuntimeConfig, StreamingConfig,
-    StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy, UpstreamConfig,
+    StreamingRequirement, UnknownLengthExactSizePolicy, UpstreamConfig,
 };
 use qpx_core::prefilter::MatchPrefilterContext;
 use qpx_core::rules::CompiledHeaderControl;

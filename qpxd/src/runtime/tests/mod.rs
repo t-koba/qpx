@@ -1,14 +1,14 @@
 use super::plan::CompiledEdge;
 use super::*;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, CachePolicyConfig,
-    CaptureBodyMode, CapturePlaintextPolicyConfig, CapturePolicyConfig, CaptureRedactionConfig,
-    HttpModuleConfig, HttpPolicyConfig, IngressEdgeConfig, IngressEdgeMode, IpcMode,
-    IpcUpstreamConfig, MatchConfig, NamedSetConfig, NamedSetKind, OtelConfig, PolicyContextConfig,
-    RateLimitApplyTo, RateLimitConfig, RateLimitRequestsConfig, ReverseEdgeConfig,
-    ReverseRouteConfig, ReverseRouteTargetConfig, ReverseTlsPassthroughRouteConfig, RuleConfig,
-    StreamingRequirement, SystemLogConfig, TlsInspectionConfig, TlsPassthroughMatchConfig,
-    UnknownLengthExactSizePolicy, UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig, XdpConfig,
+    ActionConfig, ActionKind, AuthConfig, CachePolicyConfig, CaptureBodyMode,
+    CapturePlaintextPolicyConfig, CapturePolicyConfig, CaptureRedactionConfig, HttpModuleConfig,
+    HttpPolicyConfig, IngressEdgeConfig, IngressEdgeMode, IpcMode, IpcUpstreamConfig, MatchConfig,
+    NamedSetConfig, NamedSetKind, OtelConfig, PolicyContextConfig, RateLimitApplyTo,
+    RateLimitConfig, RateLimitRequestsConfig, ReverseEdgeConfig, ReverseRouteConfig,
+    ReverseRouteTargetConfig, ReverseTlsPassthroughRouteConfig, RuleConfig, StreamingRequirement,
+    TlsInspectionConfig, TlsPassthroughMatchConfig, UnknownLengthExactSizePolicy,
+    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig, XdpConfig,
 };
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,14 +19,7 @@ fn base_config() -> Config {
         identity: Default::default(),
         messages: Default::default(),
         runtime: Default::default(),
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),

@@ -3,13 +3,13 @@ use crate::runtime::Runtime;
 use crate::test_util::{decode_gzip, spawn_static_http_server};
 use http::StatusCode;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config,
-    DecisionServiceCapabilityConfig, DecisionServiceConfig, DecisionServiceContractConfig,
-    DecisionServiceDriver, DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
+    ActionConfig, ActionKind, AuthConfig, Config, DecisionServiceCapabilityConfig,
+    DecisionServiceConfig, DecisionServiceContractConfig, DecisionServiceDriver,
+    DecisionServiceMappingRuleConfig, DecisionServiceMappingTargetDocument,
     DecisionServiceSchemasConfig, HttpModuleConfig, HttpPolicyConfig, HttpResponseEffectsConfig,
     HttpResponseRuleConfig, IdentityConfig, IngressEdgeConfig, IngressEdgeMode,
     LocalResponseConfig, MatchConfig, MessagesConfig, PolicyContextConfig, RpcMatchConfig,
-    RuleConfig, RuntimeConfig, StreamingRequirement, SystemLogConfig, UnknownLengthExactSizePolicy,
+    RuleConfig, RuntimeConfig, StreamingRequirement, UnknownLengthExactSizePolicy,
 };
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_http::body::to_bytes;

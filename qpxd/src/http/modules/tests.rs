@@ -6,8 +6,8 @@ use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use qpx_core::config::{
-    AccessLogConfig, AuditLogConfig, AuthConfig, Config, HttpModuleConfig, IdentityConfig,
-    MessagesConfig, RuntimeConfig, SubrequestModuleConfig, SubrequestPhase, SystemLogConfig,
+    AuthConfig, Config, HttpModuleConfig, IdentityConfig, MessagesConfig, RuntimeConfig,
+    SubrequestModuleConfig, SubrequestPhase,
 };
 use qpx_core::http_message::{OrdinaryHeaderName, Request as OwnerRequest};
 use qpx_http::body::Body;
@@ -38,14 +38,7 @@ fn module_test_runtime_with_config(runtime: RuntimeConfig) -> Runtime {
         identity: IdentityConfig::default(),
         messages: MessagesConfig::default(),
         runtime,
-        telemetry: qpx_core::config::TelemetryConfig {
-            system_log: SystemLogConfig::default(),
-            access_log: AccessLogConfig::default(),
-            audit_log: AuditLogConfig::default(),
-            metrics: None,
-            otel: None,
-            exporter: None,
-        },
+        telemetry: qpx_core::config::TelemetryConfig::default(),
         security: qpx_core::config::SecurityConfig {
             auth: AuthConfig::default(),
             identity_sources: Vec::new(),
