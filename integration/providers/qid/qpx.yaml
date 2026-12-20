@@ -6,7 +6,9 @@ security:
     services:
       - name: external-authzen
         endpoint: http://127.0.0.1:8443/access/v1/evaluation
-        timeout_ms: 300
+        # Generous: the first AuthZEN call also fetches a token from a cold
+        # qidd, and this matrix asserts provider neutrality, not latency.
+        timeout_ms: 5000
         contract:
           driver: authzen
           profile_id: authzen-evaluation-v1
