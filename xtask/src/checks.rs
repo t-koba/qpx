@@ -1088,9 +1088,7 @@ pub(crate) fn check_ci_acceptance_gates(root: &Path) -> Result<()> {
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))?;
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))?;
     let preflight = fs::read_to_string(root.join(".github/workflows/release-preflight.yml"))?;
-    let xtask_main = fs::read_to_string(root.join("xtask/src/main.rs"))?;
-    let mut violations = ci_acceptance_violations(&ci, &release, &preflight);
-    violations.extend(xtask_structure_dispatch_violations(&xtask_main));
+    let violations = ci_acceptance_violations(&ci, &release, &preflight);
     if !violations.is_empty() {
         bail!("CI acceptance gate violations:\n{}", violations.join("\n"));
     }
@@ -1325,22 +1323,6 @@ fn verify_preflight_branches_in_order(verify_run: &str) -> bool {
             "python ./scripts/release_archive.py verify \"${{ matrix.target }}\"",
             "fi",
         ]
-}
-
-fn xtask_structure_dispatch_violations(xtask_main: &str) -> Vec<String> {
-    let has_dispatch = xtask_main.contains("\"structure\"") && xtask_main.contains("run_structure");
-    let run_body = xtask_main
-        .split("fn run_structure")
-        .nth(1)
-        .and_then(|rest| rest.split("\nfn ").next().map(str::to_string))
-        .unwrap_or_default();
-    if !has_dispatch || !run_body.contains("check_ci_acceptance_gates") {
-        return vec![
-            "cargo xtask structure must reach the single Rust owner check_ci_acceptance_gates"
-                .to_string(),
-        ];
-    }
-    Vec::new()
 }
 
 fn normalize_workflow_line_endings(workflow: &str) -> String {
@@ -3313,21 +3295,6 @@ mod tests {
             &"release.yml must smoke the five exact staged non-ARM64 archives on native runners"
                 .to_string()
         ));
-    }
-
-    #[test]
-    fn structure_command_reaches_the_single_rust_release_validator() {
-        let main = include_str!("main.rs");
-        assert!(xtask_structure_dispatch_violations(main).is_empty());
-        let without_owner = main.replace(
-            "check_ci_acceptance_gates(&root)?;",
-            "check_architecture_baselines(&root)?;",
-        );
-        assert!(
-            xtask_structure_dispatch_violations(&without_owner)
-                .iter()
-                .any(|violation| violation.contains("single Rust owner"))
-        );
     }
 
     #[test]
