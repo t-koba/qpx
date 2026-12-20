@@ -21,6 +21,7 @@
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
+- Cache-enabled requests derive the cache lookup key from the live request instead of copying the request head, removing a discarded per-request header clone on forward and reverse edges.
 - Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
   incomplete connections.
 - WebDAV ACLs inherit from the nearest collection with a stored policy and filter search

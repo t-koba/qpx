@@ -25,11 +25,11 @@ thread_local! {
 }
 
 impl CacheRequestKey {
-    pub fn for_lookup(req: &OwnerRequest<()>, default_scheme: &str) -> Result<Option<Self>> {
+    pub fn for_lookup<B>(req: &OwnerRequest<B>, default_scheme: &str) -> Result<Option<Self>> {
         Self::for_target(req, default_scheme)
     }
 
-    pub fn for_target(req: &OwnerRequest<()>, default_scheme: &str) -> Result<Option<Self>> {
+    pub fn for_target<B>(req: &OwnerRequest<B>, default_scheme: &str) -> Result<Option<Self>> {
         let host_name = host_name();
         let host = req.headers().get(&host_name);
         if let Some(key) = CACHED_REQUEST_KEY.with_borrow(|cached| {
@@ -62,7 +62,7 @@ impl CacheRequestKey {
         Ok(key)
     }
 
-    fn for_target_uncached(req: &OwnerRequest<()>, default_scheme: &str) -> Result<Option<Self>> {
+    fn for_target_uncached<B>(req: &OwnerRequest<B>, default_scheme: &str) -> Result<Option<Self>> {
         let scheme = req
             .uri()
             .scheme_str()

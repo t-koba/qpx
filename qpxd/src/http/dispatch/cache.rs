@@ -169,13 +169,7 @@ fn prepare_dispatch_cache_key_pair(
     if cache_policy.is_none() {
         return Ok((None, None));
     }
-    // Owner snapshot for the Send-safe cache key; body stays with the live request.
-    let mut snapshot = OwnerRequest::new(());
-    *snapshot.method_mut() = req.method().clone();
-    *snapshot.uri_mut() = req.uri().clone();
-    *snapshot.version_mut() = req.version();
-    *snapshot.headers_mut() = req.headers().clone();
-    let key = CacheRequestKey::for_lookup(&snapshot, cache_default_scheme)?;
+    let key = CacheRequestKey::for_lookup(req, cache_default_scheme)?;
     Ok((key.clone(), key))
 }
 
