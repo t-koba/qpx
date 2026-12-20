@@ -221,6 +221,19 @@ struct DiskCacheHeader {
     meta_len: u64,
 }
 
+fn object_expiry_ms(ttl_secs: u64) -> u64 {
+    now_ms().saturating_add(ttl_secs.saturating_mul(1000))
+}
+
+fn object_header(body_len: u64, meta_len: u64, ttl_secs: u64) -> DiskCacheHeader {
+    DiskCacheHeader {
+        schema_version: DISK_CACHE_SCHEMA_VERSION,
+        expires_at_ms: object_expiry_ms(ttl_secs),
+        body_len,
+        meta_len,
+    }
+}
+
 impl DiskCacheHeader {
     fn trailer_len(&self) -> u64 {
         if self.meta_len == 0 {
@@ -1083,13 +1096,11 @@ impl DiskCacheBackend {
             .parent()
             .ok_or_else(|| anyhow!("disk cache path missing parent: {}", path.display()))?;
         ensure_private_dir(parent)?;
-        let expires_at_ms = now_ms().saturating_add(ttl_secs.saturating_mul(1000));
-        let header = DiskCacheHeader {
-            schema_version: DISK_CACHE_SCHEMA_VERSION,
-            expires_at_ms,
-            body_len: body.len(),
-            meta_len: metadata.as_ref().map_or(0, |(_, meta)| meta.len() as u64),
-        };
+        let header = object_header(
+            body.len(),
+            metadata.as_ref().map_or(0, |(_, meta)| meta.len() as u64),
+            ttl_secs,
+        );
         let tmp_path = temp_path(parent);
         let streamed: std::result::Result<(u64, u64), anyhow::Error> = async {
             let mut file = TokioFile::from_std(
@@ -1136,7 +1147,7 @@ impl DiskCacheBackend {
             invalidate_ensured_dir(parent);
         }
         let (_body_len, total_len) = streamed?;
-        self.remember_write(path.to_path_buf(), total_len, expires_at_ms)
+        self.remember_write(path.to_path_buf(), total_len, header.expires_at_ms)
             .await?;
         self.hot_remove(path).await;
         Ok(())
@@ -1975,13 +1986,11 @@ fn write_cached_object_sync(
         .parent()
         .ok_or_else(|| anyhow!("disk cache path missing parent: {}", path.display()))?;
     ensure_private_dir(parent)?;
-    let expires_at_ms = now_ms().saturating_add(ttl_secs.saturating_mul(1000));
-    let header = DiskCacheHeader {
-        schema_version: DISK_CACHE_SCHEMA_VERSION,
-        expires_at_ms,
-        body_len: value.len() as u64,
-        meta_len: metadata.as_ref().map_or(0, |meta| meta.len() as u64),
-    };
+    let header = object_header(
+        value.len() as u64,
+        metadata.as_ref().map_or(0, |meta| meta.len() as u64),
+        ttl_secs,
+    );
     let tmp_path = temp_path(parent);
     let result = (|| {
         let mut file = qpx_core::secure_file::open_secure_new_file(&tmp_path)
@@ -2002,7 +2011,7 @@ fn write_cached_object_sync(
             .with_context(|| format!("failed to commit disk cache object {}", path.display()))?;
         Ok(DiskCacheWrite {
             body_offset,
-            expires_at_ms,
+            expires_at_ms: header.expires_at_ms,
             total_len,
         })
     })();
