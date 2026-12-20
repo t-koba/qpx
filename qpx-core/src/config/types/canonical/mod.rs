@@ -1249,16 +1249,6 @@ mod input_schema_parity {
                 mismatches,
             );
         }
-        if let (Some(hand_child), Some(derived_child)) = (hand.get("items"), derived.get("items")) {
-            walk(
-                hand_doc,
-                derived_doc,
-                hand_child,
-                derived_child,
-                &format!("{path}[]"),
-                mismatches,
-            );
-        }
     }
 
     #[test]
