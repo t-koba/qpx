@@ -805,8 +805,8 @@ pub fn canonical_schema_value() -> serde_json::Value {
         },
         "properties": {
             "state_dir": {"type": ["string", "null"]},
-            "identity": {"type": "object"},
-            "messages": {"type": "object"},
+            "identity": {"properties":{"auth_realm":{"default":"qpx","type":"string"},"generated_user_agent":{"default":null,"type":["string","null"]},"metrics_prefix":{"default":"qpx","type":"string"},"proxy_name":{"default":"qpx","type":"string"}},"type":"object"},
+            "messages": {"properties":{"blocked":{"default":"blocked","type":"string"},"cache_miss":{"default":"cache miss","type":"string"},"connect_udp_disabled":{"default":"connect-udp disabled","type":"string"},"forbidden":{"default":"forbidden","type":"string"},"ftp_disabled":{"default":"ftp over http disabled","type":"string"},"proxy_auth_required":{"default":"proxy auth required","type":"string"},"proxy_error":{"default":"proxy error","type":"string"},"reverse_error":{"default":"reverse_edge error","type":"string"},"trace_disabled":{"default":"trace disabled","type":"string"},"unsupported_ftp_method":{"default":"unsupported ftp method","type":"string"},"upstream_connect_udp_failed":{"default":"upstream connect-udp failed","type":"string"}},"type":"object"},
             "runtime": {"$ref": "#/$defs/runtimeConfig"},
             "telemetry": {
                 "type": "object",

@@ -642,21 +642,6 @@ mod input_schema_parity {
     use std::collections::BTreeSet;
 
     const KNOWN_DRIFT: &[&str] = &[
-        "derived-only .identity.auth_realm",
-        "derived-only .identity.generated_user_agent",
-        "derived-only .identity.metrics_prefix",
-        "derived-only .identity.proxy_name",
-        "derived-only .messages.blocked",
-        "derived-only .messages.cache_miss",
-        "derived-only .messages.connect_udp_disabled",
-        "derived-only .messages.forbidden",
-        "derived-only .messages.ftp_disabled",
-        "derived-only .messages.proxy_auth_required",
-        "derived-only .messages.proxy_error",
-        "derived-only .messages.reverse_error",
-        "derived-only .messages.trace_disabled",
-        "derived-only .messages.unsupported_ftp_method",
-        "derived-only .messages.upstream_connect_udp_failed",
         "derived-only .security.destination.defaults.conflict_mode",
         "derived-only .security.destination.defaults.merge_mode",
         "derived-only .security.destination.defaults.precedence",
