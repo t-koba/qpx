@@ -23,6 +23,22 @@ pub(super) fn crypto_provider() -> Result<Arc<CryptoProvider>> {
         .ok_or_else(|| anyhow!("failed to install the default rustls crypto provider").into())
 }
 
+/// Signature schemes advertised when certificate verification is delegated to the
+/// caller (upstream `verify: false`). Every no-verification client uses this one list.
+pub fn supported_verify_schemes() -> Vec<rustls::SignatureScheme> {
+    vec![
+        rustls::SignatureScheme::RSA_PSS_SHA256,
+        rustls::SignatureScheme::RSA_PSS_SHA384,
+        rustls::SignatureScheme::RSA_PSS_SHA512,
+        rustls::SignatureScheme::RSA_PKCS1_SHA256,
+        rustls::SignatureScheme::RSA_PKCS1_SHA384,
+        rustls::SignatureScheme::RSA_PKCS1_SHA512,
+        rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+        rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+        rustls::SignatureScheme::ED25519,
+    ]
+}
+
 /// Starts a client config with the process provider and rustls safe protocol defaults.
 pub fn client_config_builder() -> Result<ConfigBuilder<ClientConfig, WantsVerifier>> {
     Ok(ClientConfig::builder_with_provider(crypto_provider()?)
@@ -89,17 +105,7 @@ impl ServerCertVerifier for NoVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ED25519,
-        ]
+        supported_verify_schemes()
     }
 }
 /// Loads a PEM certificate chain from disk.

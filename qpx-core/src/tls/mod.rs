@@ -20,7 +20,7 @@ pub use client_hello::TlsClientHelloInfo;
 #[cfg(feature = "tls-rustls")]
 pub use config::{
     build_client_config, build_server_config, client_config_builder, load_cert_chain,
-    load_private_key, server_config_builder,
+    load_private_key, server_config_builder, supported_verify_schemes,
 };
 #[cfg(feature = "tls-rustls")]
 pub use resolver::{DynamicCertResolver, MitmConfig};
