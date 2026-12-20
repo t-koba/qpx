@@ -1,8 +1,7 @@
 //! Serde-facing canonical configuration data transfer objects.
 //!
 //! These structs mirror the YAML schema one-to-one. Field-level user
-//! documentation is generated from `canonical/schema.rs` and the configuration
-//! guide, so this module keeps the Rust DTOs compact instead of duplicating the
+//! documentation is generated from these types and the configuration guide, so this module keeps the Rust DTOs compact instead of duplicating the
 //! full schema prose on every public field.
 
 #![allow(missing_docs)]
@@ -29,7 +28,7 @@ pub use self::cache::{
 pub(crate) use self::canonical::derived_schema_for_test;
 pub use self::canonical::{
     DecisionConfig, HttpGlobalConfig, HttpModuleChainConfig, SecurityConfig, TelemetryConfig,
-    TrafficConfig, canonical_schema_value, input_schema_value,
+    TrafficConfig, input_schema_value,
 };
 pub use self::core::{
     GrpcConfig, H3RequestBodyDrainConfig, H3RequestBodyDrainMode, IdentityConfig,

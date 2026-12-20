@@ -153,10 +153,10 @@ pub struct GrpcConfig {
     #[schemars(range(min = 1))]
     pub max_message_bytes: Option<u64>,
     #[serde(default)]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 1048576))]
     pub max_web_trailer_bytes: Option<u64>,
     #[serde(default)]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 2592000000u64))]
     pub max_stream_duration_ms: Option<u64>,
     #[serde(default)]
     pub observe_messages: Option<bool>,
