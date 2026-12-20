@@ -151,8 +151,10 @@ pub struct RateLimitSessionsConfig {
 #[serde(deny_unknown_fields)]
 pub struct RateLimitQuotaConfig {
     #[serde(default = "default_rate_limit_quota_interval_secs")]
+    #[schemars(range(min = 1, max = 999999999999999u64))]
     pub interval_secs: u64,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 999999999999999u64))]
     pub amount: Option<u64>,
 }
 
