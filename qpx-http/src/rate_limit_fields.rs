@@ -1,4 +1,8 @@
 //! Structured response fields from draft-ietf-httpapi-ratelimit-headers.
+//!
+//! The wire names follow draft-12: a service limit carries `a` (available
+//! quota) and optionally `w` (effective window); a policy carries `q`, `w`,
+//! `qu` and `pk`.
 
 use anyhow::{Result, anyhow};
 use http::HeaderValue;
@@ -50,10 +54,10 @@ impl RateLimitField {
             validate_integer(reset, "reset window")?;
         }
         let mut value = serialize_string(self.name.as_str())?;
-        value.push_str(";r=");
+        value.push_str(";a=");
         value.push_str(self.remaining.to_string().as_str());
         if let Some(reset) = self.reset_seconds {
-            value.push_str(";t=");
+            value.push_str(";w=");
             value.push_str(reset.to_string().as_str());
         }
         append_partition_key(&mut value, self.partition_key.as_deref());
@@ -140,7 +144,7 @@ mod tests {
         }
         .to_header_value()
         .expect("RateLimit");
-        assert_eq!(value, "\"per-user\";r=42;t=30");
+        assert_eq!(value, "\"per-user\";a=42;w=30");
     }
 
     #[test]

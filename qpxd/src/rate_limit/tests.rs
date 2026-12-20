@@ -301,7 +301,7 @@ fn experimental_rate_limit_fields_describe_rejected_fixed_quota() {
             .expect("RateLimit")
             .to_str()
             .expect("ASCII header"),
-        format!("\"requests\";r=0;t={}", retry_after.as_secs().max(1))
+        format!("\"requests\";a=0;w={}", retry_after.as_secs().max(1))
     );
     assert_eq!(
         headers
@@ -428,7 +428,7 @@ fn experimental_rate_limit_fields_describe_rejected_session_quota() {
             .expect("RateLimit")
             .to_str()
             .expect("ASCII header"),
-        format!("\"sessions\";r=0;t={}", retry_after.as_secs().max(1))
+        format!("\"sessions\";a=0;w={}", retry_after.as_secs().max(1))
     );
 }
 

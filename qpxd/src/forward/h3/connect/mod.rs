@@ -426,8 +426,8 @@ requests: { quota: { interval_secs: 60, amount: 1 } }",
             assert_eq!(
                 response.headers()["ratelimit"],
                 retry.map_or_else(
-                    || "\"requests\";r=0".to_owned(),
-                    |secs| format!("\"requests\";r=0;t={}", secs.max(1))
+                    || "\"requests\";a=0".to_owned(),
+                    |secs| format!("\"requests\";a=0;w={}", secs.max(1))
                 ),
             );
             assert_eq!(

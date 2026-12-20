@@ -48,6 +48,9 @@
   `runtime.max_upstream_connection_duration_ms` independently limit downstream session age and
   pooled origin lifetime; active requests and streams finish before closure or rotation.
 
+- Experimental `RateLimit` fields use the draft-12 parameter names (`a` available quota,
+  `w` effective window) instead of the draft-11 `r`/`t`.
+
 ## Caching, TLS, and integrations
 
 - Shared disk caches reject legacy decimal stripe pins. Stop all writers and restart with a
