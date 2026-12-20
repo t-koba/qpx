@@ -336,32 +336,33 @@ mod wintun {
             if module.is_null() {
                 return Err(std::io::Error::last_os_error()).context("load Wintun DLL");
             }
-            macro_rules! symbol {
-                ($name:literal, $ty:ty) => {{
-                    // SAFETY: module is live and the symbol name is statically NUL-terminated.
-                    let pointer =
-                        unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr().cast()) };
+            fn symbol<T>(module: Handle, name: &'static str) -> Result<T> {
+                // SAFETY: module is a live Wintun module handle, name is NUL-terminated,
+                // and every T is the function-pointer type Wintun declares for that symbol.
+                unsafe {
+                    let pointer = GetProcAddress(module, name.as_ptr().cast());
                     if pointer.is_null() {
-                        // SAFETY: module is owned here and no Api has been constructed.
-                        unsafe { FreeLibrary(module) };
-                        return Err(anyhow!(concat!("Wintun symbol is missing: ", $name)));
+                        FreeLibrary(module);
+                        return Err(anyhow!(
+                            "Wintun symbol is missing: {}",
+                            name.trim_end_matches('\0')
+                        ));
                     }
-                    // SAFETY: each symbol is resolved under its official Wintun ABI name and type.
-                    unsafe { std::mem::transmute::<*mut c_void, $ty>(pointer) }
-                }};
+                    Ok(std::mem::transmute_copy::<*mut c_void, T>(&pointer))
+                }
             }
             Ok(Self {
                 module,
-                open_adapter: symbol!("WintunOpenAdapter", OpenAdapter),
-                create_adapter: symbol!("WintunCreateAdapter", CreateAdapter),
-                close_adapter: symbol!("WintunCloseAdapter", CloseAdapter),
-                start_session: symbol!("WintunStartSession", StartSession),
-                end_session: symbol!("WintunEndSession", EndSession),
-                get_read_wait_event: symbol!("WintunGetReadWaitEvent", GetReadWaitEvent),
-                receive_packet: symbol!("WintunReceivePacket", ReceivePacket),
-                release_receive_packet: symbol!("WintunReleaseReceivePacket", ReleaseReceivePacket),
-                allocate_send_packet: symbol!("WintunAllocateSendPacket", AllocateSendPacket),
-                send_packet: symbol!("WintunSendPacket", SendPacket),
+                open_adapter: symbol(module, "WintunOpenAdapter\0")?,
+                create_adapter: symbol(module, "WintunCreateAdapter\0")?,
+                close_adapter: symbol(module, "WintunCloseAdapter\0")?,
+                start_session: symbol(module, "WintunStartSession\0")?,
+                end_session: symbol(module, "WintunEndSession\0")?,
+                get_read_wait_event: symbol(module, "WintunGetReadWaitEvent\0")?,
+                receive_packet: symbol(module, "WintunReceivePacket\0")?,
+                release_receive_packet: symbol(module, "WintunReleaseReceivePacket\0")?,
+                allocate_send_packet: symbol(module, "WintunAllocateSendPacket\0")?,
+                send_packet: symbol(module, "WintunSendPacket\0")?,
             })
         }
     }
