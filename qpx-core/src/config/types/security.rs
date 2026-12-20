@@ -156,6 +156,7 @@ pub enum BearerIdentitySourceConfig {
         #[serde(default = "default_clock_skew_seconds")]
         clock_skew_seconds: u64,
         #[serde(default = "default_jwks_refresh_cooldown_seconds")]
+        #[schemars(range(min = 1))]
         jwks_refresh_cooldown_seconds: u64,
     },
     Introspection {

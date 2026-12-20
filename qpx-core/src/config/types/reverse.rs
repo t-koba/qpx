@@ -216,6 +216,7 @@ pub struct ReverseRouteBackendConfig {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default = "default_reverse_backend_weight")]
+    #[schemars(range(min = 1))]
     pub weight: u32,
     #[serde(default)]
     pub upstreams: Vec<String>,

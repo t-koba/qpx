@@ -780,7 +780,6 @@ mod input_schema_parity {
         ".security.identity_sources[].bearer.source.audience:pattern hand=\"\\\\S\"",
         ".security.identity_sources[].bearer.source.issuer:minLength hand=1",
         ".security.identity_sources[].bearer.source.issuer:pattern hand=\"\\\\S\"",
-        ".security.identity_sources[].bearer.source.jwks_refresh_cooldown_seconds:minimum hand=1 derived=0",
         ".security.identity_sources[].bearer.source.jwks_url:minLength hand=1",
         ".traffic.rate_limit_profiles[].requests.quota:required hand=[\"amount\"]",
         ".traffic.rate_limit_profiles[].sessions.quota_sessions:required hand=[\"amount\"]",
