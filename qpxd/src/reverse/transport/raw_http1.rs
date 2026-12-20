@@ -995,82 +995,71 @@ mod tests {
     }
 
     #[test]
-    fn serialized_raw_request_writes_one_canonical_content_length_line_for_a_comma_list() {
-        // RFC 9110 section 8.6: the value a sender writes is one decimal,
-        // so a comma list of equal members leaves as one field line whose
-        // value is the resolved decimal, at the place of the first line
-        // that carried the field.
-        let headers = [
-            httparse::Header {
-                name: "Content-Length",
-                value: b"42, 42",
-            },
-            httparse::Header {
-                name: "X-After",
-                value: b"kept",
-            },
-        ];
-        let serialized =
-            serialize_upstream_request_head("GET", "/path", &headers, "127.0.0.1:80", "qpx")
-                .expect("serialized request");
-        let text = std::str::from_utf8(serialized.as_ref()).expect("UTF-8 request");
-
-        assert_eq!(content_length_lines(text), vec!["Content-Length: 42"]);
-        assert!(text.contains("Content-Length: 42\r\nX-After: kept\r\n"));
-    }
-
-    #[test]
-    fn serialized_raw_request_writes_one_canonical_content_length_line_for_two_values() {
-        // RFC 9110 section 8.6: the field is one field, so two lines that
-        // carried it leave as one line whose value is the resolved
-        // decimal.
-        let headers = [
-            httparse::Header {
-                name: "Content-Length",
-                value: b"42",
-            },
-            httparse::Header {
-                name: "Content-Length",
-                value: b"42",
-            },
-        ];
-        let serialized =
-            serialize_upstream_request_head("GET", "/path", &headers, "127.0.0.1:80", "qpx")
-                .expect("serialized request");
-        let text = std::str::from_utf8(serialized.as_ref()).expect("UTF-8 request");
-
-        assert_eq!(content_length_lines(text), vec!["Content-Length: 42"]);
-    }
-
-    #[test]
-    fn serialized_raw_request_keeps_a_single_content_length_value() {
-        // A value that already is the canonical one reaches the wire as
-        // it was received.
-        let headers = [httparse::Header {
-            name: "Content-Length",
-            value: b"42",
-        }];
-        let serialized =
-            serialize_upstream_request_head("GET", "/path", &headers, "127.0.0.1:80", "qpx")
-                .expect("serialized request");
-        let text = std::str::from_utf8(serialized.as_ref()).expect("UTF-8 request");
-
-        assert_eq!(content_length_lines(text), vec!["Content-Length: 42"]);
-    }
-
-    #[test]
-    fn serialized_raw_request_does_not_invent_a_content_length() {
-        // A request that carried no field carries none on the wire.
-        let headers = [httparse::Header {
-            name: "X-After",
-            value: b"kept",
-        }];
-        let serialized =
-            serialize_upstream_request_head("GET", "/path", &headers, "127.0.0.1:80", "qpx")
-                .expect("serialized request");
-        let text = std::str::from_utf8(serialized.as_ref()).expect("UTF-8 request");
-
-        assert!(content_length_lines(text).is_empty());
+    fn serialized_raw_request_writes_one_canonical_content_length_line() {
+        // RFC 9110 section 8.6: a sender writes one decimal value, so a comma
+        // list or a repeated field leaves as one line with the resolved
+        // decimal, an already-canonical value passes through, and a request
+        // that carried no field carries none on the wire. The line stays where
+        // the first line that carried the field was.
+        for (case, headers, expected, adjacent) in [
+            (
+                "comma list",
+                &[
+                    httparse::Header {
+                        name: "Content-Length",
+                        value: b"42, 42",
+                    },
+                    httparse::Header {
+                        name: "X-After",
+                        value: b"kept",
+                    },
+                ][..],
+                &["Content-Length: 42"][..],
+                Some("Content-Length: 42\r\nX-After: kept\r\n"),
+            ),
+            (
+                "two values",
+                &[
+                    httparse::Header {
+                        name: "Content-Length",
+                        value: b"42",
+                    },
+                    httparse::Header {
+                        name: "Content-Length",
+                        value: b"42",
+                    },
+                ][..],
+                &["Content-Length: 42"][..],
+                None,
+            ),
+            (
+                "single canonical",
+                &[httparse::Header {
+                    name: "Content-Length",
+                    value: b"42",
+                }][..],
+                &["Content-Length: 42"][..],
+                None,
+            ),
+            (
+                "absent",
+                &[httparse::Header {
+                    name: "X-After",
+                    value: b"kept",
+                }][..],
+                &[][..],
+                None,
+            ),
+        ] {
+            let serialized =
+                serialize_upstream_request_head("GET", "/path", headers, "127.0.0.1:80", "qpx")
+                    .expect("serialized request");
+            let text = std::str::from_utf8(serialized.as_ref()).expect("UTF-8 request");
+            assert_eq!(content_length_lines(text), expected, "{case}");
+            if let Some(adjacent) = adjacent {
+                assert!(text.contains(adjacent), "{case}");
+            }
+        }
     }
 
     fn prepare_test_head<'a>(

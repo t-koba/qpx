@@ -311,88 +311,39 @@ mod tests {
     }
 
     #[test]
-    fn h3_response_head_preparation_writes_one_canonical_content_length_field_for_a_comma_list() {
-        // RFC 9110 section 8.6: the value a sender writes is one decimal,
-        // so a comma list of equal members leaves as one field whose value
-        // is the resolved decimal.
-        let mut response = ::http::Response::builder()
-            .status(200)
-            .body(())
-            .expect("response");
-        response.headers_mut().append(
-            ::http::header::CONTENT_LENGTH,
-            ::http::HeaderValue::from_static("42, 42"),
-        );
+    fn h3_response_head_preparation_writes_one_canonical_content_length_field() {
+        // RFC 9110 section 8.6: a sender writes one decimal value, so a comma
+        // list or a repeated field leaves as one field with the resolved
+        // decimal, an already-canonical value passes through, and a response
+        // that carried no field carries none on the wire.
+        for (case, values, expected_length, expected_fields) in [
+            ("comma list", &["42, 42"][..], Some(42), &["42"][..]),
+            ("two values", &["42", "42"][..], Some(42), &["42"][..]),
+            ("single canonical", &["42"][..], Some(42), &["42"][..]),
+            ("absent", &[][..], None, &[][..]),
+        ] {
+            let mut response = ::http::Response::builder()
+                .status(200)
+                .body(())
+                .expect("response");
+            for value in values {
+                response.headers_mut().append(
+                    ::http::header::CONTENT_LENGTH,
+                    ::http::HeaderValue::from_static(value),
+                );
+            }
 
-        let (parts, _) = response.into_parts();
-        let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+            let (parts, _) = response.into_parts();
+            let prepared =
+                prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
 
-        assert_eq!(prepared.content_length, Some(42));
-        assert_eq!(content_length_fields(prepared.head.headers()), vec!["42"]);
-    }
-
-    #[test]
-    fn h3_response_head_preparation_writes_one_canonical_content_length_field_for_two_values() {
-        // RFC 9110 section 8.6: the field is one field, so two values
-        // that carried it leave as one field whose value is the resolved
-        // decimal.
-        let mut response = ::http::Response::builder()
-            .status(200)
-            .body(())
-            .expect("response");
-        response.headers_mut().append(
-            ::http::header::CONTENT_LENGTH,
-            ::http::HeaderValue::from_static("42"),
-        );
-        response.headers_mut().append(
-            ::http::header::CONTENT_LENGTH,
-            ::http::HeaderValue::from_static("42"),
-        );
-
-        let (parts, _) = response.into_parts();
-        let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
-
-        assert_eq!(prepared.content_length, Some(42));
-        assert_eq!(content_length_fields(prepared.head.headers()), vec!["42"]);
-    }
-
-    #[test]
-    fn h3_response_head_preparation_keeps_a_single_content_length_value() {
-        // A value that already is the canonical one reaches the wire as
-        // it was received.
-        let mut response = ::http::Response::builder()
-            .status(200)
-            .body(())
-            .expect("response");
-        response.headers_mut().append(
-            ::http::header::CONTENT_LENGTH,
-            ::http::HeaderValue::from_static("42"),
-        );
-
-        let (parts, _) = response.into_parts();
-        let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
-
-        assert_eq!(prepared.content_length, Some(42));
-        assert_eq!(content_length_fields(prepared.head.headers()), vec!["42"]);
-    }
-
-    #[test]
-    fn h3_response_head_preparation_does_not_invent_a_content_length() {
-        // A response that carried no field carries none on the wire.
-        let response = ::http::Response::builder()
-            .status(200)
-            .body(())
-            .expect("response");
-
-        let (parts, _) = response.into_parts();
-        let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
-
-        assert_eq!(prepared.content_length, None);
-        assert!(content_length_fields(prepared.head.headers()).is_empty());
+            assert_eq!(prepared.content_length, expected_length, "{case}");
+            assert_eq!(
+                content_length_fields(prepared.head.headers()),
+                expected_fields,
+                "{case}"
+            );
+        }
     }
 
     #[test]

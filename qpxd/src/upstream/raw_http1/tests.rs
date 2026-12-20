@@ -1309,49 +1309,26 @@ async fn write_request_with_content_length(headers: HeaderMap) -> String {
 }
 
 #[tokio::test]
-async fn write_http1_request_writes_one_canonical_content_length_line_for_a_comma_list() {
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // a comma list of equal members leaves as one field line whose value
-    // is the resolved decimal.
-    let mut headers = HeaderMap::new();
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("42, 42"));
+async fn write_http1_request_writes_one_canonical_content_length_line() {
+    // RFC 9110 section 8.6: a sender writes one decimal value, so a comma
+    // list or a repeated field leaves as one line with the resolved
+    // decimal, an already-canonical value passes through, and a request
+    // that carried no field carries none on the wire.
+    for (case, values, expected) in [
+        ("comma list", &["42, 42"][..], &["content-length: 42"][..]),
+        ("two values", &["42", "42"][..], &["content-length: 42"][..]),
+        ("single canonical", &["42"][..], &["content-length: 42"][..]),
+        ("absent", &[][..], &[][..]),
+    ] {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(CONTENT_LENGTH, HeaderValue::from_static(value));
+        }
 
-    let written = write_request_with_content_length(headers).await;
+        let written = write_request_with_content_length(headers).await;
 
-    assert_eq!(content_length_lines(&written), vec!["content-length: 42"]);
-}
-
-#[tokio::test]
-async fn write_http1_request_writes_one_canonical_content_length_line_for_two_values() {
-    // RFC 9110 section 8.6: the field is one field, so two values that
-    // carried it leave as one line whose value is the resolved decimal.
-    let mut headers = HeaderMap::new();
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("42"));
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("42"));
-
-    let written = write_request_with_content_length(headers).await;
-
-    assert_eq!(content_length_lines(&written), vec!["content-length: 42"]);
-}
-
-#[tokio::test]
-async fn write_http1_request_keeps_a_single_content_length_value() {
-    // A value that already is the canonical one reaches the wire as it
-    // was received.
-    let mut headers = HeaderMap::new();
-    headers.append(CONTENT_LENGTH, HeaderValue::from_static("42"));
-
-    let written = write_request_with_content_length(headers).await;
-
-    assert_eq!(content_length_lines(&written), vec!["content-length: 42"]);
-}
-
-#[tokio::test]
-async fn write_http1_request_does_not_invent_a_content_length() {
-    // A request that carried no field carries none on the wire.
-    let written = write_request_with_content_length(HeaderMap::new()).await;
-
-    assert!(content_length_lines(&written).is_empty());
+        assert_eq!(content_length_lines(&written), expected, "{case}");
+    }
 }
 
 #[tokio::test]
