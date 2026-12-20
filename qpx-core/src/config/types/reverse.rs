@@ -95,6 +95,7 @@ pub struct ReverseRouteConfig {
     #[serde(default)]
     pub headers: Option<HeaderControl>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub health_check: Option<HealthCheckConfig>,
@@ -193,6 +194,7 @@ pub struct IpcUpstreamConfig {
     pub mode: IpcMode,
     pub address: String,
     #[serde(default = "default_ipc_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     #[serde(default)]
     pub body: IpcBodyLimitConfig,
@@ -204,6 +206,7 @@ pub struct IpcBodyLimitConfig {
     #[serde(default)]
     pub max_request_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_response_bytes: Option<usize>,
 }
 
@@ -279,6 +282,7 @@ pub struct ReverseTlsPassthroughRouteConfig {
     #[serde(default = "default_lb")]
     pub lb: String,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub health_check: Option<HealthCheckConfig>,
@@ -298,6 +302,7 @@ pub struct ResilienceConfig {
     #[serde(default)]
     pub retry: Option<ResilienceRetryConfig>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_upstream_concurrency: Option<usize>,
     #[serde(default)]
     pub ejection: Option<EjectionConfig>,
@@ -309,10 +314,13 @@ pub struct ResilienceConfig {
 #[serde(deny_unknown_fields)]
 pub struct HalfOpenConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_probes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub successes_to_close: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub probe_timeout_ms: Option<u64>,
 }
 
@@ -331,12 +339,16 @@ pub struct OutlierDetectionConfig {
 #[serde(deny_unknown_fields)]
 pub struct ConsecutiveFailuresConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub http_5xx: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub timeouts: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub connect_errors: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub resets: Option<u32>,
 }
 
@@ -344,12 +356,16 @@ pub struct ConsecutiveFailuresConfig {
 #[serde(deny_unknown_fields)]
 pub struct AdaptiveThresholdConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub min_requests: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub stdev_factor_milli: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 2))]
     pub min_hosts: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub interval_ms: Option<u64>,
     #[serde(default)]
     pub include_local_failures: Option<bool>,
@@ -430,8 +446,10 @@ impl AdaptiveThresholdConfig {
 #[serde(deny_unknown_fields)]
 pub struct LatencyThresholdConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub p95_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub min_requests: Option<u32>,
 }
 
@@ -439,12 +457,14 @@ pub struct LatencyThresholdConfig {
 #[serde(deny_unknown_fields)]
 pub struct ResilienceRetryConfig {
     #[serde(default = "default_retry_attempts")]
+    #[schemars(range(min = 1))]
     pub attempts: usize,
     #[serde(default = "default_retry_backoff")]
     pub backoff_ms: u64,
     #[serde(default)]
     pub retry_body_replay: bool,
     #[serde(default = "default_retry_body_threshold_bytes")]
+    #[schemars(range(min = 1))]
     pub retry_body_threshold_bytes: usize,
     #[serde(default)]
     pub budget: Option<RetryBudgetConfig>,
@@ -453,7 +473,9 @@ pub struct ResilienceRetryConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryBudgetConfig {
+    #[schemars(range(min = 1))]
     pub retry_percent: u32,
+    #[schemars(range(min = 1))]
     pub burst_tokens: u32,
 }
 
@@ -461,16 +483,20 @@ pub struct RetryBudgetConfig {
 #[serde(deny_unknown_fields)]
 pub struct EjectionConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub base_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct HealthCheckConfig {
     #[serde(default = "default_health_check_interval_ms")]
+    #[schemars(range(min = 1))]
     pub interval_ms: u64,
     #[serde(default = "default_health_check_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     #[serde(default = "default_health_check_fail_threshold")]
     pub fail_threshold: u32,

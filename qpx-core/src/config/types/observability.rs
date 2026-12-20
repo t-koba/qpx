@@ -276,10 +276,12 @@ pub struct CapturePlaintextPolicyConfig {
     #[serde(default)]
     pub body: CaptureBodyMode,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub body_sample_bytes: Option<usize>,
     #[serde(default)]
     pub sample_percent: Option<u32>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_body_bytes: Option<usize>,
     #[serde(default)]
     pub redact: CaptureRedactionConfig,

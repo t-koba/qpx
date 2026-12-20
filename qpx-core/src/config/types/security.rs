@@ -67,6 +67,7 @@ pub enum IdentitySourceKind {
 #[serde(deny_unknown_fields)]
 pub struct BearerIdentityConfig {
     #[serde(default = "default_authority_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub authority_timeout_ms: u64,
     pub source: BearerIdentitySourceConfig,
     #[serde(default)]
@@ -85,6 +86,7 @@ pub struct DpopConfig {
     pub required: bool,
     /// Maximum accepted proof age in seconds.
     #[serde(default = "default_dpop_max_age_seconds")]
+    #[schemars(range(min = 1))]
     pub max_age_seconds: u64,
     /// Permitted clock skew in seconds.
     #[serde(default = "default_dpop_clock_skew_seconds")]
@@ -94,6 +96,7 @@ pub struct DpopConfig {
     pub nonce: Option<String>,
     /// Maximum number of unexpired proof identifiers retained per source.
     #[serde(default = "default_dpop_replay_cache_capacity")]
+    #[schemars(range(min = 1))]
     pub replay_cache_capacity: usize,
     /// Allowed asymmetric DPoP algorithms.
     #[serde(default = "default_dpop_algorithms")]
@@ -301,8 +304,10 @@ pub struct DecisionServiceConfig {
     pub name: String,
     pub endpoint: String,
     #[serde(default = "default_decision_service_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     #[serde(default = "default_decision_service_max_response_bytes")]
+    #[schemars(range(min = 1))]
     pub max_response_bytes: usize,
     pub contract: DecisionServiceContractConfig,
     #[serde(default)]
@@ -472,6 +477,7 @@ pub struct DecisionServiceConstraintsConfig {
     #[serde(default)]
     pub override_upstreams: Vec<String>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_timeout_override_ms: Option<u64>,
 }
 
@@ -552,8 +558,10 @@ pub struct DecisionServiceCacheConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_entries: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub ttl_ms: Option<u64>,
 }
 

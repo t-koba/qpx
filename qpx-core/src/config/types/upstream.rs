@@ -24,16 +24,21 @@ pub struct UpstreamDiscoveryConfig {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub port: Option<u16>,
     #[serde(default = "default_upstream_discovery_interval_ms")]
+    #[schemars(range(min = 1))]
     pub interval_ms: u64,
     #[serde(default = "default_upstream_discovery_min_ttl_ms")]
+    #[schemars(range(min = 1))]
     pub min_ttl_ms: u64,
     #[serde(default = "default_upstream_discovery_max_ttl_ms")]
+    #[schemars(range(min = 1))]
     pub max_ttl_ms: u64,
     #[serde(default = "default_upstream_discovery_stale_hold_ms")]
     pub stale_hold_ms: u64,
     #[serde(default = "default_upstream_discovery_refresh_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub refresh_timeout_ms: u64,
 }
 

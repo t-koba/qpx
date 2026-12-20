@@ -131,6 +131,7 @@ pub struct ResponseCompressionModuleConfig {
     #[serde(default = "default_http_compression_min_body_bytes")]
     pub min_body_bytes: usize,
     #[serde(default = "default_http_compression_max_body_bytes")]
+    #[schemars(range(min = 1))]
     pub max_body_bytes: usize,
     #[serde(default)]
     pub content_types: Vec<String>,
@@ -199,8 +200,10 @@ pub struct SubrequestModuleConfig {
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_response_bytes: Option<usize>,
     #[serde(default)]
     pub allowed_schemes: Vec<String>,
@@ -287,12 +290,16 @@ pub struct ClientCertificateForwardingConfig {
     #[serde(default = "crate::config::defaults::default_true")]
     pub reject_inbound: bool,
     #[serde(default = "default_client_certificate_bytes")]
+    #[schemars(range(min = 1))]
     pub max_certificate_bytes: usize,
     #[serde(default = "default_client_certificate_chain_length")]
+    #[schemars(range(min = 1))]
     pub max_chain_certificates: usize,
     #[serde(default = "default_client_certificate_field_bytes")]
+    #[schemars(range(min = 1))]
     pub max_field_bytes: usize,
     #[serde(default = "default_client_certificate_total_field_bytes")]
+    #[schemars(range(min = 1))]
     pub max_total_field_bytes: usize,
 }
 
@@ -324,6 +331,7 @@ pub struct CookieSecurityConfig {
     #[serde(default)]
     pub require_partitioned: bool,
     #[serde(default = "default_cookie_field_bytes")]
+    #[schemars(range(min = 1))]
     pub max_field_bytes: usize,
 }
 
@@ -343,8 +351,10 @@ const fn default_cookie_field_bytes() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct ReportingCollectorConfig {
     #[serde(default = "default_reporting_body_bytes")]
+    #[schemars(range(min = 1))]
     pub max_body_bytes: usize,
     #[serde(default = "default_reporting_report_count")]
+    #[schemars(range(min = 1))]
     pub max_reports: usize,
     #[serde(default)]
     pub accept_legacy_csp_reports: bool,
@@ -519,18 +529,25 @@ impl Default for HttpGuardProtocolSafetyConfig {
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardLimitsConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub header_count: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub header_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub path_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub query_pairs: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub query_key_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub query_value_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub body_bytes: Option<usize>,
 }
 
@@ -538,8 +555,10 @@ pub struct HttpGuardLimitsConfig {
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardJsonConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_depth: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_fields: Option<usize>,
 }
 
@@ -547,9 +566,12 @@ pub struct HttpGuardJsonConfig {
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardMultipartConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_parts: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_name_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_filename_bytes: Option<usize>,
 }

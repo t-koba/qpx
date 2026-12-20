@@ -27,6 +27,7 @@ pub struct CacheBackendConfig {
     #[serde(default = "default_cache_disk_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
     #[serde(default = "default_cache_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     #[serde(default = "default_cache_writer_lease_ttl_ms")]
     pub writer_lease_ttl_ms: u64,
@@ -37,6 +38,7 @@ pub struct CacheBackendConfig {
     #[serde(default)]
     pub allow_local_only_remote_coordination: bool,
     #[serde(default = "default_cache_max_object_bytes")]
+    #[schemars(range(min = 1))]
     pub max_object_bytes: usize,
     #[serde(default)]
     pub auth_header_env: Option<String>,
@@ -120,8 +122,10 @@ pub enum RateLimitApplyTo {
 #[serde(deny_unknown_fields)]
 pub struct RateLimitRequestsConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub rps: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub burst: Option<u64>,
     #[serde(default)]
     pub quota: Option<RateLimitQuotaConfig>,
@@ -131,8 +135,10 @@ pub struct RateLimitRequestsConfig {
 #[serde(deny_unknown_fields)]
 pub struct RateLimitTrafficConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub bytes_per_sec: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub burst_bytes: Option<u64>,
     #[serde(default)]
     pub quota_bytes: Option<RateLimitQuotaConfig>,
@@ -142,6 +148,7 @@ pub struct RateLimitTrafficConfig {
 #[serde(deny_unknown_fields)]
 pub struct RateLimitSessionsConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_concurrency: Option<u64>,
     #[serde(default)]
     pub quota_sessions: Option<RateLimitQuotaConfig>,

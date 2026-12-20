@@ -14,10 +14,13 @@ pub struct WebDavOriginConfig {
     pub root: String,
     pub metadata: String,
     #[serde(default = "default_max_depth")]
+    #[schemars(range(min = 1))]
     pub max_depth: usize,
     #[serde(default = "default_max_multistatus_entries")]
+    #[schemars(range(min = 1))]
     pub max_multistatus_entries: usize,
     #[serde(default = "default_max_lock_timeout_seconds")]
+    #[schemars(range(min = 1))]
     pub max_lock_timeout_seconds: u64,
 }
 

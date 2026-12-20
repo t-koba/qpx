@@ -135,8 +135,10 @@ pub struct ConnectUdpConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_connect_udp_idle_timeout_secs")]
+    #[schemars(range(min = 1))]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_connect_udp_max_capsule_buffer_bytes")]
+    #[schemars(range(min = 1))]
     pub max_capsule_buffer_bytes: usize,
     #[serde(default)]
     pub uri_template: Option<String>,
@@ -152,6 +154,7 @@ pub struct ConnectTcpConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_connect_udp_idle_timeout_secs")]
+    #[schemars(range(min = 1))]
     pub idle_timeout_secs: u64,
     #[serde(default)]
     pub uri_template: Option<String>,
@@ -173,10 +176,13 @@ pub struct ConnectIpConfig {
     #[serde(default)]
     pub allowed_destination_cidrs: Vec<String>,
     #[serde(default = "default_connect_ip_mtu")]
+    #[schemars(range(min = 1280))]
     pub mtu: u16,
     #[serde(default = "default_connect_udp_idle_timeout_secs")]
+    #[schemars(range(min = 1))]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_connect_udp_max_capsule_buffer_bytes")]
+    #[schemars(range(min = 1))]
     pub max_capsule_buffer_bytes: usize,
     #[serde(default)]
     pub device: Option<String>,
@@ -193,10 +199,13 @@ pub struct FtpConfig {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_ftp_max_request_body_bytes")]
+    #[schemars(range(min = 1))]
     pub max_request_body_bytes: usize,
     #[serde(default = "default_ftp_max_download_bytes")]
+    #[schemars(range(min = 1))]
     pub max_download_bytes: usize,
     #[serde(default = "default_ftp_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
 }
 

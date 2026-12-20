@@ -130,14 +130,19 @@ pub enum SseFlushPolicy {
 #[serde(deny_unknown_fields)]
 pub struct StreamingConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub body_channel_capacity: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub body_read_timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub body_send_timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_request_body_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_response_body_bytes: Option<usize>,
 }
 
@@ -145,10 +150,13 @@ pub struct StreamingConfig {
 #[serde(deny_unknown_fields)]
 pub struct GrpcConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_message_bytes: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_web_trailer_bytes: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_stream_duration_ms: Option<u64>,
     #[serde(default)]
     pub observe_messages: Option<bool>,
