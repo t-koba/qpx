@@ -773,8 +773,6 @@ mod input_schema_parity {
         ".security.identity_sources[].assertion.prefix:pattern hand=\"\\\\S\"",
         ".security.identity_sources[].bearer.dpop.algorithms:minItems hand=1",
         ".security.identity_sources[].bearer.dpop.algorithms[]:enum hand=[\"ES256\",\"ES384\",\"RS256\",\"RS384\",\"RS512\",\"EdDSA\"]",
-        ".security.identity_sources[].bearer.dpop.nonce:maxLength hand=512",
-        ".security.identity_sources[].bearer.dpop.nonce:minLength hand=1",
         ".security.identity_sources[].bearer.source.algorithms[]:enum hand=[\"RS256\",\"RS384\",\"RS512\",\"ES256\",\"ES384\",\"EdDSA\"]",
         ".security.identity_sources[].bearer.source.audience:minLength hand=1",
         ".security.identity_sources[].bearer.source.audience:pattern hand=\"\\\\S\"",
