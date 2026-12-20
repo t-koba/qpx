@@ -110,7 +110,11 @@ check_crate() {
 # `config::input_schema_value` is the one public schema entry point: it derives the
 # JSON Schema from the config types themselves (`JsonSchema` impls on the input types),
 # replacing the hand-written canonical schema module and its `canonical_schema_value`.
-check_crate qpx-core 183c7990984fa6524f36bf0cb706d68de8f415223ae2cede2eff424960662800
+# qpx-core exposes `tls::supported_verify_schemes` as the single owner of the accepted TLS
+# verify signature schemes (the qpx-http verifier delegates to it), and qpx-h3 re-exports
+# `qpx_http::priority::StreamPriority` (RFC 9218) instead of defining its own copy, so the
+# priority type and its dictionary parser have one owner in qpx-http.
+check_crate qpx-core e801dc382da4ba507d0219b91607610f3b27e876d2e9ca18990fa4085bd8f3d3
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
@@ -120,6 +124,6 @@ check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8c
 # The same retirement removed Protocol::WebTransport, WebTransportSession, its bidi/uni
 # stream wrappers, the OpenStreams webtransport openers, the Settings webtransport
 # fields and RequestHandler::handle_webtransport_connect.
-check_crate qpx-h3 a308dec69c97adf196b89b952343b31502bacba41070109181811e007ec18b29
+check_crate qpx-h3 9735a18e3af58c81a919b0a2aeddbf07606bf5e37a7440043260bcdbdf5f4d07
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97
