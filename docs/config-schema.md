@@ -11,18 +11,31 @@ validate a concrete config file.
 
 ## Canonical Shape
 
+The top-level keys are the ones `qpxd schema` reports:
+
+- `acme`: optional ACME certificate provisioning.
+- `caches`: cache backend definitions.
+- `edges[]`: forward, reverse, and transparent entry points.
+- `http`: reusable HTTP policy, guard profiles, and module chains.
+- `identity`: proxy name, auth realm, metrics prefix, and generated
+  `User-Agent`.
+- `messages`: client-facing error and status texts (`blocked`, `forbidden`,
+  `trace_disabled`, `proxy_error`, `proxy_auth_required`, `reverse_error`).
+- `origins`: shared origin settings such as `origins.webdav`.
 - `runtime`: process/runtime protocol limits.
-- `telemetry`: logging, metrics, OpenTelemetry, ACME, and capture exporter.
 - `security`: optional local Basic auth, named sets, destination intelligence,
   upstream trust profiles, identity sources, and external decision-service
   contracts.
-- `http`: reusable HTTP policy, guard profiles, and module chains.
+- `state_dir`: directory for persistent runtime state (MITM CA material,
+  upgrade handoff); defaults to `.qpx`.
+- `telemetry`: logging, metrics, OpenTelemetry, and capture exporter.
 - `traffic`: reusable `rate_limit_profiles`.
-- `caches`: cache backend definitions.
-- `edges[]`: forward, reverse, and transparent entry points.
+- `upstreams`: upstream definitions shared by edges and routes.
 
 Reverse routes use exactly one typed `target`: `upstream`, `weighted`, `ipc`,
-`local_response`, `webdav`, or `tls_passthrough`.
+`local_response`, `webdav`, or `tls_passthrough`. A `tls_passthrough` target is
+loaded as an entry of `edges[kind=reverse].tls_passthrough_routes`, which can
+also be written directly.
 
 Reverse-route `path_rewrite` (`strip_prefix`, `add_prefix`, `regex`) is a
 mechanical transformation of the raw request path, not an authorization or
@@ -35,10 +48,13 @@ Browser-facing reverse routes can own CORS under
 `edges[kind=reverse].routes[].http.cors`. The same policy surface covers every
 HTTP reverse target. See [`docs/cors.md`](cors.md).
 
-The same `http` object also accepts `fetch_metadata`, `browser_security`,
-`cookies`, `reporting_collector`, and RFC 9440 `client_certificate` policies.
-These fields are reverse-route-only and are validated before the runtime plan
-is built. See [`browser-origin-security.md`](browser-origin-security.md).
+The same `http` object also accepts `response_rules`, `forwarded`,
+`api_metadata`, `hsts`, `cors`, `cookies`, `fetch_metadata`, `browser_security`,
+`reporting_collector`, RFC 9440 `client_certificate`, `require_precondition`,
+and `capport` policies. `cors`, `client_certificate`, `cookies`,
+`fetch_metadata`, `browser_security`, and `reporting_collector` are
+reverse-route-only and are validated before the runtime plan is built. See
+[`browser-origin-security.md`](browser-origin-security.md).
 
 ### Optional local Basic authentication
 
