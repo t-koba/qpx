@@ -108,6 +108,7 @@ edges:
     }
 
     report_perf(
+        PERF_REPORT,
         "reverse_h3_bulk",
         connections * requests_per_connection,
         started.elapsed(),

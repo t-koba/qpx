@@ -99,6 +99,7 @@ edges:
     }
 
     report_perf(
+        PERF_REPORT,
         "reverse_http3_terminate",
         connections * requests_per_connection,
         started.elapsed(),
@@ -236,6 +237,7 @@ edges:
     let _ = driver.await;
 
     report_perf(
+        PERF_REPORT,
         "reverse_http3_passthrough",
         64,
         started.elapsed(),
