@@ -45,8 +45,8 @@ edges:
 
 HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not select the backend.
 
-- `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, and upstream HTTP/3 chaining. Its `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as RFC 9220 `websocket`; qpx generic-relays recognized tokens without qpx-specific token validation, while unrecognized tokens are rejected before that relay.
-- `http3-backend-qpx` is the clean-room backend for CONNECT-UDP / MASQUE, generic extended-CONNECT relay (including tokens the default parser rejects), reverse termination, and HTTP/3 CONNECT-TCP capsule framing. `RESET_STREAM_AT` final-size handling and the required flow-control capsules are not implemented.
+- `http3-backend-h3` is the opt-in upstream-`h3` backend for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, and upstream HTTP/3 chaining. Its `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as RFC 9220 `websocket`; qpx generic-relays recognized tokens without qpx-specific token validation, while unrecognized tokens are rejected before that relay.
+- `http3-backend-qpx` is the default clean-room backend for CONNECT-UDP / MASQUE, generic extended-CONNECT relay (including tokens the `h3` parser rejects), reverse termination, and HTTP/3 CONNECT-TCP capsule framing. `RESET_STREAM_AT` final-size handling and the required flow-control capsules are not implemented.
 - Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
 ### HTTP/3 response priority
@@ -54,7 +54,7 @@ HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not se
 On a forward or terminating reverse edge with `http3.enabled: true`, set
 `http3.response_priority_enabled: true` to schedule active responses by the
 initial request `Priority` header. This requires `http3-backend-qpx`; the
-default backend, transparent edges and QUIC passthrough reject the opt-in.
+`http3-backend-h3` backend, transparent edges and QUIC passthrough reject the opt-in.
 The default (`false`) keeps equal, fair QUIC service for ordinary responses.
 Neither mode changes request admission.
 

@@ -30,13 +30,12 @@ QPX product lanes:
 - forward / reverse / transparent / MITM HTTP response-stage policy
 
 Generic extended-CONNECT relay is provided by both
-backends. The default `http3-backend-h3` uses upstream `h3` 0.0.9, whose
+backends. The opt-in `http3-backend-h3` uses upstream `h3` 0.0.9, whose
 parser recognizes registered tokens such as RFC 9220 `websocket` (relayed
 generically, without qpx-specific token validation) and still rejects
 unrecognized `:protocol` tokens before the generic relay; which tokens a
 backend recognizes is a property of its parser version, not of the
-configuration. Packaged `x86_64-unknown-linux-gnu` release binaries are
-built with `http3-backend-qpx` instead.
+configuration.
 
 RPC lanes:
 

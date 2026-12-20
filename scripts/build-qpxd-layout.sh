@@ -2,7 +2,7 @@
 # Production Linux x86_64 glibc startup-local release build.
 #
 # Trains a startup-local text order from an unstripped release binary with
-# default features plus http3-backend-qpx, relinks the same binary with LLD
+# default features, relinks the same binary with LLD
 # --symbol-ordering-file, and verifies the 64 KiB symbol spread shrinks.
 # Training records execution from launch through the first HTTP/1 response.
 #
@@ -21,7 +21,7 @@ source "$ROOT_DIR/scripts/lib/temp-dir.sh"
 source "$ROOT_DIR/scripts/lib/layout-toolchain.sh"
 
 TARGET="${QPXD_LAYOUT_TARGET-x86_64-unknown-linux-gnu}"
-FEATURES_EXTRA="${QPXD_LAYOUT_FEATURES-http3-backend-qpx}"
+FEATURES_EXTRA="${QPXD_LAYOUT_FEATURES-}"
 OUT_DIR="${QPXD_LAYOUT_OUT_DIR-$ROOT_DIR/target/perf/qpxd-startup-layout}"
 NO_DEFAULT="${QPXD_LAYOUT_NO_DEFAULT_FEATURES-0}"
 
@@ -134,8 +134,8 @@ fi
 # Shared LIBRARY_PATH/CGO fallback (keeps an explicit setting; honours CGO_CFLAGS/CGO_LDFLAGS).
 layout_ensure_library_path || exit 2
 
-# --- Fail-closed guards: default features + http3-backend-qpx, allocator
-# features only; no third-party features. ---
+# --- Fail-closed guards: default features (which include http3-backend-qpx),
+# allocator features only; no other features. ---
 [ "$NO_DEFAULT" = "0" ] || fail_guard "must keep default features (QPXD_LAYOUT_NO_DEFAULT_FEATURES must be 0)"
 if [ -n "${RUSTC_LINKER:-}" ]; then
   fail_guard "RUSTC_LINKER must be unset to preserve default linking and RELR safeguards"
@@ -143,20 +143,17 @@ fi
 if [ -n "${QPXD_NO_RELR:-}" ]; then
   fail_guard "QPXD_NO_RELR must be unset to preserve RELR safeguards"
 fi
-has_qpx_backend=0
 mimalloc=0
 system_alloc=0
 IFS=',' read -ra _feats <<< "$FEATURES_EXTRA"
 for feat in "${_feats[@]}"; do
   case "$feat" in
-    http3-backend-qpx) has_qpx_backend=1 ;;
     system-allocator) system_alloc=1 ;;
     mimalloc-allocator) mimalloc=1 ;;
     "") fail_guard "empty feature in QPXD_LAYOUT_FEATURES" ;;
-    *) fail_guard "third-party feature rejected: $feat (allowed: http3-backend-qpx, system-allocator, mimalloc-allocator)" ;;
+    *) fail_guard "unexpected feature rejected: $feat (allowed: system-allocator, mimalloc-allocator)" ;;
   esac
 done
-[ "$has_qpx_backend" = 1 ] || fail_guard "features must include http3-backend-qpx (got $FEATURES_EXTRA)"
 if [ "$mimalloc" = 1 ] && [ "$system_alloc" = 1 ]; then
   fail_guard "at most one allocator feature (system-allocator or mimalloc-allocator)"
 fi
@@ -208,7 +205,7 @@ publish_bin() {
   fi
 }
 
-echo "build-qpxd-layout: target=$TARGET features=default,${FEATURES_EXTRA} lld=$LLD_PATH" >&2
+echo "build-qpxd-layout: target=$TARGET features=default${FEATURES_EXTRA:+,$FEATURES_EXTRA} lld=$LLD_PATH" >&2
 
 # --- Build unstripped release with production profile overrides. ---
 build_release() {

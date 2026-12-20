@@ -29,7 +29,6 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 TARGET="x86_64-unknown-linux-gnu"
-FEATURES="http3-backend-qpx"
 OUT_DIR="${1:-${QPXD_STARTUP_LAYOUT_STREAMING_OUT_DIR:-$ROOT_DIR/target/perf/startup-layout-streaming}}"
 TEMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 # Cargo discovers .cargo/config.toml from the working directory, so run every
@@ -151,8 +150,8 @@ case "$LAYOUT_CARGO_TARGET_DIR" in
 esac
 
 # --- Plain release build from this commit (same toolchain, same features). ---
-echo "startup-layout-streaming: plain build target=$TARGET features=default,${FEATURES}" >&2
-cargo build --release --locked --target "$TARGET" --manifest-path "$ROOT_DIR/Cargo.toml" -p qpxd --bin qpxd --features "$FEATURES" 2>&1 | tee "$OUT_DIR/plain-build.log"
+echo "startup-layout-streaming: plain build target=$TARGET features=default" >&2
+cargo build --release --locked --target "$TARGET" --manifest-path "$ROOT_DIR/Cargo.toml" -p qpxd --bin qpxd 2>&1 | tee "$OUT_DIR/plain-build.log"
 TARGET_DIR="$(cargo metadata --format-version 1 --no-deps --locked --manifest-path "$ROOT_DIR/Cargo.toml" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" \
   || fail_guard "cannot resolve Cargo target directory"
 PLAIN_BIN="$TARGET_DIR/$TARGET/release/qpxd"
@@ -165,7 +164,6 @@ layout_status=0
 if (cd "$ROOT_DIR" && CARGO_TARGET_DIR="$LAYOUT_CARGO_TARGET_DIR" \
   QPXD_LAYOUT_OUT_DIR="$LAYOUT_OUT_DIR" \
   QPXD_LAYOUT_TARGET="$TARGET" \
-  QPXD_LAYOUT_FEATURES="$FEATURES" \
   bash "$ROOT_DIR/scripts/build-qpxd-layout.sh") 2>&1 | tee "$OUT_DIR/layout-build.log"; then
   layout_status=0
   LAYOUT_VERDICT="improved"
@@ -214,7 +212,7 @@ fi
 
 # --- Accurately labeled raw evidence plus an explicit manifest. ---
 python3 - "$MEASUREMENTS_JSON" "$OUT_DIR/manifest.json" "$CURRENT_SHA" \
-  "$PLAIN_SHA" "$LAYOUT_SHA" "$LAYOUT_VERDICT" "$TARGET" "$FEATURES" \
+  "$PLAIN_SHA" "$LAYOUT_SHA" "$LAYOUT_VERDICT" "$TARGET" "default" \
   "$RUSTC_VERSION" "$CARGO_VERSION" "$UNAME_INFO" "$LIBC_INFO" <<'PY'
 import json
 import sys
@@ -277,7 +275,7 @@ manifest = {
             "lane_proxy": "qpxd-previous (same-source reference, not the pinned release)",
             "binary_sha256": plain_sha,
             "target": target,
-            "features": "default," + features,
+            "features": features,
         },
         "layout": {
             "variant": "startup-local layout source-build (same commit, same toolchain)",
@@ -285,7 +283,7 @@ manifest = {
             "binary_sha256": layout_sha,
             "layout_verdict": layout_verdict,
             "target": target,
-            "features": "default," + features,
+            "features": features,
             "isolated_cargo_target_dir": "layout build used an isolated CARGO_TARGET_DIR; plain build kept the default target",
         },
     },

@@ -28,7 +28,7 @@ class DiagnosticScriptTest(unittest.TestCase):
         text = SCRIPT.read_text(encoding="utf-8")
         for needle in (
             "cargo build --release --locked --target",
-            "-p qpxd --bin qpxd --features",
+            "-p qpxd --bin qpxd",
             'CARGO_TARGET_DIR="$LAYOUT_CARGO_TARGET_DIR"',
             "QPXD_LAYOUT_OUT_DIR",
             "build-qpxd-layout.sh",
@@ -41,6 +41,8 @@ class DiagnosticScriptTest(unittest.TestCase):
             'cd "$ROOT_DIR"',
         ):
             self.assertIn(needle, text)
+        # Both builds use the default features; the diagnostic selects none.
+        self.assertNotIn("--features", text)
         # The layout target never reuses the default Cargo target.
         self.assertNotIn('CARGO_TARGET_DIR="$TARGET_DIR', text)
         self.assertIn("CARGO_TARGET_DIR must be unset at entry", text)
@@ -113,7 +115,7 @@ class DiagnosticScriptTest(unittest.TestCase):
             measurements.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
             args = [sys.executable, "-c", code, str(measurements), str(manifest),
                     commit, "b" * 64, "c" * 64, "improved", "x86_64-unknown-linux-gnu",
-                    "http3-backend-qpx", "rustc test", "cargo test", "Linux test", "glibc test"]
+                    "default", "rustc test", "cargo test", "Linux test", "glibc test"]
             proc = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             output = json.loads(manifest.read_text(encoding="utf-8"))
@@ -122,6 +124,8 @@ class DiagnosticScriptTest(unittest.TestCase):
             self.assertFalse(output["gate_evidence"])
             self.assertEqual(output["builds"]["plain"]["binary_sha256"], "b" * 64)
             self.assertEqual(output["builds"]["layout"]["binary_sha256"], "c" * 64)
+            self.assertEqual(output["builds"]["plain"]["features"], "default")
+            self.assertEqual(output["builds"]["layout"]["features"], "default")
 
             measurements.write_text("".join(json.dumps(row) + "\n" for row in records[:-1]), encoding="utf-8")
             proc = subprocess.run(args, capture_output=True, text=True)

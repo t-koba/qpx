@@ -67,8 +67,8 @@ stream otherwise. `qpxr` and `qpxc` are post-capture tooling and never
 participate in the proxy data path.
 
 HTTP/3 is split by build-time backend selection inside `qpxd`:
-`http3-backend-h3` (default, upstream `h3` crate) and `http3-backend-qpx`
-(clean-room `qpx-h3`). Reverse HTTP/3 passthrough is backend-neutral raw UDP/QUIC session routing
+`http3-backend-qpx` (default, clean-room `qpx-h3`) and `http3-backend-h3`
+(upstream `h3` crate). Reverse HTTP/3 passthrough is backend-neutral raw UDP/QUIC session routing
 inside `qpxd`.
 
 The YAML schema is canonical and edge-oriented: `qpx-core` deserializes

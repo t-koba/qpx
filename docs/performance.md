@@ -277,7 +277,7 @@ snapshots measure residency, not latency; comparison failures only warn.
 
 The production Linux x86_64 glibc (`x86_64-unknown-linux-gnu`) build uses
 `scripts/build-qpxd-layout.sh`: it trains a startup-local text order from an
-unstripped release binary with default features plus `http3-backend-qpx`
+unstripped release binary with default features
 (launch through the first HTTP/1 response), relinks with LLD
 `--symbol-ordering-file`, and verifies the 64 KiB symbol spread shrinks. It
 publishes the verified binary to `target/perf/qpxd-startup-layout/qpxd` (a
@@ -310,7 +310,7 @@ Run **Startup-layout slow-streaming diagnostic**
 or locally `scripts/perf-audit-startup-layout-streaming.sh [OUT_DIR]` on
 Linux x86_64 glibc. It builds the plain release and the startup-local layout
 source-build from the same commit with the same toolchain and features
-(`default,http3-backend-qpx`), keeping the layout build in an isolated Cargo
+(default features), keeping the layout build in an isolated Cargo
 target directory, then runs `scripts/perf-audit-streaming-compare.sh` in
 pair-only `slow` mode with unchanged lane defaults (100 MiB, 32 KiB
 observations, 1 ms slow delay, three rounds), using the plain build as the

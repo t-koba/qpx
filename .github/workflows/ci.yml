@@ -709,7 +709,7 @@ jobs:
           fi
           binary=target/release/qpxd
           binary_sha=$(sha256sum "$binary" | awk '{print $1}')
-          size -A "$binary" | awk -v sha="$binary_sha" -v features="default,http3-backend-qpx" '
+          size -A "$binary" | awk -v sha="$binary_sha" -v features="default" '
             NF == 3 && $2 ~ /^[0-9]+$/ {
               printf "{\"schema\":\"qpxd-elf-section-size-v1\",\"binary_sha256\":\"%s\",\"features\":\"%s\",\"section\":\"%s\",\"size_bytes\":%s}\n", sha, features, $1, $2
             }

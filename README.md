@@ -27,16 +27,14 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
-  HTTP/2 extended CONNECT, or HTTP/3 extended CONNECT with either backend:
-  the default `http3-backend-h3` (upstream `h3` 0.0.9) relays the RFC 9220
-  `websocket` token through its generic extended-CONNECT relay, while
-  unrecognized `:protocol` tokens are still rejected by the `h3` parser.
-  Packaged `x86_64-unknown-linux-gnu` release binaries are built with
-  `http3-backend-qpx` instead (see `scripts/build-qpxd-layout.sh`). HTTP/3
+  HTTP/2 extended CONNECT, or HTTP/3 extended CONNECT with either backend.
+  The default `http3-backend-qpx` (clean-room `qpx-h3`) relays any
+  `:protocol` token through generic extended CONNECT, while the opt-in
+  `http3-backend-h3` (upstream `h3` 0.0.9) relays the RFC 9220 `websocket`
+  token and rejects tokens its parser does not recognize. HTTP/3
   CONNECT-UDP / MASQUE works with either backend; RFC 9484 CONNECT-IP with
   MTU/CIDR policy and chained relays is available only with `http3-backend-qpx`,
-  which also supports Linux TUN, macOS utun, and Windows Wintun devices. Other
-  targets can select it in source builds with the command below. Generic
+  which also supports Linux TUN, macOS utun, and Windows Wintun devices. Generic
   extended-CONNECT relay is provided by both backends. Opt-in
   CONNECT-TCP is available over HTTP/2 extended CONNECT and, with
   `http3-backend-qpx`, over HTTP/3; it follows the capsule framing in
@@ -146,7 +144,7 @@ profile. The full sample index is [`config/README.md`](config/README.md).
 <details>
 <summary>Build features</summary>
 
-`qpxd` default features are `tls-rustls`, `http3-backend-h3`, `mitm`, and `acme`.
+`qpxd` default features are `tls-rustls`, `http3-backend-qpx`, `mitm`, and `acme`.
 
 - `tls-rustls` is the default TLS backend and is required by HTTP/3, MITM, and
   ACME. Its AWS-LC provider prefers the hybrid X25519+ML-KEM-768 key-exchange
@@ -156,16 +154,14 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   default. qpx does not include Digest or LDAP authentication.
 - `tls-native` uses `native-tls` / `tokio-native-tls`; HTTP/3 and MITM are not
   available with this backend.
-- `http3-backend-h3` is the default upstream-`h3` backend for standard HTTP/3,
+- `http3-backend-h3` is the opt-in upstream-`h3` backend for standard HTTP/3,
   classic CONNECT, CONNECT-UDP / MASQUE, and upstream HTTP/3 proxying. Its
   `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as the
   RFC 9220 `websocket` token, which qpx relays through its generic
   extended-CONNECT handler without qpx-specific token validation; unrecognized
   tokens remain rejected. The standard-backend smoke test is repository-local
-  and does not establish external WebSocket interoperability. Packaged
-  `x86_64-unknown-linux-gnu` release binaries use `http3-backend-qpx` instead
-  (built by `scripts/build-qpxd-layout.sh`).
-- `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
+  and does not establish external WebSocket interoperability.
+- `http3-backend-qpx` is the default clean-room `qpx-h3` backend for advanced
   HTTP/3 use cases, including generic extended-CONNECT relay and opt-in
   CONNECT-TCP draft-18 capsule framing. `RESET_STREAM_AT` final-size handling
   and the required flow-control capsules are not implemented.
@@ -173,8 +169,8 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   session routing inside `qpxd`.
 
 ```bash
-# Clean-room HTTP/3 backend.
-cargo build --release -p qpxd --no-default-features --features tls-rustls,http3-backend-qpx
+# Opt-in upstream h3 backend.
+cargo build --release -p qpxd --no-default-features --features tls-rustls,http3-backend-h3
 
 # Native TLS backend.
 cargo build --release -p qpxd --no-default-features --features tls-native

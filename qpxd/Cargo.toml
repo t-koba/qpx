@@ -11,7 +11,7 @@ workspace = true
 [features]
 default = [
   "tls-rustls",
-  "http3-backend-h3",
+  "http3-backend-qpx",
   "mitm",
   "acme",
 ]

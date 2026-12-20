@@ -594,7 +594,7 @@ edges:
     #[test]
     fn mixed_h2_connect_tcp_with_plain_http3_needs_no_h3_backend() {
         // Auditor finding: root `connect_tcp` (H2) alongside ordinary HTTP/3
-        // must be accepted on the default `http3-backend-h3` build when no
+        // must be accepted on the `http3-backend-h3` build when no
         // explicit H3 CONNECT-TCP is requested.
         let mut caps = caps_all();
         caps.http3_backend_qpx = false;
