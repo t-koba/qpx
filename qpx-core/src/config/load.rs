@@ -128,7 +128,11 @@ fn path_list(paths: &[PathBuf]) -> String {
         .join(", ")
 }
 
-fn load_value(path: &Path, stack: &mut Vec<PathBuf>, sources: &mut Vec<PathBuf>) -> Result<Value> {
+pub(crate) fn load_value(
+    path: &Path,
+    stack: &mut Vec<PathBuf>,
+    sources: &mut Vec<PathBuf>,
+) -> Result<Value> {
     let target = fs::canonicalize(path);
     // The canonical target tracks edits (and identifies include cycles); the
     // configured entry lets the watcher catch atomic symlink replacement.

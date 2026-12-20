@@ -39,7 +39,7 @@ fn is_qpxd_sample_config(path: &Path) -> bool {
         && !file_name.is_some_and(|name| name.contains("-native-"))
 }
 
-fn load_sample_config(path: &Path) -> Result<crate::config::Config, ConfigLoadError> {
+fn prepare_sample_config(path: &Path) -> (PathBuf, PathBuf) {
     let raw = fs::read_to_string(path)
         .unwrap_or_else(|err| panic!("failed to read sample config {}: {err}", path.display()));
     let expanded = expand_sample_env(&raw)
@@ -55,9 +55,46 @@ fn load_sample_config(path: &Path) -> Result<crate::config::Config, ConfigLoadEr
     fs::create_dir_all(config.parent().expect("config parent")).expect("mkdir");
     copy_sample_fragments(&root, &dir);
     fs::write(&config, expanded).expect("write canonical sample config");
+    (dir, config)
+}
+
+fn load_sample_config(path: &Path) -> Result<crate::config::Config, ConfigLoadError> {
+    let (dir, config) = prepare_sample_config(path);
     let loaded = load_config(&config);
     fs::remove_dir_all(&dir).ok();
     loaded
+}
+
+#[test]
+fn sample_qpxd_configs_validate_against_the_derived_schema() {
+    let root = workspace_root();
+    let mut files = vec![root.join("config/qpx.example.yaml")];
+    collect_yaml_files(&root.join("config/usecases"), &mut files);
+    files.retain(|path| is_qpxd_sample_config(path));
+    files.sort();
+    assert!(!files.is_empty(), "no qpxd sample configs found");
+
+    let schema = crate::config::types::derived_schema_for_test();
+    let validator = jsonschema::validator_for(&schema).expect("derived schema compiles");
+    for path in files {
+        let (dir, config) = prepare_sample_config(&path);
+        let mut sources = Vec::new();
+        let loaded = crate::config::load::load_value(&config, &mut Vec::new(), &mut sources);
+        fs::remove_dir_all(&dir).ok();
+        let value = loaded.unwrap_or_else(|err| panic!("failed to load {}: {err}", path.display()));
+        let value = serde_json::to_value(&value).expect("yaml config converts to json");
+        let errors = validator
+            .iter_errors(&value)
+            .map(|err| format!("{} at {}", err, err.instance_path()))
+            .take(5)
+            .collect::<Vec<_>>();
+        assert!(
+            errors.is_empty(),
+            "{} does not validate against the derived schema:\n{}",
+            path.display(),
+            errors.join("\n")
+        );
+    }
 }
 
 fn expand_sample_env(raw: &str) -> Result<String, crate::envsubst::EnvSubstError> {

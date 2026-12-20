@@ -632,6 +632,12 @@ enum RouteTargetConfig {
 }
 
 #[cfg(test)]
+pub(crate) fn derived_schema_for_test() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(ConfigInputFields))
+        .expect("the config input schema is a JSON value")
+}
+
+#[cfg(test)]
 mod input_schema_parity {
     //! `canonical_schema_value` is still hand-written while the schema is migrated to
     //! being derived from the input types. This ratchet compares the property trees of
