@@ -40,7 +40,6 @@ use perf_harness::{
     profile_total_requests, report_perf,
 };
 use std::fs;
-use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
