@@ -107,7 +107,10 @@ check_crate() {
 # its decision-service context; qid retains identity issuance, sessions and user policy.
 # The draft-05 WebTransport relay is retired: RateLimitApplyTo::Webtransport* variants
 # and the RuntimeConfig webtransport stream/datagram channel capacities are gone.
-check_crate qpx-core c2bed3f6881ac9f163ec9cebc8967437ff689b68a37816d156c984335ffc3bde
+# `config::input_schema_value` is the one public schema entry point: it derives the
+# JSON Schema from the config types themselves (`JsonSchema` impls on the input types),
+# replacing the hand-written canonical schema module and its `canonical_schema_value`.
+check_crate qpx-core 183c7990984fa6524f36bf0cb706d68de8f415223ae2cede2eff424960662800
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
