@@ -259,8 +259,18 @@ mod tests {
         struct UpstreamHeadMarker;
 
         fn assert_headers_eq(actual: &http::HeaderMap, expected: &http::HeaderMap) {
-            assert_eq!(actual, expected);
-            for name in expected.keys() {
+            // `date` is stamped from the clock when a head is finalized, so two
+            // finalizations that straddle a second boundary differ only there.
+            let strip_date = |headers: &http::HeaderMap| {
+                let mut stripped = headers.clone();
+                let date = stripped.remove(http::header::DATE);
+                (stripped, date)
+            };
+            let (actual_rest, actual_date) = strip_date(actual);
+            let (expected_rest, expected_date) = strip_date(expected);
+            assert_eq!(actual_date.is_some(), expected_date.is_some(), "date");
+            assert_eq!(actual_rest, expected_rest);
+            for name in expected_rest.keys() {
                 let values = |headers: &http::HeaderMap| {
                     headers
                         .get_all(name)
