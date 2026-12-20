@@ -325,6 +325,17 @@ Use a sticky strategy instead if repeated requests must favor the same server.
 
 </details>
 
+<details>
+<summary>Cache backend failures</summary>
+
+- A cache lookup error never fails the request: qpxd logs a warning and serves
+  it as a cache miss from the origin.
+- `only-if-cached` requests still receive the cache-miss response instead of
+  reaching the origin.
+- Cache writeback failures are logged and never affect the delivered response.
+
+</details>
+
 ## Security QA
 
 qpx treats parser, TLS sniffing, shared-memory capture, and policy matching code
