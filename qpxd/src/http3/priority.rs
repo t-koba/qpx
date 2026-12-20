@@ -1,19 +1,6 @@
 use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StreamPriority {
-    pub(crate) urgency: u8,
-    pub(crate) incremental: bool,
-}
-
-impl Default for StreamPriority {
-    fn default() -> Self {
-        Self {
-            urgency: 3,
-            incremental: false,
-        }
-    }
-}
+pub(crate) use qpx_http::priority::StreamPriority;
 
 pub(crate) fn priority_from_header_fields(
     headers: &impl OrdinaryHeaderMut,
@@ -26,29 +13,10 @@ pub(crate) fn priority_from_header_fields(
     }
     let priority =
         match qpx_http::structured_fields::parse_ordinary_dictionary_fields(headers, &name) {
-            Ok(Some(dictionary)) => parse_priority_dictionary(&dictionary),
+            Ok(Some(dictionary)) => qpx_http::priority::from_dictionary(&dictionary),
             Ok(None) | Err(_) => StreamPriority::default(),
         };
     Some(priority)
-}
-
-fn parse_priority_dictionary(
-    dictionary: &qpx_http::structured_fields::Dictionary,
-) -> StreamPriority {
-    let mut priority = StreamPriority::default();
-    if let Some(qpx_http::structured_fields::ListEntry::Item(item)) = dictionary.get("u")
-        && let qpx_http::structured_fields::BareItem::Integer(value) = item.bare_item
-        && let Ok(urgency) = u8::try_from(value)
-        && urgency <= 7
-    {
-        priority.urgency = urgency;
-    }
-    if let Some(qpx_http::structured_fields::ListEntry::Item(item)) = dictionary.get("i")
-        && let qpx_http::structured_fields::BareItem::Boolean(incremental) = item.bare_item
-    {
-        priority.incremental = incremental;
-    }
-    priority
 }
 
 #[cfg(test)]
@@ -72,22 +40,5 @@ mod tests {
                 incremental: true,
             })
         );
-    }
-
-    #[test]
-    fn interprets_rfc9218_priority_dictionary() {
-        let dictionary = qpx_http::structured_fields::parse_dictionary(b"u=0, i=?1")
-            .expect("valid priority dictionary");
-        assert_eq!(
-            parse_priority_dictionary(&dictionary),
-            StreamPriority {
-                urgency: 0,
-                incremental: true
-            }
-        );
-
-        let dictionary = qpx_http::structured_fields::parse_dictionary(b"u=9")
-            .expect("valid dictionary with out-of-range urgency");
-        assert_eq!(parse_priority_dictionary(&dictionary).urgency, 3);
     }
 }

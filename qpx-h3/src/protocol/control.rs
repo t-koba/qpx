@@ -20,23 +20,7 @@ use super::{
 pub(crate) const MAX_BUFFERED_PRIORITY_UPDATES: usize = 1024;
 pub(crate) const MAX_TRACKED_PRIORITY_REQUESTS: usize = 4096;
 
-/// HTTP/3 priority state for a request stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamPriority {
-    /// Priority urgency, where lower values are more urgent.
-    pub urgency: u8,
-    /// Whether the stream should be scheduled incrementally.
-    pub incremental: bool,
-}
-
-impl Default for StreamPriority {
-    fn default() -> Self {
-        Self {
-            urgency: 3,
-            incremental: false,
-        }
-    }
-}
+pub use qpx_http::priority::StreamPriority;
 
 /// Handle used to observe peer priority updates for a request stream.
 #[derive(Debug, Clone)]
@@ -623,32 +607,13 @@ pub(crate) fn parse_priority_fields(headers: &impl OrdinaryHeaderMut) -> Option<
     qpx_http::structured_fields::parse_ordinary_dictionary_fields(headers, &name)
         .ok()
         .flatten()
-        .map(|dictionary| parse_priority_dictionary(&dictionary))
+        .map(|dictionary| qpx_http::priority::from_dictionary(&dictionary))
 }
 
 pub(crate) fn parse_priority(value: &str) -> StreamPriority {
     qpx_http::structured_fields::parse_dictionary(value.as_bytes())
-        .map(|dictionary| parse_priority_dictionary(&dictionary))
+        .map(|dictionary| qpx_http::priority::from_dictionary(&dictionary))
         .unwrap_or_default()
-}
-
-fn parse_priority_dictionary(
-    dictionary: &qpx_http::structured_fields::Dictionary,
-) -> StreamPriority {
-    let mut priority = StreamPriority::default();
-    if let Some(qpx_http::structured_fields::ListEntry::Item(item)) = dictionary.get("u")
-        && let qpx_http::structured_fields::BareItem::Integer(value) = item.bare_item
-        && let Ok(urgency) = u8::try_from(value)
-        && urgency <= 7
-    {
-        priority.urgency = urgency;
-    }
-    if let Some(qpx_http::structured_fields::ListEntry::Item(item)) = dictionary.get("i")
-        && let qpx_http::structured_fields::BareItem::Boolean(incremental) = item.bare_item
-    {
-        priority.incremental = incremental;
-    }
-    priority
 }
 
 fn parse_priority_value_bytes(

@@ -16,6 +16,7 @@ pub mod forwarded;
 pub mod header_pool;
 pub mod hsts;
 pub mod prefer;
+pub mod priority;
 pub mod problem;
 pub mod protocol;
 pub mod proxy_status;
