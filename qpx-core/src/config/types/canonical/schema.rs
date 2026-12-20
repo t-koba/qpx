@@ -86,7 +86,6 @@ pub fn canonical_schema_value() -> serde_json::Value {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "qpxd canonical configuration",
         "type": "object",
-        "required": ["edges"],
         "additionalProperties": false,
         "$defs": {
             "policyContext": {

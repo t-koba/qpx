@@ -693,7 +693,7 @@ mod input_schema_parity {
     /// never added: the list only shrinks.
     const KNOWN_DRIFT: &[&str] = &[];
 
-    const CONSTRAINT_KEYS: [&str; 11] = [
+    const CONSTRAINT_KEYS: [&str; 14] = [
         "minimum",
         "maximum",
         "exclusiveMinimum",
@@ -705,6 +705,9 @@ mod input_schema_parity {
         "pattern",
         "const",
         "enum",
+        "type",
+        "required",
+        "additionalProperties",
     ];
 
     /// The largest value a Rust type can hold, as the JSON Schema format
@@ -731,10 +734,57 @@ mod input_schema_parity {
                     items.sort_by_key(ToString::to_string);
                     Value::Array(items)
                 }
+                Value::String(item) => Value::Array(vec![Value::String(item.clone())]),
                 other => other.clone(),
             }
         }
-        sorted(hand) == sorted(derived)
+        // A field's nullability is a serialization detail of `Option`, not a
+        // constraint on the values a field accepts.
+        fn without_null(value: Value) -> Value {
+            match value {
+                Value::Array(items) => Value::Array(
+                    items
+                        .into_iter()
+                        .filter(|item| item.as_str() != Some("null"))
+                        .collect(),
+                ),
+                other => other,
+            }
+        }
+        without_null(sorted(hand)) == without_null(sorted(derived))
+    }
+
+    /// The statement a schema makes for one keyword, read through its union
+    /// branches: `type` and `required` accumulate across them, other keywords
+    /// take the first statement found.
+    fn facet(doc: &Value, node: &Value, key: &str) -> Option<Value> {
+        fn collect(doc: &Value, node: &Value, key: &str, out: &mut Vec<Value>) {
+            let node = resolve(doc, node);
+            match node.get(key) {
+                Some(Value::Array(items)) if key == "type" || key == "required" => {
+                    out.extend(items.iter().cloned());
+                }
+                Some(value) => out.push(value.clone()),
+                None => {}
+            }
+            for branch_key in ["anyOf", "allOf", "oneOf"] {
+                if let Some(branches) = node.get(branch_key).and_then(Value::as_array) {
+                    for branch in branches {
+                        collect(doc, branch, key, out);
+                    }
+                }
+            }
+        }
+        let mut values = Vec::new();
+        collect(doc, node, key, &mut values);
+        match key {
+            "type" | "required" => {
+                values.sort_by_key(ToString::to_string);
+                values.dedup();
+                (!values.is_empty()).then_some(Value::Array(values))
+            }
+            _ => values.into_iter().next(),
+        }
     }
 
     fn walk(
@@ -756,10 +806,9 @@ mod input_schema_parity {
             mismatches.push(format!("derived-only {path}.{key}"));
         }
         for key in CONSTRAINT_KEYS {
-            let hand_node = resolve(hand_doc, hand);
             let derived_node = resolve(derived_doc, derived);
-            match (hand_node.get(key), derived_node.get(key)) {
-                (Some(h), Some(d)) if constraints_agree(h, d) => {}
+            match (facet(hand_doc, hand, key), facet(derived_doc, derived, key)) {
+                (Some(h), Some(d)) if constraints_agree(&h, &d) => {}
                 (Some(h), Some(d)) => {
                     mismatches.push(format!("{path}:{key} hand={h} derived={d}"));
                 }
@@ -790,6 +839,20 @@ mod input_schema_parity {
                     mismatches,
                 );
             }
+        }
+        let (hand_items, derived_items) = (
+            resolve(hand_doc, hand).get("items"),
+            resolve(derived_doc, derived).get("items"),
+        );
+        if let (Some(hand_items), Some(derived_items)) = (hand_items, derived_items) {
+            walk(
+                hand_doc,
+                derived_doc,
+                hand_items,
+                derived_items,
+                &format!("{path}[]"),
+                mismatches,
+            );
         }
         if let (Some(hand_child), Some(derived_child)) = (hand.get("items"), derived.get("items")) {
             walk(

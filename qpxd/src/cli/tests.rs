@@ -73,10 +73,9 @@ fn schema_command_covers_canonical_cli_surface() {
         Some("https://json-schema.org/draft/2020-12/schema")
     );
     assert_eq!(
-        schema
-            .pointer("/required/0")
-            .and_then(serde_json::Value::as_str),
-        Some("edges")
+        schema.pointer("/required"),
+        None,
+        "no root field is required"
     );
     assert!(schema.pointer("/$defs/capturePolicy").is_some());
     assert!(schema.pointer("/$defs/routeTarget/oneOf").is_some());

@@ -195,6 +195,7 @@ impl Default for H3RequestBodyDrainConfig {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     #[serde(default)]
     #[schemars(range(min = 1))]

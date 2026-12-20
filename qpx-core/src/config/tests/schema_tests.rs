@@ -1515,7 +1515,8 @@ fn canonical_schema_http_module_matches_serde_envelope() {
     let schema = canonical_schema_value();
     assert_eq!(
         schema.pointer("/required"),
-        Some(&serde_json::json!(["edges"]))
+        None,
+        "no root field is required"
     );
     let http_module = schema
         .pointer("/$defs/httpModule")
