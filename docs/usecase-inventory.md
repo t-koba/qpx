@@ -56,6 +56,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `forward-http3-connect-udp-local-dev-direct.yaml`: loopback-only local-dev MASQUE.
 - `forward-http3-connect-udp-uri-template.yaml`: strict URI-template-controlled CONNECT-UDP.
 - `forward-http3-extended-connect.yaml`: generic extended CONNECT; both backends relay recognized tokens generically (the h3 0.0.9 backend rejects only unrecognized `:protocol` tokens).
+- `forward-http3-connect-ip.yaml`: forward-proxy CONNECT-IP (RFC 9484) with MTU/CIDR policy and a local TUN/utun/Wintun device.
 - `forward-connect-tcp.yaml`: CONNECT-TCP over HTTP/2 extended CONNECT (and HTTP/3 on qpx-h3 builds) from the shared root policy, with URI-template targeting and local Authorization authentication.
 
 ## 05-caching
