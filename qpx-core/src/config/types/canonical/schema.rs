@@ -1112,7 +1112,10 @@ pub fn canonical_schema_value() -> serde_json::Value {
                                             "reputation": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
                                             "application": {"type": ["integer", "null"], "minimum": 0, "maximum": 100}
                                         }
-                                    }
+                                    },
+                                    "conflict_mode": {"enum": ["prefer_precedence", "prefer_highest_confidence", "require_agreement"], "type": "string"},
+                                    "merge_mode": {"enum": ["first_wins", "strongest_per_dimension"], "type": "string"},
+                                    "precedence": {"items": {"enum": ["policy_context", "cert", "sni", "host", "ip", "tls_fingerprint", "heuristic"], "type": "string"}, "type": "array"}
                                 }
                             }
                         }

@@ -634,18 +634,11 @@ enum RouteTargetConfig {
 #[cfg(test)]
 mod input_schema_parity {
     //! `canonical_schema_value` is still hand-written while the schema is migrated to
-    //! being derived from the input types. This ratchet keeps the derived schema in step:
-    //! the drift list below records properties the hand-written schema still omits and
-    //! must only shrink - fixing one makes this test fail until its entry is removed.
+    //! being derived from the input types. This ratchet compares the property trees of
+    //! both so the hand-written schema cannot drift from what the input types accept.
     use super::*;
     use serde_json::Value;
     use std::collections::BTreeSet;
-
-    const KNOWN_DRIFT: &[&str] = &[
-        "derived-only .security.destination.defaults.conflict_mode",
-        "derived-only .security.destination.defaults.merge_mode",
-        "derived-only .security.destination.defaults.precedence",
-    ];
 
     fn resolve<'a>(doc: &'a Value, mut node: &'a Value) -> &'a Value {
         for _ in 0..16 {
@@ -743,6 +736,6 @@ mod input_schema_parity {
         let derived = serde_json::to_value(schemars::schema_for!(ConfigInputFields)).unwrap();
         let mut mismatches = Vec::new();
         walk(&hand, &derived, &hand, &derived, "", &mut mismatches);
-        assert_eq!(mismatches, KNOWN_DRIFT);
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 }
