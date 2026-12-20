@@ -320,22 +320,11 @@ mod tests {
         assert_eq!(trim_http_ows_len(b"\x80value\x80"), 7);
     }
     use crate::runtime::Runtime;
-    use qpx_core::config::{
-        ActionConfig, ActionKind, AuthConfig, Config, IngressEdgeConfig, IngressEdgeMode,
-    };
+    use qpx_core::config::{ActionConfig, ActionKind, Config, IngressEdgeConfig, IngressEdgeMode};
 
     fn base_runtime() -> Runtime {
         let config = Config {
-            security: qpx_core::config::SecurityConfig {
-                auth: AuthConfig::default(),
-                identity_sources: Vec::new(),
-                decisions: qpx_core::config::DecisionConfig {
-                    services: Vec::new(),
-                },
-                destination: Default::default(),
-                named_sets: Vec::new(),
-                upstream_trust_profiles: Vec::new(),
-            },
+            security: qpx_core::config::SecurityConfig::default(),
             edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
                 name: "forward".to_string(),
                 mode: IngressEdgeMode::Forward,

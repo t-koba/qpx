@@ -3,24 +3,15 @@ use super::*;
 use crate::tls::TlsClientHelloInfo;
 use http::{Response, Uri};
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, CertificateMatchConfig, Config, IngressEdgeConfig,
-    IngressEdgeMode, MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
+    ActionConfig, ActionKind, CertificateMatchConfig, Config, IngressEdgeConfig, IngressEdgeMode,
+    MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
 };
 use qpx_core::http_message::Headers;
 use qpx_core::tls::UpstreamCertificateInfo;
 
 fn connect_config() -> Config {
     Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -204,16 +195,7 @@ async fn connect_client_hello_policy_uses_protocol_cookie_view() {
 #[tokio::test]
 async fn connect_upstream_cert_policy_can_block_after_client_hello() {
     let runtime = Runtime::new(Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,

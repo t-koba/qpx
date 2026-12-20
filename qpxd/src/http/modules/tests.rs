@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http::header::{HOST, LOCATION};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use qpx_core::config::{
-    AuthConfig, Config, HttpModuleConfig, RuntimeConfig, SubrequestModuleConfig, SubrequestPhase,
+    Config, HttpModuleConfig, RuntimeConfig, SubrequestModuleConfig, SubrequestPhase,
 };
 use qpx_core::http_message::{OrdinaryHeaderName, Request as OwnerRequest};
 use qpx_http::body::Body;
@@ -34,16 +34,7 @@ fn module_test_runtime() -> Runtime {
 fn module_test_runtime_with_config(runtime: RuntimeConfig) -> Runtime {
     Runtime::new(Config {
         runtime,
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         ..Config::default()
     })
     .expect("runtime")

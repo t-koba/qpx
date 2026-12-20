@@ -10,16 +10,7 @@ async fn forward_response_rule_matches_request_derived_rpc_fields() {
     )
     .await;
     let runtime = Runtime::new(Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -207,16 +198,7 @@ async fn forward_incremental_refuses_late_observation_for_response_rules() {
 
 fn forward_response_rules_streaming_runtime(streaming: &str, status: u16) -> Runtime {
     Runtime::new(Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,

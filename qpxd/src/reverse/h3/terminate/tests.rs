@@ -2,8 +2,8 @@ use crate::reverse::h3::terminate::*;
 use crate::runtime::Runtime;
 use crate::tls::sniff::extract_client_hello_info_from_handshake;
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, Config, MatchConfig, ReverseEdgeConfig,
-    ReverseRouteConfig, RuleConfig,
+    ActionConfig, ActionKind, Config, MatchConfig, ReverseEdgeConfig, ReverseRouteConfig,
+    RuleConfig,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -120,16 +120,7 @@ fn build_reloadable_reverse_with_filter(
         tls_passthrough_routes: Vec::new(),
     };
     let config = Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         http: qpx_core::config::HttpGlobalConfig {
             guard_profiles: if options.guard_json_body {
                 vec![qpx_core::config::HttpGuardProfileConfig {

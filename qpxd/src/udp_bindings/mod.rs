@@ -500,24 +500,8 @@ mod tests {
 
     fn config_with_edges(edges: Vec<EdgeConfig>) -> Config {
         Config {
-            telemetry: qpx_core::config::TelemetryConfig {
-                system_log: Default::default(),
-                access_log: Default::default(),
-                audit_log: Default::default(),
-                metrics: None,
-                otel: None,
-                exporter: None,
-            },
-            security: qpx_core::config::SecurityConfig {
-                auth: Default::default(),
-                identity_sources: Vec::new(),
-                decisions: qpx_core::config::DecisionConfig {
-                    services: Vec::new(),
-                },
-                destination: Default::default(),
-                named_sets: Vec::new(),
-                upstream_trust_profiles: Vec::new(),
-            },
+            telemetry: qpx_core::config::TelemetryConfig::default(),
+            security: qpx_core::config::SecurityConfig::default(),
             edges,
             ..Config::default()
         }

@@ -3,7 +3,7 @@ use crate::http::codec::interim::{H2_PREFACE, serve_h2_with_interim, sniff_h2_pr
 use crate::runtime::Runtime;
 use crate::tls::TlsClientHelloInfo;
 use qpx_core::config::{
-    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, AuthConfig, Config, MatchConfig,
+    AccessLogConfig, ActionConfig, ActionKind, AuditLogConfig, Config, MatchConfig,
     ReverseEdgeConfig, ReverseRouteConfig, RuleConfig, SystemLogConfig, TlsFingerprintMatchConfig,
     UpstreamConfig,
 };
@@ -98,16 +98,7 @@ fn build_reloadable_reverse_with_options(
             otel: None,
             exporter: None,
         },
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![upstream_cfg],
         ..Config::default()

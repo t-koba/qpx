@@ -260,16 +260,7 @@ async fn assert_reverse_response_rule_matches_streaming(
             unknown_length_exact_size: UnknownLengthExactSizePolicy::Buffer,
             ..RuntimeConfig::default()
         },
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![UpstreamConfig {
             name: "upstream".to_string(),

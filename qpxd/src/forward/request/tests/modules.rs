@@ -10,16 +10,7 @@ async fn forward_http_module_compresses_responses() {
     )
     .await;
     let runtime = Runtime::new(Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -112,16 +103,7 @@ async fn forward_http_module_subrequest_can_short_circuit() {
     )
     .await;
     let runtime = Runtime::new(Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
             name: "forward".to_string(),
             mode: IngressEdgeMode::Forward,
@@ -269,16 +251,7 @@ async fn forward_custom_http_module_registry_adds_response_header() {
         .build();
     let runtime = daemon
         .build_runtime(Config {
-            security: qpx_core::config::SecurityConfig {
-                auth: AuthConfig::default(),
-                identity_sources: Vec::new(),
-                decisions: qpx_core::config::DecisionConfig {
-                    services: Vec::new(),
-                },
-                destination: Default::default(),
-                named_sets: Vec::new(),
-                upstream_trust_profiles: Vec::new(),
-            },
+            security: qpx_core::config::SecurityConfig::default(),
             edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
                 name: "forward".to_string(),
                 mode: IngressEdgeMode::Forward,

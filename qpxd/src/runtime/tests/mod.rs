@@ -1,30 +1,21 @@
 use super::plan::CompiledEdge;
 use super::*;
 use qpx_core::config::{
-    ActionConfig, ActionKind, AuthConfig, CachePolicyConfig, CaptureBodyMode,
-    CapturePlaintextPolicyConfig, CapturePolicyConfig, CaptureRedactionConfig, HttpModuleConfig,
-    HttpPolicyConfig, IngressEdgeConfig, IngressEdgeMode, IpcMode, IpcUpstreamConfig, MatchConfig,
-    NamedSetConfig, NamedSetKind, OtelConfig, PolicyContextConfig, RateLimitApplyTo,
-    RateLimitConfig, RateLimitRequestsConfig, ReverseEdgeConfig, ReverseRouteConfig,
-    ReverseRouteTargetConfig, ReverseTlsPassthroughRouteConfig, RuleConfig, StreamingRequirement,
-    TlsInspectionConfig, TlsPassthroughMatchConfig, UnknownLengthExactSizePolicy,
-    UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig, XdpConfig,
+    ActionConfig, ActionKind, CachePolicyConfig, CaptureBodyMode, CapturePlaintextPolicyConfig,
+    CapturePolicyConfig, CaptureRedactionConfig, HttpModuleConfig, HttpPolicyConfig,
+    IngressEdgeConfig, IngressEdgeMode, IpcMode, IpcUpstreamConfig, MatchConfig, NamedSetConfig,
+    NamedSetKind, OtelConfig, PolicyContextConfig, RateLimitApplyTo, RateLimitConfig,
+    RateLimitRequestsConfig, ReverseEdgeConfig, ReverseRouteConfig, ReverseRouteTargetConfig,
+    ReverseTlsPassthroughRouteConfig, RuleConfig, StreamingRequirement, TlsInspectionConfig,
+    TlsPassthroughMatchConfig, UnknownLengthExactSizePolicy, UpstreamTlsTrustConfig,
+    UpstreamTlsTrustProfileConfig, XdpConfig,
 };
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn base_config() -> Config {
     Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         ..Config::default()
     }
 }
@@ -82,20 +73,7 @@ fn reverse_route(name: &str) -> ReverseRouteConfig {
         lifecycle: None,
         affinity: None,
         policy_context: None,
-        http: Some(HttpPolicyConfig {
-            response_rules: Vec::new(),
-            forwarded: None,
-            api_metadata: None,
-            hsts: None,
-            cors: None,
-            client_certificate: None,
-            cookies: None,
-            fetch_metadata: None,
-            browser_security: None,
-            reporting_collector: None,
-            require_precondition: false,
-            capport: false,
-        }),
+        http: Some(HttpPolicyConfig::default()),
         http_guard_profile: None,
         destination_resolution: None,
         resilience: None,

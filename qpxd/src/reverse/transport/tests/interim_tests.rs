@@ -72,16 +72,7 @@ async fn handle_request_with_interim_returns_early_hints_for_h2_downstream() {
         resilience: None,
     };
     let config = Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![upstream_cfg],
         ..Config::default()
@@ -201,16 +192,7 @@ async fn handle_request_with_interim_returns_early_hints_for_h1_downstream() {
         resilience: None,
     };
     let config = Config {
-        security: qpx_core::config::SecurityConfig {
-            auth: AuthConfig::default(),
-            identity_sources: Vec::new(),
-            decisions: qpx_core::config::DecisionConfig {
-                services: Vec::new(),
-            },
-            destination: Default::default(),
-            named_sets: Vec::new(),
-            upstream_trust_profiles: Vec::new(),
-        },
+        security: qpx_core::config::SecurityConfig::default(),
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         upstreams: vec![upstream_cfg],
         ..Config::default()

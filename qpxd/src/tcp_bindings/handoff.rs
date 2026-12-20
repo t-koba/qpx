@@ -354,8 +354,7 @@ fn duplicate_listener_for_handoff(
 mod tests {
     use crate::tcp_bindings::{PendingTcpBindings, handoff::*};
     use qpx_core::config::{
-        ActionConfig, ActionKind, AuthConfig, Config, IngressEdgeConfig, IngressEdgeMode,
-        RuntimeConfig,
+        ActionConfig, ActionKind, Config, IngressEdgeConfig, IngressEdgeMode, RuntimeConfig,
     };
 
     fn test_config() -> Config {
@@ -366,16 +365,7 @@ mod tests {
         };
         Config {
             runtime,
-            security: qpx_core::config::SecurityConfig {
-                auth: AuthConfig::default(),
-                identity_sources: Vec::new(),
-                decisions: qpx_core::config::DecisionConfig {
-                    services: Vec::new(),
-                },
-                destination: Default::default(),
-                named_sets: Vec::new(),
-                upstream_trust_profiles: Vec::new(),
-            },
+            security: qpx_core::config::SecurityConfig::default(),
             edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
                 name: "forward".to_string(),
                 mode: IngressEdgeMode::Forward,
