@@ -227,6 +227,7 @@ pub struct ReverseRouteMirrorConfig {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default = "default_reverse_mirror_percent")]
+    #[schemars(range(min = 1, max = 100))]
     pub percent: u32,
     #[serde(default)]
     pub max_mirror_body_bytes: Option<usize>,
@@ -473,7 +474,7 @@ pub struct ResilienceRetryConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryBudgetConfig {
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 100))]
     pub retry_percent: u32,
     #[schemars(range(min = 1))]
     pub burst_tokens: u32,
@@ -499,6 +500,7 @@ pub struct HealthCheckConfig {
     #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     #[serde(default = "default_health_check_fail_threshold")]
+    #[schemars(range(min = 1))]
     pub fail_threshold: u32,
     #[serde(default = "default_health_check_cooldown_ms")]
     pub cooldown_ms: u64,

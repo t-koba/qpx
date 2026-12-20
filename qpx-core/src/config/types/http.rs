@@ -129,6 +129,7 @@ where
 #[serde(deny_unknown_fields)]
 pub struct ResponseCompressionModuleConfig {
     #[serde(default = "default_http_compression_min_body_bytes")]
+    #[schemars(range(min = 1))]
     pub min_body_bytes: usize,
     #[serde(default = "default_http_compression_max_body_bytes")]
     #[schemars(range(min = 1))]

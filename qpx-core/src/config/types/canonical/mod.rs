@@ -786,7 +786,6 @@ mod input_schema_parity {
         ".traffic.rate_limit_profiles[].sessions.quota_sessions:required hand=[\"amount\"]",
         ".traffic.rate_limit_profiles[].traffic.quota_bytes:required hand=[\"amount\"]",
         ".upstreams[].resilience.retry.budget.burst_tokens:maximum hand=42949672",
-        ".upstreams[].resilience.retry.budget.retry_percent:maximum hand=100",
         "derived-only .caches[].allow_local_only_remote_coordination",
         "derived-only .caches[].auth_header_env",
         "derived-only .caches[].endpoint",

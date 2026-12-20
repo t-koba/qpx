@@ -93,6 +93,7 @@ pub struct DpopConfig {
     pub clock_skew_seconds: u64,
     /// Optional server nonce that every proof must carry.
     #[serde(default)]
+    #[schemars(range(min = 1, max = 512))]
     pub nonce: Option<String>,
     /// Maximum number of unexpired proof identifiers retained per source.
     #[serde(default = "default_dpop_replay_cache_capacity")]
@@ -166,6 +167,7 @@ pub enum BearerIdentitySourceConfig {
         #[serde(default = "default_introspection_negative_cache_seconds")]
         negative_cache_seconds: u64,
         #[serde(default = "default_introspection_cache_max_entries")]
+        #[schemars(range(min = 1))]
         cache_max_entries: usize,
     },
 }
