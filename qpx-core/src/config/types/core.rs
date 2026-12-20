@@ -191,108 +191,154 @@ impl Default for H3RequestBodyDrainConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RuntimeConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub worker_threads: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_blocking_threads: Option<usize>,
     #[serde(default = "default_runtime_max_ftp_concurrency")]
+    #[schemars(range(min = 1))]
     pub max_ftp_concurrency: usize,
     #[serde(default = "default_runtime_max_concurrent_connections")]
+    #[schemars(range(min = 1))]
     pub max_concurrent_connections: usize,
     #[serde(default = "default_runtime_max_h3_streams_per_connection")]
+    #[schemars(range(min = 1))]
     pub max_h3_streams_per_connection: usize,
     #[serde(default = "default_runtime_h3_max_uni_streams")]
+    #[schemars(range(max = 4294967295u64, min = 3))]
     pub h3_max_uni_streams: usize,
     #[serde(default)]
     pub h3_allow_connection_migration: bool,
     #[serde(default = "default_runtime_h3_stream_receive_window_bytes")]
+    #[schemars(range(max = 4611686018427387903u64, min = 1))]
     pub h3_stream_receive_window_bytes: u64,
     #[serde(default = "default_runtime_h3_connection_receive_window_bytes")]
+    #[schemars(range(max = 4611686018427387903u64, min = 1))]
     pub h3_connection_receive_window_bytes: u64,
     #[serde(default = "default_runtime_h3_send_window_bytes")]
+    #[schemars(range(min = 1))]
     pub h3_send_window_bytes: u64,
     #[serde(default = "default_runtime_h3_origin_pool_max_connections_per_origin")]
+    #[schemars(range(min = 1))]
     pub h3_origin_pool_max_connections_per_origin: usize,
     #[serde(default = "default_runtime_h3_origin_pool_max_inflight_streams_per_connection")]
+    #[schemars(range(min = 1))]
     pub h3_origin_pool_max_inflight_streams_per_connection: usize,
     #[serde(default)]
     pub trace_enabled: bool,
     #[serde(default)]
     pub trace_reflect_all_headers: bool,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub acceptor_tasks_per_listener: Option<usize>,
     #[serde(default = "default_runtime_reuse_port")]
     pub reuse_port: bool,
     #[serde(default = "default_runtime_tcp_backlog")]
+    #[schemars(range(max = 2147483647, min = 1))]
     pub tcp_backlog: i32,
     #[serde(default = "default_runtime_max_h3_request_body_bytes")]
+    #[schemars(range(min = 1))]
     pub max_h3_request_body_bytes: usize,
     #[serde(default = "default_runtime_max_h3_response_body_bytes")]
+    #[schemars(range(min = 1))]
     pub max_h3_response_body_bytes: usize,
     #[serde(default = "default_runtime_max_reverse_retry_template_body_bytes")]
+    #[schemars(range(max = 67108864, min = 1))]
     pub max_reverse_retry_template_body_bytes: usize,
     #[serde(default = "default_runtime_max_observed_request_body_bytes")]
+    #[schemars(range(max = 67108864, min = 1))]
     pub max_observed_request_body_bytes: usize,
     #[serde(default = "default_runtime_max_observed_response_body_bytes")]
+    #[schemars(range(max = 67108864, min = 1))]
     pub max_observed_response_body_bytes: usize,
     #[serde(default = "default_runtime_cache_writeback_concurrency")]
+    #[schemars(range(max = 2305843009213693951u64, min = 1))]
     pub cache_writeback_concurrency: usize,
     #[serde(default)]
     pub unknown_length_exact_size: UnknownLengthExactSizePolicy,
     #[serde(default = "default_runtime_upstream_http_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub upstream_http_timeout_ms: u64,
     #[serde(default = "default_runtime_upstream_proxy_max_concurrent_per_endpoint")]
+    #[schemars(range(min = 1))]
     pub upstream_proxy_max_concurrent_per_endpoint: usize,
     #[serde(default = "default_runtime_upstream_max_idle_connections_per_origin")]
+    #[schemars(range(min = 1))]
     pub upstream_max_idle_connections_per_origin: usize,
     #[serde(default = "default_runtime_h2_server_max_header_list_size_bytes")]
+    #[schemars(range(max = 4294967295u64, min = 1))]
     pub h2_server_max_header_list_size_bytes: u32,
     #[serde(default = "default_runtime_h2_server_max_concurrent_streams")]
+    #[schemars(range(max = 4294967295u64, min = 1))]
     pub h2_server_max_concurrent_streams: u32,
     #[serde(default = "default_runtime_h2_initial_stream_window_size_bytes")]
+    #[schemars(range(max = 2147483647, min = 1))]
     pub h2_initial_stream_window_size_bytes: u32,
     #[serde(default = "default_runtime_h2_initial_connection_window_size_bytes")]
+    #[schemars(range(max = 2147483647, min = 1))]
     pub h2_initial_connection_window_size_bytes: u32,
     #[serde(default = "default_runtime_tls_peek_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub tls_peek_timeout_ms: u64,
     #[serde(default = "default_runtime_http1_max_header_bytes")]
+    #[schemars(range(min = 1))]
     pub http1_max_header_bytes: usize,
     #[serde(default = "default_runtime_http_header_read_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub http_header_read_timeout_ms: u64,
     #[serde(default = "default_runtime_upgrade_wait_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub upgrade_wait_timeout_ms: u64,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub upgrade_drain_deadline_secs: Option<u64>,
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub tunnel_idle_timeout_ms: u64,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub nameserver_cache_ttl_secs: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub dns_query_timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub dns_ttl_fallback_secs: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub connect_handshake_timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub idle_timeout_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub rate_limit_entry_ttl_secs: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_connection_duration_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_upstream_connection_duration_ms: Option<u64>,
     #[serde(default = "default_runtime_h3_read_timeout_ms")]
+    #[schemars(range(min = 1))]
     pub h3_read_timeout_ms: u64,
     #[serde(default)]
     pub h3_request_body_drain: H3RequestBodyDrainConfig,
     #[serde(default = "default_runtime_body_channel_capacity")]
+    #[schemars(range(min = 1))]
     pub body_channel_capacity: usize,
     #[serde(default = "default_runtime_datagram_channel_capacity")]
+    #[schemars(range(min = 1))]
     pub datagram_channel_capacity: usize,
     #[serde(default = "default_runtime_max_grpc_message_bytes")]
+    #[schemars(range(min = 1))]
     pub max_grpc_message_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_web_trailer_bytes")]
+    #[schemars(range(max = 1048576, min = 1))]
     pub max_grpc_web_trailer_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_stream_duration_ms")]
+    #[schemars(range(max = 2592000000u64, min = 1))]
     pub max_grpc_stream_duration_ms: u64,
     #[serde(default)]
     pub sse: SseStreamingPolicy,
