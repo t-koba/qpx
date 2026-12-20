@@ -2,7 +2,7 @@ use super::super::defaults::*;
 use super::{ResilienceConfig, UpstreamTlsTrustConfig};
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct UpstreamConfig {
     pub name: String,
     pub url: String,
@@ -16,7 +16,7 @@ pub struct UpstreamConfig {
     pub resilience: Option<ResilienceConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamDiscoveryConfig {
     #[serde(default)]
@@ -37,7 +37,7 @@ pub struct UpstreamDiscoveryConfig {
     pub refresh_timeout_ms: u64,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UpstreamDiscoveryKind {
     #[default]

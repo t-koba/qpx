@@ -6,7 +6,7 @@ use super::{
 };
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseEdgeConfig {
     pub name: String,
@@ -39,7 +39,7 @@ pub struct ReverseEdgeConfig {
     pub tls_passthrough_routes: Vec<ReverseTlsPassthroughRouteConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseHttp3Config {
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct ReverseHttp3Config {
     pub passthrough_max_amplification: u32,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ReverseTlsConfig {
     #[serde(default)]
     pub certificates: Vec<TlsCertConfig>,
@@ -70,7 +70,7 @@ pub struct ReverseTlsConfig {
     pub client_ca: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TlsCertConfig {
     pub sni: String,
     #[serde(default)]
@@ -83,7 +83,7 @@ pub struct TlsCertConfig {
     pub key: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseRouteConfig {
     #[serde(default)]
@@ -136,7 +136,7 @@ pub struct ReverseRouteConfig {
     pub streaming_requirement: Option<StreamingRequirement>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReverseRouteTargetConfig {
     Upstream {
@@ -178,7 +178,7 @@ impl ReverseRouteTargetConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum IpcMode {
     #[default]
@@ -186,7 +186,7 @@ pub enum IpcMode {
     Tcp,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IpcUpstreamConfig {
     #[serde(default)]
@@ -198,7 +198,7 @@ pub struct IpcUpstreamConfig {
     pub body: IpcBodyLimitConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IpcBodyLimitConfig {
     #[serde(default)]
@@ -207,7 +207,7 @@ pub struct IpcBodyLimitConfig {
     pub max_response_bytes: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseRouteBackendConfig {
     #[serde(default)]
@@ -218,7 +218,7 @@ pub struct ReverseRouteBackendConfig {
     pub upstreams: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseRouteMirrorConfig {
     #[serde(default)]
@@ -231,7 +231,7 @@ pub struct ReverseRouteMirrorConfig {
     pub upstreams: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointLifecycleConfig {
     #[serde(default)]
@@ -242,7 +242,7 @@ pub struct EndpointLifecycleConfig {
     pub drain_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PathRewriteConfig {
     #[serde(default)]
@@ -253,14 +253,14 @@ pub struct PathRewriteConfig {
     pub regex: Option<RegexPathRewriteConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegexPathRewriteConfig {
     pub pattern: String,
     pub replace: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TlsPassthroughMatchConfig {
     #[serde(default)]
@@ -271,7 +271,7 @@ pub struct TlsPassthroughMatchConfig {
     pub sni: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseTlsPassthroughRouteConfig {
     pub r#match: TlsPassthroughMatchConfig,
@@ -290,7 +290,7 @@ pub struct ReverseTlsPassthroughRouteConfig {
     pub affinity: Option<ReverseAffinityConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResilienceConfig {
     #[serde(default)]
@@ -305,7 +305,7 @@ pub struct ResilienceConfig {
     pub half_open: Option<HalfOpenConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HalfOpenConfig {
     #[serde(default)]
@@ -316,7 +316,7 @@ pub struct HalfOpenConfig {
     pub probe_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OutlierDetectionConfig {
     #[serde(default)]
@@ -327,7 +327,7 @@ pub struct OutlierDetectionConfig {
     pub latency: Option<LatencyThresholdConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConsecutiveFailuresConfig {
     #[serde(default)]
@@ -340,7 +340,7 @@ pub struct ConsecutiveFailuresConfig {
     pub resets: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdaptiveThresholdConfig {
     #[serde(default)]
@@ -426,7 +426,7 @@ impl AdaptiveThresholdConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LatencyThresholdConfig {
     #[serde(default)]
@@ -435,7 +435,7 @@ pub struct LatencyThresholdConfig {
     pub min_requests: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResilienceRetryConfig {
     #[serde(default = "default_retry_attempts")]
@@ -450,14 +450,14 @@ pub struct ResilienceRetryConfig {
     pub budget: Option<RetryBudgetConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryBudgetConfig {
     pub retry_percent: u32,
     pub burst_tokens: u32,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EjectionConfig {
     #[serde(default)]
@@ -466,7 +466,7 @@ pub struct EjectionConfig {
     pub max_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct HealthCheckConfig {
     #[serde(default = "default_health_check_interval_ms")]
     pub interval_ms: u64,
@@ -480,7 +480,7 @@ pub struct HealthCheckConfig {
     pub http: Option<HttpHealthCheckConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReverseAffinityConfig {
     #[serde(default = "default_reverse_affinity_key")]
@@ -511,7 +511,7 @@ impl ReverseAffinityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpHealthCheckConfig {
     #[serde(default)]

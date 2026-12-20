@@ -6,7 +6,7 @@ use super::{
 };
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngressEdgeConfig {
     pub name: String,
@@ -57,14 +57,14 @@ pub struct IngressEdgeConfig {
     pub original_dst: Option<OriginalDstConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum IngressEdgeMode {
     Forward,
     Transparent,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TlsInspectionConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -80,7 +80,7 @@ pub struct TlsInspectionConfig {
     pub upstream_trust: Option<UpstreamTlsTrustConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Http3IngressEdgeConfig {
     #[serde(default)]
@@ -104,7 +104,7 @@ pub struct Http3IngressEdgeConfig {
     pub connect_tcp_enabled: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct XdpConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -116,21 +116,21 @@ pub struct XdpConfig {
     pub trusted_peers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OriginalDstConfig {
     #[serde(default)]
     pub source: OriginalDstSource,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OriginalDstSource {
     #[default]
     LinuxSoOriginalDst,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ConnectUdpConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -146,7 +146,7 @@ pub struct ConnectUdpConfig {
     pub allowed_destination_cidrs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectTcpConfig {
     #[serde(default)]
@@ -162,7 +162,7 @@ pub struct ConnectTcpConfig {
     pub allowed_destination_cidrs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectIpConfig {
     #[serde(default)]
@@ -188,7 +188,7 @@ fn default_connect_ip_mtu() -> u16 {
     1280
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct FtpConfig {
     #[serde(default)]
     pub enabled: bool,

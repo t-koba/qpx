@@ -18,7 +18,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ConfigInputFields {
     #[serde(default)]
@@ -139,7 +139,7 @@ fn expand_module_refs(
     Ok(modules)
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryConfig {
     #[serde(default)]
@@ -156,7 +156,7 @@ pub struct TelemetryConfig {
     pub exporter: Option<ExporterConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityConfig {
     #[serde(default)]
@@ -173,14 +173,14 @@ pub struct SecurityConfig {
     pub upstream_trust_profiles: Vec<UpstreamTlsTrustProfileConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionConfig {
     #[serde(default)]
     pub services: Vec<DecisionServiceConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGlobalConfig {
     #[serde(skip)]
@@ -191,7 +191,7 @@ pub struct HttpGlobalConfig {
     pub module_chains: Vec<HttpModuleChainConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpModuleChainConfig {
     pub name: String,
@@ -199,14 +199,14 @@ pub struct HttpModuleChainConfig {
     pub modules: Vec<HttpModuleConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TrafficConfig {
     #[serde(default)]
     pub rate_limit_profiles: Vec<RateLimitProfileConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum EdgeInputConfig {
     Forward(ForwardEdgeInputConfig),
@@ -214,7 +214,7 @@ enum EdgeInputConfig {
     Transparent(TransparentEdgeInputConfig),
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ForwardEdgeInputConfig {
     pub name: String,
@@ -299,7 +299,7 @@ impl ForwardEdgeInputConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TransparentEdgeInputConfig {
     pub name: String,
@@ -384,7 +384,7 @@ impl TransparentEdgeInputConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReverseEdgeInputConfig {
     pub name: String,
@@ -447,7 +447,7 @@ impl ReverseEdgeInputConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReverseRouteInputConfig {
     #[serde(default)]
@@ -598,7 +598,7 @@ enum LoadedReverseRoute {
     TlsPassthrough(Box<ReverseTlsPassthroughRouteConfig>),
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum RouteTargetConfig {
     Upstream {

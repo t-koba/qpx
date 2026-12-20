@@ -2,7 +2,7 @@ use super::super::defaults::*;
 use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyContextConfig {
     #[serde(default)]
@@ -11,7 +11,7 @@ pub struct PolicyContextConfig {
     pub decision_service: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NamedSetConfig {
     pub name: String,
@@ -23,7 +23,7 @@ pub struct NamedSetConfig {
     pub file: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NamedSetKind {
     Cidr,
@@ -34,7 +34,7 @@ pub enum NamedSetKind {
     String,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdentitySourceConfig {
     pub name: String,
@@ -54,7 +54,7 @@ pub struct IdentitySourceConfig {
     pub strip_from_untrusted: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentitySourceKind {
     TrustedHeaders,
@@ -63,7 +63,7 @@ pub enum IdentitySourceKind {
     SignedAssertion,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BearerIdentityConfig {
     #[serde(default = "default_authority_timeout_ms")]
@@ -77,7 +77,7 @@ pub struct BearerIdentityConfig {
 }
 
 /// RFC 9449 resource-server validation policy for a bearer identity source.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DpopConfig {
     /// Require the `DPoP` authorization scheme instead of accepting `Bearer`.
@@ -140,7 +140,7 @@ fn default_authority_timeout_ms() -> u64 {
     5000
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BearerIdentitySourceConfig {
     Jwt {
@@ -187,7 +187,7 @@ fn default_introspection_cache_max_entries() -> usize {
     1024
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityClaimsConfig {
     #[serde(default)]
@@ -214,7 +214,7 @@ pub struct IdentityClaimsConfig {
     pub groups_separator: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SignedAssertionConfig {
     pub header: String,
@@ -252,14 +252,14 @@ impl Default for SignedAssertionConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdentitySourceFromConfig {
     #[serde(default)]
     pub trusted_peers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdentitySourceHeadersConfig {
     #[serde(default)]
@@ -282,7 +282,7 @@ pub struct IdentitySourceHeadersConfig {
     pub idp: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MtlsIdentityMapConfig {
     #[serde(default)]
@@ -295,7 +295,7 @@ pub struct MtlsIdentityMapConfig {
     pub idp: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceConfig {
     pub name: String,
@@ -323,7 +323,7 @@ pub struct DecisionServiceConfig {
     pub signal_extensions: Value,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceContractConfig {
     pub driver: DecisionServiceDriver,
@@ -333,14 +333,14 @@ pub struct DecisionServiceContractConfig {
     pub schemas: DecisionServiceSchemasConfig,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionServiceDriver {
     Authzen,
     SchemaMappedHttp,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceSchemasConfig {
     #[serde(default)]
@@ -349,7 +349,7 @@ pub struct DecisionServiceSchemasConfig {
     pub remote: DecisionServiceRemoteSchemasConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceQpxSchemasConfig {
     #[serde(default)]
@@ -364,7 +364,7 @@ pub struct DecisionServiceQpxSchemasConfig {
     pub audit_event: Option<DecisionServiceSchemaRefConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceRemoteSchemasConfig {
     #[serde(default)]
@@ -377,21 +377,21 @@ pub struct DecisionServiceRemoteSchemasConfig {
     pub audit_context: Option<DecisionServiceSchemaRefConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceSchemaRefConfig {
     pub id: String,
     pub digest: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceSchemaResolutionConfig {
     #[serde(default)]
     pub local_bundle: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceMappingRuleConfig {
     pub target_document: DecisionServiceMappingTargetDocument,
@@ -406,7 +406,7 @@ pub struct DecisionServiceMappingRuleConfig {
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionServiceMappingTargetDocument {
     DecisionRequest,
@@ -414,7 +414,7 @@ pub enum DecisionServiceMappingTargetDocument {
     AuthAssertions,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServicePepSignalConfig {
     #[serde(default)]
@@ -423,7 +423,7 @@ pub struct DecisionServicePepSignalConfig {
     pub sensitive_headers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceCapabilityConfig {
     #[serde(default)]
@@ -438,7 +438,7 @@ pub struct DecisionServiceCapabilityConfig {
     pub constraints: DecisionServiceConstraintsConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceAuthorityConfig {
     #[serde(default = "default_true")]
@@ -462,7 +462,7 @@ impl Default for DecisionServiceAuthorityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceConstraintsConfig {
     #[serde(default)]
@@ -475,7 +475,7 @@ pub struct DecisionServiceConstraintsConfig {
     pub max_timeout_override_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceAuthConfig {
     #[serde(default)]
@@ -490,7 +490,7 @@ pub struct DecisionServiceAuthConfig {
     pub expected_auth_context: Value,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OAuth2ClientCredentialsConfig {
     pub token_endpoint: String,
@@ -509,7 +509,7 @@ pub struct OAuth2ClientCredentialsConfig {
     pub client_auth_method: OAuth2ClientAuthMethod,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OAuth2ClientAuthMethod {
     #[default]
@@ -519,14 +519,14 @@ pub enum OAuth2ClientAuthMethod {
     TlsClientAuth,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceMtlsConfig {
     #[serde(default)]
     pub upstream_trust_profile: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceHttpMessageSignaturesConfig {
     pub key_id: String,
@@ -537,7 +537,7 @@ pub struct DecisionServiceHttpMessageSignaturesConfig {
     pub private_key_env: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionServiceSignatureAlgorithm {
     HmacSha256,
@@ -546,7 +546,7 @@ pub enum DecisionServiceSignatureAlgorithm {
     RsaPssSha256,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionServiceCacheConfig {
     #[serde(default)]
@@ -557,21 +557,21 @@ pub struct DecisionServiceCacheConfig {
     pub ttl_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default)]
     pub users: Vec<LocalUser>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LocalUser {
     pub username: String,
     pub password: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamTlsTrustConfig {
     #[serde(default)]
@@ -588,7 +588,7 @@ pub struct UpstreamTlsTrustConfig {
     pub client_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamTlsTrustProfileConfig {
     pub name: String,

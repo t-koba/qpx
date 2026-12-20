@@ -1,7 +1,7 @@
 use super::super::defaults::*;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CacheWriterMode {
     #[default]
@@ -9,7 +9,7 @@ pub enum CacheWriterMode {
     Shared,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct CacheBackendConfig {
     pub name: String,
     #[serde(default)]
@@ -42,7 +42,7 @@ pub struct CacheBackendConfig {
     pub auth_header_env: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct CachePolicyConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -86,7 +86,7 @@ pub struct CachePolicyConfig {
     pub enable_partial_responses: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitConfig {
     #[serde(default)]
@@ -106,7 +106,7 @@ pub struct RateLimitConfig {
     pub sessions: Option<RateLimitSessionsConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
 pub enum RateLimitApplyTo {
@@ -116,7 +116,7 @@ pub enum RateLimitApplyTo {
     Http3Datagram,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitRequestsConfig {
     #[serde(default)]
@@ -127,7 +127,7 @@ pub struct RateLimitRequestsConfig {
     pub quota: Option<RateLimitQuotaConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitTrafficConfig {
     #[serde(default)]
@@ -138,7 +138,7 @@ pub struct RateLimitTrafficConfig {
     pub quota_bytes: Option<RateLimitQuotaConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitSessionsConfig {
     #[serde(default)]
@@ -147,7 +147,7 @@ pub struct RateLimitSessionsConfig {
     pub quota_sessions: Option<RateLimitQuotaConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitQuotaConfig {
     #[serde(default = "default_rate_limit_quota_interval_secs")]
@@ -156,7 +156,7 @@ pub struct RateLimitQuotaConfig {
     pub amount: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitProfileConfig {
     pub name: String,

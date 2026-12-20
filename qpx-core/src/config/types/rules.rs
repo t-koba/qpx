@@ -2,7 +2,7 @@ use super::super::defaults::*;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RuleConfig {
     pub name: String,
     #[serde(default)]
@@ -17,14 +17,14 @@ pub struct RuleConfig {
     pub rate_limit: Option<super::RateLimitConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuleAuthConfig {
     #[serde(default)]
     pub require: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct HeaderControl {
     #[serde(default)]
     pub request_set: HashMap<String, String>,
@@ -44,14 +44,14 @@ pub struct HeaderControl {
     pub response_regex_replace: Vec<RegexReplace>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RegexReplace {
     pub header: String,
     pub pattern: String,
     pub replace: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MatchConfig {
     #[serde(default)]
@@ -98,7 +98,7 @@ pub struct MatchConfig {
     pub rpc: Option<RpcMatchConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DestinationMatchConfig {
     #[serde(default)]
@@ -109,7 +109,7 @@ pub struct DestinationMatchConfig {
     pub application: Option<DestinationDimensionMatchConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DestinationDimensionMatchConfig {
     #[serde(default)]
@@ -120,7 +120,7 @@ pub struct DestinationDimensionMatchConfig {
     pub confidence: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RpcMatchConfig {
     #[serde(default)]
@@ -141,7 +141,7 @@ pub struct RpcMatchConfig {
     pub trailers: Vec<HeaderMatch>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TlsFingerprintMatchConfig {
     #[serde(default)]
@@ -150,7 +150,7 @@ pub struct TlsFingerprintMatchConfig {
     pub ja4: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CertificateMatchConfig {
     #[serde(default)]
@@ -167,7 +167,7 @@ pub struct CertificateMatchConfig {
     pub fingerprint_sha256: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct HeaderMatch {
     pub name: String,
     #[serde(default)]
@@ -176,7 +176,7 @@ pub struct HeaderMatch {
     pub regex: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActionConfig {
     #[serde(rename = "type")]
@@ -187,7 +187,7 @@ pub struct ActionConfig {
     pub local_response: Option<LocalResponseConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionKind {
     Inspect,
@@ -198,7 +198,7 @@ pub enum ActionKind {
     Respond,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LocalResponseConfig {
     #[serde(default = "default_local_response_status")]
     pub status: u16,
@@ -212,7 +212,7 @@ pub struct LocalResponseConfig {
     pub rpc: Option<RpcLocalResponseConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RpcLocalResponseConfig {
     pub protocol: String,

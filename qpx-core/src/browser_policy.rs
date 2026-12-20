@@ -309,7 +309,19 @@ fn canonical_set<T: Ord + Clone + fmt::Debug>(
 }
 
 /// Fetch Metadata's `Sec-Fetch-Site` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum FetchSite {
     /// The request's origin is the same as the target origin.
@@ -348,7 +360,19 @@ impl FromStr for FetchSite {
 }
 
 /// Fetch Metadata's `Sec-Fetch-Mode` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum FetchMode {
     /// A top-level navigation request.
@@ -391,7 +415,19 @@ impl FromStr for FetchMode {
 }
 
 /// Fetch Metadata's `Sec-Fetch-Dest` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum FetchDestination {
     /// Audio resource.
@@ -581,7 +617,7 @@ impl FetchMetadataRequest {
 }
 
 /// Raw, typed configuration for Fetch Metadata enforcement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FetchMetadataPolicyConfig {
     /// Sites accepted by the policy.  This list must not be empty.
@@ -2125,7 +2161,7 @@ impl CriticalClientHints {
 }
 
 /// Raw configuration for all browser-facing response policies.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserResponsePolicyConfig {
     /// Content-Security-Policy value.

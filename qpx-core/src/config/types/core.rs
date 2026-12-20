@@ -9,7 +9,7 @@ pub const MAX_GRPC_WEB_TRAILER_BYTES: u64 = 1024 * 1024;
 pub const MAX_OBSERVED_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct IdentityConfig {
     #[serde(default = "default_identity_proxy_name")]
     pub proxy_name: String,
@@ -32,7 +32,7 @@ impl Default for IdentityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct MessagesConfig {
     #[serde(default = "default_message_blocked")]
     pub blocked: String,
@@ -76,7 +76,7 @@ impl Default for MessagesConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnknownLengthExactSizePolicy {
     #[default]
@@ -84,7 +84,7 @@ pub enum UnknownLengthExactSizePolicy {
     Buffer,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SseStreamingPolicy {
     #[serde(default = "default_true")]
@@ -114,7 +114,7 @@ impl Default for SseStreamingPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SseFlushPolicy {
     #[default]
@@ -122,7 +122,7 @@ pub enum SseFlushPolicy {
     Batched,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamingConfig {
     #[serde(default)]
@@ -137,7 +137,7 @@ pub struct StreamingConfig {
     pub max_response_body_bytes: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GrpcConfig {
     #[serde(default)]
@@ -150,7 +150,7 @@ pub struct GrpcConfig {
     pub observe_messages: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamingRequirement {
     #[default]
@@ -158,7 +158,7 @@ pub enum StreamingRequirement {
     Required,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum H3RequestBodyDrainMode {
     #[default]
@@ -167,7 +167,7 @@ pub enum H3RequestBodyDrainMode {
     BestEffort,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct H3RequestBodyDrainConfig {
     #[serde(default)]
@@ -188,7 +188,7 @@ impl Default for H3RequestBodyDrainConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RuntimeConfig {
     #[serde(default)]
     pub worker_threads: Option<usize>,

@@ -96,7 +96,7 @@ pub use self::security::{
 };
 pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Config {
     pub state_dir: Option<String>,
     pub identity: IdentityConfig,
@@ -142,7 +142,7 @@ impl Config {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub enum EdgeConfig {
     Forward(IngressEdgeConfig),
     Reverse(ReverseEdgeConfig),

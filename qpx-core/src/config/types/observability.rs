@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SystemLogConfig {
     #[serde(default = "default_log_level")]
     pub level: String,
@@ -20,7 +20,7 @@ impl Default for SystemLogConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LogOutputConfig {
     #[serde(default)]
@@ -47,7 +47,7 @@ impl Default for LogOutputConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AccessLogConfig {
     #[serde(flatten)]
@@ -58,7 +58,7 @@ pub struct AccessLogConfig {
     pub redact: CaptureRedactionConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuditLogConfig {
     #[serde(flatten)]
@@ -67,7 +67,7 @@ pub struct AuditLogConfig {
     pub include: Vec<AuditIncludeField>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditIncludeField {
     Subject,
@@ -84,7 +84,7 @@ pub enum AuditIncludeField {
     MatchedRoute,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct MetricsConfig {
     pub listen: String,
     #[serde(default = "default_metrics_path")]
@@ -97,7 +97,7 @@ pub struct MetricsConfig {
     pub io_timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AcmeConfig {
     #[serde(default)]
@@ -151,7 +151,7 @@ impl AcmeConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AcmeDnsHookConfig {
     pub set_command: String,
@@ -162,7 +162,7 @@ pub struct AcmeDnsHookConfig {
     pub timeout_secs: u64,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OtelConfig {
     #[serde(default)]
@@ -183,7 +183,7 @@ pub struct OtelConfig {
     pub redact: CaptureRedactionConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ExporterConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -205,7 +205,7 @@ pub struct ExporterConfig {
     pub capture: ExporterCaptureConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ExporterCaptureConfig {
     #[serde(default = "default_exporter_capture_plaintext")]
     pub plaintext: bool,
@@ -228,7 +228,7 @@ impl Default for ExporterCaptureConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct CaptureRedactionConfig {
     #[serde(default = "default_capture_redact_headers")]
     pub headers: Vec<String>,
@@ -248,7 +248,7 @@ impl Default for CaptureRedactionConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapturePolicyConfig {
     #[serde(default)]
@@ -257,7 +257,7 @@ pub struct CapturePolicyConfig {
     pub plaintext: CapturePlaintextPolicyConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapturePlaintextPolicyConfig {
     #[serde(default)]
@@ -276,7 +276,7 @@ pub struct CapturePlaintextPolicyConfig {
     pub redact: CaptureRedactionConfig,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureBodyMode {
     #[default]

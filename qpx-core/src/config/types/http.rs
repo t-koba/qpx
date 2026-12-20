@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpModuleConfig {
     #[serde(rename = "type")]
@@ -17,6 +17,7 @@ pub struct HttpModuleConfig {
     #[serde(default)]
     pub order: Option<i16>,
     #[serde(default)]
+    #[schemars(with = "serde_json::Value")]
     pub settings: Value,
 }
 
@@ -124,7 +125,7 @@ where
     deserializer.deserialize_any(IntegralVisitor(PhantomData))
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseCompressionModuleConfig {
     #[serde(default = "default_http_compression_min_body_bytes")]
@@ -158,7 +159,7 @@ pub struct ResponseCompressionModuleConfig {
     pub dictionary: Option<ResponseCompressionDictionaryConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseCompressionDictionaryConfig {
     pub path: String,
@@ -167,14 +168,14 @@ pub struct ResponseCompressionDictionaryConfig {
     pub encoding: String,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubrequestPhase {
     RequestHeaders,
     ResponseHeaders,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubrequestResponseMode {
     Ignore,
@@ -182,14 +183,14 @@ pub enum SubrequestResponseMode {
     ReturnAlways,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HeaderCaptureConfig {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubrequestModuleConfig {
     pub name: String,
@@ -229,7 +230,7 @@ fn default_subrequest_deny_private_ip_redirects() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CachePurgeModuleConfig {
     #[serde(default = "default_http_cache_purge_methods")]
@@ -249,7 +250,7 @@ pub struct CachePurgeModuleConfig {
     pub response_headers: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpPolicyConfig {
     #[serde(default)]
@@ -278,7 +279,7 @@ pub struct HttpPolicyConfig {
     pub capport: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientCertificateForwardingConfig {
     #[serde(default)]
@@ -311,7 +312,7 @@ const fn default_client_certificate_total_field_bytes() -> usize {
     256 * 1024
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CookieSecurityConfig {
     #[serde(default = "crate::config::defaults::default_true")]
@@ -326,7 +327,7 @@ pub struct CookieSecurityConfig {
     pub max_field_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CookieSameSiteConfig {
     Strict,
@@ -338,7 +339,7 @@ const fn default_cookie_field_bytes() -> usize {
     16 * 1024
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportingCollectorConfig {
     #[serde(default = "default_reporting_body_bytes")]
@@ -357,7 +358,7 @@ const fn default_reporting_report_count() -> usize {
     128
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
@@ -374,7 +375,7 @@ pub struct CorsConfig {
     pub allow_private_network: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HstsConfig {
     pub max_age_seconds: u64,
@@ -382,7 +383,7 @@ pub struct HstsConfig {
     pub include_subdomains: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApiMetadataConfig {
     #[serde(default)]
@@ -393,7 +394,7 @@ pub struct ApiMetadataConfig {
     pub links: Vec<ApiMetadataLinkConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApiMetadataLinkConfig {
     pub target: String,
@@ -402,7 +403,7 @@ pub struct ApiMetadataLinkConfig {
     pub media_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardedConfig {
     pub trusted_peers: Vec<String>,
@@ -411,7 +412,7 @@ pub struct ForwardedConfig {
     pub untrusted_chain: UntrustedForwardedChainPolicy,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UntrustedForwardedChainPolicy {
     #[default]
@@ -419,7 +420,7 @@ pub enum UntrustedForwardedChainPolicy {
     Reject,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResponseRuleConfig {
     pub name: String,
@@ -429,7 +430,7 @@ pub struct HttpResponseRuleConfig {
     pub effects: HttpResponseEffectsConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResponseEffectsConfig {
     #[serde(default)]
@@ -446,21 +447,21 @@ pub struct HttpResponseEffectsConfig {
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResponseCacheEffectsConfig {
     #[serde(default)]
     pub bypass: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResponseRetryEffectsConfig {
     #[serde(default)]
     pub suppress: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResponseMirrorEffectsConfig {
     #[serde(default)]
@@ -469,7 +470,7 @@ pub struct HttpResponseMirrorEffectsConfig {
     pub upstreams: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardProfileConfig {
     pub name: String,
@@ -485,7 +486,7 @@ pub struct HttpGuardProfileConfig {
     pub multipart: HttpGuardMultipartConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardNormalizeConfig {
     #[serde(default)]
@@ -496,7 +497,7 @@ pub struct HttpGuardNormalizeConfig {
     pub headers: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardProtocolSafetyConfig {
     #[serde(default = "default_http_guard_enable_smuggling_checks")]
@@ -514,7 +515,7 @@ impl Default for HttpGuardProtocolSafetyConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardLimitsConfig {
     #[serde(default)]
@@ -533,7 +534,7 @@ pub struct HttpGuardLimitsConfig {
     pub body_bytes: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardJsonConfig {
     #[serde(default)]
@@ -542,7 +543,7 @@ pub struct HttpGuardJsonConfig {
     pub max_fields: Option<usize>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpGuardMultipartConfig {
     #[serde(default)]
