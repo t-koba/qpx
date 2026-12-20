@@ -112,8 +112,7 @@ pub fn input_schema_value() -> serde_json::Value {
             _ => {}
         }
     }
-    let mut schema =
-        serde_json::to_value(schemars::schema_for!(ConfigInputFields)).expect("schema serializes");
+    let mut schema: serde_json::Value = schemars::schema_for!(ConfigInputFields).into();
     strip_titles(&mut schema);
     schema["title"] = serde_json::json!("qpxd canonical configuration");
     schema
