@@ -15,8 +15,6 @@ mod connect_upstream;
 mod handler;
 mod relay;
 mod response;
-mod webtransport;
-mod webtransport_dispatch;
 
 async fn recv_stream_datagram(datagrams: &mut Option<qpx_h3::StreamDatagrams>) -> Option<Bytes> {
     if let Some(datagrams) = datagrams.as_mut() {

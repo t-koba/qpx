@@ -114,16 +114,6 @@ pub enum RateLimitApplyTo {
     Connect,
     Udp,
     Http3Datagram,
-    Webtransport,
-    WebtransportBidi,
-    WebtransportBidiDownstream,
-    WebtransportBidiUpstream,
-    WebtransportUni,
-    WebtransportUniDownstream,
-    WebtransportUniUpstream,
-    WebtransportDatagram,
-    WebtransportDatagramDownstream,
-    WebtransportDatagramUpstream,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

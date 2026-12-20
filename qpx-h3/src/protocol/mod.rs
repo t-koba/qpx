@@ -9,7 +9,7 @@ mod settings;
 
 pub(crate) use control::{
     ActivePriorityGuard, ConnectionClose, PeerControlState, close_quic_connection,
-    control_frame_payload_is_known, discard_uni_stream, parse_priority_fields, reject_wt_stream,
+    control_frame_payload_is_known, discard_uni_stream, parse_priority_fields,
     validate_message_stream_frame,
 };
 #[cfg(test)]
@@ -97,16 +97,12 @@ pub(crate) const STREAM_CONTROL: u64 = 0x0;
 pub(crate) const STREAM_PUSH: u64 = 0x1;
 pub(crate) const STREAM_QPACK_ENCODER: u64 = 0x2;
 pub(crate) const STREAM_QPACK_DECODER: u64 = 0x3;
-pub(crate) const STREAM_WEBTRANSPORT_BIDI: u64 = 0x41;
-pub(crate) const STREAM_WEBTRANSPORT_UNI: u64 = 0x54;
 
 pub(crate) const SETTING_QPACK_MAX_TABLE_CAPACITY: u64 = 0x1;
 pub(crate) const SETTING_QPACK_MAX_BLOCKED_STREAMS: u64 = 0x7;
 pub(crate) const SETTING_MAX_FIELD_SECTION_SIZE: u64 = 0x6;
 pub(crate) const SETTING_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
 pub(crate) const SETTING_H3_DATAGRAM: u64 = 0x33;
-pub(crate) const SETTING_ENABLE_WEBTRANSPORT: u64 = 0x2b603742;
-pub(crate) const SETTING_WEBTRANSPORT_MAX_SESSIONS: u64 = 0x2b603743;
 
 /// HTTP/3 graceful shutdown code (RFC 9114, connection close with no error).
 pub(crate) const H3_NO_ERROR: u64 = 0x100;
@@ -243,7 +239,6 @@ async fn read_frame_header_after_type<R: AsyncRead + Unpin>(
     reader: &mut R,
     ty: u64,
 ) -> std::result::Result<(u64, u64), ConnectionClose> {
-    reject_wt_stream(ty)?;
     let len = read_varint(reader)
         .await
         .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string()))?

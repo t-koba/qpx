@@ -11,7 +11,7 @@ const MAX_QPX_H3_UPSTREAM_SESSIONS: usize = 1024;
 const DEFAULT_QPX_H3_UPSTREAM_SESSIONS_PER_KEY: usize = 4;
 const DEFAULT_QPX_H3_INFLIGHT_STREAMS_PER_SESSION: usize = 64;
 
-/// Per-runtime pool of upstream qpx-h3 CONNECT sessions (datagram / WebTransport).
+/// Per-runtime pool of upstream qpx-h3 CONNECT sessions (datagram relay).
 /// Owned by [`crate::pool::PoolRegistry`] (formerly a process-global `LazyLock`).
 pub(crate) struct QpxH3UpstreamSessionPool {
     shards: Vec<QpxH3UpstreamSessionPoolShard>,
@@ -31,7 +31,6 @@ pub(super) struct QpxH3UpstreamSessionKey {
     pub(super) verify_upstream: bool,
     pub(super) trust_key: Option<String>,
     pub(super) enable_datagram: bool,
-    pub(super) enable_webtransport: bool,
 }
 
 struct PooledQpxH3Session {
@@ -247,8 +246,6 @@ fn qpx_h3_upstream_session_settings(
     qpx_h3::Settings {
         enable_extended_connect: true,
         enable_datagram: key.enable_datagram,
-        enable_webtransport: key.enable_webtransport,
-        max_webtransport_sessions: if key.enable_webtransport { 64 } else { 0 },
         max_request_body_bytes: 16 * 1024 * 1024,
         max_concurrent_streams_per_connection: max_inflight_streams_per_session,
         read_timeout: timeout_dur,

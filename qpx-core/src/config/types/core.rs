@@ -288,10 +288,6 @@ pub struct RuntimeConfig {
     pub body_channel_capacity: usize,
     #[serde(default = "default_runtime_datagram_channel_capacity")]
     pub datagram_channel_capacity: usize,
-    #[serde(default = "default_runtime_webtransport_datagram_channel_capacity")]
-    pub webtransport_datagram_channel_capacity: usize,
-    #[serde(default = "default_runtime_webtransport_stream_channel_capacity")]
-    pub webtransport_stream_channel_capacity: usize,
     #[serde(default = "default_runtime_max_grpc_message_bytes")]
     pub max_grpc_message_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_web_trailer_bytes")]
@@ -363,10 +359,6 @@ impl Default for RuntimeConfig {
             h3_request_body_drain: H3RequestBodyDrainConfig::default(),
             body_channel_capacity: default_runtime_body_channel_capacity(),
             datagram_channel_capacity: default_runtime_datagram_channel_capacity(),
-            webtransport_datagram_channel_capacity:
-                default_runtime_webtransport_datagram_channel_capacity(),
-            webtransport_stream_channel_capacity:
-                default_runtime_webtransport_stream_channel_capacity(),
             max_grpc_message_bytes: default_runtime_max_grpc_message_bytes(),
             max_grpc_web_trailer_bytes: default_runtime_max_grpc_web_trailer_bytes(),
             max_grpc_stream_duration_ms: default_runtime_max_grpc_stream_duration_ms(),

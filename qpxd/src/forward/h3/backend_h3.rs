@@ -233,11 +233,3 @@ impl H3RequestHandler for ForwardH3Handler {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn webtransport_is_standard_extended_connect_protocol() {
-        assert_eq!(::h3::ext::Protocol::WEB_TRANSPORT.as_str(), "webtransport");
-    }
-}

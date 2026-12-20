@@ -14,14 +14,8 @@ mod transport;
 
 pub use client::{ClientSession, ExtendedConnectStream, open_extended_connect_stream};
 pub use protocol::{PriorityUpdates, StreamPriority};
-pub use server::{
-    ConnectionInfo, Protocol, Request, RequestHandler, Settings, WebTransportSession,
-    serve_connection,
-};
-pub use transport::{
-    BidiStream, OpenStreams, RequestRecvStream, RequestSendStream, RequestStream, StreamDatagrams,
-    StreamRecv, StreamSend, UniRecvStream, UniSendStream,
-};
+pub use server::{ConnectionInfo, Protocol, Request, RequestHandler, Settings, serve_connection};
+pub use transport::{RequestRecvStream, RequestSendStream, RequestStream, StreamDatagrams};
 
 /// Error type used by qpx-h3 APIs.
 #[derive(Debug, thiserror::Error)]

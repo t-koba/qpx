@@ -128,16 +128,6 @@ pub(crate) enum TransportScope {
     Connect,
     Udp,
     Http3Datagram,
-    Webtransport,
-    WebtransportBidi,
-    WebtransportBidiDownstream,
-    WebtransportBidiUpstream,
-    WebtransportUni,
-    WebtransportUniDownstream,
-    WebtransportUniUpstream,
-    WebtransportDatagram,
-    WebtransportDatagramDownstream,
-    WebtransportDatagramUpstream,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -664,24 +654,6 @@ fn parse_transport_scopes(scopes: &[RateLimitApplyTo]) -> Vec<TransportScope> {
             RateLimitApplyTo::Connect => TransportScope::Connect,
             RateLimitApplyTo::Udp => TransportScope::Udp,
             RateLimitApplyTo::Http3Datagram => TransportScope::Http3Datagram,
-            RateLimitApplyTo::Webtransport => TransportScope::Webtransport,
-            RateLimitApplyTo::WebtransportBidi => TransportScope::WebtransportBidi,
-            RateLimitApplyTo::WebtransportBidiDownstream => {
-                TransportScope::WebtransportBidiDownstream
-            }
-            RateLimitApplyTo::WebtransportBidiUpstream => TransportScope::WebtransportBidiUpstream,
-            RateLimitApplyTo::WebtransportUni => TransportScope::WebtransportUni,
-            RateLimitApplyTo::WebtransportUniDownstream => {
-                TransportScope::WebtransportUniDownstream
-            }
-            RateLimitApplyTo::WebtransportUniUpstream => TransportScope::WebtransportUniUpstream,
-            RateLimitApplyTo::WebtransportDatagram => TransportScope::WebtransportDatagram,
-            RateLimitApplyTo::WebtransportDatagramDownstream => {
-                TransportScope::WebtransportDatagramDownstream
-            }
-            RateLimitApplyTo::WebtransportDatagramUpstream => {
-                TransportScope::WebtransportDatagramUpstream
-            }
         };
         if !out.contains(&parsed) {
             out.push(parsed);

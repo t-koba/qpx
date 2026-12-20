@@ -9,10 +9,6 @@ use std::time::Duration;
 use tokio::time::timeout;
 use tracing::warn;
 
-pub(super) fn is_client_initiated_bidi_stream_id(stream_id: u64) -> bool {
-    stream_id & 0b11 == 0
-}
-
 pub(super) fn close_connection(conn: &quinn::Connection, close: ConnectionClose) {
     warn!(code = close.code, message = %close.message, "qpx-h3 closing connection");
     crate::protocol::close_quic_connection(conn, &close);
@@ -80,7 +76,6 @@ pub(super) fn parse_protocol(protocol: &str) -> Protocol {
     match protocol {
         "connect-udp" => Protocol::ConnectUdp,
         "connect-ip" => Protocol::ConnectIp,
-        "webtransport" => Protocol::WebTransport,
         other => Protocol::Other(other.to_string()),
     }
 }

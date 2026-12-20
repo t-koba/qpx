@@ -7,7 +7,7 @@ use super::relay::{
     relay_qpx_extended_connect_stream,
 };
 use super::response::{
-    send_qpx_extended_connect_error_response, send_qpx_policy_response, send_qpx_static_response,
+    send_qpx_extended_connect_error_response, send_qpx_policy_response,
     upstream_qpx_extended_connect_error_response,
 };
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
@@ -88,21 +88,6 @@ pub(super) async fn handle_qpx_connect_stream(
                 conn,
                 protocol_name,
                 datagrams,
-            )
-            .await
-        }
-        qpx_h3::Protocol::WebTransport => {
-            let state = handler.runtime.state();
-            send_qpx_static_response(
-                &mut req_stream,
-                StatusCode::NOT_IMPLEMENTED,
-                b"WEBTRANSPORT is handled by the dedicated relay path",
-                &http::Method::CONNECT,
-                state.plan.identity.proxy_name.as_ref(),
-                crate::forward::h3::h3_response_send_timeout(
-                    state.plan.limits.timeouts.h3_read_timeout_ms,
-                    None,
-                ),
             )
             .await
         }

@@ -363,8 +363,6 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
         "upstream_http_timeout_ms",
         "upstream_max_idle_connections_per_origin",
         "upstream_proxy_max_concurrent_per_endpoint",
-        "webtransport_datagram_channel_capacity",
-        "webtransport_stream_channel_capacity",
         "worker_threads",
     ];
     for field in FIELDS {

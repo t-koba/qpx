@@ -146,26 +146,6 @@ impl TunnelHalfWrite for qpx_h3::RequestSendStream {
     }
 }
 
-#[cfg(feature = "http3-backend-qpx")]
-#[async_trait]
-impl TunnelHalf for qpx_h3::StreamRecv {
-    async fn recv(&mut self) -> io::Result<Option<Bytes>> {
-        qpx_result(self.recv_chunk().await)
-    }
-}
-
-#[cfg(feature = "http3-backend-qpx")]
-#[async_trait]
-impl TunnelHalfWrite for qpx_h3::StreamSend {
-    async fn send(&mut self, data: Bytes) -> io::Result<()> {
-        qpx_result(self.send_chunk(data).await)
-    }
-
-    async fn shutdown(&mut self) -> io::Result<()> {
-        qpx_result(self.finish().await)
-    }
-}
-
 #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
 fn h3_recv_data<B>(
     result: std::result::Result<Option<B>, ::h3::error::StreamError>,

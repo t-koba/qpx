@@ -29,7 +29,7 @@ QPX product lanes:
 - CONNECT-UDP / MASQUE relay
 - forward / reverse / transparent / MITM HTTP response-stage policy
 
-Generic non-WebTransport extended-CONNECT relay is provided by both
+Generic extended-CONNECT relay is provided by both
 backends. The default `http3-backend-h3` uses upstream `h3` 0.0.9, whose
 parser recognizes registered tokens such as RFC 9220 `websocket` (relayed
 generically, without qpx-specific token validation) and still rejects
@@ -67,15 +67,6 @@ DATA/FINAL_DATA, response capsules, both TCP half-closes, malformed-capsule
 `CONNECT_ERROR` resets) and over the HTTP/3 qpx backend (request
 DATA/FINAL_DATA, response capsules, both TCP half-closes).
 
-## Legacy WebTransport
-
-The retained `qpx-h3` relay is legacy draft-05 only. It sends and parses the
-legacy `ENABLE_WEBTRANSPORT` (`0x2b603742`) and `WEBTRANSPORT_MAX_SESSIONS`
-(`0x2b603743`) SETTINGS identifiers. Current-draft negotiation, `RESET_STREAM_AT` final-size handling, and the
-required flow-control capsules are not implemented.
-Repository end-to-end tests cover the legacy path only and do not establish
-browser interoperability. See [external client coverage](qpx-h3-interop.md).
-
 ## CI performance audit lanes
 
 The current throughput / p95 lanes include:
@@ -87,7 +78,6 @@ The current throughput / p95 lanes include:
 - reverse HTTP/3 passthrough
 - CONNECT-UDP
 - generic HTTP/3 extended CONNECT (qpx backend only)
-- legacy draft-05 WebTransport relay (internal performance regression only)
 - gRPC unary
 - gRPC streaming
 

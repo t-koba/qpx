@@ -68,14 +68,12 @@ pub(super) async fn open_upstream_qpx_extended_connect_stream(
     let (connect_host, connect_port) = parse_extended_connect_upstream(req_head.uri(), upstream)?;
     let request =
         normalized_qpx_upstream_connect_request(req_head.uri(), sanitized_headers, proxy_name);
-    let enable_webtransport = protocol == qpx_h3::Protocol::WebTransport;
     let key = QpxH3UpstreamSessionKey {
         connect_host: connect_host.clone(),
         connect_port,
         verify_upstream,
         trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
         enable_datagram,
-        enable_webtransport,
     };
     open_pooled_qpx_h3_extended_connect_stream(
         &pools.qpx_h3,
@@ -117,7 +115,6 @@ pub(super) async fn open_upstream_qpx_connect_udp_stream(
         verify_upstream,
         trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
         enable_datagram: true,
-        enable_webtransport: false,
     };
     let stream = open_pooled_qpx_h3_extended_connect_stream(
         &pools.qpx_h3,

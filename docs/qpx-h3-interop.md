@@ -2,14 +2,13 @@
 
 This guide separates external HTTP/3 GET-smoke coverage from repository
 test suites and targeted protocol tests. A successful GET marker proves only
-that smoke scenario; it does not demonstrate WebTransport or full RFC
-interoperability.
+that smoke scenario; it does not demonstrate full RFC interoperability.
 
 Known backend distinction:
 
 - `http3-backend-h3` uses the upstream `h3` crate stack.
 - `http3-backend-qpx` uses the QPX-owned HTTP/3 implementation; these GET
-  checks do not establish current-draft WebTransport support or interoperability.
+  checks do not establish full RFC interoperability.
 
 Priority scheduling: both backends use initial RFC 9218 Priority urgency
 (`u`, default 3) to select among already-accepted requests waiting for a free
@@ -17,10 +16,7 @@ processing slot. `http3-backend-h3` prefers non-incremental requests among equal
 urgencies but has no starvation bound; `http3-backend-qpx` ignores `i`, keeps
 FIFO within each urgency, and serves a continuously waiting urgency within 15
 admissions: eight bypasses make it eligible, with at most seven competing
-urgency buckets served first. The qpx backend classifies HTTP/3 stream types
-before waiting for request-decode admission and routes associated WebTransport
-bidi streams directly to their session; these are not ordinary request
-admissions. Neither backend schedules on `PRIORITY_UPDATE` or prioritizes
+urgency buckets served first. Neither backend schedules on `PRIORITY_UPDATE` or prioritizes
 HTTP/2. Active HTTP/3 responses share service equally by default; only the
 qpx backend offers [strict initial urgency](../config/README.md#http3-response-priority).
 Admission bounds do not guarantee response progress in strict mode.
@@ -43,9 +39,8 @@ with one H3-capable client. It requests `GET /` and requires the expected
 response marker. The fixture keeps TCP on port `18444` and HTTP/3/QUIC on
 UDP port `18443`, then the smoke fails if the HTTP/3 port accepts TCP, so a marker
 cannot be explained by a TCP fallback. This is one GET only: no uploads or
-extended CONNECT are exercised. No external WebTransport scenario is
-configured, and these checks do not claim browser WebTransport or general
-external interoperability.
+extended CONNECT are exercised. These checks do not claim general external
+interoperability.
 
 TLS setup is client-specific: aioquic and curl are passed the generated test
 certificate; Chromium uses an SPKI exception; quiche runs with `--no-verify`;

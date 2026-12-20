@@ -1,7 +1,6 @@
 use super::super::connect::parse::parse_connect_udp_target;
 use super::connect::{handle_qpx_connect_stream, handle_qpx_traditional_connect_stream};
 use super::response::{send_qpx_response_stream, send_qpx_static_response};
-use super::webtransport_dispatch::handle_qpx_webtransport_connect as dispatch_qpx_webtransport_connect;
 use crate::http::body::size::set_observed_request_size;
 use crate::http3::response_options::H3ResponseSendOptions;
 use crate::runtime::{ResolvedStreamingLimits, Runtime};
@@ -33,17 +32,11 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
             response_priority_enabled,
             enable_extended_connect: true,
             enable_datagram: true,
-            enable_webtransport: true,
-            max_webtransport_sessions: limits.h3.max_h3_streams_per_connection.max(1) as u64,
             max_request_body_bytes: streaming.max_request_body_bytes,
             max_concurrent_streams_per_connection: limits.h3.max_h3_streams_per_connection,
             max_concurrent_uni_streams: limits.h3.max_uni_streams,
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
             datagram_channel_capacity: limits.h3.datagram_channel_capacity,
-            webtransport_datagram_channel_capacity: limits
-                .h3
-                .webtransport_datagram_channel_capacity,
-            webtransport_stream_channel_capacity: limits.h3.webtransport_stream_channel_capacity,
             max_connection_duration: limits
                 .timeouts
                 .max_connection_duration_ms
@@ -75,21 +68,6 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
         self.handle_http_request(head, conn.remote_addr, req_stream)
             .await
             .map_err(Into::into)
-    }
-
-    async fn handle_webtransport_connect(
-        &self,
-        req_head: Request<()>,
-        req_stream: qpx_h3::RequestStream,
-        conn: qpx_h3::ConnectionInfo,
-        session: qpx_h3::WebTransportSession,
-    ) -> qpx_h3::H3Result<()> {
-        crate::http::protocol::l7::with_trailer_idle_timeout(
-            self.runtime.state().plan.limits.timeouts.idle_timeout(),
-            dispatch_qpx_webtransport_connect(self, req_head, req_stream, conn, session),
-        )
-        .await
-        .map_err(Into::into)
     }
 
     async fn handle_connect_stream(

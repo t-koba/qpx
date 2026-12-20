@@ -6,20 +6,17 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 #[cfg(test)]
 use super::read_varint_slice;
 use super::{
-    SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_ENABLE_WEBTRANSPORT, SETTING_H3_DATAGRAM,
-    SETTING_MAX_FIELD_SECTION_SIZE, SETTING_QPACK_MAX_BLOCKED_STREAMS,
-    SETTING_QPACK_MAX_TABLE_CAPACITY, SETTING_WEBTRANSPORT_MAX_SESSIONS,
+    SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
+    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY,
 };
 
 #[derive(Debug, Clone)]
 pub(crate) struct PeerSettings {
     pub(crate) enable_extended_connect: bool,
     pub(crate) enable_datagram: bool,
-    pub(crate) enable_webtransport: bool,
     pub(crate) qpack_max_table_capacity: u64,
     pub(crate) qpack_max_blocked_streams: u64,
     pub(crate) max_field_section_size: u64,
-    pub(crate) max_webtransport_sessions: u64,
 }
 
 impl Default for PeerSettings {
@@ -27,11 +24,9 @@ impl Default for PeerSettings {
         Self {
             enable_extended_connect: false,
             enable_datagram: false,
-            enable_webtransport: false,
             qpack_max_table_capacity: 0,
             qpack_max_blocked_streams: 0,
             max_field_section_size: u64::MAX,
-            max_webtransport_sessions: 0,
         }
     }
 }
@@ -126,13 +121,6 @@ fn apply_settings_parameter(settings: &mut PeerSettings, id: u64, value: u64) ->
             }
             settings.enable_datagram = value == 1;
         }
-        SETTING_ENABLE_WEBTRANSPORT => {
-            if value > 1 {
-                return Err(anyhow!("SETTINGS_ENABLE_WEBTRANSPORT must be 0 or 1").into());
-            }
-            settings.enable_webtransport = value == 1;
-        }
-        SETTING_WEBTRANSPORT_MAX_SESSIONS => settings.max_webtransport_sessions = value,
         0x2..=0x5 => {
             return Err(anyhow!(
                 "reserved HTTP/2 SETTINGS parameter 0x{id:x} is invalid in HTTP/3"

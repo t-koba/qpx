@@ -77,8 +77,6 @@ impl qpx_h3::RequestHandler for ReverseQpxHandler {
             response_priority_enabled,
             enable_extended_connect: false,
             enable_datagram: false,
-            enable_webtransport: false,
-            max_webtransport_sessions: 0,
             max_request_body_bytes: super::streaming::max_reverse_h3_request_body_bytes(
                 &state.plan,
                 &self.reverse.name,
@@ -88,7 +86,6 @@ impl qpx_h3::RequestHandler for ReverseQpxHandler {
             max_concurrent_uni_streams: limits.h3.max_uni_streams,
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
             datagram_channel_capacity: limits.h3.datagram_channel_capacity,
-            webtransport_stream_channel_capacity: limits.h3.webtransport_stream_channel_capacity,
             max_connection_duration: limits
                 .timeouts
                 .max_connection_duration_ms

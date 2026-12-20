@@ -24,7 +24,7 @@ pub(crate) struct PoolRegistry {
     /// HTTP/3 origin connection pool (upstream `h3://` and Alt-Svc).
     #[cfg(feature = "http3-backend-h3")]
     pub(crate) h3_origin: crate::upstream::origin::H3OriginPool,
-    /// qpx-h3 upstream CONNECT session pool (datagram / WebTransport relay).
+    /// qpx-h3 upstream CONNECT session pool (datagram relay).
     #[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
     pub(crate) qpx_h3: crate::forward::h3::QpxH3UpstreamSessionPool,
 }

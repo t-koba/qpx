@@ -176,13 +176,11 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   multi-socket accept fan-out.
 - `runtime.tcp_backlog` controls listen queue depth.
 - `runtime.max_h3_streams_per_connection` caps active HTTP/3 request-processing
-  slots and legacy draft-05 WebTransport sessions per QUIC connection. To let
-  requests reach the bounded admission queue while handlers are busy, the server
-  advertises QUIC bidirectional stream credit for those slots plus the existing
-  4x pending-request budget (5x the configured value total). Pending decode and
-  queue capacity remains bounded by that budget; legacy WebTransport associated
-  streams share the QUIC credit and use bounded per-session channels. This does
-  not bound unidirectional streams. Values above the QUIC API's u32 stream-count
+  slots per QUIC connection. To let requests reach the bounded admission queue
+  while handlers are busy, the server advertises QUIC bidirectional stream
+  credit for those slots plus the existing 4x pending-request budget (5x the
+  configured value total). Pending decode and queue capacity remains bounded by
+  that budget. This does not bound unidirectional streams. Values above the QUIC API's u32 stream-count
   ceiling are clamped. Changes restart listeners during configuration reload,
   because the credit is advertised by the QUIC transport.
 - `runtime.upstream_http_timeout_ms` is the default dial/request timeout for
@@ -257,10 +255,8 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   terminating H3 listener and either backend. On the QPX backend it also sizes
   the accepted-unidirectional-stream semaphore, so raising it above
   `runtime.max_h3_streams_per_connection` takes effect; on the standard backend
-  it is the transport-advertised cap. For internal legacy draft-05 experiments,
-  raise it to allow more unidirectional streams; this does not make current-draft
-  WebTransport supported. Lower it, never below 3, to bound per-connection
-  stream memory.
+  it is the transport-advertised cap. Lower it, never below 3, to bound
+  per-connection stream memory.
   Values below 3 are rejected because HTTP/3 requires the control, QPACK
   encoder and QPACK decoder unidirectional streams. It does not apply to
   upstream/client transports or QUIC passthrough. Changes restart listeners

@@ -21,6 +21,10 @@
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
+- The legacy draft-05 WebTransport relay is removed: the `:protocol webtransport` extended-CONNECT
+  tunnel, the `runtime.webtransport_datagram_channel_capacity` and
+  `runtime.webtransport_stream_channel_capacity` settings, and the WebTransport rate-limit classes.
+  CONNECT-UDP / MASQUE, CONNECT-IP and generic extended CONNECT relay are unchanged.
 - Cache-enabled requests derive the cache lookup key from the live request instead of copying the request head, removing a discarded per-request header clone on forward and reverse edges.
 - Direct HTTP/1 origins can return final responses during request uploads; qpx delivers early rejections without waiting for upload EOF and discards
   incomplete connections.

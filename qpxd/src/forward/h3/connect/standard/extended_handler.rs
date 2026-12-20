@@ -13,9 +13,7 @@ use crate::http::protocol::common::blocked_response as blocked;
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::http3::datagram::H3StreamDatagrams;
 use crate::http3::listener::H3ConnInfo;
-use crate::http3::server::{
-    H3ServerRequestStream, send_h3_response_with_timeouts, send_h3_static_response,
-};
+use crate::http3::server::{H3ServerRequestStream, send_h3_response_with_timeouts};
 use crate::rate_limit::TransportScope;
 use anyhow::{Result, anyhow};
 use qpx_core::config::ActionKind;
@@ -31,22 +29,6 @@ pub(crate) async fn handle_h3_extended_connect(
     datagrams: Option<H3StreamDatagrams>,
 ) -> Result<()> {
     let state = handler.runtime.state();
-    if protocol == ::h3::ext::Protocol::WEB_TRANSPORT {
-        send_h3_static_response(
-            &mut req_stream,
-            ::http::StatusCode::NOT_IMPLEMENTED,
-            b"WEBTRANSPORT relay requires the http3-backend-qpx build",
-            &http::Method::CONNECT,
-            state.plan.identity.proxy_name.as_ref(),
-            state.plan.limits.body.max_h3_response_body_bytes,
-            crate::http3::server::h3_static_response_send_timeout(
-                Duration::from_millis(state.plan.limits.timeouts.h3_read_timeout_ms),
-                None,
-            ),
-        )
-        .await?;
-        return Ok(());
-    }
     let original_incremental = incremental_enabled(req_head.headers());
     let prepared = match prepare_h3_connect_request(
         &req_head,

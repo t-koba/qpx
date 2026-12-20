@@ -394,8 +394,6 @@ fn compile_runtime_limits(config: &RuntimeResources) -> CompiledRuntimeLimits {
             max_uni_streams: runtime.h3_max_uni_streams,
             allow_connection_migration: runtime.h3_allow_connection_migration,
             datagram_channel_capacity: runtime.datagram_channel_capacity,
-            webtransport_datagram_channel_capacity: runtime.webtransport_datagram_channel_capacity,
-            webtransport_stream_channel_capacity: runtime.webtransport_stream_channel_capacity,
             request_body_drain: runtime.h3_request_body_drain,
         },
         upstream: UpstreamLimits {

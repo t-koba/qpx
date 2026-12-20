@@ -1,5 +1,4 @@
 mod driver;
-mod registry;
 
 #[cfg(test)]
 mod tests;
@@ -8,29 +7,20 @@ use self::driver::{
     fail_client_setup, open_critical_streams, recv_response_with_interim, spawn_client_driver,
     validate_peer_settings_for_protocol,
 };
-use self::registry::{
-    SessionIngress, SessionRegistration, SessionRegistry, ShardedSessionRegistry,
-};
 use crate::H3Result as Result;
 use crate::protocol::{PeerControlState, PeerSettings};
 use crate::qpack::{QpackConnection, encode_request_head};
 use crate::server::{Protocol, Settings};
-use crate::transport::{
-    BidiStream, DatagramDispatch, OpenStreams, RequestStream, RequestStreamConfig, StreamDatagrams,
-    UniRecvStream,
-};
+use crate::transport::{DatagramDispatch, RequestStream, RequestStreamConfig, StreamDatagrams};
 use anyhow::anyhow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Duration, timeout};
 
 /// Opened extended CONNECT stream and associated resources.
-///
-/// Keep this value alive while receiving associated WebTransport streams. Its
-/// routing registration is released when the value is dropped.
 pub struct ExtendedConnectStream {
     /// Interim responses received before the final response.
     pub interim: Vec<http::Response<()>>,
@@ -40,12 +30,6 @@ pub struct ExtendedConnectStream {
     pub request_stream: RequestStream,
     /// Stream datagrams, if enabled.
     pub datagrams: Option<StreamDatagrams>,
-    /// Stream opener for associated streams.
-    pub opener: Option<OpenStreams>,
-    /// Incoming associated bidirectional streams.
-    pub associated_bidi: Option<mpsc::Receiver<BidiStream>>,
-    /// Incoming associated unidirectional streams.
-    pub associated_uni: Option<mpsc::Receiver<UniRecvStream>>,
     /// Critical stream handles kept alive by this stream.
     pub _critical_streams: Option<(quinn::SendStream, quinn::SendStream)>,
     /// Endpoint kept alive by this stream.
@@ -61,8 +45,6 @@ pub struct ExtendedConnectStream {
     pub _session: Option<ClientSession>,
     #[doc(hidden)]
     _session_stream_use: Option<ClientSessionStreamUse>,
-    // Own the routing registration through setup and the returned stream lifetime.
-    _webtransport_registration: Option<SessionRegistration>,
 }
 
 static ACTIVE_CLIENT_CONNECTIONS: OnceLock<StdMutex<HashSet<usize>>> = OnceLock::new();
@@ -80,7 +62,6 @@ struct ClientSessionInner {
     qpack: QpackConnection,
     control_state: PeerControlState,
     peer_settings: PeerSettings,
-    registry: SessionRegistry,
     datagram_dispatch: Option<Arc<DatagramDispatch>>,
     inflight_streams: Arc<AtomicUsize>,
     stream_available: Arc<Notify>,
@@ -203,7 +184,6 @@ impl ClientSession {
             settings.max_encoder_stream_buffer_bytes,
         );
         let control_state = PeerControlState::default();
-        let registry: SessionRegistry = Arc::new(ShardedSessionRegistry::new());
         let datagram_dispatch = settings
             .enable_datagram
             .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
@@ -213,7 +193,6 @@ impl ClientSession {
         });
         let driver = spawn_client_driver(
             connection.clone(),
-            registry.clone(),
             qpack.clone(),
             control_state.clone(),
             &settings,
@@ -236,7 +215,6 @@ impl ClientSession {
                 qpack,
                 control_state,
                 peer_settings,
-                registry,
                 datagram_dispatch,
                 inflight_streams: Arc::new(AtomicUsize::new(0)),
                 stream_available: Arc::new(Notify::new()),
@@ -310,7 +288,6 @@ pub async fn open_extended_connect_stream(
     );
     let control_state = PeerControlState::default();
 
-    let registry: SessionRegistry = Arc::new(ShardedSessionRegistry::new());
     let datagram_dispatch = settings
         .enable_datagram
         .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
@@ -321,7 +298,6 @@ pub async fn open_extended_connect_stream(
 
     let driver = spawn_client_driver(
         connection.clone(),
-        registry.clone(),
         qpack.clone(),
         control_state.clone(),
         &settings,
@@ -349,22 +325,6 @@ pub async fn open_extended_connect_stream(
             anyhow!("peer did not negotiate HTTP/3 datagrams"),
         );
     }
-    if protocol == Some(Protocol::WebTransport)
-        && (!peer_settings.enable_webtransport || !peer_settings.enable_extended_connect)
-    {
-        return fail_client_setup(
-            &connection,
-            anyhow!("peer did not negotiate WebTransport over HTTP/3"),
-        );
-    }
-    if protocol == Some(Protocol::WebTransport) && peer_settings.max_webtransport_sessions == 0 {
-        return fail_client_setup(
-            &connection,
-            anyhow!("peer advertised zero WebTransport sessions for this HTTP/3 connection"),
-        );
-    }
-
-    let opener = OpenStreams::new(connection.clone(), settings.read_timeout);
     let (bidi_send, bidi_recv) = match timeout(timeout_dur, connection.open_bi()).await {
         Ok(Ok(streams)) => streams,
         Ok(Err(err)) => return fail_client_setup(&connection, err),
@@ -389,28 +349,10 @@ pub async fn open_extended_connect_stream(
     let mut request_stream = RequestStream::new_client_request(
         bidi_send,
         bidi_recv,
-        connection.clone(),
         qpack.clone(),
         client_request_stream_config(&settings, timeout_dur),
         request.method().clone(),
     );
-    let webtransport_session_id = match protocol {
-        Some(Protocol::WebTransport) => Some(stream_id),
-        _ => None,
-    };
-    // Register before sending HEADERS so associated streams can route while
-    // waiting for the response. The guard also covers send/read errors and cancellation.
-    let (mut webtransport_registration, mut associated_bidi, mut associated_uni) =
-        if webtransport_session_id.is_some() {
-            let stream_channel_capacity = settings.webtransport_stream_channel_capacity.max(1);
-            let (bidi_tx, bidi_rx) = mpsc::channel(stream_channel_capacity);
-            let (uni_tx, uni_rx) = mpsc::channel(stream_channel_capacity);
-            let registration = registry.register(stream_id, SessionIngress { bidi_tx, uni_tx });
-            (Some(registration), Some(bidi_rx), Some(uni_rx))
-        } else {
-            (None, None, None)
-        };
-
     if let Err(err) = request_stream.send_headers(&payload).await {
         return fail_client_setup(&connection, err);
     }
@@ -420,14 +362,6 @@ pub async fn open_extended_connect_stream(
             Ok(response) => response,
             Err(err) => return fail_client_setup(&connection, err),
         };
-    let webtransport_established =
-        webtransport_session_id.is_some() && response.status().is_success();
-    if !webtransport_established {
-        webtransport_registration.take();
-        associated_bidi = None;
-        associated_uni = None;
-    }
-
     let datagrams = if settings.enable_datagram
         && peer_settings.enable_datagram
         && response.status().is_success()
@@ -445,9 +379,6 @@ pub async fn open_extended_connect_stream(
         response,
         request_stream,
         datagrams,
-        opener: webtransport_established.then_some(opener),
-        associated_bidi,
-        associated_uni,
         _critical_streams: Some((control, encoder)),
         _endpoint: endpoint,
         driver: Some(driver),
@@ -455,7 +386,6 @@ pub async fn open_extended_connect_stream(
         _connection_use: Some(connection_use),
         _session: None,
         _session_stream_use: None,
-        _webtransport_registration: webtransport_registration,
     })
 }
 
@@ -472,7 +402,6 @@ async fn open_extended_connect_on_session(
         protocol.as_ref(),
         false,
     )?;
-    let opener = OpenStreams::new(inner.connection.clone(), inner.settings.read_timeout);
     inner.inflight_streams.fetch_add(1, Ordering::Relaxed);
     let session_stream_use = ClientSessionStreamUse {
         inflight_streams: inner.inflight_streams.clone(),
@@ -510,31 +439,10 @@ async fn open_extended_connect_on_session(
     let mut request_stream = RequestStream::new_client_request(
         bidi_send,
         bidi_recv,
-        inner.connection.clone(),
         inner.qpack.clone(),
         client_request_stream_config(&inner.settings, timeout_dur),
         request.method().clone(),
     );
-    let webtransport_session_id = match protocol {
-        Some(Protocol::WebTransport) => Some(stream_id),
-        _ => None,
-    };
-    // Register before sending HEADERS so associated streams can route while
-    // waiting for the response. The guard also covers send/read errors and cancellation.
-    let (mut webtransport_registration, mut associated_bidi, mut associated_uni) =
-        if webtransport_session_id.is_some() {
-            let stream_channel_capacity =
-                inner.settings.webtransport_stream_channel_capacity.max(1);
-            let (bidi_tx, bidi_rx) = mpsc::channel(stream_channel_capacity);
-            let (uni_tx, uni_rx) = mpsc::channel(stream_channel_capacity);
-            let registration = inner
-                .registry
-                .register(stream_id, SessionIngress { bidi_tx, uni_tx });
-            (Some(registration), Some(bidi_rx), Some(uni_rx))
-        } else {
-            (None, None, None)
-        };
-
     if let Err(err) = request_stream.send_headers(&payload).await {
         drop(session_stream_use);
         return Err(err);
@@ -545,14 +453,6 @@ async fn open_extended_connect_on_session(
             Ok(response) => response,
             Err(err) => return Err(err),
         };
-    let webtransport_established =
-        webtransport_session_id.is_some() && response.status().is_success();
-    if !webtransport_established {
-        webtransport_registration.take();
-        associated_bidi = None;
-        associated_uni = None;
-    }
-
     let datagrams = if inner.settings.enable_datagram
         && inner.peer_settings.enable_datagram
         && response.status().is_success()
@@ -570,9 +470,6 @@ async fn open_extended_connect_on_session(
         response,
         request_stream,
         datagrams,
-        opener: webtransport_established.then_some(opener),
-        associated_bidi,
-        associated_uni,
         _critical_streams: None,
         _endpoint: inner.endpoint.clone(),
         driver: None,
@@ -580,6 +477,5 @@ async fn open_extended_connect_on_session(
         _connection_use: None,
         _session: Some(session),
         _session_stream_use: Some(session_stream_use),
-        _webtransport_registration: webtransport_registration,
     })
 }

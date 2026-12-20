@@ -1,6 +1,5 @@
 mod connection;
 mod helpers;
-mod registry;
 mod scheduler;
 
 #[cfg(test)]
@@ -10,20 +9,16 @@ pub(crate) use connection::encode_settings;
 use connection::{
     AdmittedRequest, DecodeOutcome, PrefetchedFrame, RequestStreamContext, consume_uni_stream,
     decode_request_for_admission, dispatch_admitted_request, open_critical_streams,
-    route_webtransport_bidi_stream,
 };
-use registry::{ShardedWebTransportSessionRegistry, WebTransportSessionRegistry};
 use scheduler::AdmissionQueue;
 
 use crate::H3Result as Result;
-use crate::protocol::{PeerControlState, PriorityUpdates, STREAM_WEBTRANSPORT_BIDI};
+use crate::protocol::{PeerControlState, PriorityUpdates};
 use crate::qpack::{
     DEFAULT_DYNAMIC_TABLE_CAPACITY, DEFAULT_ENCODER_STREAM_BUFFER_BYTES,
     DEFAULT_MAX_BLOCKED_STREAMS, QpackConnection,
 };
-use crate::transport::{
-    BidiStream, DatagramDispatch, OpenStreams, RequestStream, StreamDatagrams, UniRecvStream,
-};
+use crate::transport::{DatagramDispatch, RequestStream, StreamDatagrams};
 use helpers::{close_connection, extract_peer_certificates, extract_tls_sni, send_simple_response};
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
@@ -41,8 +36,6 @@ pub enum Protocol {
     ConnectUdp,
     /// CONNECT-IP.
     ConnectIp,
-    /// WebTransport over HTTP/3.
-    WebTransport,
     /// Other extended CONNECT protocol token.
     Other(String),
 }
@@ -53,7 +46,6 @@ impl Protocol {
         match self {
             Self::ConnectUdp => "connect-udp",
             Self::ConnectIp => "connect-ip",
-            Self::WebTransport => "webtransport",
             Self::Other(other) => other.as_str(),
         }
     }
@@ -72,20 +64,6 @@ pub struct ConnectionInfo {
     pub peer_certificates: Option<Arc<Vec<Vec<u8>>>>,
 }
 
-/// Accepted WebTransport session.
-pub struct WebTransportSession {
-    /// Session stream identifier.
-    pub session_id: u64,
-    /// Stream opener for associated streams.
-    pub opener: OpenStreams,
-    /// Session datagrams.
-    pub datagrams: Option<StreamDatagrams>,
-    /// Incoming associated bidirectional streams.
-    pub bidi_streams: mpsc::Receiver<BidiStream>,
-    /// Incoming associated unidirectional streams.
-    pub uni_streams: mpsc::Receiver<UniRecvStream>,
-}
-
 /// HTTP/3 server settings.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -96,14 +74,10 @@ pub struct Settings {
     pub enable_extended_connect: bool,
     /// Enables HTTP datagrams.
     pub enable_datagram: bool,
-    /// Enables WebTransport.
-    pub enable_webtransport: bool,
     /// QPACK dynamic table capacity.
     pub qpack_max_table_capacity: usize,
     /// Maximum QPACK blocked streams.
     pub qpack_max_blocked_streams: u64,
-    /// Maximum simultaneous WebTransport sessions.
-    pub max_webtransport_sessions: u64,
     /// Maximum request body size.
     pub max_request_body_bytes: usize,
     /// Maximum concurrent request streams.
@@ -122,10 +96,6 @@ pub struct Settings {
     pub max_encoder_stream_buffer_bytes: usize,
     /// Datagram channel capacity.
     pub datagram_channel_capacity: usize,
-    /// WebTransport datagram channel capacity.
-    pub webtransport_datagram_channel_capacity: usize,
-    /// WebTransport associated stream channel capacity.
-    pub webtransport_stream_channel_capacity: usize,
     /// Opt-in total downstream connection lifetime. `None` (default) leaves
     /// behavior unchanged: no timers are armed.
     pub max_connection_duration: Option<Duration>,
@@ -141,10 +111,8 @@ impl Default for Settings {
             response_priority_enabled: false,
             enable_extended_connect: false,
             enable_datagram: false,
-            enable_webtransport: false,
             qpack_max_table_capacity: DEFAULT_DYNAMIC_TABLE_CAPACITY,
             qpack_max_blocked_streams: DEFAULT_MAX_BLOCKED_STREAMS,
-            max_webtransport_sessions: 0,
             max_request_body_bytes: 16 * 1024 * 1024,
             max_concurrent_streams_per_connection: 64,
             max_concurrent_uni_streams: 64,
@@ -154,8 +122,6 @@ impl Default for Settings {
             max_control_frame_payload_bytes: 1024 * 1024,
             max_encoder_stream_buffer_bytes: DEFAULT_ENCODER_STREAM_BUFFER_BYTES,
             datagram_channel_capacity: 64,
-            webtransport_datagram_channel_capacity: 64,
-            webtransport_stream_channel_capacity: 64,
             max_connection_duration: None,
         }
     }
@@ -205,27 +171,6 @@ pub trait RequestHandler: Clone + Send + Sync + 'static {
                 req_stream.send_mut(),
                 http::StatusCode::NOT_IMPLEMENTED,
                 b"extended CONNECT is not supported",
-                via_received_by.as_ref(),
-            )
-            .await?;
-            req_stream.finish().await
-        }
-    }
-
-    /// Handles a WebTransport CONNECT stream.
-    fn handle_webtransport_connect(
-        &self,
-        _req_head: qpx_core::http_message::Request<()>,
-        mut req_stream: RequestStream,
-        _conn: ConnectionInfo,
-        _session: WebTransportSession,
-    ) -> impl Future<Output = Result<()>> + Send {
-        let via_received_by = self.via_received_by();
-        async move {
-            send_simple_response(
-                req_stream.send_mut(),
-                http::StatusCode::NOT_IMPLEMENTED,
-                b"WEBTRANSPORT over extended CONNECT is not supported",
                 via_received_by.as_ref(),
             )
             .await?;
@@ -288,8 +233,6 @@ pub async fn serve_connection<H: RequestHandler>(
     let _critical_streams = (control, encoder);
     let control_state = PeerControlState::default();
 
-    let session_registry: WebTransportSessionRegistry =
-        Arc::new(ShardedWebTransportSessionRegistry::new());
     let datagram_dispatch = settings
         .enable_datagram
         .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
@@ -301,7 +244,6 @@ pub async fn serve_connection<H: RequestHandler>(
     }
 
     let uni_conn = connection.clone();
-    let uni_registry = session_registry.clone();
     let uni_qpack = qpack.clone();
     let uni_control_state = control_state.clone();
     let max_control_frame_payload_bytes = settings.max_control_frame_payload_bytes;
@@ -317,7 +259,6 @@ pub async fn serve_connection<H: RequestHandler>(
                 Ok(permit) => permit,
                 Err(_) => break,
             };
-            let registry = uni_registry.clone();
             let qpack = uni_qpack.clone();
             let conn = uni_conn.clone();
             let control_state = uni_control_state.clone();
@@ -325,7 +266,6 @@ pub async fn serve_connection<H: RequestHandler>(
                 let _permit = permit;
                 if let Err(err) = consume_uni_stream(
                     recv,
-                    registry,
                     qpack,
                     control_state,
                     max_control_frame_payload_bytes,
@@ -356,8 +296,6 @@ pub async fn serve_connection<H: RequestHandler>(
     let sched_handler = handler.clone();
     let sched_conn_info = conn_info.clone();
     let sched_settings = settings.clone();
-    let sched_connection = connection.clone();
-    let sched_registry = session_registry.clone();
     let sched_datagrams = datagram_dispatch.clone();
     let sched_qpack = qpack.clone();
     let sched_control = control_state.clone();
@@ -369,8 +307,6 @@ pub async fn serve_connection<H: RequestHandler>(
             sched_handler,
             sched_conn_info,
             sched_settings,
-            sched_connection,
-            sched_registry,
             sched_datagrams,
             sched_qpack,
             sched_control,
@@ -381,9 +317,9 @@ pub async fn serve_connection<H: RequestHandler>(
     // One-shot age deadline: unset arms nothing. At expiry stop accepting
     // new bidi streams, let in-flight requests drain via the admission
     // scheduler, then close gracefully with H3_NO_ERROR. In-flight streams
-    // run to completion; idle connections close at expiry. Datagram and
-    // WebTransport-associated handlers are independent streams and are ended
-    // by the connection close, never awaited by the drain.
+    // run to completion; idle connections close at expiry. Datagram handlers
+    // are independent streams and are ended by the connection close, never
+    // awaited by the drain.
     // Reuses the absolute deadline armed before the handshake above: the
     // post-handshake wait counts toward the same cap, not a fresh one.
     let age_armed = age_deadline.is_some();
@@ -412,16 +348,11 @@ pub async fn serve_connection<H: RequestHandler>(
                     Err(err) => return Err(err.into()),
                 };
 
-        // Classify the first stream type before waiting for request admission.
-        // This lets associated WebTransport bidi streams reach their session
-        // even when earlier ordinary requests fill the bounded decode budget.
         let seq = next_seq;
         next_seq = next_seq.wrapping_add(1);
         let decode_ctx = RequestStreamContext {
             conn_info: conn_info.clone(),
             settings: settings.clone(),
-            connection: connection.clone(),
-            session_registry: session_registry.clone(),
             datagram_dispatch: datagram_dispatch.clone(),
             qpack: qpack.clone(),
             control: control_state.clone(),
@@ -445,14 +376,6 @@ pub async fn serve_connection<H: RequestHandler>(
                 }
                 Err(_) => PrefetchedFrame::TimedOut,
             };
-            if decode_ctx.settings.enable_webtransport
-                && matches!(first_frame, PrefetchedFrame::Type(STREAM_WEBTRANSPORT_BIDI))
-            {
-                if let Err(err) = route_webtransport_bidi_stream(send, recv, &decode_ctx).await {
-                    warn!(error = ?err, "qpx-h3 WebTransport bidi stream failed");
-                }
-                return;
-            }
             let decode_permit = match decode_semaphore.acquire_owned().await {
                 Ok(permit) => permit,
                 Err(_) => return,
@@ -537,8 +460,6 @@ async fn run_admission_scheduler<H: RequestHandler>(
     handler: H,
     conn_info: ConnectionInfo,
     settings: Settings,
-    connection: quinn::Connection,
-    session_registry: WebTransportSessionRegistry,
     datagram_dispatch: Option<Arc<DatagramDispatch>>,
     qpack: QpackConnection,
     control: PeerControlState,
@@ -584,8 +505,6 @@ async fn run_admission_scheduler<H: RequestHandler>(
         let ctx = RequestStreamContext {
             conn_info: conn_info.clone(),
             settings: settings.clone(),
-            connection: connection.clone(),
-            session_registry: session_registry.clone(),
             datagram_dispatch: datagram_dispatch.clone(),
             qpack: qpack.clone(),
             control: control.clone(),

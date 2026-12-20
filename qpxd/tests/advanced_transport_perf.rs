@@ -128,28 +128,6 @@ async fn forward_h3_extended_connect_transport_perf() -> Result<()> {
     .await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_webtransport_transport_perf() -> Result<()> {
-    if cfg!(debug_assertions) {
-        eprintln!("skipping advanced transport perf assertions in debug build");
-        return Ok(());
-    }
-
-    let _guard = benchmark_lock().lock().await;
-
-    let op: PerfOperation = Arc::new(|| Box::pin(run_webtransport_round()));
-    measure_isolated_perf(
-        "forward_h3_webtransport",
-        4,
-        PerfThresholds {
-            min_req_per_sec: 0.05,
-            max_p95: Duration::from_secs(12),
-        },
-        op,
-    )
-    .await
-}
-
 async fn measure_isolated_perf(
     label: &str,
     total_requests: usize,
@@ -400,7 +378,6 @@ fn canonical_perf_bench_label(label: &str) -> &str {
     match label {
         "forward_h3_connect_udp" => "connect_streaming_messages",
         "forward_h3_extended_connect" => "connect_streaming_messages",
-        "forward_h3_webtransport" => "connect_streaming_messages",
         other => other,
     }
 }
@@ -618,172 +595,6 @@ runtime:
     Ok(())
 }
 
-async fn run_webtransport_round() -> Result<()> {
-    let (upstream_addr, upstream_task) = start_qpx_h3_server(QpxH3WebTransportEchoHandler).await?;
-    let dir = temp_dir("qpxd-forward-qpx-webtransport-advanced-perf")?;
-    let state_dir = dir.join("state");
-    fs::create_dir_all(&state_dir)?;
-    let cfg = dir.join("forward-qpx-webtransport.yaml");
-    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
-        &cfg,
-        dir.join("forward-qpx-webtransport.log"),
-        |tcp_port, udp_port| {
-            let state_dir_yaml = yaml_quote_path(&state_dir);
-            format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-    connect_udp:
-      enabled: true
-state_dir: {state_dir_yaml}
-runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false"#,
-            )
-        },
-    )?;
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
-    let mut endpoint = build_quinn_client_endpoint()?;
-    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let connection = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await??;
-    let request = http::Request::builder()
-        .method(http::Method::CONNECT)
-        .uri(format!(
-            "https://127.0.0.1:{}/webtransport",
-            upstream_addr.port()
-        ))
-        .body(())?;
-    let mut stream = qpx_h3::open_extended_connect_stream(
-        endpoint,
-        connection,
-        request,
-        Some(qpx_h3::Protocol::WebTransport),
-        qpx_h3::Settings {
-            enable_extended_connect: true,
-            enable_datagram: true,
-            enable_webtransport: true,
-            max_webtransport_sessions: 4,
-            read_timeout: profile_timeout(Duration::from_secs(5)),
-            ..Default::default()
-        },
-        profile_timeout(Duration::from_secs(5)),
-    )
-    .await?;
-    assert_eq!(stream.response.status(), http::StatusCode::OK);
-
-    stream
-        .request_stream
-        .send_data(Bytes::from_static(b"request-stream"))
-        .await?;
-    let echoed = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        stream.request_stream.recv_data(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for WebTransport request echo"))??
-    .ok_or_else(|| anyhow!("missing WebTransport request echo"))?;
-    assert_eq!(echoed, Bytes::from_static(b"request-stream"));
-
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let datagrams = stream
-        .datagrams
-        .as_mut()
-        .ok_or_else(|| anyhow!("missing WebTransport datagrams"))?;
-    datagrams.sender.send_unprefixed_datagram_with_scratch(
-        Bytes::from_static(b"wt-dgram"),
-        &mut bytes::BytesMut::new(),
-    )?;
-    let echoed_datagram = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        datagrams.receiver.recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for WebTransport datagram echo"))?
-    .ok_or_else(|| anyhow!("missing WebTransport datagram echo"))?;
-    assert_eq!(echoed_datagram, Bytes::from_static(b"wt-dgram"));
-
-    let session_id = stream.request_stream.id();
-    let mut opener = stream
-        .opener
-        .take()
-        .ok_or_else(|| anyhow!("missing WebTransport opener"))?;
-    let mut associated_bidi = stream
-        .associated_bidi
-        .take()
-        .ok_or_else(|| anyhow!("missing associated bidi receiver"))?;
-    let mut associated_uni = stream
-        .associated_uni
-        .take()
-        .ok_or_else(|| anyhow!("missing associated uni receiver"))?;
-
-    let server_bidi = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        associated_bidi.recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for server-initiated bidi"))?
-    .ok_or_else(|| anyhow!("missing server-initiated bidi"))?;
-    assert_eq!(read_qpx_bidi_stream(server_bidi).await?, b"server-bidi");
-
-    let client_bidi = opener.open_webtransport_bidi(session_id).await?;
-    let (mut client_bidi_send, mut client_bidi_recv) = client_bidi.split();
-    client_bidi_send
-        .send_chunk(Bytes::from_static(b"client-bidi"))
-        .await?;
-    client_bidi_send.finish().await?;
-    let mut echoed_bidi = Vec::new();
-    while let Some(chunk) = client_bidi_recv.recv_chunk().await? {
-        echoed_bidi.extend_from_slice(chunk.as_ref());
-    }
-    assert_eq!(echoed_bidi, b"client-bidi");
-
-    let server_uni = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        associated_uni.recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for server-initiated uni"))?
-    .ok_or_else(|| anyhow!("missing server-initiated uni"))?;
-    assert_eq!(read_qpx_uni_stream(server_uni).await?, b"server-uni");
-
-    let mut client_uni = opener.open_webtransport_uni(session_id).await?;
-    client_uni
-        .send_chunk(Bytes::from_static(b"client-uni"))
-        .await?;
-    client_uni.finish().await?;
-    let echoed_uni = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        associated_uni.recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for echoed uni"))?
-    .ok_or_else(|| anyhow!("missing echoed uni"))?;
-    assert_eq!(read_qpx_uni_stream(echoed_uni).await?, b"client-uni");
-
-    shutdown_qpx_extended_stream(stream).await?;
-    upstream_task.abort();
-    let _ = upstream_task.await;
-    Ok(())
-}
-
 async fn wait_for_file(path: &Path) -> Result<()> {
     let started = tokio::time::Instant::now();
     while started.elapsed() < profile_timeout(Duration::from_secs(15)) {
@@ -860,111 +671,6 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
     }
 }
 
-#[derive(Clone, Default)]
-struct QpxH3WebTransportEchoHandler;
-
-impl qpx_h3::RequestHandler for QpxH3WebTransportEchoHandler {
-    fn settings(&self) -> qpx_h3::Settings {
-        qpx_h3::Settings {
-            enable_extended_connect: true,
-            enable_datagram: true,
-            enable_webtransport: true,
-            max_webtransport_sessions: 8,
-            read_timeout: profile_timeout(Duration::from_secs(5)),
-            ..Default::default()
-        }
-    }
-
-    async fn handle_request(
-        &self,
-        _request: qpx_h3::Request,
-        _conn: qpx_h3::ConnectionInfo,
-        _stream: qpx_h3::RequestStream,
-    ) -> std::result::Result<(), qpx_h3::H3Error> {
-        Err(anyhow!("unexpected buffered request").into())
-    }
-
-    async fn handle_webtransport_connect(
-        &self,
-        _req_head: qpx_core::http_message::Request<()>,
-        mut req_stream: qpx_h3::RequestStream,
-        _conn: qpx_h3::ConnectionInfo,
-        session: qpx_h3::WebTransportSession,
-    ) -> std::result::Result<(), qpx_h3::H3Error> {
-        let qpx_h3::WebTransportSession {
-            session_id,
-            mut opener,
-            mut datagrams,
-            mut bidi_streams,
-            mut uni_streams,
-        } = session;
-
-        req_stream
-            .send_response_head(&ok_qpx_response_head(false))
-            .await?;
-
-        let server_bidi = opener.open_webtransport_bidi(session_id).await?;
-        let (mut server_bidi_send, _) = server_bidi.split();
-        server_bidi_send
-            .send_chunk(Bytes::from_static(b"server-bidi"))
-            .await?;
-        server_bidi_send.finish().await?;
-
-        let mut server_uni = opener.open_webtransport_uni(session_id).await?;
-        server_uni
-            .send_chunk(Bytes::from_static(b"server-uni"))
-            .await?;
-        server_uni.finish().await?;
-
-        let chunk = timeout(
-            profile_timeout(Duration::from_secs(5)),
-            req_stream.recv_data(),
-        )
-        .await
-        .map_err(|_| anyhow!("timed out waiting for WebTransport request data"))??
-        .ok_or_else(|| anyhow!("missing WebTransport request data"))?;
-        req_stream.send_data(chunk).await?;
-
-        let payload = timeout(profile_timeout(Duration::from_secs(5)), async {
-            datagrams
-                .as_mut()
-                .ok_or_else(|| anyhow!("missing WebTransport datagrams"))?
-                .receiver
-                .recv()
-                .await
-                .ok_or_else(|| anyhow!("missing WebTransport datagram"))
-        })
-        .await
-        .map_err(|_| anyhow!("timed out waiting for WebTransport datagram"))??;
-        datagrams
-            .as_mut()
-            .expect("checked above")
-            .sender
-            .send_unprefixed_datagram_with_scratch(payload, &mut bytes::BytesMut::new())?;
-
-        let bidi = timeout(profile_timeout(Duration::from_secs(5)), bidi_streams.recv())
-            .await
-            .map_err(|_| anyhow!("timed out waiting for client bidi stream"))?
-            .ok_or_else(|| anyhow!("missing client bidi stream"))?;
-        let (mut bidi_send, mut bidi_recv) = bidi.split();
-        while let Some(chunk) = bidi_recv.recv_chunk().await? {
-            bidi_send.send_chunk(chunk).await?;
-        }
-        bidi_send.finish().await?;
-
-        let uni = timeout(profile_timeout(Duration::from_secs(5)), uni_streams.recv())
-            .await
-            .map_err(|_| anyhow!("timed out waiting for client uni stream"))?
-            .ok_or_else(|| anyhow!("missing client uni stream"))?;
-        let echoed = read_qpx_uni_stream(uni).await?;
-        let mut reply_uni = opener.open_webtransport_uni(session_id).await?;
-        reply_uni.send_chunk(Bytes::from(echoed)).await?;
-        reply_uni.finish().await?;
-
-        req_stream.finish().await
-    }
-}
-
 async fn start_qpx_h3_server<H: qpx_h3::RequestHandler>(
     handler: H,
 ) -> Result<(
@@ -1024,23 +730,6 @@ fn ok_qpx_response_head(capsule_protocol: bool) -> http::Response<()> {
         );
     }
     response
-}
-
-async fn read_qpx_bidi_stream(stream: qpx_h3::BidiStream) -> Result<Vec<u8>> {
-    let (_, mut recv) = stream.split();
-    let mut out = Vec::new();
-    while let Some(chunk) = recv.recv_chunk().await? {
-        out.extend_from_slice(chunk.as_ref());
-    }
-    Ok(out)
-}
-
-async fn read_qpx_uni_stream(mut stream: qpx_h3::UniRecvStream) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    while let Some(chunk) = stream.recv_chunk().await? {
-        out.extend_from_slice(chunk.as_ref());
-    }
-    Ok(out)
 }
 
 async fn shutdown_qpx_extended_stream(mut stream: qpx_h3::ExtendedConnectStream) -> Result<()> {

@@ -37,7 +37,7 @@ qpx runs continuous performance regression tests. These CI results are used to d
   MTU/CIDR policy and chained relays is available only with `http3-backend-qpx`,
   which also supports Linux TUN, macOS utun, and Windows Wintun devices. Other
   targets can select it in source builds with the command below. Generic
-  non-WebTransport extended-CONNECT relay is provided by both backends. Opt-in
+  extended-CONNECT relay is provided by both backends. Opt-in
   CONNECT-TCP is available over HTTP/2 extended CONNECT and, with
   `http3-backend-qpx`, over HTTP/3; it follows the capsule framing in
   `draft-ietf-httpbis-connect-tcp-18`.
@@ -166,13 +166,9 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   `x86_64-unknown-linux-gnu` release binaries use `http3-backend-qpx` instead
   (built by `scripts/build-qpxd-layout.sh`).
 - `http3-backend-qpx` enables the clean-room `qpx-h3` backend for advanced
-  HTTP/3 use cases, including generic non-WebTransport extended-CONNECT relay
-  and opt-in CONNECT-TCP draft-18 capsule framing. Its retained WebTransport
-  relay is legacy draft-05 only.
-  Current-draft settings, `RESET_STREAM_AT` final-size handling, and the
-  required flow-control capsules are not implemented; browser interoperability
-  is not established. See the
-  [interoperability matrix](docs/interoperability-matrix.md#legacy-webtransport).
+  HTTP/3 use cases, including generic extended-CONNECT relay and opt-in
+  CONNECT-TCP draft-18 capsule framing. `RESET_STREAM_AT` final-size handling
+  and the required flow-control capsules are not implemented.
 - Reverse HTTP/3 passthrough is backend-neutral because it is raw UDP/QUIC
   session routing inside `qpxd`.
 

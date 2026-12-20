@@ -1,19 +1,17 @@
-use super::registry::SessionRegistry;
 use crate::H3Result as Result;
 use crate::protocol::{
     ConnectionClose, ControlFrameHeaderError, FRAME_SETTINGS, H3_CLOSED_CRITICAL_STREAM,
-    H3_FRAME_UNEXPECTED, H3_ID_ERROR, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR,
+    H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR,
     H3_STREAM_CREATION_ERROR, PeerControlState, PeerSettings, STREAM_CONTROL, STREAM_PUSH,
-    STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, STREAM_WEBTRANSPORT_BIDI, STREAM_WEBTRANSPORT_UNI,
-    decode_settings_frame_from_reader, discard_frame_payload, read_frame_header,
-    read_frame_header_after_idle, read_varint,
+    STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, decode_settings_frame_from_reader,
+    discard_frame_payload, read_frame_header, read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::QpackConnection;
 use crate::server::{Protocol, Settings};
-use crate::transport::{BidiStream, RequestStream, UniRecvStream};
+use crate::transport::RequestStream;
 use anyhow::anyhow;
 use std::sync::Arc;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
@@ -26,7 +24,6 @@ struct ClientDriverLimits {
 
 pub(super) fn spawn_client_driver(
     connection: quinn::Connection,
-    registry: SessionRegistry,
     qpack: QpackConnection,
     control_state: PeerControlState,
     settings: &Settings,
@@ -39,9 +36,7 @@ pub(super) fn spawn_client_driver(
             .max(1),
     };
     tokio::spawn(async move {
-        if let Err(err) =
-            drive_connection(connection.clone(), registry, qpack, control_state, limits).await
-        {
+        if let Err(err) = drive_connection(connection.clone(), qpack, control_state, limits).await {
             tracing::warn!(error = ?err, "qpx-h3 client driver stopped");
         }
     })
@@ -57,16 +52,6 @@ pub(super) fn validate_peer_settings_for_protocol(
         Some(anyhow!("peer did not negotiate HTTP/3 extended CONNECT"))
     } else if protocol == Some(&Protocol::ConnectUdp) && !peer_settings.enable_datagram {
         Some(anyhow!("peer did not negotiate HTTP/3 datagrams"))
-    } else if protocol == Some(&Protocol::WebTransport)
-        && (!peer_settings.enable_webtransport || !peer_settings.enable_extended_connect)
-    {
-        Some(anyhow!("peer did not negotiate WebTransport over HTTP/3"))
-    } else if protocol == Some(&Protocol::WebTransport)
-        && peer_settings.max_webtransport_sessions == 0
-    {
-        Some(anyhow!(
-            "peer advertised zero WebTransport sessions for this HTTP/3 connection"
-        ))
     } else {
         None
     };
@@ -128,7 +113,6 @@ async fn recv_response_head(request_stream: &mut RequestStream) -> Result<http::
 
 async fn drive_connection(
     connection: quinn::Connection,
-    registry: SessionRegistry,
     qpack: QpackConnection,
     control_state: PeerControlState,
     limits: ClientDriverLimits,
@@ -154,7 +138,6 @@ async fn drive_connection(
                     }
                     Err(tokio::sync::TryAcquireError::Closed) => break,
                 };
-                let registry = registry.clone();
                 let qpack = qpack.clone();
                 let control_state = control_state.clone();
                 let conn = connection.clone();
@@ -162,40 +145,12 @@ async fn drive_connection(
                     let _permit = permit;
                     if let Err(err) = route_uni_stream(
                         recv,
-                        registry,
                         qpack,
                         control_state,
                         limits,
                     )
                     .await
                     {
-                        close_connection(&conn, err);
-                    }
-                });
-            }
-            accepted = connection.accept_bi() => {
-                let (mut send, mut recv) = match accepted {
-                    Ok(stream) => stream,
-                    Err(quinn::ConnectionError::ApplicationClosed(_))
-                    | Err(quinn::ConnectionError::LocallyClosed)
-                    | Err(quinn::ConnectionError::TimedOut)
-                    | Err(quinn::ConnectionError::ConnectionClosed(_))
-                    | Err(quinn::ConnectionError::Reset) => break,
-                    Err(err) => return Err(err.into()),
-                };
-                let permit = match stream_semaphore.clone().try_acquire_owned() {
-                    Ok(permit) => permit,
-                    Err(tokio::sync::TryAcquireError::NoPermits) => {
-                        abort_bidi_with_code(&mut send, &mut recv, H3_STREAM_CREATION_ERROR);
-                        continue;
-                    }
-                    Err(tokio::sync::TryAcquireError::Closed) => break,
-                };
-                let registry = registry.clone();
-                let conn = connection.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    if let Err(err) = route_bidi_stream(send, recv, registry, limits.read_timeout).await {
                         close_connection(&conn, err);
                     }
                 });
@@ -207,7 +162,6 @@ async fn drive_connection(
 
 async fn route_uni_stream(
     mut recv: quinn::RecvStream,
-    registry: SessionRegistry,
     qpack: QpackConnection,
     control_state: PeerControlState,
     limits: ClientDriverLimits,
@@ -219,35 +173,6 @@ async fn route_uni_stream(
         return Ok(());
     };
     match stream_type {
-        STREAM_WEBTRANSPORT_UNI => {
-            let session_id =
-                read_varint_with_timeout(&mut recv, limits.read_timeout, "WebTransport session id")
-                    .await?
-                    .ok_or_else(|| {
-                        ConnectionClose::new(H3_MESSAGE_ERROR, "missing WebTransport session id")
-                    })?;
-            if !is_client_initiated_bidi_stream_id(session_id) {
-                return Err(ConnectionClose::new(
-                    H3_ID_ERROR,
-                    "WebTransport associated stream used invalid session id",
-                ));
-            }
-            let tx = registry.uni_sender(session_id);
-            if let Some(tx) = tx {
-                match tx.try_send(UniRecvStream::new(recv)) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(stream))
-                    | Err(mpsc::error::TrySendError::Closed(stream)) => {
-                        stream.stop_with_code(H3_STREAM_CREATION_ERROR);
-                    }
-                }
-            } else {
-                return Err(ConnectionClose::new(
-                    H3_ID_ERROR,
-                    "WebTransport associated stream referenced unknown session",
-                ));
-            }
-        }
         STREAM_CONTROL => {
             control_state.register_control_stream().await?;
             let mut saw_settings = false;
@@ -359,57 +284,6 @@ async fn route_uni_stream(
     Ok(())
 }
 
-async fn route_bidi_stream(
-    send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
-    registry: SessionRegistry,
-    read_timeout: Duration,
-) -> std::result::Result<(), ConnectionClose> {
-    let Some(first) = read_varint_with_timeout(
-        &mut recv,
-        read_timeout,
-        "server-initiated bidirectional stream type",
-    )
-    .await?
-    else {
-        return Err(ConnectionClose::new(
-            H3_STREAM_CREATION_ERROR,
-            "server-initiated bidirectional stream without a stream type",
-        ));
-    };
-    if first != STREAM_WEBTRANSPORT_BIDI {
-        return Err(ConnectionClose::new(
-            H3_STREAM_CREATION_ERROR,
-            format!("server-initiated bidirectional stream type {first:#x} is not supported"),
-        ));
-    }
-    let session_id = read_varint_with_timeout(&mut recv, read_timeout, "WebTransport session id")
-        .await?
-        .ok_or_else(|| ConnectionClose::new(H3_MESSAGE_ERROR, "missing WebTransport session id"))?;
-    if !is_client_initiated_bidi_stream_id(session_id) {
-        return Err(ConnectionClose::new(
-            H3_ID_ERROR,
-            "WebTransport associated stream used invalid session id",
-        ));
-    }
-    let tx = registry.bidi_sender(session_id);
-    if let Some(tx) = tx {
-        match tx.try_send(BidiStream::new(send, recv)) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(stream))
-            | Err(mpsc::error::TrySendError::Closed(stream)) => {
-                stream.abort_with_code(H3_STREAM_CREATION_ERROR);
-            }
-        }
-    } else {
-        return Err(ConnectionClose::new(
-            H3_ID_ERROR,
-            "WebTransport associated stream referenced unknown session",
-        ));
-    }
-    Ok(())
-}
-
 async fn read_varint_with_timeout(
     recv: &mut quinn::RecvStream,
     read_timeout: Duration,
@@ -448,17 +322,6 @@ fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
     if let Ok(code) = quinn::VarInt::from_u64(code) {
         let _ = recv.stop(code);
     }
-}
-
-fn abort_bidi_with_code(send: &mut quinn::SendStream, recv: &mut quinn::RecvStream, code: u64) {
-    stop_recv_with_code(recv, code);
-    if let Ok(code) = quinn::VarInt::from_u64(code) {
-        let _ = send.reset(code);
-    }
-}
-
-fn is_client_initiated_bidi_stream_id(stream_id: u64) -> bool {
-    stream_id & 0b11 == 0
 }
 
 fn close_connection(conn: &quinn::Connection, close: ConnectionClose) {

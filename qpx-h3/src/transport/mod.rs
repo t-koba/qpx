@@ -8,7 +8,6 @@ mod datagram;
 mod metrics;
 mod request_stream;
 mod split;
-mod streams;
 
 #[cfg(test)]
 mod tests;
@@ -18,10 +17,8 @@ pub use datagram::StreamDatagrams;
 pub use request_stream::RequestStream;
 pub(crate) use request_stream::ServerResponseParams;
 pub use split::{RequestRecvStream, RequestSendStream};
-pub use streams::{BidiStream, OpenStreams, StreamRecv, StreamSend, UniRecvStream, UniSendStream};
 
 const MESSAGE_DATA_CHUNK_BYTES: usize = 64 * 1024;
-const WEBTRANSPORT_STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RequestStreamConfig {
@@ -153,16 +150,11 @@ pub(super) struct FramePayloadLimits {
 /// payload is larger than its limit is refused before any of it is read.
 pub(super) async fn read_next_frame_header(
     recv: &mut quinn::RecvStream,
-    connection: &quinn::Connection,
     limits: FramePayloadLimits,
 ) -> Result<Option<(u64, usize)>> {
     let Some(ty) = read_varint(recv).await? else {
         return Ok(None);
     };
-    if let Err(close) = crate::protocol::reject_wt_stream(ty) {
-        crate::protocol::close_quic_connection(connection, &close);
-        return Err(anyhow!(close.message).into());
-    }
     let len = read_varint(recv)
         .await?
         .ok_or_else(|| anyhow!("truncated frame length"))?;

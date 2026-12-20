@@ -1,30 +1,25 @@
 use super::helpers::{
-    abort_stream_with_code, field_section_limit, is_client_initiated_bidi_stream_id,
-    parse_protocol, read_known_frame_len, request_stream_config, send_simple_response,
+    abort_stream_with_code, field_section_limit, parse_protocol, read_known_frame_len,
+    request_stream_config, send_simple_response,
 };
-use super::registry::{WebTransportSessionIngress, WebTransportSessionRegistry};
-use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings, WebTransportSession};
+use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
     ActivePriorityGuard, ConnectionClose, ControlFrameHeaderError, FRAME_HEADERS, FRAME_SETTINGS,
-    H3_CLOSED_CRITICAL_STREAM, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_ID_ERROR, H3_MESSAGE_ERROR,
-    H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, H3_STREAM_CREATION_ERROR, PeerControlState,
-    PeerSettings, PriorityUpdates, SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_ENABLE_WEBTRANSPORT,
-    SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE, SETTING_QPACK_MAX_BLOCKED_STREAMS,
-    SETTING_QPACK_MAX_TABLE_CAPACITY, SETTING_WEBTRANSPORT_MAX_SESSIONS, STREAM_CONTROL,
-    STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, STREAM_WEBTRANSPORT_BIDI,
-    STREAM_WEBTRANSPORT_UNI, StreamPriority, decode_settings_frame_from_reader,
-    discard_frame_payload, parse_priority_fields, read_frame_header, read_frame_header_after_idle,
-    read_varint,
+    H3_CLOSED_CRITICAL_STREAM, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
+    H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
+    SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
+    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, STREAM_CONTROL,
+    STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, StreamPriority,
+    decode_settings_frame_from_reader, discard_frame_payload, parse_priority_fields,
+    read_frame_header, read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
-use crate::transport::{
-    BidiStream, DatagramDispatch, OpenStreams, RequestStream, ServerResponseParams, UniRecvStream,
-};
+use crate::transport::{DatagramDispatch, RequestStream, ServerResponseParams};
 use anyhow::anyhow;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tracing::warn;
 
@@ -46,18 +41,13 @@ pub(crate) fn encode_settings(settings: &Settings) -> Vec<u8> {
     crate::protocol::push_varint(&mut payload, settings.max_field_section_size);
     crate::protocol::push_varint(&mut payload, SETTING_ENABLE_CONNECT_PROTOCOL);
     crate::protocol::push_varint(&mut payload, settings.enable_extended_connect as u64);
-    crate::protocol::push_varint(&mut payload, SETTING_ENABLE_WEBTRANSPORT);
-    crate::protocol::push_varint(&mut payload, settings.enable_webtransport as u64);
     crate::protocol::push_varint(&mut payload, SETTING_H3_DATAGRAM);
     crate::protocol::push_varint(&mut payload, settings.enable_datagram as u64);
-    crate::protocol::push_varint(&mut payload, SETTING_WEBTRANSPORT_MAX_SESSIONS);
-    crate::protocol::push_varint(&mut payload, settings.max_webtransport_sessions);
     payload
 }
 
 pub(super) async fn consume_uni_stream(
     mut recv: quinn::RecvStream,
-    registry: WebTransportSessionRegistry,
     qpack: QpackConnection,
     control_state: PeerControlState,
     max_control_frame_payload_bytes: usize,
@@ -160,38 +150,6 @@ pub(super) async fn consume_uni_stream(
                 }
             }
         }
-        STREAM_WEBTRANSPORT_UNI => {
-            let session_id = timeout(read_timeout, read_varint(&mut recv))
-                .await
-                .map_err(|_| {
-                    ConnectionClose::new(H3_MESSAGE_ERROR, "WebTransport session id timed out")
-                })?
-                .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string()))?
-                .ok_or_else(|| {
-                    ConnectionClose::new(H3_MESSAGE_ERROR, "missing WebTransport session id")
-                })?;
-            if !is_client_initiated_bidi_stream_id(session_id) {
-                return Err(ConnectionClose::new(
-                    H3_ID_ERROR,
-                    "WebTransport associated stream used invalid session id",
-                ));
-            }
-            let tx = registry.uni_sender(session_id).await;
-            if let Some(tx) = tx {
-                match tx.try_send(UniRecvStream::new(recv)) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(stream))
-                    | Err(mpsc::error::TrySendError::Closed(stream)) => {
-                        stream.stop_with_code(crate::protocol::H3_STREAM_CREATION_ERROR);
-                    }
-                }
-            } else {
-                return Err(ConnectionClose::new(
-                    H3_ID_ERROR,
-                    "WebTransport associated stream referenced unknown session",
-                ));
-            }
-        }
         STREAM_QPACK_ENCODER | STREAM_QPACK_DECODER => {
             qpack
                 .consume_peer_uni_stream(stream_type, recv, &control_state)
@@ -246,8 +204,6 @@ fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
 pub(super) struct RequestStreamContext {
     pub(super) conn_info: ConnectionInfo,
     pub(super) settings: Settings,
-    pub(super) connection: quinn::Connection,
-    pub(super) session_registry: WebTransportSessionRegistry,
     pub(super) datagram_dispatch: Option<Arc<DatagramDispatch>>,
     pub(super) qpack: QpackConnection,
     pub(super) control: PeerControlState,
@@ -273,9 +229,7 @@ pub(super) struct AdmittedRequest {
 /// Outcome of pre-admission decoding.
 ///
 /// `Complete` means the stream was handled inline. Early error responses use
-/// a processing slot; associated WebTransport streams remain on their direct
-/// session-ingress path so they can be delivered while that session holds a
-/// request slot. `Admit` carries a normal request waiting for an admission
+/// a processing slot. `Admit` carries a normal request waiting for an admission
 /// decision and does not yet hold a processing slot.
 pub(super) enum DecodeOutcome {
     Complete,
@@ -288,51 +242,6 @@ pub(super) enum PrefetchedFrame {
     Type(u64),
     End,
     TimedOut,
-}
-
-/// Routes an already-identified WebTransport associated bidirectional stream.
-///
-/// This routing step acquires no request processing slot. The ingress
-/// classifier invokes it without a decode-budget permit; normal decoder callers
-/// may invoke it while holding the permit they already acquired.
-pub(super) async fn route_webtransport_bidi_stream(
-    mut send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
-    ctx: &RequestStreamContext,
-) -> Result<()> {
-    let peer_settings =
-        match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
-            Ok(settings) => settings,
-            Err(_) => {
-                abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
-                return Ok(());
-            }
-        };
-    if !peer_settings.enable_webtransport {
-        abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
-        return Ok(());
-    }
-    let session_id = timeout(ctx.settings.read_timeout, read_varint(&mut recv))
-        .await
-        .map_err(|_| anyhow!("timed out reading WebTransport session id"))??
-        .ok_or_else(|| anyhow!("missing WebTransport session id"))?;
-    if !is_client_initiated_bidi_stream_id(session_id) {
-        abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
-        return Ok(());
-    }
-    let tx = ctx.session_registry.bidi_sender(session_id).await;
-    if let Some(tx) = tx {
-        match tx.try_send(BidiStream::new(send, recv)) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(stream))
-            | Err(mpsc::error::TrySendError::Closed(stream)) => {
-                stream.abort_with_code(H3_STREAM_CREATION_ERROR);
-            }
-        }
-    } else {
-        abort_stream_with_code(&mut send, &mut recv, H3_ID_ERROR).await?;
-    }
-    Ok(())
 }
 
 async fn respond_to_request_timeout(
@@ -354,11 +263,9 @@ async fn respond_to_request_timeout(
 ///
 /// Valid request heads are decoded without a processing slot so the
 /// scheduler can order already-accepted requests by urgency. Early error
-/// responses acquire a slot before handling; associated WebTransport streams
-/// use their direct session-ingress path to avoid blocking a session on the
-/// permit it already holds. Only the initial `Priority` header urgency is
-/// observed here; `PRIORITY_UPDATE` never reorders queued admissions and the
-/// `i` flag is ignored for scheduling.
+/// responses acquire a slot before handling. Only the initial `Priority`
+/// header urgency is observed here; `PRIORITY_UPDATE` never reorders queued
+/// admissions and the `i` flag is ignored for scheduling.
 pub(super) async fn decode_request_for_admission(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
@@ -408,10 +315,6 @@ pub(super) async fn decode_request_for_admission(
         }
         if let Err(close) = crate::protocol::validate_message_stream_frame(frame_type) {
             ensure_processing_permit!();
-            if frame_type == STREAM_WEBTRANSPORT_BIDI {
-                crate::protocol::close_quic_connection(&ctx.connection, &close);
-                return Ok(DecodeOutcome::Complete);
-            }
             abort_stream_with_code(&mut send, &mut recv, close.code).await?;
             return Ok(DecodeOutcome::Complete);
         }
@@ -511,15 +414,13 @@ pub(super) async fn decode_request_for_admission(
 /// Dispatches an admitted request to the configured handler.
 ///
 /// Runs with a processing permit held by the caller. `CONNECT` (including
-/// extended CONNECT) and WebTransport session handling are unchanged from the
-/// pre-scheduling path; only the wait for a processing slot is now ordered by
-/// initial urgency.
+/// extended CONNECT) handling is unchanged from the pre-scheduling path; only
+/// the wait for a processing slot is now ordered by initial urgency.
 pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
     handler: H,
     ctx: RequestStreamContext,
     admitted: AdmittedRequest,
 ) -> Result<()> {
-    let via_received_by = handler.via_received_by();
     let AdmittedRequest {
         mut send,
         mut recv,
@@ -539,10 +440,6 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
             abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
             return Ok(());
         }
-        if *protocol == Protocol::WebTransport && !ctx.settings.enable_webtransport {
-            abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
-            return Ok(());
-        }
         if matches!(protocol, Protocol::ConnectUdp | Protocol::ConnectIp)
             && !ctx.settings.enable_datagram
         {
@@ -558,80 +455,6 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
             return Ok(());
         }
     };
-    if decoded.request.method() == http::Method::CONNECT
-        && protocol == Some(Protocol::WebTransport)
-        && ctx.settings.enable_webtransport
-    {
-        if !peer_settings.enable_webtransport {
-            abort_stream_with_code(&mut send, &mut recv, H3_SETTINGS_ERROR).await?;
-            return Ok(());
-        }
-        let stream_channel_capacity = ctx.settings.webtransport_stream_channel_capacity.max(1);
-        let (bidi_tx, bidi_rx) = mpsc::channel(stream_channel_capacity);
-        let (uni_tx, uni_rx) = mpsc::channel(stream_channel_capacity);
-        if !ctx
-            .session_registry
-            .reserve(ctx.settings.max_webtransport_sessions)
-        {
-            send_simple_response(
-                &mut send,
-                http::StatusCode::TOO_MANY_REQUESTS,
-                b"too many WebTransport sessions",
-                via_received_by.as_ref(),
-            )
-            .await?;
-            send.finish()?;
-            return Ok(());
-        }
-        ctx.session_registry
-            .insert(stream_id, WebTransportSessionIngress { bidi_tx, uni_tx })
-            .await;
-        let datagrams = if ctx.settings.enable_datagram && peer_settings.enable_datagram {
-            let dispatch = ctx
-                .datagram_dispatch
-                .as_ref()
-                .ok_or_else(|| anyhow!("missing datagram dispatch"))?;
-            Some(
-                dispatch
-                    .register_stream_with_capacity(
-                        stream_id,
-                        ctx.settings.webtransport_datagram_channel_capacity,
-                    )
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let request_method = decoded.request.method().clone();
-        let stream_config = request_stream_config(&ctx.settings);
-        let result = handler
-            .handle_webtransport_connect(
-                decoded.request,
-                RequestStream::new_server_response(
-                    send,
-                    recv,
-                    ctx.connection.clone(),
-                    ctx.qpack.clone(),
-                    stream_config,
-                    ServerResponseParams {
-                        request_method,
-                        declared_request_body_bytes: declared_content_length,
-                        priority_guard,
-                    },
-                ),
-                ctx.conn_info.clone(),
-                WebTransportSession {
-                    session_id: stream_id,
-                    opener: OpenStreams::new(ctx.connection, ctx.settings.read_timeout),
-                    datagrams,
-                    bidi_streams: bidi_rx,
-                    uni_streams: uni_rx,
-                },
-            )
-            .await;
-        ctx.session_registry.remove(stream_id).await;
-        return result;
-    }
     if decoded.request.method() == http::Method::CONNECT
         && let Some(protocol) = protocol.clone()
     {
@@ -667,7 +490,6 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
                 RequestStream::new_server_response(
                     send,
                     recv,
-                    ctx.connection.clone(),
                     ctx.qpack.clone(),
                     stream_config,
                     ServerResponseParams {
@@ -704,7 +526,6 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
     let stream = RequestStream::new_server_response(
         send,
         recv,
-        ctx.connection.clone(),
         ctx.qpack.clone(),
         stream_config,
         ServerResponseParams {

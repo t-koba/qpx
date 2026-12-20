@@ -27,7 +27,6 @@ pub(crate) struct ServerResponseParams {
 pub struct RequestStream {
     send: quinn::SendStream,
     recv: quinn::RecvStream,
-    connection: quinn::Connection,
     stream_id: u64,
     qpack: QpackConnection,
     read_timeout: Duration,
@@ -53,7 +52,6 @@ impl RequestStream {
     pub(crate) fn new_client_request(
         send: quinn::SendStream,
         recv: quinn::RecvStream,
-        connection: quinn::Connection,
         qpack: QpackConnection,
         config: RequestStreamConfig,
         request_method: http::Method,
@@ -62,7 +60,6 @@ impl RequestStream {
         Self {
             send,
             recv,
-            connection,
             stream_id,
             qpack,
             read_timeout: config.read_timeout,
@@ -88,7 +85,6 @@ impl RequestStream {
     pub(crate) fn new_server_response(
         send: quinn::SendStream,
         recv: quinn::RecvStream,
-        connection: quinn::Connection,
         qpack: QpackConnection,
         config: RequestStreamConfig,
         params: ServerResponseParams,
@@ -97,7 +93,6 @@ impl RequestStream {
         Self {
             send,
             recv,
-            connection,
             stream_id,
             qpack,
             read_timeout: config.read_timeout,
@@ -283,7 +278,6 @@ impl RequestStream {
             },
             RequestRecvStream {
                 recv: self.recv,
-                connection: self.connection,
                 stream_id: self.stream_id,
                 qpack: self.qpack,
                 read_timeout: self.read_timeout,
@@ -307,7 +301,7 @@ impl RequestStream {
 
     async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
         let limits = self.frame_payload_limits();
-        super::read_next_frame_header(&mut self.recv, &self.connection, limits).await
+        super::read_next_frame_header(&mut self.recv, limits).await
     }
 
     fn frame_payload_limits(&self) -> super::FramePayloadLimits {

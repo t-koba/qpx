@@ -408,14 +408,6 @@ pub(super) fn default_runtime_datagram_channel_capacity() -> usize {
     64
 }
 
-pub(super) fn default_runtime_webtransport_datagram_channel_capacity() -> usize {
-    64
-}
-
-pub(super) fn default_runtime_webtransport_stream_channel_capacity() -> usize {
-    64
-}
-
 pub(super) fn default_runtime_max_grpc_message_bytes() -> u64 {
     4 * 1024 * 1024
 }

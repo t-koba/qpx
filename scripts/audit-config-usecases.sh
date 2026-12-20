@@ -192,9 +192,6 @@ assert_all config/usecases/04-http3-and-masque/forward-http3-extended-connect.ya
   "extended CONNECT rules" 'extended_connect|CONNECT' \
   "direct relay action" 'type:[[:space:]]*direct' \
   "upstream chained action" 'type:[[:space:]]*proxy'
-assert_all config/usecases/04-http3-and-masque/forward-http3-webtransport.yaml \
-  "WebTransport surface" 'webtransport' \
-  "transport-aware shaping" 'rate_limit:'
 
 assert_all config/usecases/05-caching/forward-redis.yaml \
   "Redis backend" 'redis://' \

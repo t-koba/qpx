@@ -855,7 +855,7 @@ fn validate_request_body_length_headers(
 
     // H1-only framing rules (RFC 9112 section 6.1; CVE-2026-58055 edge mitigation).
     // H2/H3 keep their existing connection-header/TE validation below, and H2
-    // extended CONNECT / WebTransport never carry a plain Upgrade header.
+    // extended CONNECT never carries a plain Upgrade header.
     if version != Version::HTTP_2 && version != Version::HTTP_3 {
         if headers.contains_key(&transfer_encoding) {
             let mut codings: Vec<String> = Vec::new();
