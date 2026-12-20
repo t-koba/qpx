@@ -158,18 +158,14 @@ pub async fn lookup(
             return Ok(outcome);
         }
 
-        // Inconsistent or inaccessible secondary state must not affect exact URI
-        // cache semantics, or turn a miss into an unvalidated cross-query hit.
-        match no_vary_search::candidates(backend.as_ref(), namespace, key).await {
-            Ok(candidates) => {
-                let candidates = candidates
-                    .iter()
-                    .map(|(key, variant, envelope)| (key, variant, envelope.as_ref()));
-                if let Some(outcome) = lookup.evaluate(candidates).await? {
-                    return Ok(outcome);
-                }
-            }
-            Err(error) => tracing::warn!(?error, "No-Vary-Search index lookup failed"),
+        // Inaccessible secondary state degrades to a plain miss, never to an
+        // unvalidated cross-query hit.
+        let candidates = no_vary_search::candidates(backend.as_ref(), namespace, key).await?;
+        let candidates = candidates
+            .iter()
+            .map(|(key, variant, envelope)| (key, variant, envelope.as_ref()));
+        if let Some(outcome) = lookup.evaluate(candidates).await? {
+            return Ok(outcome);
         }
         Ok(miss_or_only_if_cached(&req))
     }
