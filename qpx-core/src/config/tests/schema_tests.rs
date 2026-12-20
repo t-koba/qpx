@@ -3168,9 +3168,9 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
 }
 
 #[test]
-fn derived_schema_root_covers_the_config_fields() {
+fn derived_schema_root_matches_the_config_input_schema() {
     let hand = canonical_schema_value();
-    let derived = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+    let derived = crate::config::types::derived_schema_for_test();
     let keys = |value: &serde_json::Value| -> std::collections::BTreeSet<String> {
         value["properties"]
             .as_object()
@@ -3179,13 +3179,5 @@ fn derived_schema_root_covers_the_config_fields() {
             .cloned()
             .collect()
     };
-    let hand_keys = keys(&hand);
-    let derived_keys = keys(&derived);
-    for key in &derived_keys {
-        assert!(hand_keys.contains(key), "hand-written schema lacks `{key}`");
-    }
-    // The hand-written schema still advertises a top-level `origins`, which the
-    // canonical config layer folds into `http.origins` (types/canonical/mod.rs).
-    let hand_only: Vec<_> = hand_keys.difference(&derived_keys).cloned().collect();
-    assert_eq!(hand_only, ["origins"]);
+    assert_eq!(keys(&hand), keys(&derived));
 }

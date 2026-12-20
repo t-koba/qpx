@@ -25,6 +25,8 @@ pub use self::cache::{
     RateLimitProfileConfig, RateLimitQuotaConfig, RateLimitRequestsConfig, RateLimitSessionsConfig,
     RateLimitTrafficConfig,
 };
+#[cfg(test)]
+pub(crate) use self::canonical::derived_schema_for_test;
 pub use self::canonical::{
     DecisionConfig, HttpGlobalConfig, HttpModuleChainConfig, SecurityConfig, TelemetryConfig,
     TrafficConfig, canonical_schema_value,

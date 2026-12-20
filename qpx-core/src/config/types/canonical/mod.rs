@@ -630,3 +630,9 @@ enum RouteTargetConfig {
         lb: String,
     },
 }
+
+#[cfg(test)]
+pub(crate) fn derived_schema_for_test() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(ConfigInputFields))
+        .expect("the config input schema is a JSON value")
+}
