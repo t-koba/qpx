@@ -57,6 +57,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `forward-http3-connect-udp-uri-template.yaml`: strict URI-template-controlled CONNECT-UDP.
 - `forward-http3-extended-connect.yaml`: generic non-WebTransport extended CONNECT; both backends relay recognized tokens generically (the default h3 0.0.9 backend rejects only unrecognized `:protocol` tokens).
 - `forward-http3-webtransport.yaml`: retained internal example for the legacy draft-05 WebTransport code path in `http3-backend-qpx`; not a supported current-draft or browser-interoperable deployment.
+- `forward-connect-tcp.yaml`: CONNECT-TCP over HTTP/2 extended CONNECT (and HTTP/3 on qpx-h3 builds) from the shared root policy, with URI-template targeting and local Authorization authentication.
 
 ## 05-caching
 
@@ -66,6 +67,7 @@ The acceptance rule is not “old YAML still parses”. The rule is:
 - `reverse-disk-backend.yaml`: local disk reverse cache backend.
 - `reverse-http-backend.yaml`: HTTP object-store reverse cache backend (requires writer-lease endpoints for cache writes).
 - `reverse-rediss-remote.yaml`: TLS Redis reverse cache backend.
+- `reverse-cache-groups.yaml`: disk reverse cache serving RFC 9875 Cache Groups across asset and document routes.
 
 ## 06-local-response
 
