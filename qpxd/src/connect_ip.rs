@@ -4,7 +4,9 @@ use std::fs::File;
 #[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(unix)]
 const DARWIN_AF_INET: u32 = 2;
+#[cfg(unix)]
 const DARWIN_AF_INET6: u32 = 30;
 
 #[cfg(unix)]
@@ -116,6 +118,7 @@ impl IpDeviceWriter {
     }
 }
 
+#[cfg(unix)]
 fn decode_device_packet(framing: DeviceFraming, framed: &[u8], output: &mut [u8]) -> Result<usize> {
     let payload = match framing {
         DeviceFraming::Raw => framed,
@@ -137,6 +140,7 @@ fn decode_device_packet(framing: DeviceFraming, framed: &[u8], output: &mut [u8]
     Ok(payload.len())
 }
 
+#[cfg(unix)]
 fn encode_device_packet(framing: DeviceFraming, packet: &[u8]) -> Result<Vec<u8>> {
     match framing {
         DeviceFraming::Raw => Ok(packet.to_vec()),
@@ -518,7 +522,8 @@ fn open_platform_device(requested_name: Option<&str>) -> Result<(File, String, D
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
 
-    const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+    // `Ioctl` is c_ulong on glibc and c_int on musl, so the request keeps its bit pattern.
+    const TUNSETIFF: libc::Ioctl = 0x4004_54ca_u32 as libc::Ioctl;
     const IFF_TUN: libc::c_short = 0x0001;
     const IFF_NO_PI: libc::c_short = 0x1000;
     let file = std::fs::OpenOptions::new()
@@ -546,7 +551,7 @@ fn open_platform_device(requested_name: Option<&str>) -> Result<(File, String, D
     Ok((file, name, DeviceFraming::Raw))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
