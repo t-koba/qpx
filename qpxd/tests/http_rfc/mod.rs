@@ -14,7 +14,7 @@ mod full_body_support;
 mod h3_client_support;
 #[path = "../http1_support/mod.rs"]
 mod http1_support;
-use http1_support::{read_until, serve_http1_capture_once};
+use http1_support::{read_until, serve_http1_capture_once, websocket_accept_for_request};
 #[path = "../http1_service_shutdown_support/mod.rs"]
 mod http1_service_shutdown_support;
 #[path = "../http2_client_support/mod.rs"]
@@ -439,22 +439,6 @@ Sec-WebSocket-Accept: {accept}\r\n\
     stream.write_all(b"server-bytes").await?;
     let _ = stream.shutdown().await;
     Ok(())
-}
-
-fn websocket_accept_for_request(request: &[u8]) -> Result<String> {
-    let request = std::str::from_utf8(request)?;
-    let key = request
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("sec-websocket-key")
-                .then(|| value.trim())
-        })
-        .context("WebSocket request key is missing")?;
-    let material = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, material.as_bytes());
-    use base64::Engine as _;
-    Ok(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()))
 }
 
 async fn start_origin_server(

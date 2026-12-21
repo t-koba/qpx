@@ -6,6 +6,8 @@ mod empty_body_support;
 mod full_body_support;
 #[path = "../http1_service_support/mod.rs"]
 mod http1_service_support;
+#[path = "../http1_support/mod.rs"]
+mod http1_support;
 #[path = "../reverse_support.rs"]
 mod reverse_support;
 #[path = "../test_client_support/mod.rs"]
@@ -24,6 +26,7 @@ use empty_body_support::empty_body;
 use full_body_support::full_body;
 use http_body_util::combinators::BoxBody;
 use http1_service_support::spawn_http1_service;
+use http1_support::websocket_accept_for_request;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use reverse_support::{spawn_qpxd_on_random_port, temp_dir, yaml_quote_path};
@@ -381,22 +384,6 @@ Set-Cookie: second\r\n\
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return Ok(());
     }
-}
-
-fn websocket_accept_for_request(request: &[u8]) -> Result<String> {
-    let request = std::str::from_utf8(request)?;
-    let key = request
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("sec-websocket-key")
-                .then(|| value.trim())
-        })
-        .context("WebSocket request key is missing")?;
-    let material = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, material.as_bytes());
-    use base64::Engine as _;
-    Ok(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()))
 }
 
 fn read_until_blocking(

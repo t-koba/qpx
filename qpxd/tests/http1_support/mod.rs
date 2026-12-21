@@ -1,7 +1,8 @@
 //! Shared raw HTTP/1.1 test helpers for the qpxd integration tests.
 //!
-//! Included with `#[path]` by `forward_common`, `http_rfc` and
-//! `transparent_support`, which used to carry identical copies.
+//! Included with `#[path]` by `forward_common`, `http_rfc`,
+//! `reverse_e2e` and `transparent_support`, which used to carry identical
+//! copies.
 #![allow(
     dead_code,
     reason = "a shared support module: each including test binary uses a subset of these helpers"
@@ -71,4 +72,20 @@ async fn run_http1_capture_once(
     stream.write_all(&response_bytes).await?;
     let _ = stream.shutdown().await;
     Ok(())
+}
+
+pub fn websocket_accept_for_request(request: &[u8]) -> Result<String> {
+    let request = std::str::from_utf8(request)?;
+    let key = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim())
+        })
+        .context("WebSocket request key is missing")?;
+    let material = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, material.as_bytes());
+    use base64::Engine as _;
+    Ok(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()))
 }
