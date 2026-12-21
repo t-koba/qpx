@@ -2688,6 +2688,21 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
         let config = config_with(serde_json::Value::Null, lifecycle);
         assert_schema_and_loader_agree(&config, valid, label);
     }
+    // expected_status is a non-empty list of real HTTP status codes; the
+    // schema expresses both rules, so both sides must reject the same values.
+    for statuses in [
+        serde_json::json!([]),
+        serde_json::json!([99]),
+        serde_json::json!([600]),
+    ] {
+        assert_bounds_agree(
+            &config_with(
+                serde_json::json!({"http": {"expected_status": statuses}}),
+                serde_json::Value::Null,
+            ),
+            false,
+        );
+    }
 }
 
 #[test]
