@@ -154,14 +154,19 @@ pub struct RateLimitSessionsConfig {
     pub quota_sessions: Option<RateLimitQuotaConfig>,
 }
 
+/// Largest integer the structured rate-limit quota accepts. The derived
+/// schema and the loader share this bound so the published contract and the
+/// validation cannot drift apart.
+pub(crate) const MAX_STRUCTURED_INTEGER: u64 = 999_999_999_999_999;
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitQuotaConfig {
     #[serde(default = "default_rate_limit_quota_interval_secs")]
-    #[schemars(range(min = 1, max = 999999999999999u64))]
+    #[schemars(range(min = 1, max = MAX_STRUCTURED_INTEGER))]
     pub interval_secs: u64,
     #[serde(default)]
-    #[schemars(range(min = 1, max = 999999999999999u64))]
+    #[schemars(range(min = 1, max = MAX_STRUCTURED_INTEGER))]
     pub amount: Option<u64>,
 }
 

@@ -1,10 +1,8 @@
 use anyhow::{Result, anyhow};
 
-use crate::config::types::{RateLimitConfig, RateLimitQuotaConfig};
+use crate::config::types::{MAX_STRUCTURED_INTEGER, RateLimitConfig, RateLimitQuotaConfig};
 
 use super::{Validate, validate_optional};
-
-const MAX_STRUCTURED_INTEGER: u64 = 999_999_999_999_999;
 
 impl Validate for RateLimitConfig {
     fn validate(&self, context: &str) -> Result<()> {

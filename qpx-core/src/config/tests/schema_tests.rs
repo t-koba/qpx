@@ -2333,12 +2333,12 @@ fn canonical_schema_rate_limit_bounds_match_loader() {
         }]});
         assert_bounds_agree(&config, valid);
     }
-    // quota.interval_secs is 1..=999999999999999 (private
+    // quota.interval_secs is 1..=999999999999999 (shared
     // MAX_STRUCTURED_INTEGER) and quota.amount is required in the same
     // range; traffic profiles wrap the same shape with a required name.
 
     // Loader (validate/rules/rate_limit.rs): quota.interval_secs is
-    // 1..=999999999999999 (private MAX_STRUCTURED_INTEGER) and quota.amount
+    // 1..=999999999999999 (MAX_STRUCTURED_INTEGER) and quota.amount
     // is required in the same range; traffic profiles wrap the same shape
     // with a required name.
     let edge_with_quota = |quota: serde_json::Value| {

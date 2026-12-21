@@ -13,6 +13,7 @@ mod http;
 mod listener;
 mod observability;
 
+pub(crate) use self::cache::MAX_STRUCTURED_INTEGER;
 pub(crate) use self::observability::MAX_PLAINTEXT_BODY_SAMPLE_BYTES;
 pub(crate) use self::reverse::MAX_BURST_TOKENS;
 mod origin;
