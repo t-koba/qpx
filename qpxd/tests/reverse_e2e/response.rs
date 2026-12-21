@@ -701,7 +701,13 @@ edges:
     conn.write_all(AGE_CAP_FAST_REQUEST).await?;
     let (status, body) = read_raw_http1_response(&mut conn).await?;
     assert_eq!(status, 200);
-    assert_eq!(body, b"FAST");
+    // A loaded runner can let the 3 s cap fire before the response head is
+    // written; the streamed reply is then chunk-framed instead of carrying a
+    // content-length. Both forms carry the same FAST payload.
+    assert!(
+        body == b"FAST" || body == b"4\r\nFAST\r\n0\r\n\r\n",
+        "unexpected response body framing: {body:?}"
+    );
     // Send nothing more: expiry during the idle wait must close the
     // connection without another request.
     timeout(Duration::from_secs(5), expect_connection_closed(&mut conn))
