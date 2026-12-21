@@ -3,11 +3,7 @@ use super::*;
 use base64::Engine;
 use bytes::Buf;
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(any(feature = "http3-backend-qpx", feature = "http3-backend-h3"))]
 fn forward_h3_edge_config(tcp_port: u16, udp_port: u16, state_dir_yaml: &str) -> String {
     format!(
         r#"edges:
