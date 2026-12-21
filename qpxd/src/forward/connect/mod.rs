@@ -154,6 +154,8 @@ pub(super) async fn handle_connect(
         host: host.as_str(),
         path: None,
         authority: authority.as_str(),
+        query: None,
+        scheme: None,
         http_version: req_version,
         alpn: None,
         destination: &destination,

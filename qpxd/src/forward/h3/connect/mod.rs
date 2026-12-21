@@ -42,6 +42,8 @@ pub(super) fn build_h3_connect_rule_context<'a>(
         host,
         path,
         authority,
+        query: None,
+        scheme: None,
         http_version: http::Version::HTTP_3,
         alpn: Some("h3"),
         destination,

@@ -16,9 +16,11 @@ use crate::forward::request::{resolve_upstream, resolve_upstream_url};
 #[cfg(test)]
 use crate::http::codec::h2::h1_headers_to_http;
 use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
-use crate::http::dispatch::DispatchOutcome;
+use crate::http::dispatch::{
+    DispatchConnectRuleContextInput, DispatchOutcome, build_dispatch_connect_rule_context,
+};
 use crate::http::local_response::finalized_local_response;
-use crate::http::protocol::common::{blocked_response as blocked, http_version_label};
+use crate::http::protocol::common::blocked_response as blocked;
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_extended_connect_response_with_headers, finalize_response_for_request,
@@ -36,7 +38,6 @@ use anyhow::{Result, anyhow};
 use h2::ext::Protocol as H2Protocol;
 use qpx_core::config::ActionKind;
 use qpx_core::http_message::{Request, Response as OwnerResponse};
-use qpx_core::rules::RuleMatchContext;
 use qpx_http::body::Body;
 use qpx_http::protocol::address::parse_authority_host_port;
 use std::net::SocketAddr;
@@ -142,22 +143,19 @@ pub(super) async fn handle_h2_extended_connect(
         .path_and_query()
         .and_then(|pq| pq.query())
         .map(str::to_string);
-    let mut ctx = RuleMatchContext {
-        src_ip: Some(remote_addr.ip()),
-        dst_port: Some(port),
-        host: Some(host.as_str()),
-        sni: Some(host.as_str()),
-        method: Some("CONNECT"),
+    let ctx = build_dispatch_connect_rule_context(DispatchConnectRuleContextInput {
+        remote_ip: remote_addr.ip(),
+        port,
+        host: host.as_str(),
         path: Some(path.as_str()),
+        authority: authority.as_str(),
         query: request_query_owned.as_deref(),
-        authority: Some(authority.as_str()),
         scheme: Some(scheme.as_str()),
-        http_version: Some(http_version_label(req_version)),
+        http_version: req_version,
         alpn: Some("h2"),
-        owned_headers: Some(sanitized_headers.request_policy_view(req_version)),
-        ..Default::default()
-    };
-    destination.apply_to_rule_context(&mut ctx);
+        destination: &destination,
+        headers: &sanitized_headers,
+    });
     let ConnectAdmission {
         action,
         matched_rule,
@@ -499,22 +497,19 @@ async fn handle_h2_connect_tcp(
         .path_and_query()
         .and_then(|query| query.query())
         .map(str::to_string);
-    let mut ctx = RuleMatchContext {
-        src_ip: Some(remote_addr.ip()),
-        dst_port: Some(target_port),
-        host: Some(target_host.as_str()),
-        sni: Some(target_host.as_str()),
-        method: Some("CONNECT"),
+    let ctx = build_dispatch_connect_rule_context(DispatchConnectRuleContextInput {
+        remote_ip: remote_addr.ip(),
+        port: target_port,
+        host: target_host.as_str(),
         path: Some(path.as_str()),
+        authority: authority.as_str(),
         query: request_query_owned.as_deref(),
-        authority: Some(authority.as_str()),
         scheme: Some(scheme.as_str()),
-        http_version: Some(http_version_label(req_version)),
+        http_version: req_version,
         alpn: Some("h2"),
-        owned_headers: Some(sanitized_headers.request_policy_view(req_version)),
-        ..Default::default()
-    };
-    destination.apply_to_rule_context(&mut ctx);
+        destination: &destination,
+        headers: &sanitized_headers,
+    });
     let ConnectAdmission {
         action,
         matched_rule,
