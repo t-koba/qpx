@@ -4,10 +4,9 @@ use cidr::IpCidr;
 
 use super::super::types::{
     AccessLogConfig, AcmeConfig, AuditLogConfig, CapturePolicyConfig, CaptureRedactionConfig,
-    Config, ExporterConfig, LogOutputConfig, MetricsConfig, OtelConfig, SystemLogConfig,
+    Config, ExporterConfig, LogOutputConfig, MAX_PLAINTEXT_BODY_SAMPLE_BYTES, MetricsConfig,
+    OtelConfig, SystemLogConfig,
 };
-
-const MAX_PLAINTEXT_BODY_SAMPLE_BYTES: usize = 1024 * 1024;
 
 pub(super) fn validate_system_log_config(system: &SystemLogConfig) -> Result<()> {
     let level = system.level.trim();

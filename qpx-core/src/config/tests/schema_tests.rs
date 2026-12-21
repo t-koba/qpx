@@ -841,6 +841,39 @@ fn canonical_schema_telemetry_matches_contract() {
         assert_bounds_agree(&config, valid);
     }
 
+    // capture.plaintext bounds must match the loader: sample_percent is a
+    // percentage and a stream sample keeps at most 1 MiB.
+    let capture = |plaintext: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "forward",
+                "name": "forward",
+                "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"},
+                "capture": {"plaintext": plaintext},
+            }]
+        })
+    };
+    for (plaintext, valid) in [
+        (serde_json::json!({"sample_percent": 0}), true),
+        (serde_json::json!({"sample_percent": 100}), true),
+        (serde_json::json!({"sample_percent": 101}), false),
+        (
+            serde_json::json!({"body": "stream_sample", "body_sample_bytes": 1}),
+            true,
+        ),
+        (
+            serde_json::json!({"body": "stream_sample", "body_sample_bytes": 1048576}),
+            true,
+        ),
+        (
+            serde_json::json!({"body": "stream_sample", "body_sample_bytes": 1048577}),
+            false,
+        ),
+    ] {
+        assert_bounds_agree(&capture(plaintext), valid);
+    }
+
     // metrics.io_timeout_ms must reject 0 exactly like the loader
     // (>= 1 when set).
 

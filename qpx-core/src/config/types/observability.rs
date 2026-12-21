@@ -266,6 +266,9 @@ pub struct CapturePolicyConfig {
     pub plaintext: CapturePlaintextPolicyConfig,
 }
 
+/// Largest body a stream-sampled plaintext capture may keep.
+pub(crate) const MAX_PLAINTEXT_BODY_SAMPLE_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapturePlaintextPolicyConfig {
@@ -276,9 +279,10 @@ pub struct CapturePlaintextPolicyConfig {
     #[serde(default)]
     pub body: CaptureBodyMode,
     #[serde(default)]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = MAX_PLAINTEXT_BODY_SAMPLE_BYTES))]
     pub body_sample_bytes: Option<usize>,
     #[serde(default)]
+    #[schemars(range(max = 100))]
     pub sample_percent: Option<u32>,
     #[serde(default)]
     #[schemars(range(min = 1))]
