@@ -2379,6 +2379,29 @@ mod tests {
         }
     }
 
+    fn destination_sender<'a>(
+        service: &'a TestService,
+        method: &'static str,
+        depth: Option<&'static str>,
+    ) -> impl Fn(&str, &str, &WebDavRequestContext) -> StatusCode + 'a {
+        move |source, destination, context| {
+            let mut request = http::Request::builder()
+                .method(method)
+                .uri(source)
+                .header("destination", destination);
+            if let Some(depth) = depth {
+                request = request.header("depth", depth);
+            }
+            service
+                .handle(
+                    request.body(Vec::new()).map(Request::from_http).unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        }
+    }
+
     fn subject_context(subject: &str) -> WebDavRequestContext {
         WebDavRequestContext {
             subject: Some(subject.to_owned()),
@@ -3347,21 +3370,7 @@ mod tests {
         let alice = subject_context("alice");
         let bob = subject_context("bob");
         let send = status_sender(&service);
-        let copy = |source: &str, destination: &str, context: &WebDavRequestContext| {
-            service
-                .handle(
-                    http::Request::builder()
-                        .method("COPY")
-                        .uri(source)
-                        .header("destination", destination)
-                        .body(Vec::new())
-                        .map(Request::from_http)
-                        .unwrap(),
-                    context,
-                )
-                .unwrap()
-                .status()
-        };
+        let copy = destination_sender(&service, "COPY", None);
         assert_eq!(
             send("MKCOL", "/vault", Vec::new(), &anonymous),
             StatusCode::CREATED
@@ -3426,21 +3435,7 @@ mod tests {
                 ..Default::default()
             };
             let send = status_sender(&service);
-            let move_to = |source: &str, target: &str, context: &WebDavRequestContext| {
-                service
-                    .handle(
-                        http::Request::builder()
-                            .method("MOVE")
-                            .uri(source)
-                            .header("destination", target)
-                            .body(Vec::new())
-                            .map(Request::from_http)
-                            .unwrap(),
-                        context,
-                    )
-                    .unwrap()
-                    .status()
-            };
+            let move_to = destination_sender(&service, "MOVE", None);
             assert_eq!(
                 send("PUT", "/source.txt", b"source".to_vec(), &anonymous),
                 StatusCode::CREATED
@@ -3556,22 +3551,7 @@ mod tests {
                 ..Default::default()
             };
             let send = status_sender(&service);
-            let copy_depth_zero = |source: &str, target: &str, context: &WebDavRequestContext| {
-                service
-                    .handle(
-                        http::Request::builder()
-                            .method("COPY")
-                            .uri(source)
-                            .header("destination", target)
-                            .header("depth", "0")
-                            .body(Vec::new())
-                            .map(Request::from_http)
-                            .unwrap(),
-                        context,
-                    )
-                    .unwrap()
-                    .status()
-            };
+            let copy_depth_zero = destination_sender(&service, "COPY", Some("0"));
             for collection in ["/destination", "/transplant", "/source"] {
                 assert_eq!(
                     send("MKCOL", collection, Vec::new(), &anonymous),
