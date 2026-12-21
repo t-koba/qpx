@@ -5,6 +5,7 @@ use crate::policy_context::{
 use crate::runtime::auth::Authenticator;
 use anyhow::Result;
 use qpx_core::config::UpstreamTlsTrustConfig;
+#[cfg(feature = "mitm")]
 use qpx_core::text_pattern::build_globset;
 use qpx_core::tls::CaStore;
 #[cfg(feature = "mitm")]
