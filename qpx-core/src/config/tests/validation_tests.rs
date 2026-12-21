@@ -921,230 +921,66 @@ fn load_config_validates_identity_sources_and_policy_context_refs() {
 }
 
 #[test]
-fn load_config_rejects_experimental_rate_limit_fields_without_fixed_quota() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("invalid-rate-limit-fields.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-  rate_limit:
-    enabled: true
-    experimental_rate_limit_fields: true
-    apply_to: [request]
-    key: global
-    requests:
-      rps: 10
-      burst: 10"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string()
-            .contains("experimental_rate_limit_fields requires at least one fixed quota"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_experimental_rate_limit_fields_when_disabled() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("disabled-rate-limit-fields.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-  rate_limit:
-    enabled: false
-    experimental_rate_limit_fields: true
-    apply_to: [request]
-    key: global
-    requests:
-      quota:
-        interval_secs: 60
-        amount: 10"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string()
-            .contains("experimental_rate_limit_fields requires rate_limit.enabled"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_removed_ldap_auth_config() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("removed-ldap-auth.yaml");
-    write_config(
-        &cfg,
-        r#"edges: []
-security:
-  auth:
-    ldap: {}"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("removed LDAP config must fail closed");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string().contains("unknown field"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_duplicate_upstream_names() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("duplicate-upstreams.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-upstreams:
-- name: egress
-  url: http://proxy-a.local:3128
-- name: egress
-  url: http://proxy-b.local:3128"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string().contains("duplicate upstream name"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_connection_filter_non_block_action() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("invalid-connection-filter-action.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-  connection_filter:
-  - name: bad-filter
-    match:
-      src_ip:
-      - 127.0.0.1/32
-    action:
-      type: direct"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string()
-            .contains("connection_filter rule bad-filter action.type must be block"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_connection_filter_host_match() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("invalid-connection-filter-host.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-  connection_filter:
-  - name: bad-filter
-    match:
-      host:
-      - example.com
-    action:
-      type: block"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string()
-            .contains("connection_filter rule bad-filter must not match host"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_unknown_edge_upstream_reference() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("unknown-upstream-ref.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: proxy
-  upstream_proxy: typo-egress
-upstreams:
-- name: corp-egress
-  url: http://proxy-a.local:3128"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string().contains("references unknown upstream"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_proxy_action_without_upstream_reference() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("missing-upstream-ref.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: proxy"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string()
-            .contains("action type Proxy requires action.upstream or edges[].upstream_proxy"),
-        "unexpected error: {err}"
-    );
+fn load_config_rejects_invalid_documents() {
+    assert_rejected([
+        (
+            "invalid-rate-limit-fields",
+            format!(
+                "{FORWARD_EDGE}\n  rate_limit:\n    enabled: true\n    experimental_rate_limit_fields: true\n    apply_to: [request]\n    key: global\n    requests:\n      rps: 10\n      burst: 10"
+            ),
+            "experimental_rate_limit_fields requires at least one fixed quota",
+        ),
+        (
+            "disabled-rate-limit-fields",
+            format!(
+                "{FORWARD_EDGE}\n  rate_limit:\n    enabled: false\n    experimental_rate_limit_fields: true\n    apply_to: [request]\n    key: global\n    requests:\n      quota:\n        interval_secs: 60\n        amount: 10"
+            ),
+            "experimental_rate_limit_fields requires rate_limit.enabled",
+        ),
+        (
+            "removed-ldap-auth",
+            "edges: []\nsecurity:\n  auth:\n    ldap: {}".to_string(),
+            "unknown field",
+        ),
+        (
+            "duplicate-upstreams",
+            format!(
+                "{FORWARD_EDGE}\nupstreams:\n- name: egress\n  url: http://proxy-a.local:3128\n- name: egress\n  url: http://proxy-b.local:3128"
+            ),
+            "duplicate upstream name",
+        ),
+        (
+            "invalid-connection-filter-action",
+            format!(
+                "{FORWARD_EDGE}\n  connection_filter:\n  - name: bad-filter\n    match:\n      src_ip:\n      - 127.0.0.1/32\n    action:\n      type: direct"
+            ),
+            "connection_filter rule bad-filter action.type must be block",
+        ),
+        (
+            "invalid-connection-filter-host",
+            format!(
+                "{FORWARD_EDGE}\n  connection_filter:\n  - name: bad-filter\n    match:\n      host:\n      - example.com\n    action:\n      type: block"
+            ),
+            "connection_filter rule bad-filter must not match host",
+        ),
+        (
+            "unknown-upstream-ref",
+            "edges:\n- kind: forward\n  name: forward\n  listen: 127.0.0.1:18080\n  default_action:\n    type: proxy\n  upstream_proxy: typo-egress\nupstreams:\n- name: corp-egress\n  url: http://proxy-a.local:3128".to_string(),
+            "references unknown upstream",
+        ),
+        (
+            "missing-upstream-ref",
+            "edges:\n- kind: forward\n  name: forward\n  listen: 127.0.0.1:18080\n  default_action:\n    type: proxy".to_string(),
+            "action type Proxy requires action.upstream or edges[].upstream_proxy",
+        ),
+        (
+            "missing-rule-upstream-ref",
+            format!(
+                "{FORWARD_EDGE}\n  rules:\n  - name: tunnel\n    match:\n      host:\n      - example.com\n    action:\n      type: tunnel"
+            ),
+            "edge forward rule tunnel: action type Tunnel requires action.upstream or edges[].upstream_proxy",
+        ),
+    ]);
 }
 
 #[test]
@@ -1168,38 +1004,6 @@ fn load_config_rejects_disabled_streaming_requirement() {
     assert!(
         err.to_string().contains("unknown variant `disabled`")
             || err.to_string().contains("streaming_requirement"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn load_config_rejects_tunnel_rule_without_upstream_reference() {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg = dir.join("missing-rule-upstream-ref.yaml");
-    write_config(
-        &cfg,
-        r#"edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct
-  rules:
-  - name: tunnel
-    match:
-      host:
-      - example.com
-    action:
-      type: tunnel"#,
-    )
-    .expect("write");
-    let err = load_config(&cfg).expect_err("must fail");
-    fs::remove_dir_all(&dir).ok();
-    assert!(
-        err.to_string().contains(
-            "edge forward rule tunnel: action type Tunnel requires action.upstream or edges[].upstream_proxy"
-        ),
         "unexpected error: {err}"
     );
 }

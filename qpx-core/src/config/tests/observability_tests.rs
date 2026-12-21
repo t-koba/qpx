@@ -1,37 +1,6 @@
 use super::*;
 
 /// The forward edge shared by the observability config documents below.
-const FORWARD_EDGE: &str = "\
-edges:
-- kind: forward
-  name: forward
-  listen: 127.0.0.1:18080
-  default_action:
-    type: direct";
-
-/// Writes `yaml` into a fresh temporary directory, loads it and removes the
-/// directory again.
-fn load_yaml(name: &str, yaml: &str) -> Result<Config, ConfigLoadError> {
-    let dir = unique_tmp_dir();
-    fs::create_dir_all(&dir).expect("mkdir");
-    let path = dir.join(name);
-    write_config(&path, yaml).expect("write");
-    let loaded = load_config(&path);
-    fs::remove_dir_all(&dir).ok();
-    loaded
-}
-
-/// Every case must fail to load with a message containing `expected`.
-fn assert_rejected(cases: impl IntoIterator<Item = (&'static str, String, &'static str)>) {
-    for (name, yaml, expected) in cases {
-        let err = load_yaml(&format!("{name}.yaml"), &yaml).expect_err(name);
-        assert!(
-            err.to_string().contains(expected),
-            "{name}: unexpected error: {err}"
-        );
-    }
-}
-
 #[test]
 fn load_config_rejects_invalid_observability_settings() {
     assert_rejected([
