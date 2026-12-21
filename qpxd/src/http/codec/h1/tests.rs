@@ -1795,7 +1795,7 @@ async fn send_owned_h1_response(
 }
 
 #[tokio::test]
-async fn h1_owner_conversion_preserves_ordinary_framing() {
+async fn h1_owner_conversion_preserves_framing_and_interim_contract() {
     let wire = send_owned_h1_response(
         Method::GET,
         Response::builder()
@@ -1810,6 +1810,7 @@ async fn h1_owner_conversion_preserves_ordinary_framing() {
     assert!(text.to_ascii_lowercase().contains("content-length: 2"));
     assert!(text.ends_with("\r\n\r\nOK"));
 
+    // HEAD keeps the declared length but never serializes the body or trailers.
     let wire = send_owned_h1_response(
         Method::HEAD,
         Response::builder()
@@ -1826,6 +1827,7 @@ async fn h1_owner_conversion_preserves_ordinary_framing() {
     assert!(!text.to_ascii_lowercase().contains("trailer:"));
     assert!(text.ends_with("\r\n\r\n"));
 
+    // 205 is bodyless, so its Content-Length is dropped.
     let wire = send_owned_h1_response(
         Method::GET,
         Response::builder()
@@ -1841,6 +1843,7 @@ async fn h1_owner_conversion_preserves_ordinary_framing() {
     assert!(!text.contains("Content-Length:"));
     assert!(text.ends_with("\r\n\r\n"));
 
+    // Transfer-Encoding stays chunked and terminates with the last chunk.
     let wire = send_owned_h1_response(
         Method::GET,
         Response::builder()
@@ -1857,6 +1860,61 @@ async fn h1_owner_conversion_preserves_ordinary_framing() {
     );
     assert!(text.contains("chunked-body"));
     assert!(text.ends_with("0\r\n\r\n"));
+
+    // Bodyless responses drop an invalid Content-Length instead of failing.
+    for (method, status, value) in [
+        (Method::HEAD, StatusCode::OK, "invalid"),
+        (Method::GET, StatusCode::NOT_MODIFIED, "0, 1"),
+        (Method::HEAD, StatusCode::NO_CONTENT, "invalid"),
+    ] {
+        let response = Response::builder()
+            .status(status)
+            .header(CONTENT_LENGTH, value)
+            .body(Body::empty())
+            .expect("response");
+        let wire = send_owned_h1_response(method.clone(), response, &[]).await;
+        assert!(wire.starts_with(format!("HTTP/1.1 {status}").as_bytes()));
+        assert!(
+            content_length_lines(&wire).is_empty(),
+            "{method} {status}: {wire:?}"
+        );
+        assert!(wire.ends_with(b"\r\n\r\n"), "{method} {status}: {wire:?}");
+    }
+
+    // A bogus length on a bodied response fails after the interim bytes were sent.
+    let (mut client, mut server) = tokio::io::duplex(4096);
+    let interim = [InterimResponseHead::new(
+        StatusCode::CONTINUE,
+        HeaderMap::new(),
+    )];
+    let response = Response::builder()
+        .header(CONTENT_LENGTH, "invalid")
+        .body(Body::empty())
+        .unwrap();
+    let err = send_http1_response_with_interim(
+        &mut server,
+        Version::HTTP_11,
+        &Method::GET,
+        OwnerResponse::from_http(response),
+        &interim,
+        true,
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+        &mut BytesMut::new(),
+    )
+    .await
+    .expect_err("invalid content-length must fail the owner export");
+    assert!(err.to_string().contains("content-length"));
+    drop(server);
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).await.unwrap();
+    assert_eq!(wire, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+    // The raw head owns the final framing: placeholder Content-Length values
+    // on the owner response (invalid, or conflicting with it) change nothing.
+    for placeholder_lengths in [&[][..], &["invalid"][..], &["4", "5"][..]] {
+        assert_owner_raw_head_wire(placeholder_lengths).await;
+    }
 }
 
 #[tokio::test]
@@ -1937,85 +1995,6 @@ async fn h1_streamed_response_body_preserves_framing_and_error_order() {
                 "first-frame overflow must fail before writing the response head: {wire:?}"
             ),
         }
-    }
-}
-
-#[tokio::test]
-async fn h1_owner_no_body_responses_drop_invalid_content_length() {
-    for (method, status, value) in [
-        (Method::HEAD, StatusCode::OK, "invalid"),
-        (Method::GET, StatusCode::NOT_MODIFIED, "0, 1"),
-        (Method::HEAD, StatusCode::NO_CONTENT, "invalid"),
-    ] {
-        let response = Response::builder()
-            .status(status)
-            .header(CONTENT_LENGTH, value)
-            .body(Body::empty())
-            .expect("response");
-        let (mut client, mut server) = tokio::io::duplex(4096);
-        send_http1_response_with_interim(
-            &mut server,
-            Version::HTTP_11,
-            &method,
-            OwnerResponse::from_http(response),
-            &[],
-            true,
-            Duration::from_secs(1),
-            Duration::from_secs(30),
-            &mut BytesMut::new(),
-        )
-        .await
-        .expect("invalid no-body Content-Length is removed");
-        drop(server);
-
-        let mut wire = Vec::new();
-        client.read_to_end(&mut wire).await.expect("read response");
-        assert!(wire.starts_with(format!("HTTP/1.1 {status}").as_bytes()));
-        assert!(
-            content_length_lines(&wire).is_empty(),
-            "{method} {status}: {wire:?}"
-        );
-        assert!(wire.ends_with(b"\r\n\r\n"), "{method} {status}: {wire:?}");
-    }
-}
-
-#[tokio::test]
-async fn h1_owner_invalid_length_fails_after_interim() {
-    let (mut client, mut server) = tokio::io::duplex(4096);
-    let interim = [InterimResponseHead::new(
-        StatusCode::CONTINUE,
-        HeaderMap::new(),
-    )];
-    let response = Response::builder()
-        .header(CONTENT_LENGTH, "invalid")
-        .body(Body::empty())
-        .unwrap();
-    let err = send_http1_response_with_interim(
-        &mut server,
-        Version::HTTP_11,
-        &Method::GET,
-        OwnerResponse::from_http(response),
-        &interim,
-        true,
-        Duration::from_secs(1),
-        Duration::from_secs(30),
-        &mut BytesMut::new(),
-    )
-    .await
-    .expect_err("invalid content-length must fail the owner export");
-    assert!(err.to_string().contains("content-length"));
-    drop(server);
-    let mut wire = Vec::new();
-    client.read_to_end(&mut wire).await.unwrap();
-    assert_eq!(wire, b"HTTP/1.1 100 Continue\r\n\r\n");
-}
-
-#[tokio::test]
-async fn h1_owner_raw_head_keeps_interim_order_and_bytes() {
-    // The raw head owns the final framing: placeholder Content-Length values
-    // on the owner response (invalid, or conflicting with it) change nothing.
-    for placeholder_lengths in [&[][..], &["invalid"][..], &["4", "5"][..]] {
-        assert_owner_raw_head_wire(placeholder_lengths).await;
     }
 }
 
