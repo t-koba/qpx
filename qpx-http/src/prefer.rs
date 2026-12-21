@@ -24,8 +24,11 @@ pub fn parse_prefer(value: &HeaderValue) -> Result<Vec<Preference>, PreferError>
     let source = value.to_str().map_err(|_| PreferError::InvalidBytes)?;
     let mut preferences = Vec::new();
     let mut seen = BTreeMap::new();
-    for member in split_quoted(source, ',')? {
-        let components = split_quoted(member, ';')?;
+    for member in
+        crate::parameter::split_quoted(source, ',').ok_or(PreferError::InvalidPreference)?
+    {
+        let components =
+            crate::parameter::split_quoted(member, ';').ok_or(PreferError::InvalidPreference)?;
         let first = components
             .first()
             .map(|value| value.trim())
@@ -59,67 +62,19 @@ pub fn parse_prefer(value: &HeaderValue) -> Result<Vec<Preference>, PreferError>
 
 fn parse_pair(value: &str) -> Result<(&str, Option<String>), PreferError> {
     let (name, value) = match value.split_once('=') {
-        Some((name, value)) => (name.trim(), Some(decode_value(value.trim())?)),
+        Some((name, value)) => (
+            name.trim(),
+            Some(
+                crate::parameter::decode_value(value.trim())
+                    .ok_or(PreferError::InvalidPreference)?,
+            ),
+        ),
         None => (value.trim(), None),
     };
     if !is_http_token(name) {
         return Err(PreferError::InvalidPreference);
     }
     Ok((name, value))
-}
-
-fn decode_value(value: &str) -> Result<String, PreferError> {
-    if let Some(value) = value.strip_prefix('"') {
-        let value = value
-            .strip_suffix('"')
-            .ok_or(PreferError::InvalidPreference)?;
-        let mut output = String::new();
-        let mut escaped = false;
-        for character in value.chars() {
-            if escaped {
-                output.push(character);
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' || character.is_control() {
-                return Err(PreferError::InvalidPreference);
-            } else {
-                output.push(character);
-            }
-        }
-        if escaped {
-            return Err(PreferError::InvalidPreference);
-        }
-        Ok(output)
-    } else if is_http_token(value) {
-        Ok(value.to_string())
-    } else {
-        Err(PreferError::InvalidPreference)
-    }
-}
-
-fn split_quoted(value: &str, separator: char) -> Result<Vec<&str>, PreferError> {
-    let mut output = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    let mut escaped = false;
-    for (index, character) in value.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quoted && character == '\\' {
-            escaped = true;
-        } else if character == '"' {
-            quoted = !quoted;
-        } else if character == separator && !quoted {
-            output.push(&value[start..index]);
-            start = index + character.len_utf8();
-        }
-    }
-    if quoted || escaped {
-        return Err(PreferError::InvalidPreference);
-    }
-    output.push(&value[start..]);
-    Ok(output)
 }
 
 #[cfg(test)]

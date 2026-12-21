@@ -32,7 +32,8 @@ impl ContentDisposition {
         let source = value
             .to_str()
             .map_err(|_| ContentDispositionError::InvalidBytes)?;
-        let parts = split_quoted(source, ';')?;
+        let parts = crate::parameter::split_quoted(source, ';')
+            .ok_or(ContentDispositionError::InvalidParameter)?;
         let disposition = parts
             .first()
             .map(|value| value.trim().to_ascii_lowercase())
@@ -50,7 +51,8 @@ impl ContentDisposition {
             let decoded = if name.ends_with('*') {
                 decode_extended(raw_value.trim())?
             } else {
-                decode_value(raw_value.trim())?
+                crate::parameter::decode_value(raw_value.trim())
+                    .ok_or(ContentDispositionError::InvalidParameter)?
             };
             if parameters.insert(name.clone(), decoded).is_some() {
                 return Err(ContentDispositionError::DuplicateParameter(name));
@@ -99,7 +101,8 @@ impl ContentDisposition {
 }
 
 fn decode_extended(value: &str) -> Result<String, ContentDispositionError> {
-    let value = decode_value(value)?;
+    let value =
+        crate::parameter::decode_value(value).ok_or(ContentDispositionError::InvalidParameter)?;
     let mut parts = value.splitn(3, '\'');
     let charset = parts.next().unwrap_or_default();
     let _language = parts
@@ -143,60 +146,6 @@ fn hex(value: u8) -> Result<u8, ContentDispositionError> {
         b'A'..=b'F' => Ok(value - b'A' + 10),
         _ => Err(ContentDispositionError::InvalidExtendedValue),
     }
-}
-
-fn decode_value(value: &str) -> Result<String, ContentDispositionError> {
-    if let Some(quoted) = value.strip_prefix('"') {
-        let quoted = quoted
-            .strip_suffix('"')
-            .ok_or(ContentDispositionError::InvalidParameter)?;
-        let mut output = String::new();
-        let mut escaped = false;
-        for character in quoted.chars() {
-            if escaped {
-                output.push(character);
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' || character.is_control() {
-                return Err(ContentDispositionError::InvalidParameter);
-            } else {
-                output.push(character);
-            }
-        }
-        if escaped {
-            return Err(ContentDispositionError::InvalidParameter);
-        }
-        Ok(output)
-    } else if is_http_token(value) {
-        Ok(value.to_string())
-    } else {
-        Err(ContentDispositionError::InvalidParameter)
-    }
-}
-
-fn split_quoted(value: &str, separator: char) -> Result<Vec<&str>, ContentDispositionError> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    let mut escaped = false;
-    for (index, character) in value.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quoted && character == '\\' {
-            escaped = true;
-        } else if character == '"' {
-            quoted = !quoted;
-        } else if character == separator && !quoted {
-            parts.push(&value[start..index]);
-            start = index + character.len_utf8();
-        }
-    }
-    if quoted || escaped {
-        return Err(ContentDispositionError::InvalidParameter);
-    }
-    parts.push(&value[start..]);
-    Ok(parts)
 }
 
 #[cfg(test)]
