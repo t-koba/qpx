@@ -9,6 +9,13 @@ pub const MAX_GRPC_WEB_TRAILER_BYTES: u64 = 1024 * 1024;
 pub const MAX_OBSERVED_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_REVERSE_RETRY_TEMPLATE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+/// Largest QUIC varint (2^62 - 1): the biggest HTTP/3 flow-control window.
+const MAX_QUIC_VARINT: u64 = (1 << 62) - 1;
+/// Largest value a 32-bit counter field can carry.
+const MAX_U32: u64 = u32::MAX as u64;
+/// Largest value an HTTP/2-style signed integer field can carry.
+const MAX_HTTP_INTEGER: u64 = i32::MAX as u64;
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct IdentityConfig {
     #[serde(default = "default_identity_proxy_name")]
@@ -221,15 +228,15 @@ pub struct RuntimeConfig {
     #[schemars(range(min = 1))]
     pub max_h3_streams_per_connection: usize,
     #[serde(default = "default_runtime_h3_max_uni_streams")]
-    #[schemars(range(max = 4294967295u64, min = 3))]
+    #[schemars(range(max = MAX_U32, min = 3))]
     pub h3_max_uni_streams: usize,
     #[serde(default)]
     pub h3_allow_connection_migration: bool,
     #[serde(default = "default_runtime_h3_stream_receive_window_bytes")]
-    #[schemars(range(max = 4611686018427387903u64, min = 1))]
+    #[schemars(range(max = MAX_QUIC_VARINT, min = 1))]
     pub h3_stream_receive_window_bytes: u64,
     #[serde(default = "default_runtime_h3_connection_receive_window_bytes")]
-    #[schemars(range(max = 4611686018427387903u64, min = 1))]
+    #[schemars(range(max = MAX_QUIC_VARINT, min = 1))]
     pub h3_connection_receive_window_bytes: u64,
     #[serde(default = "default_runtime_h3_send_window_bytes")]
     #[schemars(range(min = 1))]
@@ -250,7 +257,7 @@ pub struct RuntimeConfig {
     #[serde(default = "default_runtime_reuse_port")]
     pub reuse_port: bool,
     #[serde(default = "default_runtime_tcp_backlog")]
-    #[schemars(range(max = 2147483647, min = 1))]
+    #[schemars(range(max = MAX_HTTP_INTEGER, min = 1))]
     pub tcp_backlog: i32,
     #[serde(default = "default_runtime_max_h3_request_body_bytes")]
     #[schemars(range(min = 1))]
@@ -282,16 +289,16 @@ pub struct RuntimeConfig {
     #[schemars(range(min = 1))]
     pub upstream_max_idle_connections_per_origin: usize,
     #[serde(default = "default_runtime_h2_server_max_header_list_size_bytes")]
-    #[schemars(range(max = 4294967295u64, min = 1))]
+    #[schemars(range(max = MAX_U32, min = 1))]
     pub h2_server_max_header_list_size_bytes: u32,
     #[serde(default = "default_runtime_h2_server_max_concurrent_streams")]
-    #[schemars(range(max = 4294967295u64, min = 1))]
+    #[schemars(range(max = MAX_U32, min = 1))]
     pub h2_server_max_concurrent_streams: u32,
     #[serde(default = "default_runtime_h2_initial_stream_window_size_bytes")]
-    #[schemars(range(max = 2147483647, min = 1))]
+    #[schemars(range(max = MAX_HTTP_INTEGER, min = 1))]
     pub h2_initial_stream_window_size_bytes: u32,
     #[serde(default = "default_runtime_h2_initial_connection_window_size_bytes")]
-    #[schemars(range(max = 2147483647, min = 1))]
+    #[schemars(range(max = MAX_HTTP_INTEGER, min = 1))]
     pub h2_initial_connection_window_size_bytes: u32,
     #[serde(default = "default_runtime_tls_peek_timeout_ms")]
     #[schemars(range(min = 1))]
