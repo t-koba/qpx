@@ -2,10 +2,14 @@ use anyhow::{Context, Result, anyhow};
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 use tokio::time::timeout;
+
+#[path = "http1_support/mod.rs"]
+mod http1_support;
+use http1_support::read_until;
+pub use http1_support::serve_http1_capture_once;
 
 #[path = "common/mod.rs"]
 pub mod common;
@@ -47,37 +51,6 @@ pub async fn read_http1_head(stream: &mut TcpStream) -> Result<Http1Head> {
     parse_http1_head(&buf)
 }
 
-async fn read_until(
-    stream: &mut TcpStream,
-    delim: &[u8],
-    max_bytes: usize,
-    timeout_dur: Duration,
-) -> Result<Vec<u8>> {
-    let started = Instant::now();
-    let mut out = Vec::new();
-    let mut tmp = [0u8; 2048];
-    loop {
-        if out.windows(delim.len()).any(|window| window == delim) {
-            break;
-        }
-        if out.len() > max_bytes {
-            return Err(anyhow!("read_until exceeded max_bytes={max_bytes}"));
-        }
-        if started.elapsed() > timeout_dur {
-            return Err(anyhow!("read_until timed out"));
-        }
-        let n = match timeout(Duration::from_millis(200), stream.read(&mut tmp)).await {
-            Ok(read) => read?,
-            Err(_) => continue,
-        };
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&tmp[..n]);
-    }
-    Ok(out)
-}
-
 fn parse_http1_head(buf: &[u8]) -> Result<Http1Head> {
     let text = String::from_utf8_lossy(buf);
     let Some(index) = text.find("\r\n\r\n") else {
@@ -105,33 +78,6 @@ fn parse_http1_head(buf: &[u8]) -> Result<Http1Head> {
         headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
     Ok((code, headers, rest.to_vec()))
-}
-
-pub async fn serve_http1_capture_once(
-    response_bytes: Vec<u8>,
-) -> Result<(SocketAddr, oneshot::Receiver<Vec<u8>>)> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .context("bind tcp")?;
-    let addr = listener.local_addr()?;
-    let (tx, rx) = oneshot::channel();
-    tokio::spawn(async move {
-        let _ = run_http1_capture_once(listener, response_bytes, tx).await;
-    });
-    Ok((addr, rx))
-}
-
-async fn run_http1_capture_once(
-    listener: TcpListener,
-    response_bytes: Vec<u8>,
-    tx: oneshot::Sender<Vec<u8>>,
-) -> Result<()> {
-    let (mut stream, _) = listener.accept().await?;
-    let req = read_until(&mut stream, b"\r\n\r\n", 128 * 1024, Duration::from_secs(3)).await?;
-    let _ = tx.send(req);
-    stream.write_all(&response_bytes).await?;
-    let _ = stream.shutdown().await;
-    Ok(())
 }
 
 pub fn build_proxy_v2_header(src: SocketAddr, dst: SocketAddr) -> Result<Vec<u8>> {

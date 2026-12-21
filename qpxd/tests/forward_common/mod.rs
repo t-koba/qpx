@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use std::net::SocketAddr;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -14,8 +14,13 @@ pub use super::handle_common::{spawn_qpxd_on_random_port, temp_dir};
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[path = "../h3_client_support/mod.rs"]
 mod h3_client_support;
+#[path = "../http1_support/mod.rs"]
+mod http1_support;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 pub use h3_client_support::{build_h3_test_client_config, build_quinn_client_endpoint};
+pub use http1_support::read_until;
+#[cfg(feature = "auth-basic")]
+pub use http1_support::serve_http1_capture_once;
 #[cfg(any(
     feature = "auth-basic",
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
@@ -69,37 +74,6 @@ pub async fn read_http1_head(stream: &mut TcpStream) -> Result<Http1Head> {
     parse_http1_head(&buf)
 }
 
-pub async fn read_until(
-    stream: &mut TcpStream,
-    delim: &[u8],
-    max_bytes: usize,
-    timeout_dur: Duration,
-) -> Result<Vec<u8>> {
-    let started = Instant::now();
-    let mut out = Vec::new();
-    let mut tmp = [0u8; 2048];
-    loop {
-        if out.windows(delim.len()).any(|window| window == delim) {
-            break;
-        }
-        if out.len() > max_bytes {
-            return Err(anyhow!("read_until exceeded max_bytes={max_bytes}"));
-        }
-        if started.elapsed() > timeout_dur {
-            return Err(anyhow!("read_until timed out"));
-        }
-        let n = match timeout(Duration::from_millis(200), stream.read(&mut tmp)).await {
-            Ok(read) => read?,
-            Err(_) => continue,
-        };
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&tmp[..n]);
-    }
-    Ok(out)
-}
-
 pub fn parse_http1_head(buf: &[u8]) -> Result<Http1Head> {
     let text = String::from_utf8_lossy(buf);
     let Some(index) = text.find("\r\n\r\n") else {
@@ -127,35 +101,6 @@ pub fn parse_http1_head(buf: &[u8]) -> Result<Http1Head> {
         headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
     Ok((code, headers, rest.to_vec()))
-}
-
-#[cfg(feature = "auth-basic")]
-pub async fn serve_http1_capture_once(
-    response_bytes: Vec<u8>,
-) -> Result<(SocketAddr, oneshot::Receiver<Vec<u8>>)> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .context("bind tcp")?;
-    let addr = listener.local_addr()?;
-    let (tx, rx) = oneshot::channel();
-    tokio::spawn(async move {
-        let _ = run_http1_capture_once(listener, response_bytes, tx).await;
-    });
-    Ok((addr, rx))
-}
-
-#[cfg(feature = "auth-basic")]
-async fn run_http1_capture_once(
-    listener: TcpListener,
-    response_bytes: Vec<u8>,
-    tx: oneshot::Sender<Vec<u8>>,
-) -> Result<()> {
-    let (mut stream, _) = listener.accept().await?;
-    let req = read_until(&mut stream, b"\r\n\r\n", 128 * 1024, Duration::from_secs(3)).await?;
-    let _ = tx.send(req);
-    stream.write_all(&response_bytes).await?;
-    let _ = stream.shutdown().await;
-    Ok(())
 }
 
 pub async fn serve_tcp_echo_once() -> Result<(SocketAddr, oneshot::Receiver<Vec<u8>>)> {
