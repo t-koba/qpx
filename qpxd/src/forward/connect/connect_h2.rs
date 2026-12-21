@@ -1,5 +1,6 @@
 use super::admission::{
-    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, admit_connect,
+    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, ConnectResponseContext,
+    admit_connect,
 };
 use super::audit::ConnectAuditContext;
 use super::extended::{
@@ -16,12 +17,8 @@ use crate::forward::request::{resolve_upstream, resolve_upstream_url};
 use crate::http::codec::h2::h1_headers_to_http;
 use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
 use crate::http::dispatch::DispatchOutcome;
-use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::local_response::finalized_local_response;
-use crate::http::protocol::common::{
-    blocked_response as blocked, http_version_label,
-    too_many_requests_response as too_many_requests,
-};
+use crate::http::protocol::common::{blocked_response as blocked, http_version_label};
 use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_extended_connect_response_with_headers, finalize_response_for_request,
@@ -206,56 +203,17 @@ pub(super) async fn handle_h2_extended_connect(
         decision_service_policy_id: decision_service_policy_id.as_deref(),
         log_context: &log_context,
     };
-    macro_rules! connect_response {
-        ($base:expr, $outcome:expr) => {{
-            let mut response = $base;
-            finalize_response_with_headers_in_place(
-                &Method::CONNECT,
-                req_version,
-                proxy_name,
-                &mut response,
-                response_headers.as_deref(),
-                false,
-            );
-            audit.annotate(&mut response, $outcome);
-            response
-        }};
-    }
-    macro_rules! too_many_connect_response {
-        ($concurrency:ident) => {{
-            let retry_after = $concurrency.retry_after;
-            let mut response = connect_response!(
-                too_many_requests(retry_after),
-                DispatchOutcome::ConcurrencyLimited
-            );
-            request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
-            append_connection_limit_reached(
-                response.headers_mut(),
-                proxy_name,
-                original_incremental && $concurrency.connection_limit_reached,
-            );
-            response
-        }};
-    }
-    macro_rules! proxy_error_connect_response {
-        () => {
-            connect_response!(
-                {
-                    let mut response =
-                        OwnerResponse::new(Body::from(state.messages.proxy_error.clone()));
-                    *response.status_mut() = StatusCode::BAD_GATEWAY;
-                    response
-                },
-                DispatchOutcome::Error
-            )
-        };
-    }
-
+    let responder = ConnectResponseContext {
+        audit: &audit,
+        response_headers: response_headers.as_deref(),
+        req_version,
+        proxy_name,
+    };
     match action.kind {
         ActionKind::Block | ActionKind::Inspect => {
-            return Ok(connect_response!(
+            return Ok(responder.response(
                 blocked(state.messages.blocked.as_str()),
-                DispatchOutcome::Block
+                DispatchOutcome::Block,
             ));
         }
         ActionKind::Respond => {
@@ -287,7 +245,12 @@ pub(super) async fn handle_h2_extended_connect(
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            return Ok(too_many_connect_response!(concurrency));
+            return Ok(responder.too_many(
+                concurrency.retry_after,
+                concurrency.connection_limit_reached,
+                &mut request_limits,
+                original_incremental,
+            ));
         }
     };
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
@@ -310,7 +273,7 @@ pub(super) async fn handle_h2_extended_connect(
         Ok(upstream) => upstream,
         Err(err) => {
             warn!(error = ?err, "forward HTTP/2 extended CONNECT establish failed");
-            return Ok(proxy_error_connect_response!());
+            return Ok(responder.proxy_error(&state));
         }
     };
 
@@ -597,56 +560,17 @@ async fn handle_h2_connect_tcp(
         decision_service_policy_id: decision_service_policy_id.as_deref(),
         log_context: &log_context,
     };
-    macro_rules! tcp_response {
-        ($base:expr, $outcome:expr) => {{
-            let mut response = $base;
-            finalize_response_with_headers_in_place(
-                &Method::CONNECT,
-                req_version,
-                proxy_name,
-                &mut response,
-                response_headers.as_deref(),
-                false,
-            );
-            audit.annotate(&mut response, $outcome);
-            response
-        }};
-    }
-    macro_rules! tcp_too_many_response {
-        ($concurrency:ident) => {{
-            let retry_after = $concurrency.retry_after;
-            let mut response = tcp_response!(
-                too_many_requests(retry_after),
-                DispatchOutcome::ConcurrencyLimited
-            );
-            request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
-            append_connection_limit_reached(
-                response.headers_mut(),
-                proxy_name,
-                original_incremental && $concurrency.connection_limit_reached,
-            );
-            response
-        }};
-    }
-    macro_rules! tcp_proxy_error_response {
-        () => {
-            tcp_response!(
-                {
-                    let mut response =
-                        OwnerResponse::new(Body::from(state.messages.proxy_error.clone()));
-                    *response.status_mut() = StatusCode::BAD_GATEWAY;
-                    response
-                },
-                DispatchOutcome::Error
-            )
-        };
-    }
-
+    let responder = ConnectResponseContext {
+        audit: &audit,
+        response_headers: response_headers.as_deref(),
+        req_version,
+        proxy_name,
+    };
     match action.kind {
         ActionKind::Block | ActionKind::Inspect => {
-            return Ok(tcp_response!(
+            return Ok(responder.response(
                 blocked(state.messages.blocked.as_str()),
-                DispatchOutcome::Block
+                DispatchOutcome::Block,
             ));
         }
         ActionKind::Respond => {
@@ -683,7 +607,12 @@ async fn handle_h2_connect_tcp(
     let concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
-            return Ok(tcp_too_many_response!(concurrency));
+            return Ok(responder.too_many(
+                concurrency.retry_after,
+                concurrency.connection_limit_reached,
+                &mut request_limits,
+                original_incremental,
+            ));
         }
     };
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
@@ -707,7 +636,7 @@ async fn handle_h2_connect_tcp(
             Ok(tunnel) => tunnel.io,
             Err(err) => {
                 warn!(error = ?err, "forward HTTP/2 CONNECT-TCP upstream tunnel failed");
-                return Ok(tcp_proxy_error_response!());
+                return Ok(responder.proxy_error(&state));
             }
         }
     } else {
@@ -724,14 +653,14 @@ async fn handle_h2_connect_tcp(
                 io
             }
             Ok(None) => {
-                return Ok(tcp_response!(
+                return Ok(responder.response(
                     blocked(state.messages.blocked.as_str()),
-                    DispatchOutcome::Block
+                    DispatchOutcome::Block,
                 ));
             }
             Err(err) => {
                 warn!(error = ?err, "forward HTTP/2 direct CONNECT-TCP setup failed");
-                return Ok(tcp_proxy_error_response!());
+                return Ok(responder.proxy_error(&state));
             }
         }
     };

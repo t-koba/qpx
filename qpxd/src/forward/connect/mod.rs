@@ -1,16 +1,10 @@
 use crate::destination::DestinationInputs;
 use crate::forward::request::resolve_upstream;
-use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{
     DispatchConnectRuleContextInput, DispatchOutcome, build_dispatch_connect_rule_context,
 };
 use crate::http::local_response::finalized_local_response;
-use crate::http::protocol::common::{
-    blocked_response as blocked, connect_established_response as connect_established,
-    too_many_requests_response as too_many_requests,
-};
 use crate::http::protocol::incremental::incremental_enabled;
-use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::policy_context::{
     IdentityRequestContext, identity_response_for_error, resolve_identity,
     sanitize_headers_for_policy,
@@ -19,7 +13,7 @@ use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use crate::runtime::Runtime;
 use crate::upstream::connect::connect_tunnel_target;
 use crate::upstream::io_copy::BandwidthThrottle;
-use ::http::{Method, StatusCode};
+use ::http::Method;
 use anyhow::{Result, anyhow};
 use h2::ext::Protocol as H2Protocol;
 use qpx_core::config::ActionKind;
@@ -45,7 +39,8 @@ mod tunnel;
 pub(in crate::forward) mod udp_upstream;
 
 use self::admission::{
-    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, admit_connect,
+    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, ConnectResponseContext,
+    admit_connect,
 };
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;
@@ -209,69 +204,17 @@ pub(super) async fn handle_connect(
         decision_service_policy_id: decision_service_policy_id.as_deref(),
         log_context: &log_context,
     };
+    let responder = ConnectResponseContext {
+        audit: &audit,
+        response_headers: response_headers.as_deref(),
+        req_version,
+        proxy_name,
+    };
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
         Duration::from_millis(state.plan.limits.timeouts.upstream_http_timeout_ms)
     });
-    macro_rules! connect_response {
-        ($base:expr, $outcome:expr) => {{
-            let mut response = $base;
-            finalize_response_with_headers_in_place(
-                &Method::CONNECT,
-                req_version,
-                proxy_name,
-                &mut response,
-                response_headers.as_deref(),
-                false,
-            );
-            audit.annotate(&mut response, $outcome);
-            response
-        }};
-    }
-    macro_rules! blocked_connect_response {
-        () => {
-            connect_response!(
-                blocked(state.messages.blocked.as_str()),
-                DispatchOutcome::Block
-            )
-        };
-    }
-    macro_rules! too_many_connect_response {
-        ($concurrency:ident) => {{
-            let retry_after = $concurrency.retry_after;
-            let mut response = connect_response!(
-                too_many_requests(retry_after),
-                DispatchOutcome::ConcurrencyLimited
-            );
-            request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
-            append_connection_limit_reached(
-                response.headers_mut(),
-                proxy_name,
-                original_incremental && $concurrency.connection_limit_reached,
-            );
-            response
-        }};
-    }
-    macro_rules! proxy_error_connect_response {
-        () => {
-            connect_response!(
-                {
-                    let mut response =
-                        OwnerResponse::new(Body::from(state.messages.proxy_error.clone()));
-                    *response.status_mut() = StatusCode::BAD_GATEWAY;
-                    response
-                },
-                DispatchOutcome::Error
-            )
-        };
-    }
-    macro_rules! established_connect_response {
-        () => {
-            connect_response!(connect_established(), DispatchOutcome::Allow)
-        };
-    }
-
     match action.kind {
-        ActionKind::Block => Ok(blocked_connect_response!()),
+        ActionKind::Block => Ok(responder.blocked(&state)),
         ActionKind::Respond => {
             let local = action
                 .local_response
@@ -290,7 +233,7 @@ pub(super) async fn handle_connect(
         ActionKind::Inspect => {
             #[cfg(not(feature = "mitm"))]
             {
-                Ok(blocked_connect_response!())
+                Ok(responder.blocked(&state))
             }
 
             #[cfg(feature = "mitm")]
@@ -300,7 +243,7 @@ pub(super) async fn handle_connect(
                     .ok_or_else(|| anyhow!("listener not found"))?;
                 let tls_inspection = listener_cfg.tls_inspection.as_ref();
                 if !tls_inspection.map(|t| t.enabled).unwrap_or(false) {
-                    return Ok(blocked_connect_response!());
+                    return Ok(responder.blocked(&state));
                 }
                 let verify =
                     state.tls_verify_upstream(Some(listener_cfg), listener_name, host.as_str());
@@ -315,7 +258,12 @@ pub(super) async fn handle_connect(
                 let concurrency_permits = match concurrency.permits {
                     Some(permits) => Some(permits),
                     None => {
-                        return Ok(too_many_connect_response!(concurrency));
+                        return Ok(responder.too_many(
+                            concurrency.retry_after,
+                            concurrency.connection_limit_reached,
+                            &mut request_limits,
+                            original_incremental,
+                        ));
                     }
                 };
                 let upstream_connected = match connect_tunnel_target(
@@ -330,7 +278,7 @@ pub(super) async fn handle_connect(
                 {
                     Ok(stream) => stream,
                     Err(_) => {
-                        return Ok(proxy_error_connect_response!());
+                        return Ok(responder.proxy_error(&state));
                     }
                 };
                 let connection_age_limit = req
@@ -343,7 +291,7 @@ pub(super) async fn handle_connect(
                 let sanitized_headers_for_task = sanitized_headers.clone();
                 let action_for_task = action.clone();
                 let matched_rule_for_task = matched_rule.as_ref().map(|rule| rule.to_string());
-                let mut response = established_connect_response!();
+                let mut response = responder.established();
                 let client = TunnelConnectClient::new(req, &mut response);
                 task::spawn(async move {
                     if let Err(err) = tunnel_connect(
@@ -387,7 +335,12 @@ pub(super) async fn handle_connect(
             let concurrency_permits = match concurrency.permits {
                 Some(permits) => Some(permits),
                 None => {
-                    return Ok(too_many_connect_response!(concurrency));
+                    return Ok(responder.too_many(
+                        concurrency.retry_after,
+                        concurrency.connection_limit_reached,
+                        &mut request_limits,
+                        original_incremental,
+                    ));
                 }
             };
             let connected = match connect_tunnel_target(
@@ -402,7 +355,7 @@ pub(super) async fn handle_connect(
             {
                 Ok(stream) => stream,
                 Err(_) => {
-                    return Ok(proxy_error_connect_response!());
+                    return Ok(responder.proxy_error(&state));
                 }
             };
             let throttle = BandwidthThrottle::with_context(
@@ -420,7 +373,7 @@ pub(super) async fn handle_connect(
                 .extensions()
                 .get::<crate::http::codec::conn_age::ConnectionAgeLimit>()
                 .copied();
-            let mut response = established_connect_response!();
+            let mut response = responder.established();
             let client = TunnelConnectClient::new(req, &mut response);
             task::spawn(async move {
                 if let Err(err) = tunnel_connect(

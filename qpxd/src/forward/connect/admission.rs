@@ -4,16 +4,21 @@ use super::decision_service::apply_connect_decision_service;
 use crate::forward::policy::{ForwardPolicyDecision, evaluate_forward_policy};
 #[cfg(feature = "auth-basic")]
 use crate::forward::request::{http_auth_required, proxy_auth_required};
+use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
-use crate::http::protocol::common::too_many_requests_response as too_many_requests;
-use crate::http::protocol::l7::finalize_response_for_request;
+use crate::http::protocol::common::{
+    blocked_response, connect_established_response, too_many_requests_response as too_many_requests,
+};
+use crate::http::protocol::l7::{
+    finalize_response_for_request, finalize_response_with_headers_in_place,
+};
 use crate::policy_context::{
     DecisionServiceInput, DecisionServiceMode, EffectivePolicyContext, ResolvedIdentity,
     enforce_decision_service,
 };
 use crate::rate_limit::AppliedRateLimits;
 use crate::runtime::{Runtime, RuntimeState};
-use ::http::Method;
+use ::http::{Method, StatusCode};
 use anyhow::{Result, anyhow};
 use qpx_core::config::ActionConfig;
 use qpx_core::http_message::{Headers, Response as OwnerResponse};
@@ -216,4 +221,71 @@ pub(super) async fn admit_connect(
         decision_service_policy_id,
         log_context,
     }))
+}
+
+/// Builds the CONNECT responses that carry the audit context and the header
+/// controls the decision service produced, so every transport shapes them
+/// the same way.
+pub(super) struct ConnectResponseContext<'a> {
+    pub(super) audit: &'a ConnectAuditContext<'a>,
+    pub(super) response_headers: Option<&'a CompiledHeaderControl>,
+    pub(super) req_version: http::Version,
+    pub(super) proxy_name: &'a str,
+}
+
+impl ConnectResponseContext<'_> {
+    pub(super) fn response(
+        &self,
+        base: OwnerResponse<Body>,
+        outcome: DispatchOutcome,
+    ) -> OwnerResponse<Body> {
+        let mut response = base;
+        finalize_response_with_headers_in_place(
+            &Method::CONNECT,
+            self.req_version,
+            self.proxy_name,
+            &mut response,
+            self.response_headers,
+            false,
+        );
+        self.audit.annotate(&mut response, outcome);
+        response
+    }
+
+    pub(super) fn blocked(&self, state: &RuntimeState) -> OwnerResponse<Body> {
+        self.response(
+            blocked_response(state.messages.blocked.as_str()),
+            DispatchOutcome::Block,
+        )
+    }
+
+    pub(super) fn established(&self) -> OwnerResponse<Body> {
+        self.response(connect_established_response(), DispatchOutcome::Allow)
+    }
+
+    pub(super) fn too_many(
+        &self,
+        retry_after: Option<std::time::Duration>,
+        connection_limit_reached: bool,
+        request_limits: &mut AppliedRateLimits,
+        original_incremental: bool,
+    ) -> OwnerResponse<Body> {
+        let mut response = self.response(
+            too_many_requests(retry_after),
+            DispatchOutcome::ConcurrencyLimited,
+        );
+        request_limits.apply_rate_limit_fields(response.headers_mut(), retry_after);
+        append_connection_limit_reached(
+            response.headers_mut(),
+            self.proxy_name,
+            original_incremental && connection_limit_reached,
+        );
+        response
+    }
+
+    pub(super) fn proxy_error(&self, state: &RuntimeState) -> OwnerResponse<Body> {
+        let mut response = OwnerResponse::new(Body::from(state.messages.proxy_error.clone()));
+        *response.status_mut() = StatusCode::BAD_GATEWAY;
+        self.response(response, DispatchOutcome::Error)
+    }
 }
