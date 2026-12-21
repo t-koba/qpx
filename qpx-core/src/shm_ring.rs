@@ -946,7 +946,8 @@ fn ensure_secure_shm_dir_components(path: &Path) -> Result<()> {
                         current.display()
                     ));
                 }
-                reject_untrusted_shm_ancestor(&current, &meta)?;
+                crate::secure_dir::reject_untrusted_dir_component(&current, &meta, "shared memory")
+                    .map_err(|error| ShmRingError::Backend(error.into()))?;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 fs::create_dir(&current).map_err(|e| {
@@ -999,47 +1000,9 @@ fn resolve_trusted_shm_symlink(path: &Path, meta: &fs::Metadata) -> Result<PathB
             resolved.display()
         ));
     }
-    reject_untrusted_shm_ancestor(&resolved, &resolved_meta)?;
+    crate::secure_dir::reject_untrusted_dir_component(&resolved, &resolved_meta, "shared memory")
+        .map_err(|error| ShmRingError::Backend(error.into()))?;
     Ok(resolved)
-}
-
-#[cfg(unix)]
-fn reject_untrusted_shm_ancestor(path: &Path, meta: &fs::Metadata) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let mode = meta.mode();
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let sticky_bit = u32::from(libc::S_ISVTX);
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    let sticky_bit = libc::S_ISVTX;
-    let sticky = mode & sticky_bit != 0;
-    // SAFETY: `geteuid` is side-effect free and has no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing shared memory ancestor directory not owned by root or current user: {}",
-            path.display()
-        ));
-    }
-    if sticky && mode & 0o022 != 0 && meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing sticky writable shared memory ancestor directory not owned by root or current user: {}",
-            path.display()
-        ));
-    }
-    if mode & 0o002 != 0 && !sticky {
-        return Err(anyhow!(
-            "refusing attacker-writable shared memory ancestor directory {}",
-            path.display()
-        ));
-    }
-    if !sticky && mode & 0o020 != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing group-writable shared memory ancestor directory not owned by current user: {}",
-            path.display()
-        ));
-    }
-    Ok(())
 }
 
 fn ensure_not_symlink(path: &Path, label: &str) -> Result<()> {

@@ -57,6 +57,8 @@ check_crate() {
 # lossless, separate from the validating codec export. The closed opaque cache-field carrier is
 # the fixed-format cache persistence boundary; no generic serde or arbitrary field-pair
 # projection is public. Revalidation merging stays within the owner.
+# `secure_dir` owns the ancestor ownership/writability policy for resolved directories, so
+# shared memory and UDP handoff paths reuse it instead of re-implementing it.
 # `text_pattern` owns the workspace-wide glob-set compilation used by prefilter, upstream
 # trust, destination sets, reverse TLS host policy and runtime verify exceptions.
 # CacheBackendConfig exposes `writer_mode` (default `single_instance`; `shared` is
@@ -116,7 +118,7 @@ check_crate() {
 # verify signature schemes (the qpx-http verifier delegates to it), and qpx-h3 re-exports
 # `qpx_http::priority::StreamPriority` (RFC 9218) instead of defining its own copy, so the
 # priority type and its dictionary parser have one owner in qpx-http.
-check_crate qpx-core cebfaaebcea6993eedec08cfbd4bd54abc9fa8c6eecfe49669b2e6b921ba42c2
+check_crate qpx-core 694a6ca9d324513619b37d1f6455925e8e883fcc656a8c5ac8261b49e52c9208
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.

@@ -292,8 +292,15 @@ fn resolve_trusted_symlink_component(
     })
 }
 
+/// Rejects one resolved directory component that another local user could
+/// replace or modify.
+///
+/// [`ensure_trusted_dir`] applies this to every component it walks; callers
+/// that resolve components themselves (symlink targets, shared memory bases,
+/// handoff directories) call it directly so one implementation owns the
+/// ownership and writability policy and its error vocabulary.
 #[cfg(unix)]
-fn reject_untrusted_dir_component(
+pub fn reject_untrusted_dir_component(
     path: &Path,
     meta: &fs::Metadata,
     label: &str,
