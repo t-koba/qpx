@@ -616,12 +616,7 @@ impl<S: WebDavStore> WebDavService<S> {
             xml.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
         }
         xml.push_str("</D:multistatus>");
-        response_with_header(
-            StatusCode::MULTI_STATUS,
-            xml.into_bytes(),
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/xml; charset=utf-8"),
-        )
+        multistatus_response(xml)
     }
 
     fn search(
@@ -881,12 +876,7 @@ impl<S: WebDavStore> WebDavService<S> {
             xml.push_str("</D:version-name></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
         }
         xml.push_str("</D:multistatus>");
-        response_with_header(
-            StatusCode::MULTI_STATUS,
-            xml.into_bytes(),
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/xml; charset=utf-8"),
-        )
+        multistatus_response(xml)
     }
 
     fn report(&self, resource: &ResourceId, body: &[u8]) -> Result<Response<Vec<u8>>> {
@@ -971,12 +961,7 @@ impl<S: WebDavStore> WebDavService<S> {
             xml.push_str("</C:calendar-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
         }
         xml.push_str("</D:multistatus>");
-        response_with_header(
-            StatusCode::MULTI_STATUS,
-            xml.into_bytes(),
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/xml; charset=utf-8"),
-        )
+        multistatus_response(xml)
     }
 
     fn free_busy(
@@ -2275,12 +2260,7 @@ fn multistatus_property_response(
     xml.push_str(
         "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
     );
-    response_with_header(
-        StatusCode::MULTI_STATUS,
-        xml.into_bytes(),
-        http::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/xml; charset=utf-8"),
-    )
+    multistatus_response(xml)
 }
 
 fn escape_xml(value: &str) -> String {
@@ -2333,6 +2313,15 @@ fn response_bytes(status: StatusCode, body: Bytes) -> Result<Response<Bytes>> {
     let mut response = Response::new(body);
     *response.status_mut() = status;
     Ok(response)
+}
+
+fn multistatus_response(xml: String) -> Result<Response<Vec<u8>>> {
+    response_with_header(
+        StatusCode::MULTI_STATUS,
+        xml.into_bytes(),
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/xml; charset=utf-8"),
+    )
 }
 
 fn response_with_header<B>(
