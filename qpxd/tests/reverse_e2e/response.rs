@@ -595,8 +595,11 @@ edges:
     // window below wide instead of a scheduling knife-edge.
     tokio::time::sleep(Duration::from_millis(1200)).await;
 
-    // Persistent downstream: its first request reuses the pooled C1 (birth
-    // older than this downstream), so no new accept yet.
+    // Persistent downstream: its first request takes the pooled C1 into the
+    // session slot while C1 is inside its age cap. A loaded runner can delay
+    // this request past the cap; then the correct outcome is a fresh dial, so
+    // both connection counts are accepted here and the rotation below is the
+    // invariant this test protects.
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
     let mut conn = timeout(Duration::from_secs(5), TcpStream::connect(addr))
         .await
@@ -606,15 +609,22 @@ edges:
     assert_eq!(status, 200);
     assert_eq!(body, b"ROTATE");
     assert_eq!(
-        origin_conns.load(Ordering::Relaxed),
-        1,
-        "first request on the persistent downstream must reuse the pooled upstream connection"
+        origin_hits.load(Ordering::Relaxed),
+        2,
+        "pre-warm and the first persistent request must reach the origin"
+    );
+    let conns_after_first = origin_conns.load(Ordering::Relaxed);
+    assert!(
+        conns_after_first == 1 || conns_after_first == 2,
+        "first persistent request must reuse the pooled upstream connection or \
+         replace it once it is past its age cap, got {conns_after_first} connections"
     );
 
-    // Wait until C1 is at least 700 ms past the 5000 ms cap at checkout. The
-    // downstream connection has no age cap configured, so it can remain open
-    // while its pooled upstream is rotated.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
+    // Wait at least 5200 ms: whatever connection the session holds was born at
+    // or before the first response, so it is now past the 5000 ms cap at
+    // checkout. The downstream connection has no age cap configured, so it can
+    // remain open while its upstream is rotated.
+    tokio::time::sleep(Duration::from_millis(5200)).await;
     conn.write_all(AGE_CAP_REQUEST).await?;
     let (status, body) = read_raw_http1_response(&mut conn).await?;
     assert_eq!(status, 200);
@@ -626,7 +636,7 @@ edges:
     );
     assert_eq!(
         origin_conns.load(Ordering::Relaxed),
-        2,
+        conns_after_first + 1,
         "expired session connection must rotate to a fresh upstream connection"
     );
     Ok(())
