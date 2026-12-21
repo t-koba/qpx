@@ -1,7 +1,8 @@
 use anyhow::Result;
 use cidr::IpCidr;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use qpx_core::config::{Config, NamedSetKind};
+use qpx_core::text_pattern::build_globset;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::fs;
@@ -213,16 +214,4 @@ impl PatternSet {
     pub(super) fn matches_ip(&self, ip: &IpAddr) -> bool {
         self.cidr.iter().any(|cidr| cidr.contains(ip))
     }
-}
-
-fn build_globset(items: &[String]) -> Result<Option<GlobSet>> {
-    if items.is_empty() {
-        return Ok(None);
-    }
-
-    let mut builder = GlobSetBuilder::new();
-    for item in items {
-        builder.add(Glob::new(item)?);
-    }
-    Ok(Some(builder.build()?))
 }

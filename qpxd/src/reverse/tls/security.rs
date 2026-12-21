@@ -1,8 +1,9 @@
 use crate::reverse::router::normalize_host_for_match;
 use anyhow::{Result, anyhow};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use qpx_core::config::ReverseEdgeConfig;
 use qpx_core::http_message::{OrdinaryHeaderName, Request};
+use qpx_core::text_pattern::build_globset;
 use qpx_http::body::Body;
 
 #[derive(Clone)]
@@ -13,15 +14,7 @@ pub(crate) struct ReverseTlsHostPolicy {
 
 impl ReverseTlsHostPolicy {
     pub(in crate::reverse) fn from_config(reverse: &ReverseEdgeConfig) -> Result<Self> {
-        let exception_globs = if reverse.sni_host_exceptions.is_empty() {
-            None
-        } else {
-            let mut builder = GlobSetBuilder::new();
-            for pattern in &reverse.sni_host_exceptions {
-                builder.add(Glob::new(pattern)?);
-            }
-            Some(builder.build()?)
-        };
+        let exception_globs = build_globset(&reverse.sni_host_exceptions)?;
         Ok(Self {
             enforce_sni_host_match: reverse.enforce_sni_host_match,
             exception_globs,

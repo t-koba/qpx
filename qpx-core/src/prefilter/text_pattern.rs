@@ -1,11 +1,12 @@
 use anyhow::Result;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobSet};
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::StringInterner;
 use crate::text_pattern::{
+    build_globset,
     extract_case_insensitive_regex_pattern as extract_regex_pattern_case_insensitive,
     host_matches_suffix, is_exact_pattern,
 };
@@ -148,18 +149,6 @@ pub(super) fn extract_domain_suffix(pattern: &str) -> Option<&str> {
         return None;
     }
     Some(rest)
-}
-
-fn build_globset(items: &[String]) -> Result<Option<GlobSet>> {
-    if items.is_empty() {
-        return Ok(None);
-    }
-
-    let mut builder = GlobSetBuilder::new();
-    for item in items {
-        builder.add(Glob::new(item)?);
-    }
-    Ok(Some(builder.build()?))
 }
 
 fn extract_regex_pattern(item: &str) -> Option<&str> {

@@ -5,6 +5,7 @@ use crate::policy_context::{
 use crate::runtime::auth::Authenticator;
 use anyhow::Result;
 use qpx_core::config::UpstreamTlsTrustConfig;
+use qpx_core::text_pattern::build_globset;
 use qpx_core::tls::CaStore;
 #[cfg(feature = "mitm")]
 use qpx_core::tls::{MitmConfig, load_or_generate_ca};
@@ -111,13 +112,9 @@ impl SecurityRuntime {
         {
             for listener in config.operational.ingress_edge_configs() {
                 if let Some(tls) = listener.tls_inspection.as_ref()
-                    && !tls.verify_exceptions.is_empty()
+                    && let Some(verify_exceptions) = build_globset(&tls.verify_exceptions)?
                 {
-                    let mut builder = globset::GlobSetBuilder::new();
-                    for pattern in &tls.verify_exceptions {
-                        builder.add(globset::Glob::new(pattern)?);
-                    }
-                    tls_verify_exception_sets.insert(listener.name.clone(), builder.build()?);
+                    tls_verify_exception_sets.insert(listener.name.clone(), verify_exceptions);
                 }
             }
         }

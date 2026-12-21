@@ -3,6 +3,8 @@
 //! These helpers operate on the strings exactly as supplied. Callers own
 //! trimming, normalization, and the interpretation of glob or regex syntax.
 
+use globset::{Glob, GlobSet, GlobSetBuilder};
+
 /// Whether a text pattern contains no glob metacharacters.
 pub fn is_exact_pattern(item: &str) -> bool {
     !item.contains('*')
@@ -58,4 +60,16 @@ fn strip_regex_prefix(item: &str) -> Option<&str> {
         return item.get(6..);
     }
     None
+}
+
+/// Build a glob set from `items`, or `None` when there is nothing to match.
+pub fn build_globset(items: &[String]) -> Result<Option<GlobSet>, globset::Error> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let mut builder = GlobSetBuilder::new();
+    for item in items {
+        builder.add(Glob::new(item)?);
+    }
+    Ok(Some(builder.build()?))
 }

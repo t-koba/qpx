@@ -1,11 +1,11 @@
 use super::{TlsResult, UpstreamCertificateInfo};
 use crate::config::UpstreamTlsTrustConfig;
 use crate::text_pattern::{
-    extract_case_insensitive_regex_pattern as extract_regex_pattern, host_matches_suffix,
-    is_exact_pattern,
+    build_globset, extract_case_insensitive_regex_pattern as extract_regex_pattern,
+    host_matches_suffix, is_exact_pattern,
 };
 use anyhow::anyhow;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::GlobSet;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -392,17 +392,6 @@ fn trim_text_candidate(value: &str) -> Option<&str> {
 fn trim_domain_candidate(value: &str) -> Option<&str> {
     let value = value.trim().trim_end_matches('.');
     (!value.is_empty()).then_some(value)
-}
-
-fn build_globset(items: &[String]) -> TlsResult<Option<GlobSet>> {
-    if items.is_empty() {
-        return Ok(None);
-    }
-    let mut builder = GlobSetBuilder::new();
-    for item in items {
-        builder.add(Glob::new(item)?);
-    }
-    Ok(Some(builder.build()?))
 }
 
 #[cfg(test)]
