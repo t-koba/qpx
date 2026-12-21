@@ -2694,6 +2694,8 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
         serde_json::json!([]),
         serde_json::json!([99]),
         serde_json::json!([600]),
+        serde_json::json!(["200"]),
+        serde_json::json!([200.5]),
     ] {
         assert_bounds_agree(
             &config_with(

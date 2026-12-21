@@ -555,6 +555,6 @@ pub struct HttpHealthCheckConfig {
     pub method: Option<String>,
     /// Status codes treated as healthy; each must be a real HTTP status.
     #[serde(default)]
-    #[schemars(length(min = 1), extend("items" = {"minimum": 100, "maximum": 599}))]
+    #[schemars(length(min = 1), inner(range(min = 100, max = 599)))]
     pub expected_status: Option<Vec<u16>>,
 }
