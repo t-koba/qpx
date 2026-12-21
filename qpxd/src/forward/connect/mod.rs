@@ -1,7 +1,4 @@
-use super::policy::{ForwardPolicyDecision, evaluate_forward_policy};
 use crate::destination::DestinationInputs;
-#[cfg(feature = "auth-basic")]
-use crate::forward::request::proxy_auth_required;
 use crate::forward::request::resolve_upstream;
 use crate::http::dispatch::limit_response::append_connection_limit_reached;
 use crate::http::dispatch::{
@@ -13,12 +10,10 @@ use crate::http::protocol::common::{
     too_many_requests_response as too_many_requests,
 };
 use crate::http::protocol::incremental::incremental_enabled;
-use crate::http::protocol::l7::{
-    finalize_response_for_request, finalize_response_with_headers_in_place,
-};
+use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext, enforce_decision_service,
-    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
+    IdentityRequestContext, identity_response_for_error, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
 use crate::runtime::Runtime;
@@ -37,6 +32,7 @@ use tokio::task;
 use tokio::time::Duration;
 use tracing::warn;
 
+mod admission;
 mod audit;
 mod connect_h2;
 mod decision_service;
@@ -48,6 +44,9 @@ mod tunnel;
 #[cfg(feature = "http3")]
 pub(in crate::forward) mod udp_upstream;
 
+use self::admission::{
+    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, admit_connect,
+};
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;
 pub(super) use self::decision_service::apply_connect_decision_service;
@@ -165,103 +164,41 @@ pub(super) async fn handle_connect(
         destination: &destination,
         headers: &sanitized_headers,
     });
-    #[cfg(feature = "auth-basic")]
-    macro_rules! pre_access_response {
-        ($base:expr, $log_context:expr, $outcome:expr) => {{
-            let mut response = finalize_response_for_request(
-                &Method::CONNECT,
-                req_version,
-                proxy_name,
-                $base,
-                false,
-            );
-            ConnectAuditContext {
-                state: &state,
-                listener_name,
-                remote_ip: remote_addr.ip(),
-                audit_host: host.as_str(),
-                path: None,
-                matched_rule: None,
-                decision_service_policy_id: None,
-                log_context: $log_context,
-            }
-            .annotate(&mut response, $outcome);
-            response
-        }};
-    }
-
-    let (mut action, matched_rule) = match evaluate_forward_policy(
-        &runtime,
-        listener_name,
-        ctx,
-        &sanitized_headers,
-        "CONNECT",
-        &authority,
+    let ConnectAdmission {
+        action,
+        matched_rule,
+        mut request_limits,
+        response_headers,
+        timeout_override,
+        decision_service_policy_id,
+        log_context,
+    } = match admit_connect(
+        ConnectAdmissionInput {
+            state: &state,
+            runtime: &runtime,
+            listener_name,
+            remote_addr,
+            req_version,
+            proxy_name,
+            effective_policy: &effective_policy,
+            policy_headers: &sanitized_headers,
+            sanitized_headers: &sanitized_headers,
+            ctx,
+            host: host.as_str(),
+            port,
+            path: None,
+            uri: authority.as_str(),
+            audit_host: host.as_str(),
+            challenge: ConnectChallengeTarget::ProxyAuth,
+        },
+        &mut identity,
     )
     .await?
     {
-        ForwardPolicyDecision::Allow(allowed) => {
-            identity.supplement_builtin_auth(allowed.authenticated_user.as_ref());
-            (allowed.action, allowed.matched_rule)
-        }
-        #[cfg(feature = "auth-basic")]
-        ForwardPolicyDecision::Challenge(chal) => {
-            let log_context = identity.to_log_context(None, None, None);
-            return Ok(pre_access_response!(
-                proxy_auth_required(chal, state.messages.proxy_auth_required.as_str()),
-                &log_context,
-                DispatchOutcome::Challenge
-            ));
-        }
+        std::ops::ControlFlow::Continue(admission) => admission,
+        std::ops::ControlFlow::Break(response) => return Ok(response),
     };
-    let selected_plan = state
-        .plan
-        .ingress_edge_execution_plan(listener_name, matched_rule.as_deref())
-        .ok_or_else(|| anyhow!("compiled CONNECT listener execution plan not found"))?;
     let matched_rule_name = matched_rule.as_deref();
-    let (request_limit_ctx, mut request_limits, retry_after) = acquire_initial_connect_rate_limit(
-        &state.policy.rate_limiters,
-        &selected_plan.rate_limits,
-        remote_addr.ip(),
-        &identity,
-        matched_rule_name,
-    )?;
-    if let Some(retry_after) = retry_after {
-        let mut response = finalize_response_for_request(
-            &Method::CONNECT,
-            req_version,
-            proxy_name,
-            too_many_requests(Some(retry_after)),
-            false,
-        );
-        request_limits.apply_rate_limit_fields(response.headers_mut(), Some(retry_after));
-        return Ok(response);
-    }
-    let decision_service = enforce_decision_service(
-        &state,
-        &effective_policy,
-        DecisionServiceInput {
-            mode: DecisionServiceMode::ForwardConnect,
-            proxy_kind: crate::http::dispatch::ProxyKind::Forward,
-            proxy_name,
-            scope_name: listener_name,
-            remote_ip: remote_addr.ip(),
-            dst_port: Some(port),
-            host: Some(host.as_str()),
-            sni: Some(host.as_str()),
-            method: Some("CONNECT"),
-            path: None,
-            uri: Some(authority.as_str()),
-            matched_rule: matched_rule_name,
-            matched_route: None,
-            action: Some(&action),
-            headers: Some(&sanitized_headers),
-            identity: &identity,
-        },
-    )
-    .await?;
-    let (decision_service_policy_id, log_context) =
-        decision_service.tagged_log_context(&identity, matched_rule_name, None);
     let audit = ConnectAuditContext {
         state: &state,
         listener_name,
@@ -271,25 +208,6 @@ pub(super) async fn handle_connect(
         matched_rule: matched_rule_name,
         decision_service_policy_id: decision_service_policy_id.as_deref(),
         log_context: &log_context,
-    };
-    let (response_headers, timeout_override) = match apply_connect_decision_service(
-        decision_service,
-        req_version,
-        proxy_name,
-        state.messages.forbidden.as_str(),
-        &state.policy.rate_limiters,
-        &mut request_limits,
-        &request_limit_ctx,
-        &mut action,
-    )? {
-        std::ops::ControlFlow::Continue(allow) => (allow.headers, allow.timeout_override),
-        std::ops::ControlFlow::Break((mut response, outcome)) => {
-            // Preserve the existing H1/H2 behavior for profile-based rate limits.
-            if !matches!(outcome, DispatchOutcome::RateLimited) {
-                audit.annotate(&mut response, outcome);
-            }
-            return Ok(response);
-        }
     };
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
         Duration::from_millis(state.plan.limits.timeouts.upstream_http_timeout_ms)
