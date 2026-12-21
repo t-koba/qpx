@@ -5,6 +5,9 @@
 //! FINAL_DATA (0x09) capsules; FINAL_DATA maps to TCP FIN. H1 Upgrade is out
 //! of scope.
 
+use crate::forward::connect::target::{
+    ConnectTargetKind, parse_connect_port, split_connect_uri_template, validate_connect_host,
+};
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
 use percent_encoding::percent_decode_str;
@@ -54,15 +57,8 @@ pub fn parse_connect_tcp_target(
         let host = percent_decode_str(segments[4])
             .decode_utf8()
             .map_err(|_| anyhow!("invalid CONNECT-TCP target_host encoding"))?;
-        let host = validate_connect_tcp_host(host.as_ref())?;
-        let port: u16 = segments[5]
-            .parse()
-            .map_err(|_| anyhow!("invalid CONNECT-TCP target_port"))?;
-        if port == 0 {
-            return Err(anyhow!(
-                "CONNECT-TCP target_port must be in range 1..=65535"
-            ));
-        }
+        let host = validate_connect_host(host.as_ref(), ConnectTargetKind::Tcp)?;
+        let port = parse_connect_port(segments[5], ConnectTargetKind::Tcp)?;
         return Ok((host, port));
     }
     Err(anyhow!("unsupported CONNECT-TCP request target"))
@@ -76,7 +72,7 @@ pub fn validate_connect_tcp_scheme<'a>(
         .scheme_str()
         .ok_or_else(|| anyhow!("CONNECT-TCP requires :scheme"))?;
     if let Some(template) = uri_template {
-        let template = split_connect_tcp_uri_template(template)?;
+        let template = split_connect_uri_template(template, ConnectTargetKind::Tcp)?;
         if let Some((template_scheme, _)) = template.absolute {
             if scheme.eq_ignore_ascii_case(template_scheme) {
                 return Ok(scheme);
@@ -94,7 +90,7 @@ fn parse_connect_tcp_target_from_template(
     uri: &::http::Uri,
     template: &str,
 ) -> Result<(String, u16)> {
-    let template = split_connect_tcp_uri_template(template)?;
+    let template = split_connect_uri_template(template, ConnectTargetKind::Tcp)?;
     if let Some((template_scheme, template_authority)) = template.absolute {
         let req_scheme = uri
             .scheme_str()
@@ -134,91 +130,9 @@ fn parse_connect_tcp_target_from_template(
         .get("target_port")
         .ok_or_else(|| anyhow!("unsupported CONNECT-TCP request target"))?;
     Ok((
-        validate_connect_tcp_host(host.as_str())?,
-        parse_connect_tcp_port(port.as_str())?,
+        validate_connect_host(host.as_str(), ConnectTargetKind::Tcp)?,
+        parse_connect_port(port.as_str(), ConnectTargetKind::Tcp)?,
     ))
-}
-
-#[derive(Clone, Copy)]
-struct ConnectTcpUriTemplateParts<'a> {
-    absolute: Option<(&'a str, &'a str)>,
-    path_query: &'a str,
-}
-
-fn split_connect_tcp_uri_template(template: &str) -> Result<ConnectTcpUriTemplateParts<'_>> {
-    let (absolute, path_query) = if template.starts_with('/') {
-        (None, template)
-    } else {
-        let scheme_end = template
-            .find("://")
-            .ok_or_else(|| anyhow!("invalid CONNECT-TCP uri_template"))?;
-        let scheme = &template[..scheme_end];
-        let rest = &template[scheme_end + 3..];
-        let slash = rest
-            .find('/')
-            .ok_or_else(|| anyhow!("CONNECT-TCP uri_template must include a path"))?;
-        let authority = &rest[..slash];
-        if authority.is_empty() {
-            return Err(anyhow!("CONNECT-TCP uri_template authority is empty"));
-        }
-        (Some((scheme, authority)), &rest[slash..])
-    };
-    Ok(ConnectTcpUriTemplateParts {
-        absolute,
-        path_query,
-    })
-}
-
-fn validate_connect_tcp_host(raw: &str) -> Result<String> {
-    let host = raw.trim();
-    if host.is_empty() {
-        return Err(anyhow!("CONNECT-TCP target_host must not be empty"));
-    }
-    if host.contains('@') {
-        return Err(anyhow!("CONNECT-TCP target_host must not contain userinfo"));
-    }
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return Ok(host.to_string());
-    }
-    let uri: ::http::Uri = format!("http://{host}/")
-        .parse()
-        .map_err(|_| anyhow!("invalid CONNECT-TCP target_host"))?;
-    let authority = uri
-        .authority()
-        .ok_or_else(|| anyhow!("invalid CONNECT-TCP target_host"))?;
-    if authority.port().is_some() {
-        return Err(anyhow!("CONNECT-TCP target_host must not include a port"));
-    }
-    let normalized = normalize_connect_tcp_authority_host(authority.host())?;
-    if normalized.is_empty() {
-        return Err(anyhow!("CONNECT-TCP target_host must not be empty"));
-    }
-    Ok(normalized)
-}
-
-fn normalize_connect_tcp_authority_host(host: &str) -> Result<String> {
-    if let Some(inner) = host
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-    {
-        if inner.parse::<std::net::IpAddr>().is_ok() {
-            return Ok(inner.to_string());
-        }
-        return Err(anyhow!("invalid CONNECT-TCP target_host"));
-    }
-    Ok(host.to_string())
-}
-
-fn parse_connect_tcp_port(raw: &str) -> Result<u16> {
-    let port: u16 = raw
-        .parse()
-        .map_err(|_| anyhow!("invalid CONNECT-TCP target_port"))?;
-    if port == 0 {
-        return Err(anyhow!(
-            "CONNECT-TCP target_port must be in range 1..=65535"
-        ));
-    }
-    Ok(port)
 }
 
 /// Encode a DATA capsule payload for transmission on the CONNECT-TCP stream.
@@ -596,20 +510,23 @@ mod tests {
 
     #[test]
     fn host_validation_rejects_userinfo_and_port() {
-        assert!(validate_connect_tcp_host("user@example.com").is_err());
-        assert!(validate_connect_tcp_host("example.com:443").is_err());
-        assert!(validate_connect_tcp_host("").is_err());
-        assert!(validate_connect_tcp_host("2001:db8::1").is_ok());
+        assert!(validate_connect_host("user@example.com", ConnectTargetKind::Tcp).is_err());
+        assert!(validate_connect_host("example.com:443", ConnectTargetKind::Tcp).is_err());
+        assert!(validate_connect_host("", ConnectTargetKind::Tcp).is_err());
+        assert!(validate_connect_host("2001:db8::1", ConnectTargetKind::Tcp).is_ok());
         assert_eq!(
-            validate_connect_tcp_host("[2001:db8::1]").unwrap(),
+            validate_connect_host("[2001:db8::1]", ConnectTargetKind::Tcp).unwrap(),
             "2001:db8::1"
         );
     }
 
     #[test]
     fn port_zero_is_rejected() {
-        assert!(parse_connect_tcp_port("0").is_err());
-        assert_eq!(parse_connect_tcp_port("443").unwrap(), 443);
+        assert!(parse_connect_port("0", ConnectTargetKind::Tcp).is_err());
+        assert_eq!(
+            parse_connect_port("443", ConnectTargetKind::Tcp).unwrap(),
+            443
+        );
     }
 
     #[test]

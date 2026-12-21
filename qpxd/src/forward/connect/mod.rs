@@ -42,6 +42,7 @@ mod connect_h2;
 mod decision_service;
 mod extended;
 mod inspect;
+pub(crate) mod target;
 pub(crate) mod tcp;
 mod tunnel;
 #[cfg(feature = "http3")]

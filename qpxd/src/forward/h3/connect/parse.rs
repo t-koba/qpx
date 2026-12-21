@@ -1,3 +1,6 @@
+use crate::forward::connect::target::{
+    ConnectTargetKind, parse_connect_port, split_connect_uri_template, validate_connect_host,
+};
 use anyhow::{Result, anyhow};
 use percent_encoding::percent_decode_str;
 use qpx_core::uri_template::UriTemplate;
@@ -221,15 +224,8 @@ pub(in crate::forward) fn parse_connect_udp_target(
         let host = percent_decode_str(segments[4])
             .decode_utf8()
             .map_err(|_| anyhow!("invalid CONNECT-UDP target_host encoding"))?;
-        let host = validate_connect_udp_host(host.as_ref())?;
-        let port: u16 = segments[5]
-            .parse()
-            .map_err(|_| anyhow!("invalid CONNECT-UDP target_port"))?;
-        if port == 0 {
-            return Err(anyhow!(
-                "CONNECT-UDP target_port must be in range 1..=65535"
-            ));
-        }
+        let host = validate_connect_host(host.as_ref(), ConnectTargetKind::Udp)?;
+        let port = parse_connect_port(segments[5], ConnectTargetKind::Udp)?;
         return Ok((host, port));
     }
 
@@ -245,9 +241,9 @@ pub(in crate::forward) fn parse_connect_udp_target(
             target_host = Some(decode_connect_udp_host(host)?);
         }
         if let Some(port) = query_get_single(query, "target_port")? {
-            target_port = Some(parse_connect_udp_port(port)?);
+            target_port = Some(parse_connect_port(port, ConnectTargetKind::Udp)?);
         } else if let Some(port) = query_get_single(query, "p")? {
-            target_port = Some(parse_connect_udp_port(port)?);
+            target_port = Some(parse_connect_port(port, ConnectTargetKind::Udp)?);
         }
         if let (Some(h), Some(p)) = (target_host, target_port) {
             return Ok((h, p));
@@ -265,7 +261,7 @@ pub(in crate::forward) fn validate_connect_udp_scheme<'a>(
         .scheme_str()
         .ok_or_else(|| anyhow!("CONNECT-UDP requires :scheme"))?;
     if let Some(template) = uri_template {
-        let template = split_connect_udp_uri_template(template)?;
+        let template = split_connect_uri_template(template, ConnectTargetKind::Udp)?;
         if let Some((template_scheme, _)) = template.absolute {
             if scheme.eq_ignore_ascii_case(template_scheme) {
                 return Ok(scheme);
@@ -283,7 +279,7 @@ fn parse_connect_udp_target_from_template(
     uri: &::http::Uri,
     template: &str,
 ) -> Result<(String, u16)> {
-    let template = split_connect_udp_uri_template(template)?;
+    let template = split_connect_uri_template(template, ConnectTargetKind::Udp)?;
     if let Some((template_scheme, template_authority)) = template.absolute {
         let req_scheme = uri
             .scheme_str()
@@ -323,39 +319,9 @@ fn parse_connect_udp_target_from_template(
         .get("target_port")
         .ok_or_else(|| anyhow!("unsupported CONNECT-UDP request target"))?;
     Ok((
-        validate_connect_udp_host(host.as_str())?,
-        parse_connect_udp_port(port.as_str())?,
+        validate_connect_host(host.as_str(), ConnectTargetKind::Udp)?,
+        parse_connect_port(port.as_str(), ConnectTargetKind::Udp)?,
     ))
-}
-
-#[derive(Clone, Copy)]
-struct ConnectUdpUriTemplateParts<'a> {
-    absolute: Option<(&'a str, &'a str)>,
-    path_query: &'a str,
-}
-
-fn split_connect_udp_uri_template(template: &str) -> Result<ConnectUdpUriTemplateParts<'_>> {
-    let (absolute, path_query) = if template.starts_with('/') {
-        (None, template)
-    } else {
-        let scheme_end = template
-            .find("://")
-            .ok_or_else(|| anyhow!("invalid CONNECT-UDP uri_template"))?;
-        let scheme = &template[..scheme_end];
-        let rest = &template[scheme_end + 3..];
-        let slash = rest
-            .find('/')
-            .ok_or_else(|| anyhow!("CONNECT-UDP uri_template must include a path"))?;
-        let authority = &rest[..slash];
-        if authority.is_empty() {
-            return Err(anyhow!("CONNECT-UDP uri_template authority is empty"));
-        }
-        (Some((scheme, authority)), &rest[slash..])
-    };
-    Ok(ConnectUdpUriTemplateParts {
-        absolute,
-        path_query,
-    })
 }
 
 fn query_get_single<'a>(query: &'a str, key: &str) -> Result<Option<&'a str>> {
@@ -379,59 +345,7 @@ fn decode_connect_udp_host(raw: &str) -> Result<String> {
     let host = percent_decode_str(raw)
         .decode_utf8()
         .map_err(|_| anyhow!("invalid CONNECT-UDP target_host encoding"))?;
-    validate_connect_udp_host(host.as_ref())
-}
-
-fn validate_connect_udp_host(raw: &str) -> Result<String> {
-    let host = raw.trim();
-    if host.is_empty() {
-        return Err(anyhow!("CONNECT-UDP target_host must not be empty"));
-    }
-    if host.contains('@') {
-        return Err(anyhow!("CONNECT-UDP target_host must not contain userinfo"));
-    }
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return Ok(host.to_string());
-    }
-    let uri: ::http::Uri = format!("http://{host}/")
-        .parse()
-        .map_err(|_| anyhow!("invalid CONNECT-UDP target_host"))?;
-    let authority = uri
-        .authority()
-        .ok_or_else(|| anyhow!("invalid CONNECT-UDP target_host"))?;
-    if authority.port().is_some() {
-        return Err(anyhow!("CONNECT-UDP target_host must not include a port"));
-    }
-    let normalized_host = normalize_connect_udp_authority_host(authority.host())?;
-    if normalized_host.is_empty() {
-        return Err(anyhow!("CONNECT-UDP target_host must not be empty"));
-    }
-    Ok(normalized_host)
-}
-
-fn normalize_connect_udp_authority_host(host: &str) -> Result<String> {
-    if let Some(inner) = host
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-    {
-        if inner.parse::<std::net::IpAddr>().is_ok() {
-            return Ok(inner.to_string());
-        }
-        return Err(anyhow!("invalid CONNECT-UDP target_host"));
-    }
-    Ok(host.to_string())
-}
-
-fn parse_connect_udp_port(raw: &str) -> Result<u16> {
-    let port: u16 = raw
-        .parse()
-        .map_err(|_| anyhow!("invalid CONNECT-UDP target_port"))?;
-    if port == 0 {
-        return Err(anyhow!(
-            "CONNECT-UDP target_port must be in range 1..=65535"
-        ));
-    }
-    Ok(port)
+    validate_connect_host(host.as_ref(), ConnectTargetKind::Udp)
 }
 
 pub(super) fn default_port_for_scheme(scheme: &str) -> u16 {
