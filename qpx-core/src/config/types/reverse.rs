@@ -241,10 +241,13 @@ pub struct ReverseRouteMirrorConfig {
 #[serde(deny_unknown_fields)]
 pub struct EndpointLifecycleConfig {
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub slow_start_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub warmup_ms: Option<u64>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub drain_timeout_ms: Option<u64>,
 }
 

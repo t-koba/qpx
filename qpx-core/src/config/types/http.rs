@@ -247,6 +247,7 @@ pub struct CachePurgeModuleConfig {
         default = "default_http_cache_purge_response_status",
         deserialize_with = "deserialize_integral"
     )]
+    #[schemars(range(min = 200, max = 599))]
     pub response_status: u16,
     #[serde(default)]
     pub response_body: String,

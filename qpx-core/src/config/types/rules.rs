@@ -201,6 +201,7 @@ pub enum ActionKind {
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct LocalResponseConfig {
     #[serde(default = "default_local_response_status")]
+    #[schemars(range(min = 200, max = 599))]
     pub status: u16,
     #[serde(default)]
     pub body: String,
@@ -221,6 +222,7 @@ pub struct RpcLocalResponseConfig {
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 200, max = 599))]
     pub http_status: Option<u16>,
     #[serde(default)]
     pub headers: HashMap<String, String>,

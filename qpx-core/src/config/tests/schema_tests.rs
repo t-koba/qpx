@@ -2917,3 +2917,235 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
         assert_schema_and_loader_agree(&config, valid, label);
     }
 }
+
+/// One numeric bound found in the schema, with the JSON pointer of the field
+/// that exercises it in the example configuration.
+struct BoundCase {
+    pointer: String,
+    minimum: Option<u64>,
+    maximum: Option<u64>,
+}
+
+/// The documented example configuration: valid, and it fills most sections,
+/// so a walk over it reaches most bounded fields.
+fn example_config_value() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/qpx.example.yaml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&text).expect("example config parses");
+    serde_json::to_value(yaml).expect("example config is JSON-compatible")
+}
+
+fn resolve_schema<'a>(
+    root: &'a serde_json::Value,
+    schema: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    match schema.get("$ref").and_then(serde_json::Value::as_str) {
+        Some(reference) => root
+            .pointer(&reference[1..])
+            .map_or(schema, |target| resolve_schema(root, target)),
+        None => schema,
+    }
+}
+
+fn schema_property<'a>(
+    root: &'a serde_json::Value,
+    schema: &'a serde_json::Value,
+    key: &str,
+) -> Option<&'a serde_json::Value> {
+    let schema = resolve_schema(root, schema);
+    if let Some(property) = schema
+        .get("properties")
+        .and_then(|properties| properties.get(key))
+    {
+        return Some(property);
+    }
+    if let Some(additional) = schema
+        .get("additionalProperties")
+        .filter(|extra| extra.is_object())
+    {
+        return Some(additional);
+    }
+    for union in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = schema.get(union).and_then(serde_json::Value::as_array) {
+            for branch in branches {
+                if let Some(found) = schema_property(root, branch, key) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn schema_items<'a>(
+    root: &'a serde_json::Value,
+    schema: &'a serde_json::Value,
+) -> Option<&'a serde_json::Value> {
+    let schema = resolve_schema(root, schema);
+    if let Some(items) = schema.get("items") {
+        return Some(items);
+    }
+    for union in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = schema.get(union).and_then(serde_json::Value::as_array) {
+            for branch in branches {
+                if let Some(found) = schema_items(root, branch) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn numeric_bounds(
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+) -> (Option<u64>, Option<u64>) {
+    let schema = resolve_schema(root, schema);
+    let minimum = schema.get("minimum").and_then(serde_json::Value::as_u64);
+    let maximum = schema.get("maximum").and_then(serde_json::Value::as_u64);
+    if minimum.is_some() || maximum.is_some() {
+        return (minimum, maximum);
+    }
+    for union in ["anyOf", "oneOf", "allOf"] {
+        if let Some(branches) = schema.get(union).and_then(serde_json::Value::as_array) {
+            for branch in branches {
+                let (minimum, maximum) = numeric_bounds(root, branch);
+                if minimum.is_some() || maximum.is_some() {
+                    return (minimum, maximum);
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+fn collect_bound_cases(
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+    config: &serde_json::Value,
+    pointer: &str,
+    out: &mut Vec<BoundCase>,
+) {
+    match config {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                if let Some(property) = schema_property(root, schema, key) {
+                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    collect_bound_cases(
+                        root,
+                        property,
+                        value,
+                        &format!("{pointer}/{escaped}"),
+                        out,
+                    );
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            if let Some(item_schema) = schema_items(root, schema) {
+                for (index, value) in items.iter().enumerate() {
+                    collect_bound_cases(
+                        root,
+                        item_schema,
+                        value,
+                        &format!("{pointer}/{index}"),
+                        out,
+                    );
+                }
+            }
+        }
+        serde_json::Value::Number(_) => {
+            let (minimum, maximum) = numeric_bounds(root, schema);
+            if minimum.is_some() || maximum.is_some() {
+                out.push(BoundCase {
+                    pointer: pointer.to_string(),
+                    minimum,
+                    maximum,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Fields whose loader check depends on another setting, a relation the flat
+/// schema cannot express: the retry-template cap is compared against other
+/// fields, and the exporter limits are enforced only when the exporter is
+/// enabled (the schema keeps 0 for the disabled case).
+const CONDITIONAL_LOADER_CHECKS: &[&str] = &[
+    "/runtime/max_reverse_retry_template_body_bytes",
+    "/telemetry/exporter/shm_size_mb",
+    "/telemetry/exporter/max_queue_events",
+    "/telemetry/exporter/capture/max_chunk_bytes",
+];
+
+/// Every numeric bound reachable from the example configuration must mean the
+/// same thing to the published schema and to the loader: at the boundary and
+/// one step past it, both must accept or both reject.
+#[test]
+fn canonical_schema_numeric_bounds_match_loader_across_the_example_config() {
+    let base = example_config_value();
+    assert_bounds_agree(&base, true);
+
+    let schema = input_schema_value();
+    let mut cases = Vec::new();
+    collect_bound_cases(&schema, &schema, &base, "", &mut cases);
+    assert!(
+        cases.len() >= 40,
+        "walk reached only {} bounded fields",
+        cases.len()
+    );
+
+    let mut disagreements = Vec::new();
+    let mut accepted = 0;
+    let mut checked = 0;
+    for case in &cases {
+        let mut values = Vec::new();
+        if let Some(minimum) = case.minimum {
+            values.extend(minimum.checked_sub(1));
+            values.push(minimum);
+        }
+        if let Some(maximum) = case.maximum {
+            values.push(maximum);
+            values.extend(maximum.checked_add(1));
+        }
+        for value in values {
+            let mut config = base.clone();
+            let field = config
+                .pointer_mut(&case.pointer)
+                .unwrap_or_else(|| panic!("{} is not addressable", case.pointer));
+            *field = serde_json::json!(value);
+            let schema_ok = validator().is_valid(&config);
+            let loaded = load_via_loader(&config);
+            if schema_ok && loaded.is_err() {
+                if CONDITIONAL_LOADER_CHECKS.contains(&case.pointer.as_str()) {
+                    continue;
+                }
+                disagreements.push(format!(
+                    "{} = {value}: schema accepts, loader {loaded:?}",
+                    case.pointer
+                ));
+            } else if !schema_ok && loaded.is_ok() {
+                disagreements.push(format!(
+                    "{} = {value}: schema rejects, loader accepts",
+                    case.pointer
+                ));
+            }
+            checked += 1;
+            if schema_ok {
+                accepted += 1;
+            }
+        }
+    }
+    assert!(
+        disagreements.is_empty(),
+        "schema and loader disagree:\n{}",
+        disagreements.join("\n")
+    );
+    assert!(
+        accepted * 2 >= checked,
+        "only {accepted} of {checked} boundary values are accepted; the walk proves little"
+    );
+}

@@ -53,8 +53,10 @@ pub struct CachePolicyConfig {
     #[serde(default)]
     pub namespace: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub default_ttl_secs: Option<u64>,
     #[serde(default = "default_cache_max_object_bytes")]
+    #[schemars(range(min = 1))]
     pub max_object_bytes: usize,
     #[serde(default)]
     pub allow_set_cookie_store: bool,
