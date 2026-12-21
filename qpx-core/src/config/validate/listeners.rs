@@ -2,7 +2,9 @@ use anyhow::{Result, anyhow};
 use std::collections::{HashMap, HashSet};
 
 use super::super::super::uri_template::UriTemplate;
-use super::super::types::{Config, IngressEdgeMode, OriginalDstSource, StreamingRequirement};
+use super::super::types::{
+    Config, IngressEdgeMode, MIN_CONNECT_IP_MTU, OriginalDstSource, StreamingRequirement,
+};
 use super::UPSTREAM_PROXY_URL_SCHEMES;
 use super::observability::validate_capture_policy;
 use super::rules::{
@@ -434,9 +436,9 @@ pub(super) fn validate_ingress_edge_configs(
                         edge.name
                     ));
                 }
-                if connect_ip.mtu < 1280 {
+                if connect_ip.mtu < MIN_CONNECT_IP_MTU {
                     return Err(anyhow!(
-                        "edge {} http3.connect_ip.mtu must be >= 1280",
+                        "edge {} http3.connect_ip.mtu must be >= {MIN_CONNECT_IP_MTU}",
                         edge.name
                     ));
                 }

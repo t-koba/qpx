@@ -176,7 +176,7 @@ pub struct ConnectIpConfig {
     #[serde(default)]
     pub allowed_destination_cidrs: Vec<String>,
     #[serde(default = "default_connect_ip_mtu")]
-    #[schemars(range(min = 1280))]
+    #[schemars(range(min = MIN_CONNECT_IP_MTU))]
     pub mtu: u16,
     #[serde(default = "default_connect_udp_idle_timeout_secs")]
     #[schemars(range(min = 1))]
@@ -190,8 +190,12 @@ pub struct ConnectIpConfig {
     pub wintun_dll: Option<String>,
 }
 
+/// IPv6 minimum link MTU, the smallest CONNECT-IP tunnel MTU that can carry
+/// IPv6 datagrams. The derived schema, the loader and the default share it.
+pub(crate) const MIN_CONNECT_IP_MTU: u16 = 1280;
+
 fn default_connect_ip_mtu() -> u16 {
-    1280
+    MIN_CONNECT_IP_MTU
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
