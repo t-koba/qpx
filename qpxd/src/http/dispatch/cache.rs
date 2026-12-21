@@ -336,21 +336,6 @@ mod incremental_tests {
     use super::*;
     use hyper::Request;
 
-    fn policy() -> qpx_core::config::CachePolicyConfig {
-        qpx_core::config::CachePolicyConfig {
-            enabled: true,
-            backend: "test".to_string(),
-            namespace: None,
-            default_ttl_secs: None,
-            max_object_bytes: 1024 * 1024,
-            allow_set_cookie_store: false,
-            allow_authorization_without_vary_store: false,
-            target_cdn_cache_control: false,
-            enable_cache_groups: false,
-            enable_partial_responses: false,
-        }
-    }
-
     fn request(method: Method, incremental: Option<&str>, body: Body) -> OwnerRequest<Body> {
         let mut builder = Request::builder()
             .method(method)
@@ -368,7 +353,7 @@ mod incremental_tests {
         let (_sender, body) = Body::channel();
         let result = prepare_query_aware_cache_key_pair(
             request(Method::QUERY, Some("?1"), body),
-            Some(&policy()),
+            Some(&crate::test_util::cache_test_policy()),
             "http",
             1024,
             Duration::from_millis(20),
@@ -384,7 +369,7 @@ mod incremental_tests {
     async fn incremental_true_query_allows_an_already_ended_body() {
         let (req, lookup, target) = prepare_query_aware_cache_key_pair(
             request(Method::QUERY, Some("?1"), Body::empty()),
-            Some(&policy()),
+            Some(&crate::test_util::cache_test_policy()),
             "http",
             1024,
             Duration::from_millis(20),
@@ -413,7 +398,7 @@ mod incremental_tests {
         ] {
             let (req, lookup, target) = prepare_query_aware_cache_key_pair(
                 request(Method::QUERY, value, Body::from("select 1")),
-                Some(&policy()),
+                Some(&crate::test_util::cache_test_policy()),
                 "http",
                 1024,
                 Duration::from_millis(20),
@@ -437,7 +422,7 @@ mod incremental_tests {
         let (_sender, body) = Body::channel();
         let (_, lookup, target) = prepare_query_aware_cache_key_pair(
             request(Method::GET, Some("?1"), body),
-            Some(&policy()),
+            Some(&crate::test_util::cache_test_policy()),
             "http",
             1024,
             Duration::from_millis(20),

@@ -370,28 +370,13 @@ mod tests {
         assert!(resolve_http_target(&missing, None).is_err());
     }
 
-    fn proxy_v2_header(src: SocketAddr, dst: SocketAddr) -> Vec<u8> {
-        let (SocketAddr::V4(src), SocketAddr::V4(dst)) = (src, dst) else {
-            panic!("test helper only supports ipv4");
-        };
-        let mut bytes = vec![
-            0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a, 0x21, 0x11,
-            0x00, 0x0c,
-        ];
-        bytes.extend_from_slice(&src.ip().octets());
-        bytes.extend_from_slice(&dst.ip().octets());
-        bytes.extend_from_slice(&src.port().to_be_bytes());
-        bytes.extend_from_slice(&dst.port().to_be_bytes());
-        bytes
-    }
-
     #[tokio::test]
     async fn xdp_proxy_v2_destination_resolver_uses_proxy_metadata_for_target() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let listen_addr = listener.local_addr().expect("listen addr");
         let payload = b"CONNECT example.com:443 HTTP/1.1\r\n\r\n".to_vec();
         let client_payload = payload.clone();
-        let proxy = proxy_v2_header(
+        let proxy = crate::test_util::proxy_v2_header(
             "10.2.3.4:41234".parse().expect("src"),
             "203.0.113.8:8443".parse().expect("dst"),
         );

@@ -662,21 +662,6 @@ async fn module_body_reentry_preserves_an_observed_stream_error() {
     assert!(response.body_mut().data().await.is_none());
 }
 
-fn cache_test_policy() -> qpx_core::config::CachePolicyConfig {
-    qpx_core::config::CachePolicyConfig {
-        enabled: true,
-        backend: "test".to_string(),
-        namespace: None,
-        default_ttl_secs: None,
-        max_object_bytes: 1024 * 1024,
-        allow_set_cookie_store: false,
-        allow_authorization_without_vary_store: false,
-        target_cdn_cache_control: false,
-        enable_cache_groups: false,
-        enable_partial_responses: false,
-    }
-}
-
 fn cache_test_context(
     policy: Option<qpx_core::config::CachePolicyConfig>,
     default_scheme: Option<&str>,
@@ -746,7 +731,7 @@ fn cache_request_key_adapts_live_and_frozen_requests() {
             expected
         );
     }
-    let policy = cache_test_policy();
+    let policy = crate::test_util::cache_test_policy();
 
     // The adapter forwards the method, target and first Host value to qpxd-cache,
     // whose own tests own authority normalization.

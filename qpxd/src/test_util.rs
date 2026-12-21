@@ -292,3 +292,35 @@ pub(crate) fn test_decision_service_config(name: &str, endpoint: String) -> Deci
         signal_extensions: serde_json::Value::Object(Default::default()),
     }
 }
+
+/// PROXY protocol v2 header for an IPv4 source/destination pair.
+pub(crate) fn proxy_v2_header(src: SocketAddr, dst: SocketAddr) -> Vec<u8> {
+    let (SocketAddr::V4(src), SocketAddr::V4(dst)) = (src, dst) else {
+        panic!("test helper only supports ipv4");
+    };
+    let mut bytes = vec![
+        0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a, 0x21, 0x11, 0x00,
+        0x0c,
+    ];
+    bytes.extend_from_slice(&src.ip().octets());
+    bytes.extend_from_slice(&dst.ip().octets());
+    bytes.extend_from_slice(&src.port().to_be_bytes());
+    bytes.extend_from_slice(&dst.port().to_be_bytes());
+    bytes
+}
+
+/// Minimal enabled cache policy shared by the cache dispatch tests.
+pub(crate) fn cache_test_policy() -> qpx_core::config::CachePolicyConfig {
+    qpx_core::config::CachePolicyConfig {
+        enabled: true,
+        backend: "test".to_string(),
+        namespace: None,
+        default_ttl_secs: None,
+        max_object_bytes: 1024 * 1024,
+        allow_set_cookie_store: false,
+        allow_authorization_without_vary_store: false,
+        target_cdn_cache_control: false,
+        enable_cache_groups: false,
+        enable_partial_responses: false,
+    }
+}

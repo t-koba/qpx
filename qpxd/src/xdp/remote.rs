@@ -59,21 +59,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    fn proxy_v2_header(src: SocketAddr, dst: SocketAddr) -> Vec<u8> {
-        let (SocketAddr::V4(src), SocketAddr::V4(dst)) = (src, dst) else {
-            panic!("test helper only supports ipv4");
-        };
-        let mut bytes = vec![
-            0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a, 0x21, 0x11,
-            0x00, 0x0c,
-        ];
-        bytes.extend_from_slice(&src.ip().octets());
-        bytes.extend_from_slice(&dst.ip().octets());
-        bytes.extend_from_slice(&src.port().to_be_bytes());
-        bytes.extend_from_slice(&dst.port().to_be_bytes());
-        bytes
-    }
-
     #[tokio::test]
     async fn resolve_remote_addr_with_xdp_dgram_uses_unspec_fallback() {
         for require_metadata in [false, true] {
@@ -82,7 +67,7 @@ mod tests {
                 .await
                 .expect("connect");
             let (stream, remote_addr) = listener.accept().await.expect("accept");
-            let mut proxy = proxy_v2_header(
+            let mut proxy = crate::test_util::proxy_v2_header(
                 "10.1.2.3:40123".parse().unwrap(),
                 "203.0.113.7:443".parse().unwrap(),
             );
@@ -132,7 +117,7 @@ mod tests {
         let listen_addr = listener.local_addr().expect("local addr");
         let payload = b"GET / HTTP/1.1\r\n\r\n".to_vec();
         let client_payload = payload.clone();
-        let proxy = proxy_v2_header(
+        let proxy = crate::test_util::proxy_v2_header(
             "10.1.2.3:40123".parse().expect("src"),
             "203.0.113.7:443".parse().expect("dst"),
         );
