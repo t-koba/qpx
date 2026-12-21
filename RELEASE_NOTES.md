@@ -70,6 +70,9 @@
 ## Configuration and operations
 
 - `qpxd schema` now prints the schema generated from the configuration types themselves: the same draft 2020-12 document with shared types under `$defs`, carrying each type's own bounds and descriptions.
+- The generated schema now publishes the loader's numeric bounds for cache sizes and
+  TTLs, response status ranges and endpoint lifecycle timings, so schema validation
+  agrees with what qpxd accepts.
 - `runtime.rate_limit_entry_ttl_secs` sets the idle TTL for request and byte rate-limit buckets (default `600` seconds).
 - `runtime.nameserver_cache_ttl_secs` sets the system nameserver list cache lifetime (default `60` seconds).
 - `runtime.dns_query_timeout_ms` bounds each DNS query stage during discovery (default `2000` ms),
