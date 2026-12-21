@@ -95,13 +95,13 @@ pub struct SseStreamingPolicy {
     #[schemars(range(min = 1))]
     pub idle_timeout_ms: u64,
     #[serde(default = "default_sse_max_stream_duration_ms")]
-    #[schemars(range(min = 1, max = 2592000000u64))]
+    #[schemars(range(min = 1, max = MAX_SSE_STREAM_DURATION_MS))]
     pub max_stream_duration_ms: u64,
     #[serde(default = "default_sse_max_line_bytes")]
-    #[schemars(range(min = 1, max = 65536))]
+    #[schemars(range(min = 1, max = MAX_SSE_LINE_BYTES))]
     pub max_line_bytes: usize,
     #[serde(default = "default_sse_max_event_id_bytes")]
-    #[schemars(range(min = 1, max = 4096))]
+    #[schemars(range(min = 1, max = MAX_SSE_EVENT_ID_BYTES))]
     pub max_event_id_bytes: usize,
 }
 
@@ -153,10 +153,10 @@ pub struct GrpcConfig {
     #[schemars(range(min = 1))]
     pub max_message_bytes: Option<u64>,
     #[serde(default)]
-    #[schemars(range(min = 1, max = 1048576))]
+    #[schemars(range(min = 1, max = MAX_GRPC_WEB_TRAILER_BYTES))]
     pub max_web_trailer_bytes: Option<u64>,
     #[serde(default)]
-    #[schemars(range(min = 1, max = 2592000000u64))]
+    #[schemars(range(min = 1, max = MAX_GRPC_STREAM_DURATION_MS))]
     pub max_stream_duration_ms: Option<u64>,
     #[serde(default)]
     pub observe_messages: Option<bool>,
@@ -350,10 +350,10 @@ pub struct RuntimeConfig {
     #[schemars(range(min = 1))]
     pub max_grpc_message_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_web_trailer_bytes")]
-    #[schemars(range(max = 1048576, min = 1))]
+    #[schemars(range(max = MAX_GRPC_WEB_TRAILER_BYTES, min = 1))]
     pub max_grpc_web_trailer_bytes: u64,
     #[serde(default = "default_runtime_max_grpc_stream_duration_ms")]
-    #[schemars(range(max = 2592000000u64, min = 1))]
+    #[schemars(range(max = MAX_GRPC_STREAM_DURATION_MS, min = 1))]
     pub max_grpc_stream_duration_ms: u64,
     #[serde(default)]
     pub sse: SseStreamingPolicy,
