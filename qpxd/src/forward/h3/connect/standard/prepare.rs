@@ -4,7 +4,7 @@ use super::super::{H3ConnectRuleContextInput, build_h3_connect_rule_context};
 use super::target::{H3ConnectTargetInput, prepare_h3_connect_target};
 use super::{H3ConnectAuditContext, PreparedH3Connect, send_h3_policy_response};
 use crate::destination::DestinationInputs;
-use crate::forward::connect::apply_connect_decision_service;
+use crate::forward::connect::decision_service::apply_connect_decision_service;
 #[cfg(feature = "auth-basic")]
 use crate::forward::h3::connect::finalize_h3_connect_auth_response;
 #[cfg(feature = "auth-basic")]

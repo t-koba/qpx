@@ -1,7 +1,7 @@
 use super::{
     ConnectPolicyContext, EvaluatedConnectPolicy, PrepareQpxConnectInput, PreparedQpxConnect,
 };
-use crate::forward::connect::apply_connect_decision_service;
+use crate::forward::connect::decision_service::apply_connect_decision_service;
 #[cfg(feature = "auth-basic")]
 use crate::forward::h3::connect::finalize_h3_connect_auth_response;
 use crate::forward::h3::connect::{H3ConnectRuleContextInput, build_h3_connect_rule_context};

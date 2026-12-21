@@ -29,7 +29,7 @@ use tracing::warn;
 mod admission;
 mod audit;
 mod connect_h2;
-mod decision_service;
+pub(in crate::forward) mod decision_service;
 mod extended;
 mod inspect;
 pub(crate) mod target;
@@ -44,7 +44,6 @@ use self::admission::{
 };
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;
-pub(super) use self::decision_service::apply_connect_decision_service;
 #[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
 pub(super) use self::inspect::listener_upstream_tls_settings;
 pub(super) use self::inspect::{
