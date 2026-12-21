@@ -7,6 +7,8 @@ use anyhow::{Result, anyhow};
 #[derive(Clone, Copy)]
 pub(crate) enum ConnectTargetKind {
     Tcp,
+    /// CONNECT-UDP is part of the HTTP/3 CONNECT support.
+    #[cfg(feature = "http3")]
     Udp,
 }
 
@@ -14,6 +16,7 @@ impl ConnectTargetKind {
     fn label(self) -> &'static str {
         match self {
             Self::Tcp => "CONNECT-TCP",
+            #[cfg(feature = "http3")]
             Self::Udp => "CONNECT-UDP",
         }
     }
