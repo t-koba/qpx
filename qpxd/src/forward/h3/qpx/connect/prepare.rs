@@ -338,10 +338,11 @@ async fn resolve_qpx_connect_target(
         response_send_timeout,
     } = input;
     if is_connect_tcp {
-        return resolve_qpx_connect_tcp_target(
+        return resolve_qpx_connect_stream_target(
             req_head,
             req_stream,
-            connect_tcp_cfg,
+            QpxConnectTargetKind::Tcp,
+            connect_tcp_cfg.and_then(|cfg| cfg.uri_template.as_deref()),
             req_authority,
             proxy_name,
             response_send_timeout,
@@ -349,10 +350,11 @@ async fn resolve_qpx_connect_target(
         .await;
     }
     if is_connect_udp {
-        return resolve_qpx_connect_udp_target(
+        return resolve_qpx_connect_stream_target(
             req_head,
             req_stream,
-            connect_udp_cfg,
+            QpxConnectTargetKind::Udp,
+            connect_udp_cfg.and_then(|cfg| cfg.uri_template.as_deref()),
             req_authority,
             proxy_name,
             response_send_timeout,
@@ -477,116 +479,84 @@ async fn resolve_qpx_connect_ip_target(
     }))
 }
 
-async fn resolve_qpx_connect_udp_target(
-    req_head: &qpx_core::http_message::Request<()>,
-    req_stream: &mut qpx_h3::RequestStream,
-    connect_udp_cfg: Option<&ConnectUdpConfig>,
-    req_authority: &str,
-    proxy_name: &str,
-    response_send_timeout: Duration,
-) -> Result<Option<ValidatedQpxConnectTarget>> {
-    let uri_template = connect_udp_cfg.and_then(|cfg| cfg.uri_template.as_deref());
-    let (host, port) = match parse_connect_udp_target(req_head.uri(), uri_template) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            return reject_bad_qpx_connect(
-                req_stream,
-                b"invalid CONNECT-UDP target",
-                proxy_name,
-                response_send_timeout,
-            )
-            .await;
-        }
-    };
-    let scheme = match validate_connect_udp_scheme(req_head.uri(), uri_template) {
-        Ok(scheme) => scheme,
-        Err(_) => {
-            let message = if req_head.uri().scheme_str().is_some() {
-                b"invalid CONNECT-UDP :scheme".as_slice()
-            } else {
-                b"missing CONNECT-UDP :scheme".as_slice()
-            };
-            return reject_bad_qpx_connect(req_stream, message, proxy_name, response_send_timeout)
-                .await;
-        }
-    };
-    if !scheme.eq_ignore_ascii_case("https") {
-        return reject_bad_qpx_connect(
-            req_stream,
-            b"invalid CONNECT-UDP :scheme",
-            proxy_name,
-            response_send_timeout,
-        )
-        .await;
-    }
-    let (authority_host, authority_port) =
-        match parse_connect_authority_with_default(req_authority, Some(443)) {
-            Ok(parsed) => parsed,
-            Err(_) => {
-                return reject_bad_qpx_connect(
-                    req_stream,
-                    b"invalid CONNECT-UDP authority",
-                    proxy_name,
-                    response_send_timeout,
-                )
-                .await;
-            }
-        };
-    let Some(path) = req_head.uri().path_and_query().map(|pq| pq.as_str()) else {
-        return reject_bad_qpx_connect(
-            req_stream,
-            b"missing CONNECT-UDP :path",
-            proxy_name,
-            response_send_timeout,
-        )
-        .await;
-    };
-    Ok(Some(ValidatedQpxConnectTarget {
-        host,
-        port,
-        authority_host_for_validation: authority_host,
-        authority_port_for_validation: authority_port,
-        auth_uri: format!("{scheme}://{req_authority}{path}"),
-    }))
+#[derive(Clone, Copy)]
+enum QpxConnectTargetKind {
+    Udp,
+    Tcp,
 }
 
-async fn resolve_qpx_connect_tcp_target(
+impl QpxConnectTargetKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Udp => "CONNECT-UDP",
+            Self::Tcp => "CONNECT-TCP",
+        }
+    }
+
+    fn parse_target(self, uri: &::http::Uri, uri_template: Option<&str>) -> Result<(String, u16)> {
+        match self {
+            Self::Udp => parse_connect_udp_target(uri, uri_template),
+            Self::Tcp => parse_connect_tcp_target(uri, uri_template),
+        }
+    }
+
+    fn validate_scheme<'a>(
+        self,
+        uri: &'a ::http::Uri,
+        uri_template: Option<&str>,
+    ) -> Result<&'a str> {
+        match self {
+            Self::Udp => validate_connect_udp_scheme(uri, uri_template),
+            Self::Tcp => validate_connect_tcp_scheme(uri, uri_template),
+        }
+    }
+}
+
+async fn resolve_qpx_connect_stream_target(
     req_head: &qpx_core::http_message::Request<()>,
     req_stream: &mut qpx_h3::RequestStream,
-    connect_tcp_cfg: Option<&ConnectTcpConfig>,
+    kind: QpxConnectTargetKind,
+    uri_template: Option<&str>,
     req_authority: &str,
     proxy_name: &str,
     response_send_timeout: Duration,
 ) -> Result<Option<ValidatedQpxConnectTarget>> {
-    let uri_template = connect_tcp_cfg.and_then(|cfg| cfg.uri_template.as_deref());
-    let (host, port) = match parse_connect_tcp_target(req_head.uri(), uri_template) {
+    let label = kind.label();
+    let (host, port) = match kind.parse_target(req_head.uri(), uri_template) {
         Ok(parsed) => parsed,
         Err(_) => {
+            let message = format!("invalid {label} target");
             return reject_bad_qpx_connect(
                 req_stream,
-                b"invalid CONNECT-TCP target",
+                message.as_bytes(),
                 proxy_name,
                 response_send_timeout,
             )
             .await;
         }
     };
-    let scheme = match validate_connect_tcp_scheme(req_head.uri(), uri_template) {
+    let scheme = match kind.validate_scheme(req_head.uri(), uri_template) {
         Ok(scheme) => scheme,
         Err(_) => {
             let message = if req_head.uri().scheme_str().is_some() {
-                b"invalid CONNECT-TCP :scheme".as_slice()
+                format!("invalid {label} :scheme")
             } else {
-                b"missing CONNECT-TCP :scheme".as_slice()
+                format!("missing {label} :scheme")
             };
-            return reject_bad_qpx_connect(req_stream, message, proxy_name, response_send_timeout)
-                .await;
+            return reject_bad_qpx_connect(
+                req_stream,
+                message.as_bytes(),
+                proxy_name,
+                response_send_timeout,
+            )
+            .await;
         }
     };
     if !scheme.eq_ignore_ascii_case("https") {
+        let message = format!("invalid {label} :scheme");
         return reject_bad_qpx_connect(
             req_stream,
-            b"invalid CONNECT-TCP :scheme",
+            message.as_bytes(),
             proxy_name,
             response_send_timeout,
         )
@@ -596,9 +566,10 @@ async fn resolve_qpx_connect_tcp_target(
         match parse_connect_authority_with_default(req_authority, Some(443)) {
             Ok(parsed) => parsed,
             Err(_) => {
+                let message = format!("invalid {label} authority");
                 return reject_bad_qpx_connect(
                     req_stream,
-                    b"invalid CONNECT-TCP authority",
+                    message.as_bytes(),
                     proxy_name,
                     response_send_timeout,
                 )
@@ -606,9 +577,10 @@ async fn resolve_qpx_connect_tcp_target(
             }
         };
     let Some(path) = req_head.uri().path_and_query().map(|pq| pq.as_str()) else {
+        let message = format!("missing {label} :path");
         return reject_bad_qpx_connect(
             req_stream,
-            b"missing CONNECT-TCP :path",
+            message.as_bytes(),
             proxy_name,
             response_send_timeout,
         )
