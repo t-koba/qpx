@@ -46,9 +46,73 @@ fn validator() -> &'static jsonschema::Validator {
     })
 }
 
-#[test]
-fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown() {
+/// The schema node at `path`, which must exist.
+fn field<'a>(schema: &'a serde_json::Value, path: &[&str]) -> &'a serde_json::Value {
+    let path = path.join("/");
+    ptr(schema, &path).unwrap_or_else(|| panic!("missing schema field {path}"))
+}
+
+/// The schema must accept or reject `config` exactly as expected.
+fn assert_schema(config: &serde_json::Value, valid: bool) {
+    assert_eq!(validator().is_valid(config), valid, "schema: {config}");
+}
+
+/// The loader must accept or reject `config` exactly as expected.
+fn assert_loader(config: &serde_json::Value, valid: bool) {
+    let loaded = load_via_loader(config);
+    assert_eq!(loaded.is_ok(), valid, "loader: {config}: {loaded:?}");
+}
+
+/// Schema and loader must both agree with `valid`.
+fn assert_bounds_agree(config: &serde_json::Value, valid: bool) {
+    assert_schema(config, valid);
+    assert_loader(config, valid);
+}
+
+/// Both the JSON Schema and the typed serde contract must agree with `valid`.
+fn assert_schema_and_serde_agree(config: &serde_json::Value, valid: bool) {
     let validator = validator();
+    assert_eq!(validator.is_valid(config), valid, "schema: {config}");
+    assert_eq!(
+        serde_json::from_value::<crate::config::Config>(config.clone()).is_ok(),
+        valid,
+        "serde: {config}"
+    );
+}
+
+/// Both the JSON Schema and the typed loader must agree with `valid`.
+fn assert_schema_and_loader_agree(config: &serde_json::Value, valid: bool, label: &str) {
+    let loaded = load_via_loader(config);
+    assert_eq!(loaded.is_ok(), valid, "{label} in {config}: {loaded:?}");
+    if valid {
+        assert!(
+            validator().is_valid(config),
+            "{label} schema rejected a valid config: {config}"
+        );
+    }
+}
+
+fn load_via_loader(
+    config: &serde_json::Value,
+) -> Result<crate::config::Config, crate::config::ConfigLoadError> {
+    // load_config_value takes the YAML value type (same pattern as the
+    // cache-runtime test below). The loader requires at least one edge, so
+    // give schema-minimal configs a plain forward edge (validates cleanly).
+    let mut config = config.clone();
+    if config["edges"]
+        .as_array()
+        .is_some_and(|edges| edges.is_empty())
+    {
+        config["edges"] = serde_json::json!([{
+            "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
+            "default_action": {"type": "direct"}
+        }]);
+    }
+    crate::config::load_config_value(serde_yaml::to_value(config).unwrap(), "boundary test")
+}
+
+#[test]
+fn canonical_schema_bearer_bounds_match_loader() {
     let bearer = |cache_max_entries| {
         serde_json::json!({
             "edges": [],
@@ -73,7 +137,7 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
         assert_schema_and_serde_agree(&config, true);
     }
     let config = bearer(0);
-    assert!(!validator.is_valid(&config), "schema accepted {config}");
+    assert_schema(&config, false);
 
     let jwt = serde_json::json!({
         "edges": [],
@@ -92,7 +156,7 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
             }
         }]}
     });
-    assert!(validator.is_valid(&jwt), "schema rejected {jwt}");
+    assert_schema(&jwt, true);
     for seconds in [301, 3600] {
         let config = serde_json::json!({
             "edges": [],
@@ -117,14 +181,10 @@ fn canonical_schema_bounds_bearer_cache_and_requires_positive_refresh_cooldown()
     let mut zero_refresh = jwt.clone();
     zero_refresh["security"]["identity_sources"][0]["bearer"]["source"]["jwks_refresh_cooldown_seconds"] =
         serde_json::json!(0);
-    assert!(
-        !validator.is_valid(&zero_refresh),
-        "schema accepted zero JWKS refresh cooldown"
-    );
-}
+    assert_schema(&zero_refresh, false);
 
-#[test]
-fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
+    // DPoP policy bounds; absent fields take defaults.
+
     let config = |dpop: serde_json::Value| {
         serde_json::json!({
             "edges": [{
@@ -206,7 +266,6 @@ fn canonical_schema_bounds_bearer_dpop_policy_match_loader() {
 
 #[test]
 fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
-    let validator = validator();
     let valid = serde_json::json!({
         "edges": [{
             "kind": "forward",
@@ -253,7 +312,7 @@ fn canonical_schema_tracks_transport_independent_connect_tcp_configuration() {
                 }
             }]
         });
-        assert!(validator.is_valid(&explicit), "schema rejected {explicit}");
+        assert_schema(&explicit, true);
         let loaded = serde_json::from_value::<crate::config::Config>(explicit).expect("config");
         let crate::config::EdgeConfig::Forward(edge) = &loaded.edges[0] else {
             panic!("forward edge");
@@ -346,22 +405,16 @@ fn canonical_schema_runtime_rejects_unknown_keys_like_loader() {
     // schema must reject unknown runtime keys too; otherwise schema-valid
     // configs fail to boot. Nested runtime objects (h3_request_body_drain,
     // sse) already reject unknown fields in both schema and serde.
-    let validator = validator();
     let config =
         serde_json::json!({"edges": [], "runtime": {"future_runtime_field": {"enabled": true}}});
-    assert!(!validator.is_valid(&config), "schema accepted {config}");
-    assert!(
-        load_via_loader(&config).is_err(),
-        "loader accepted {config}"
-    );
+    assert_bounds_agree(&config, false);
 }
 
 #[test]
-fn canonical_schema_minimums_match_loader_for_runtime_fields() {
+fn canonical_schema_runtime_bounds_match_loader() {
     // Every runtime field the loader rejects at 0 ("must be >= 1" in
     // validate/core.rs) must also reject 0/-1 in the canonical schema;
     // otherwise schema consumers accept configs the daemon refuses.
-    let validator = validator();
     const FIELDS: &[&str] = &[
         "acceptor_tasks_per_listener",
         "body_channel_capacity",
@@ -407,7 +460,7 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
     for field in FIELDS {
         for value in [serde_json::json!(0), serde_json::json!(-1)] {
             let config = serde_json::json!({"edges": [], "runtime": {(*field): value}});
-            assert!(!validator.is_valid(&config), "schema accepted {config}");
+            assert_schema(&config, false);
         }
         let config = serde_json::json!({"edges": [], "runtime": {(*field): 1}});
         assert_schema_and_serde_agree(&config, true);
@@ -418,95 +471,21 @@ fn canonical_schema_minimums_match_loader_for_runtime_fields() {
             "edges": [],
             "telemetry": {"metrics": {"listen": "127.0.0.1:9090", "max_concurrent_connections": value}}
         });
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "metrics config {config}"
-        );
+        assert_schema(&config, valid);
         if valid {
             assert!(serde_json::from_value::<crate::config::Config>(config).is_ok());
         }
     }
-}
 
-#[test]
-fn canonical_schema_metrics_io_timeout_matches_loader() {
-    // The schema must reject 0 exactly like the loader (>= 1 when set);
-    // otherwise schema consumers accept a timeout the daemon refuses.
-    let validator = validator();
-    for metrics in [
-        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": null}),
-        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 1}),
-        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 5000}),
-    ] {
-        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
-        assert_schema_and_serde_agree(&config, true);
-        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
-    }
-    for metrics in [
-        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 0}),
-        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": -1}),
-    ] {
-        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
-        assert!(!validator.is_valid(&config), "schema accepted {config}");
-        assert!(
-            load_via_loader(&config).is_err(),
-            "loader accepted {config}"
-        );
-    }
-}
+    // Protocol controls are bounded more tightly than plain integer ranges
+    // (validate/core.rs).
 
-/// Both the JSON Schema and the typed serde contract must agree with `valid`.
-fn assert_schema_and_serde_agree(config: &serde_json::Value, valid: bool) {
-    let validator = validator();
-    assert_eq!(validator.is_valid(config), valid, "schema: {config}");
-    assert_eq!(
-        serde_json::from_value::<crate::config::Config>(config.clone()).is_ok(),
-        valid,
-        "serde: {config}"
-    );
-}
-
-/// Both the JSON Schema and the typed loader must agree with `valid`.
-fn assert_schema_and_loader_agree(config: &serde_json::Value, valid: bool, label: &str) {
-    let loaded = load_via_loader(config);
-    assert_eq!(loaded.is_ok(), valid, "{label} in {config}: {loaded:?}");
-    if valid {
-        assert!(
-            validator().is_valid(config),
-            "{label} schema rejected a valid config: {config}"
-        );
-    }
-}
-
-fn load_via_loader(
-    config: &serde_json::Value,
-) -> Result<crate::config::Config, crate::config::ConfigLoadError> {
-    // load_config_value takes the YAML value type (same pattern as the
-    // cache-runtime test below). The loader requires at least one edge, so
-    // give schema-minimal configs a plain forward edge (validates cleanly).
-    let mut config = config.clone();
-    if config["edges"]
-        .as_array()
-        .is_some_and(|edges| edges.is_empty())
-    {
-        config["edges"] = serde_json::json!([{
-            "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
-            "default_action": {"type": "direct"}
-        }]);
-    }
-    crate::config::load_config_value(serde_yaml::to_value(config).unwrap(), "boundary test")
-}
-
-#[test]
-fn canonical_schema_h2_h3_window_bounds_match_loader() {
     // The loader (validate/core.rs) bounds these protocol controls more
     // tightly than plain integer ranges: h3_max_uni_streams >= 3 (control +
     // two QPACK streams) and <= u32::MAX, QUIC receive windows are 62-bit
     // varints (1..=2^62-1), and HTTP/2 initial windows are signed 31-bit
     // (1..=2^31-1). The exported schema must reject the same out-of-range
     // values, otherwise schema-valid configs fail to boot.
-    let validator = validator();
     // (field, below-min invalid, min valid, max valid, above-max invalid)
     let cases: &[(&str, u64, u64, u64, u64)] = &[
         (
@@ -549,45 +528,26 @@ fn canonical_schema_h2_h3_window_bounds_match_loader() {
     for field in ["max_concurrent", "timeout_ms"] {
         for (value, valid) in [(0_u64, false), (1_u64, true)] {
             let config = serde_json::json!({"edges": [], "runtime": {"h3_request_body_drain": {field: value}}});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "h3_request_body_drain.{field}={value} in {config}"
-            );
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "h3_request_body_drain.{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_bounds_agree(&config, valid);
         }
     }
     for &(field, below, min, max, above) in cases {
         for (value, valid) in [(below, false), (min, true), (max, true), (above, false)] {
             let config = serde_json::json!({"edges": [], "runtime": {field: value}});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "{field}={value} in {config}"
-            );
+            assert_schema(&config, valid);
             // Exercise the real loader (serde + validate_config), not just
             // deserialization: schema and loader must agree at every bound.
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_loader(&config, valid);
         }
     }
-}
 
-#[test]
-fn canonical_schema_runtime_maximums_match_loader() {
     // Loader caps (validate/core.rs): observed/retry body bytes at 64 MiB,
     // gRPC trailer bytes at 1 MiB, gRPC stream duration at 30 days. The
     // schema previously allowed usize/u64::MAX for all of them.
-    let validator = validator();
+
+    // Loader caps (validate/core.rs): observed/retry body bytes at 64 MiB,
+    // gRPC trailer bytes at 1 MiB, gRPC stream duration at 30 days. The
+    // schema previously allowed usize/u64::MAX for all of them.
     let cases: &[(&str, u64)] = &[
         (
             "max_reverse_retry_template_body_bytes",
@@ -613,187 +573,14 @@ fn canonical_schema_runtime_maximums_match_loader() {
     for &(field, max) in cases {
         for (value, valid) in [(max, true), (max + 1, false)] {
             let config = serde_json::json!({"edges": [], "runtime": {field: value}});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "{field}={value} in {config}"
-            );
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_bounds_agree(&config, valid);
         }
     }
-}
 
-#[test]
-fn canonical_schema_conditional_bounds_match_loader_gating() {
-    // Loader truth: the reverse-HTTP3 passthrough limits apply only when the
-    // reverse http3 section is enabled (validate/reverse.rs), and the
-    // exporter limits only when exporter.enabled
-    // (validate/observability.rs returns early otherwise). Absent `enabled`
-    // serde-defaults to false, so the schema encodes these as base minimum 0
-    // plus if/then on `enabled == true`. Log output rotation_count is
-    // validated unconditionally, so its minimum 1 stays unconditional.
+    // cache_writeback_concurrency defaults to 16 and is capped; the loader
+    // reports the field path when it rejects a value.
+
     let validator = validator();
-
-    // --- exporter: disabled (or absent `enabled`) accepts 0s in both ---
-    for exporter in [
-        serde_json::json!({
-            "enabled": false,
-            "shm_size_mb": 0,
-            "max_queue_events": 0,
-            "capture": {"max_chunk_bytes": 0},
-        }),
-        serde_json::json!({
-            "shm_size_mb": 0,
-            "max_queue_events": 0,
-            "capture": {"max_chunk_bytes": 0},
-        }),
-    ] {
-        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        let loaded = load_via_loader(&config);
-        assert!(
-            loaded.is_ok(),
-            "loader rejected disabled exporter {config}: {loaded:?}"
-        );
-    }
-
-    // --- exporter: enabled accepts 1s in both ---
-    let enabled_ones = serde_json::json!({
-        "edges": [],
-        "telemetry": {"exporter": {
-            "enabled": true,
-            "shm_size_mb": 1,
-            "max_queue_events": 1,
-            "capture": {"max_chunk_bytes": 1},
-        }},
-    });
-    assert!(
-        validator.is_valid(&enabled_ones),
-        "schema rejected {enabled_ones}"
-    );
-    assert!(
-        load_via_loader(&enabled_ones).is_ok(),
-        "loader rejected {enabled_ones}"
-    );
-
-    // --- exporter: enabled rejects each 0 in both ---
-    for (label, exporter) in [
-        (
-            "shm_size_mb",
-            serde_json::json!({"enabled": true, "shm_size_mb": 0}),
-        ),
-        (
-            "max_queue_events",
-            serde_json::json!({"enabled": true, "max_queue_events": 0}),
-        ),
-        (
-            "max_chunk_bytes",
-            serde_json::json!({"enabled": true, "capture": {"max_chunk_bytes": 0}}),
-        ),
-    ] {
-        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
-        let loaded = load_via_loader(&config);
-        assert!(loaded.is_err(), "loader accepted {label}=0 in {config}");
-    }
-
-    // --- reverse http3: minimal reverse edge carrying an http3 section ---
-    let reverse_edge_with_h3 = |h3: serde_json::Value| {
-        serde_json::json!({
-            "edges": [{
-                "kind": "reverse",
-                "name": "back",
-                "listen": "127.0.0.1:18080",
-                "routes": [{
-                    "match": {"host": ["api.example.com"], "path": ["/api/*"]},
-                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
-                }],
-                "http3": h3,
-            }],
-        })
-    };
-    let passthrough_zeros = serde_json::json!({
-        "passthrough_max_sessions": 0,
-        "passthrough_idle_timeout_secs": 0,
-        "passthrough_max_new_sessions_per_sec": 0,
-        "passthrough_min_client_bytes": 0,
-        "passthrough_max_amplification": 0,
-    });
-    let passthrough_ones = serde_json::json!({
-        "passthrough_max_sessions": 1,
-        "passthrough_idle_timeout_secs": 1,
-        "passthrough_max_new_sessions_per_sec": 1,
-        "passthrough_min_client_bytes": 1,
-        "passthrough_max_amplification": 1,
-    });
-
-    // Disabled http3 accepts 0s in both.
-    let mut disabled_h3 = passthrough_zeros.clone();
-    disabled_h3["enabled"] = serde_json::json!(false);
-    let config = reverse_edge_with_h3(disabled_h3);
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(
-        load_via_loader(&config).is_ok(),
-        "loader rejected disabled http3 {config}"
-    );
-
-    // Absent `enabled` (serde default false) accepts 0 in both.
-    let config = reverse_edge_with_h3(serde_json::json!({"passthrough_max_sessions": 0}));
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(
-        load_via_loader(&config).is_ok(),
-        "loader rejected absent-enabled http3 {config}"
-    );
-
-    // Enabled http3 accepts 1s in both.
-    let mut enabled_h3 = passthrough_ones.clone();
-    enabled_h3["enabled"] = serde_json::json!(true);
-    let config = reverse_edge_with_h3(enabled_h3);
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(
-        load_via_loader(&config).is_ok(),
-        "loader rejected enabled http3 with 1s {config}"
-    );
-
-    // Enabled http3 rejects each 0 in both.
-    for field in [
-        "passthrough_max_sessions",
-        "passthrough_idle_timeout_secs",
-        "passthrough_max_new_sessions_per_sec",
-        "passthrough_min_client_bytes",
-        "passthrough_max_amplification",
-    ] {
-        let mut h3 = passthrough_ones.clone();
-        h3["enabled"] = serde_json::json!(true);
-        h3[field] = serde_json::json!(0);
-        let config = reverse_edge_with_h3(h3);
-        let loaded = load_via_loader(&config);
-        assert!(loaded.is_err(), "loader accepted {field}=0 in {config}");
-    }
-
-    // --- rotation_count stays unconditional in both ---
-    for (value, valid) in [(0_u64, false), (1_u64, true)] {
-        for log in ["access_log", "audit_log"] {
-            let config =
-                serde_json::json!({"edges": [], "telemetry": {log: {"rotation_count": value}}});
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "{log}.rotation_count={value} loader agreement: {loaded:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn cache_writeback_concurrency_matches_schema_and_loader() {
-    let schema = input_schema_value();
-    let validator = jsonschema::validator_for(&schema).expect("canonical schema compiles");
     let base = serde_json::json!({"edges": [{
         "kind": "forward", "name": "forward", "listen": "127.0.0.1:18080",
         "default_action": {"type": "direct"}
@@ -834,7 +621,137 @@ fn cache_writeback_concurrency_matches_schema_and_loader() {
 }
 
 #[test]
-fn canonical_schema_telemetry_matches_serde_contract() {
+fn canonical_schema_conditional_bounds_match_loader_gating() {
+    // Loader truth: the reverse-HTTP3 passthrough limits apply only when the
+    // reverse http3 section is enabled (validate/reverse.rs), and the
+    // exporter limits only when exporter.enabled
+    // (validate/observability.rs returns early otherwise). Absent `enabled`
+    // serde-defaults to false, so the schema encodes these as base minimum 0
+    // plus if/then on `enabled == true`. Log output rotation_count is
+    // validated unconditionally, so its minimum 1 stays unconditional.
+
+    // --- exporter: disabled (or absent `enabled`) accepts 0s in both ---
+    for exporter in [
+        serde_json::json!({
+            "enabled": false,
+            "shm_size_mb": 0,
+            "max_queue_events": 0,
+            "capture": {"max_chunk_bytes": 0},
+        }),
+        serde_json::json!({
+            "shm_size_mb": 0,
+            "max_queue_events": 0,
+            "capture": {"max_chunk_bytes": 0},
+        }),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
+        assert_bounds_agree(&config, true);
+    }
+
+    // --- exporter: enabled accepts 1s in both ---
+    let enabled_ones = serde_json::json!({
+        "edges": [],
+        "telemetry": {"exporter": {
+            "enabled": true,
+            "shm_size_mb": 1,
+            "max_queue_events": 1,
+            "capture": {"max_chunk_bytes": 1},
+        }},
+    });
+    assert_bounds_agree(&enabled_ones, true);
+
+    // --- exporter: enabled rejects each 0 in both ---
+    for (_label, exporter) in [
+        (
+            "shm_size_mb",
+            serde_json::json!({"enabled": true, "shm_size_mb": 0}),
+        ),
+        (
+            "max_queue_events",
+            serde_json::json!({"enabled": true, "max_queue_events": 0}),
+        ),
+        (
+            "max_chunk_bytes",
+            serde_json::json!({"enabled": true, "capture": {"max_chunk_bytes": 0}}),
+        ),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"exporter": exporter}});
+        assert_loader(&config, false);
+    }
+
+    // --- reverse http3: minimal reverse edge carrying an http3 section ---
+    let reverse_edge_with_h3 = |h3: serde_json::Value| {
+        serde_json::json!({
+            "edges": [{
+                "kind": "reverse",
+                "name": "back",
+                "listen": "127.0.0.1:18080",
+                "routes": [{
+                    "match": {"host": ["api.example.com"], "path": ["/api/*"]},
+                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
+                }],
+                "http3": h3,
+            }],
+        })
+    };
+    let passthrough_zeros = serde_json::json!({
+        "passthrough_max_sessions": 0,
+        "passthrough_idle_timeout_secs": 0,
+        "passthrough_max_new_sessions_per_sec": 0,
+        "passthrough_min_client_bytes": 0,
+        "passthrough_max_amplification": 0,
+    });
+    let passthrough_ones = serde_json::json!({
+        "passthrough_max_sessions": 1,
+        "passthrough_idle_timeout_secs": 1,
+        "passthrough_max_new_sessions_per_sec": 1,
+        "passthrough_min_client_bytes": 1,
+        "passthrough_max_amplification": 1,
+    });
+
+    // Disabled http3 accepts 0s in both.
+    let mut disabled_h3 = passthrough_zeros.clone();
+    disabled_h3["enabled"] = serde_json::json!(false);
+    let config = reverse_edge_with_h3(disabled_h3);
+    assert_bounds_agree(&config, true);
+
+    // Absent `enabled` (serde default false) accepts 0 in both.
+    let config = reverse_edge_with_h3(serde_json::json!({"passthrough_max_sessions": 0}));
+    assert_bounds_agree(&config, true);
+
+    // Enabled http3 accepts 1s in both.
+    let mut enabled_h3 = passthrough_ones.clone();
+    enabled_h3["enabled"] = serde_json::json!(true);
+    let config = reverse_edge_with_h3(enabled_h3);
+    assert_bounds_agree(&config, true);
+
+    // Enabled http3 rejects each 0 in both.
+    for field in [
+        "passthrough_max_sessions",
+        "passthrough_idle_timeout_secs",
+        "passthrough_max_new_sessions_per_sec",
+        "passthrough_min_client_bytes",
+        "passthrough_max_amplification",
+    ] {
+        let mut h3 = passthrough_ones.clone();
+        h3["enabled"] = serde_json::json!(true);
+        h3[field] = serde_json::json!(0);
+        let config = reverse_edge_with_h3(h3);
+        assert_loader(&config, false);
+    }
+
+    // --- rotation_count stays unconditional in both ---
+    for (value, valid) in [(0_u64, false), (1_u64, true)] {
+        for log in ["access_log", "audit_log"] {
+            let config =
+                serde_json::json!({"edges": [], "telemetry": {log: {"rotation_count": value}}});
+            assert_loader(&config, valid);
+        }
+    }
+}
+
+#[test]
+fn canonical_schema_telemetry_matches_contract() {
     let valid = serde_json::json!({
         "edges": [],
         "telemetry": {
@@ -912,10 +829,43 @@ fn canonical_schema_telemetry_matches_serde_contract() {
     for malformed in malformed_nested_values {
         assert_schema_and_serde_agree(&malformed, false);
     }
+
+    // otel.sample_percent is capped at 100 by the loader; the schema
+    // previously had no maximum.
+
+    // Loader (validate/observability.rs) rejects otel.sample_percent > 100
+    // unconditionally; the schema previously had no maximum.
+    for (value, valid) in [(0_u64, true), (100_u64, true), (101_u64, false)] {
+        let config =
+            serde_json::json!({"edges": [], "telemetry": {"otel": {"sample_percent": value}}});
+        assert_bounds_agree(&config, valid);
+    }
+
+    // metrics.io_timeout_ms must reject 0 exactly like the loader
+    // (>= 1 when set).
+
+    // The schema must reject 0 exactly like the loader (>= 1 when set);
+    // otherwise schema consumers accept a timeout the daemon refuses.
+    for metrics in [
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": null}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 1}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 5000}),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
+        assert_schema_and_serde_agree(&config, true);
+        assert_loader(&config, true);
+    }
+    for metrics in [
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": 0}),
+        serde_json::json!({"listen": "127.0.0.1:9090", "io_timeout_ms": -1}),
+    ] {
+        let config = serde_json::json!({"edges": [], "telemetry": {"metrics": metrics}});
+        assert_bounds_agree(&config, false);
+    }
 }
 
 #[test]
-fn canonical_schema_security_matches_serde_root_contract() {
+fn canonical_schema_security_matches_contract() {
     let valid = serde_json::json!({
         "edges": [],
         "security": {
@@ -940,11 +890,81 @@ fn canonical_schema_security_matches_serde_root_contract() {
         "security": {"auth": null}
     });
     assert_schema_and_serde_agree(&null_non_optional_field, false);
+
+    // auth is basic-only and strict about unknown fields.
+
+    for (config, valid) in [
+        (serde_json::json!({"edges": []}), true),
+        (
+            serde_json::json!({
+                "edges": [],
+                "security": {"auth": {"users": [{"username": "alice", "password": "secret"}]}}
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice"}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": " "}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": "secret", "ha1": "00"}]}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"ldap": {}}}}),
+            false,
+        ),
+        (
+            serde_json::json!({"edges": [], "security": {"auth": {"digest_nonce_ttl_secs": 300}}}),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"require": ["local"]}}]
+                }]
+            }),
+            true,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"require": ["ldap"]}}]
+                }]
+            }),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "edges": [{
+                    "kind": "forward",
+                    "name": "edge",
+                    "listen": "127.0.0.1:8080",
+                    "default_action": {"type": "direct"},
+                    "rules": [{"name": "auth", "auth": {"groups": ["ops"]}}]
+                }]
+            }),
+            false,
+        ),
+    ] {
+        assert_loader(&config, valid);
+    }
 }
 
 #[test]
 fn canonical_schema_identity_sources_match_loader() {
-    let validator = validator();
     let valid = serde_json::json!({
         "edges": [],
         "security": {
@@ -1017,7 +1037,7 @@ fn canonical_schema_identity_sources_match_loader() {
             ]
         }
     });
-    assert!(validator.is_valid(&valid), "schema rejected {valid}");
+    assert_schema(&valid, true);
     assert_eq!(
         load_via_loader(&valid).is_ok(),
         cfg!(feature = "tls-rustls")
@@ -1079,15 +1099,11 @@ fn canonical_schema_identity_sources_match_loader() {
             }}
         }]}
     });
-    assert!(
-        load_via_loader(&invalid_algorithm).is_err(),
-        "loader accepted {invalid_algorithm}"
-    );
+    assert_loader(&invalid_algorithm, false);
 }
 
 #[test]
 fn canonical_schema_signed_assertion_matches_loader() {
-    let validator = validator();
     let config = |assertion: serde_json::Value| {
         serde_json::json!({
             "edges": [],
@@ -1124,20 +1140,12 @@ fn canonical_schema_signed_assertion_matches_loader() {
             "idp": "idp"
         }
     }));
-    assert!(validator.is_valid(&valid), "schema rejected {valid}");
-    assert!(load_via_loader(&valid).is_ok(), "loader rejected {valid}");
+    assert_bounds_agree(&valid, true);
 
     let mut zero_skew = valid.clone();
     zero_skew["security"]["identity_sources"][0]["assertion"]["clock_skew_seconds"] =
         serde_json::json!(0);
-    assert!(
-        validator.is_valid(&zero_skew),
-        "schema rejected {zero_skew}"
-    );
-    assert!(
-        load_via_loader(&zero_skew).is_ok(),
-        "loader rejected {zero_skew}"
-    );
+    assert_bounds_agree(&zero_skew, true);
 
     for invalid in [
         config(serde_json::json!({
@@ -1174,10 +1182,7 @@ fn canonical_schema_signed_assertion_matches_loader() {
             "claims": {"user_from_sub": true, "unknown_claim": "x"}
         })),
     ] {
-        assert!(
-            load_via_loader(&invalid).is_err(),
-            "loader accepted {invalid}"
-        );
+        assert_loader(&invalid, false);
     }
 
     let invalid_algorithm = config(serde_json::json!({
@@ -1186,29 +1191,30 @@ fn canonical_schema_signed_assertion_matches_loader() {
         "algorithms": ["PS256"],
         "claims": {"user_from_sub": true}
     }));
-    assert!(
-        load_via_loader(&invalid_algorithm).is_err(),
-        "loader accepted {invalid_algorithm}"
-    );
-    assert!(
-        load_via_loader(&invalid_algorithm).is_err(),
-        "loader accepted {invalid_algorithm}"
-    );
+    assert_loader(&invalid_algorithm, false);
 }
 
 #[test]
 fn canonical_schema_exposes_acme_dns_hook_deadline() {
     let schema = input_schema_value();
     assert_eq!(
-        ptr(&schema, "/properties/acme/anyOf/0/$ref").and_then(serde_json::Value::as_str),
+        field(&schema, &["properties", "acme", "anyOf", "0", "$ref"]).as_str(),
         Some("#/$defs/AcmeConfig")
     );
     assert_eq!(
-        ptr(
+        field(
             &schema,
-            "/$defs/AcmeConfig/properties/dns_hook/properties/timeout_secs/minimum"
+            &[
+                "$defs",
+                "AcmeConfig",
+                "properties",
+                "dns_hook",
+                "properties",
+                "timeout_secs",
+                "minimum"
+            ]
         )
-        .and_then(serde_json::Value::as_u64),
+        .as_u64(),
         Some(1)
     );
     // Configurable ACME failure backoff bounds reject 0 like the loader.
@@ -1223,18 +1229,17 @@ fn canonical_schema_exposes_acme_dns_hook_deadline() {
             "schema minimum for {field}",
         );
     }
-    let validator = validator();
     for value in [serde_json::json!(0), serde_json::json!(-1)] {
         for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
             let config = serde_json::json!({"edges": [], "acme": {(field): value}});
-            assert!(!validator.is_valid(&config), "schema accepted {config}");
+            assert_schema(&config, false);
         }
     }
     for field in ["failure_backoff_initial_secs", "failure_backoff_max_secs"] {
         let config = serde_json::json!({"edges": [], "acme": {(field): 1}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert_schema(&config, true);
         let config = serde_json::json!({"edges": [], "acme": {(field): serde_json::Value::Null}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
+        assert_schema(&config, true);
     }
 }
 
@@ -1518,7 +1523,7 @@ fn canonical_schema_accepts_null_for_optional_fields() {
 }
 
 #[test]
-fn canonical_schema_http_module_matches_serde_envelope() {
+fn canonical_schema_http_modules_match_loader() {
     let schema = input_schema_value();
     assert_eq!(ptr(&schema, "/required"), None, "no root field is required");
     let http_module = ptr(&schema, "/$defs/HttpModuleConfig").expect("httpModule schema");
@@ -1553,6 +1558,233 @@ settings:
     .expect("minimal settings module");
     assert_eq!(minimal.r#type, "response_compression");
     assert!(minimal.settings.get("min_body_bytes").is_some());
+
+    // Loader (validate/rules/http_modules.rs) bounds each module type's
+    // parsed settings: compression levels/counts, subrequest timeout and
+    // required max_response_bytes, and cache_purge response_status. Other
+    // types and absent settings stay permissive on both sides.
+
+    // Loader (validate/rules/http_modules.rs) bounds each module type's
+    // parsed settings: compression levels/counts, subrequest timeout and
+    // required max_response_bytes, and cache_purge response_status. Other
+    // types and absent settings stay permissive on both sides.
+    // cache_purge modules require cache.enabled on the edge
+    // (validate/listeners.rs), so every case carries an enabled cache.
+    let config_with = |module_type: &str, settings: serde_json::Value| {
+        serde_json::json!({
+            "caches": [{"name": "c1", "endpoint": "redis://127.0.0.1:6379"}],
+            "edges": [{
+                "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"},
+                "cache": {"enabled": true, "backend": "c1"},
+                "http_modules": [{"type": module_type, "settings": settings}],
+            }],
+        })
+    };
+    for (settings, valid, label) in [
+        (
+            serde_json::json!({"min_body_bytes": 0}),
+            false,
+            "min_body_bytes=0",
+        ),
+        (
+            serde_json::json!({"min_body_bytes": 1}),
+            true,
+            "min_body_bytes=1",
+        ),
+        (
+            serde_json::json!({"max_body_bytes": 0}),
+            false,
+            "max_body_bytes=0",
+        ),
+        (
+            serde_json::json!({"gzip_level": 10}),
+            false,
+            "gzip_level=10",
+        ),
+        (serde_json::json!({"gzip_level": 9}), true, "gzip_level=9"),
+        (
+            serde_json::json!({"brotli_level": 12}),
+            false,
+            "brotli_level=12",
+        ),
+        (
+            serde_json::json!({"zstd_level": 23}),
+            false,
+            "zstd_level=23",
+        ),
+        (
+            serde_json::json!({"zstd_level": -1}),
+            false,
+            "zstd_level=-1",
+        ),
+        (serde_json::json!({"zstd_level": 22}), true, "zstd_level=22"),
+        (
+            serde_json::json!({"worker_count": 0}),
+            false,
+            "worker_count=0",
+        ),
+        (
+            serde_json::json!({"worker_count": 256}),
+            true,
+            "worker_count=256",
+        ),
+        (
+            serde_json::json!({"worker_count": 257}),
+            false,
+            "worker_count=257",
+        ),
+        // Integral decimals satisfy the schema's integer type and must
+        // load identically; range validation still applies.
+        (
+            serde_json::json!({"worker_count": 1.0}),
+            true,
+            "worker_count=1.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 256.0}),
+            true,
+            "worker_count=256.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 257.0}),
+            false,
+            "worker_count=257.0",
+        ),
+        (
+            serde_json::json!({"worker_count": 0.0}),
+            false,
+            "worker_count=0.0",
+        ),
+    ] {
+        let config = config_with("response_compression", settings);
+        assert_schema_and_loader_agree(&config, valid, label);
+    }
+    // Integer type agreement: explicit null and fractional values cannot
+    // deserialize as the loader's integer settings (usize/u32/i32) and must
+    // fail the schema too; omitted fields take loader defaults and stay valid.
+    for field in [
+        "min_body_bytes",
+        "max_body_bytes",
+        "gzip_level",
+        "brotli_level",
+        "zstd_level",
+        "worker_count",
+    ] {
+        for (value, _label) in [
+            (serde_json::Value::Null, format!("{field}=null")),
+            (serde_json::json!(1.5), format!("{field}=1.5")),
+        ] {
+            let mut settings = serde_json::Map::new();
+            settings.insert(field.to_string(), value);
+            let config = config_with("response_compression", serde_json::Value::Object(settings));
+            assert_loader(&config, false);
+        }
+    }
+    // Omitted compression fields take defaults in both.
+    for settings in [
+        serde_json::json!({}),
+        serde_json::json!({"min_body_bytes": 1, "worker_count": 1}),
+    ] {
+        let config = config_with("response_compression", settings.clone());
+        assert_bounds_agree(&config, true);
+    }
+    let subrequest_base = serde_json::json!({
+        "name": "auth",
+        "phase": "request_headers",
+        "url": "https://auth.example.test/check",
+        "allowed_schemes": ["https"],
+        "allowed_hosts": ["auth.example.test"],
+        "max_response_bytes": 1024,
+    });
+    let subrequest_with = |key: &str, value: serde_json::Value| {
+        let mut settings = subrequest_base.clone();
+        settings[key] = value;
+        settings
+    };
+    for (settings, valid, label) in [
+        (
+            subrequest_with("timeout_ms", serde_json::json!(0)),
+            false,
+            "timeout_ms=0",
+        ),
+        (
+            subrequest_with("timeout_ms", serde_json::json!(1)),
+            true,
+            "timeout_ms=1",
+        ),
+        (
+            subrequest_with("max_response_bytes", serde_json::json!(0)),
+            false,
+            "max_response_bytes=0",
+        ),
+        (
+            subrequest_with("max_response_bytes", serde_json::Value::Null),
+            false,
+            "max_response_bytes=null",
+        ),
+        (
+            {
+                let mut settings = subrequest_base.clone();
+                settings
+                    .as_object_mut()
+                    .expect("settings object")
+                    .remove("max_response_bytes");
+                settings
+            },
+            false,
+            "max_response_bytes missing",
+        ),
+    ] {
+        let config = config_with("subrequest", settings);
+        assert_schema_and_loader_agree(&config, valid, label);
+    }
+    for (status, valid) in [
+        (199_u64, false),
+        (200_u64, true),
+        (599_u64, true),
+        (600_u64, false),
+    ] {
+        let config = config_with(
+            "cache_purge",
+            serde_json::json!({"response_status": status}),
+        );
+        assert_loader(&config, valid);
+    }
+    // cache_purge response_status is a non-optional u16: null and fractions
+    // fail loader deserialization and must fail the schema too; omitted
+    // takes the 204 default and stays valid.
+    for value in [serde_json::Value::Null, serde_json::json!(200.5)] {
+        let config = config_with("cache_purge", serde_json::json!({"response_status": value}));
+        assert_loader(&config, false);
+    }
+    // Integral decimals (200.0) satisfy the schema's integer type and
+    // must load identically for the u16 status; fractions, negatives and
+    // out-of-range values stay rejected on both sides.
+    for (status, valid) in [
+        (200.0_f64, true),
+        (599.0_f64, true),
+        (199.0_f64, false),
+        (600.0_f64, false),
+        (-200.0_f64, false),
+    ] {
+        let config = config_with(
+            "cache_purge",
+            serde_json::json!({"response_status": status}),
+        );
+        assert_loader(&config, valid);
+    }
+    for settings in [
+        serde_json::json!({}),
+        serde_json::json!({"response_status": 204}),
+    ] {
+        let config = config_with("cache_purge", settings.clone());
+        assert_bounds_agree(&config, true);
+    }
+    // Unrelated module types ignore these settings bounds on both sides.
+    let config = config_with("other_module", serde_json::json!({"gzip_level": 99}));
+    assert_schema(&config, true);
+    assert_loader(&config, true);
 }
 
 #[test]
@@ -1626,10 +1858,10 @@ fn canonical_schema_exposes_streaming_grpc_and_sse_knobs() {
 }
 
 #[test]
-fn canonical_schema_exposes_browser_origin_policies() {
+fn canonical_schema_http_policy_matches_loader() {
     let schema = input_schema_value();
-    let properties = ptr(&schema, "/$defs/HttpPolicyConfig/properties")
-        .and_then(serde_json::Value::as_object)
+    let properties = field(&schema, &["$defs", "HttpPolicyConfig", "properties"])
+        .as_object()
         .expect("HTTP policy properties");
     for name in [
         "cors",
@@ -1642,24 +1874,40 @@ fn canonical_schema_exposes_browser_origin_policies() {
         assert!(properties.contains_key(name), "missing {name} schema");
     }
     assert_eq!(
-        ptr(&schema,
-            "/$defs/HttpPolicyConfig/properties/client_certificate/properties/max_certificate_bytes/minimum")
-            .and_then(serde_json::Value::as_u64),
+        field(
+            &schema,
+            &[
+                "$defs",
+                "HttpPolicyConfig",
+                "properties",
+                "client_certificate",
+                "properties",
+                "max_certificate_bytes",
+                "minimum"
+            ]
+        )
+        .as_u64(),
         Some(1)
     );
     assert_eq!(
-        ptr(
+        field(
             &schema,
-            "/$defs/HttpPolicyConfig/properties/reporting_collector/properties/max_reports/minimum"
+            &[
+                "$defs",
+                "HttpPolicyConfig",
+                "properties",
+                "reporting_collector",
+                "properties",
+                "max_reports",
+                "minimum"
+            ]
         )
-        .and_then(serde_json::Value::as_u64),
+        .as_u64(),
         Some(1)
     );
-}
 
-#[test]
-fn canonical_schema_accepts_hsts_max_age_zero() {
-    let validator = validator();
+    // hsts max_age_seconds accepts 0 (clears the policy) in both.
+
     let config = serde_json::json!({
         "edges": [{
             "kind": "reverse",
@@ -1672,12 +1920,10 @@ fn canonical_schema_accepts_hsts_max_age_zero() {
             }]
         }]
     });
-    assert!(validator.is_valid(&config));
-}
+    assert_schema(&config, true);
 
-#[test]
-fn response_priority_is_boolean_on_forward_and_reverse_edges() {
-    let validator = validator();
+    // http3.response_priority_enabled is a boolean on both edge kinds.
+
     for mut edge in [
         serde_json::json!({"kind":"forward", "default_action":{"type":"direct"}}),
         serde_json::json!({"kind":"reverse"}),
@@ -1686,31 +1932,9 @@ fn response_priority_is_boolean_on_forward_and_reverse_edges() {
         edge["listen"] = "127.0.0.1:8443".into();
         edge["http3"] = serde_json::json!({"enabled":true, "response_priority_enabled":true});
         let mut config = serde_json::json!({"edges":[edge]});
-        assert!(validator.is_valid(&config), "{config}");
+        assert_schema(&config, true);
         config["edges"][0]["http3"]["response_priority_enabled"] = "true".into();
-        assert!(!validator.is_valid(&config), "{config}");
-    }
-}
-
-#[test]
-fn canonical_schema_otel_sample_percent_matches_loader() {
-    // Loader (validate/observability.rs) rejects otel.sample_percent > 100
-    // unconditionally; the schema previously had no maximum.
-    let validator = validator();
-    for (value, valid) in [(0_u64, true), (100_u64, true), (101_u64, false)] {
-        let config =
-            serde_json::json!({"edges": [], "telemetry": {"otel": {"sample_percent": value}}});
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "otel.sample_percent={value} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "otel.sample_percent={value} loader agreement: {loaded:?}"
-        );
+        assert_schema(&config, false);
     }
 }
 
@@ -1721,221 +1945,108 @@ fn canonical_schema_decision_service_bounds_match_loader() {
     // capability.constraints.max_timeout_override_ms,
     // cache.max_entries and cache.ttl_ms >= 1 when set. The schema
     // previously left `decisions` fully permissive.
-    let validator = validator();
+    fn set(value: &mut serde_json::Value, path: &[&str], new: serde_json::Value) {
+        let (last, parents) = path.split_last().expect("non-empty path");
+        let mut node = value;
+        for key in parents {
+            node = node
+                .as_object_mut()
+                .expect("object path")
+                .entry(*key)
+                .or_insert_with(|| serde_json::json!({}));
+        }
+        node[*last] = new;
+    }
     let service_with = |service: serde_json::Value| serde_json::json!({"edges": [], "security": {"decisions": {"services": [service]}}});
-    let mut base = serde_json::json!({
+    let base = serde_json::json!({
         "name": "d", "endpoint": "https://decider.example.test",
         "contract": {"driver": "authzen", "profile_id": "p", "schemas": {}},
     });
-    for (mutate, value_label, valid) in [
+    let cases: &[(&[&str], serde_json::Value, bool)] = &[
+        (&["timeout_ms"], serde_json::json!(0), false),
+        (&["timeout_ms"], serde_json::json!(1), true),
+        (&["max_response_bytes"], serde_json::json!(0), false),
+        (&["max_response_bytes"], serde_json::json!(1), true),
         (
-            Box::new(|service: &mut serde_json::Value| {
-                service["timeout_ms"] = serde_json::json!(0);
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "timeout_ms=0",
+            &["capability", "constraints", "max_timeout_override_ms"],
+            serde_json::json!(0),
             false,
         ),
         (
-            Box::new(|service: &mut serde_json::Value| {
-                service["timeout_ms"] = serde_json::json!(1);
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "timeout_ms=1",
+            &["capability", "constraints", "max_timeout_override_ms"],
+            serde_json::json!(1),
             true,
         ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["max_response_bytes"] = serde_json::json!(0);
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "max_response_bytes=0",
-            false,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["max_response_bytes"] = serde_json::json!(1);
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "max_response_bytes=1",
-            true,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["capability"] =
-                    serde_json::json!({"constraints": {"max_timeout_override_ms": 0}});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "max_timeout_override_ms=0",
-            false,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["capability"] =
-                    serde_json::json!({"constraints": {"max_timeout_override_ms": 1}});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "max_timeout_override_ms=1",
-            true,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["cache"] = serde_json::json!({"max_entries": 0});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "cache.max_entries=0",
-            false,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["cache"] = serde_json::json!({"max_entries": 1});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "cache.max_entries=1",
-            true,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["cache"] = serde_json::json!({"ttl_ms": 0});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "cache.ttl_ms=0",
-            false,
-        ),
-        (
-            Box::new(|service: &mut serde_json::Value| {
-                service["cache"] = serde_json::json!({"ttl_ms": 1});
-            }) as Box<dyn Fn(&mut serde_json::Value)>,
-            "cache.ttl_ms=1",
-            true,
-        ),
-    ] {
+        (&["cache", "max_entries"], serde_json::json!(0), false),
+        (&["cache", "max_entries"], serde_json::json!(1), true),
+        (&["cache", "ttl_ms"], serde_json::json!(0), false),
+        (&["cache", "ttl_ms"], serde_json::json!(1), true),
+    ];
+    for (path, value, valid) in cases {
         let mut service = base.clone();
-        mutate(&mut service);
-        let config = service_with(service);
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "{value_label} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "{value_label} loader agreement: {loaded:?}"
-        );
+        set(&mut service, path, value.clone());
+        assert_bounds_agree(&service_with(service), *valid);
     }
     // Absent fields (defaults / None) are accepted by both, including
     // explicit null for the Option cache/constraint fields.
-    let config = service_with(base.clone());
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-    base["capability"] = serde_json::json!({"constraints": {"max_timeout_override_ms": null}});
-    base["cache"] = serde_json::json!({"max_entries": null, "ttl_ms": null});
-    let config = service_with(base);
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-}
-
-#[test]
-fn canonical_schema_auth_is_basic_only_and_strict() {
-    for (config, valid) in [
-        (serde_json::json!({"edges": []}), true),
-        (
-            serde_json::json!({
-                "edges": [],
-                "security": {"auth": {"users": [{"username": "alice", "password": "secret"}]}}
-            }),
-            true,
-        ),
-        (
-            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice"}]}}}),
-            false,
-        ),
-        (
-            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": " "}]}}}),
-            false,
-        ),
-        (
-            serde_json::json!({"edges": [], "security": {"auth": {"users": [{"username": "alice", "password": "secret", "ha1": "00"}]}}}),
-            false,
-        ),
-        (
-            serde_json::json!({"edges": [], "security": {"auth": {"ldap": {}}}}),
-            false,
-        ),
-        (
-            serde_json::json!({"edges": [], "security": {"auth": {"digest_nonce_ttl_secs": 300}}}),
-            false,
-        ),
-        (
-            serde_json::json!({
-                "edges": [{
-                    "kind": "forward",
-                    "name": "edge",
-                    "listen": "127.0.0.1:8080",
-                    "default_action": {"type": "direct"},
-                    "rules": [{"name": "auth", "auth": {"require": ["local"]}}]
-                }]
-            }),
-            true,
-        ),
-        (
-            serde_json::json!({
-                "edges": [{
-                    "kind": "forward",
-                    "name": "edge",
-                    "listen": "127.0.0.1:8080",
-                    "default_action": {"type": "direct"},
-                    "rules": [{"name": "auth", "auth": {"require": ["ldap"]}}]
-                }]
-            }),
-            false,
-        ),
-        (
-            serde_json::json!({
-                "edges": [{
-                    "kind": "forward",
-                    "name": "edge",
-                    "listen": "127.0.0.1:8080",
-                    "default_action": {"type": "direct"},
-                    "rules": [{"name": "auth", "auth": {"groups": ["ops"]}}]
-                }]
-            }),
-            false,
-        ),
-    ] {
-        let loaded = load_via_loader(&config);
-        assert_eq!(loaded.is_ok(), valid, "loader: {config}: {loaded:?}");
-    }
+    assert_bounds_agree(&service_with(base.clone()), true);
+    let mut nulls = base;
+    set(
+        &mut nulls,
+        &["capability", "constraints", "max_timeout_override_ms"],
+        serde_json::Value::Null,
+    );
+    set(
+        &mut nulls,
+        &["cache", "max_entries"],
+        serde_json::Value::Null,
+    );
+    set(&mut nulls, &["cache", "ttl_ms"], serde_json::Value::Null);
+    assert_bounds_agree(&service_with(nulls), true);
 }
 
 #[test]
 fn canonical_schema_destination_confidence_matches_loader() {
-    // Loader (validate/security.rs validate_destination_min_confidence)
-    // rejects min_confidence.* > 100; each field is optional.
-    let validator = validator();
+    // Loader (validate/security.rs) caps min_confidence.* at 100 for
+    // destination defaults and for edge/route resolution overrides; each
+    // field is optional.
     for field in ["category", "reputation", "application"] {
         for (value, valid) in [(100_u64, true), (101_u64, false)] {
             let mut confidence = serde_json::Map::new();
             confidence.insert(field.to_string(), serde_json::json!(value));
             let config = serde_json::json!({"edges": [], "security": {
                 "destination": {"defaults": {"min_confidence": confidence}}}});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "min_confidence.{field}={value} in {config}"
-            );
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "min_confidence.{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_bounds_agree(&config, valid);
         }
     }
     let config = serde_json::json!({"edges": [], "security": {
         "destination": {"defaults": {"min_confidence": {}}}}});
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
+    assert_bounds_agree(&config, true);
+
+    for (value, valid) in [(100_u64, true), (101_u64, false)] {
+        let config = serde_json::json!({"edges": [
+            {
+                "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
+                "default_action": {"type": "direct"},
+                "destination_resolution": {"min_confidence": {"category": value}},
+            },
+            {
+                "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
+                "routes": [{
+                    "match": {"host": ["api.example.test"], "path": ["/api/*"]},
+                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
+                    "destination_resolution": {"min_confidence": {"reputation": value}},
+                }],
+            },
+        ]});
+        assert_bounds_agree(&config, valid);
+    }
 }
 
 #[test]
 fn canonical_schema_http_guard_profile_limits_match_loader() {
     // Loader (validate/security.rs validate_http_guard_profiles) rejects
     // each limit == 0 when set; every limit is optional.
-    let validator = validator();
     let sections: &[(&str, &[&str])] = &[
         (
             "limits",
@@ -1964,17 +2075,7 @@ fn canonical_schema_http_guard_profile_limits_match_loader() {
                 let config = serde_json::json!({"edges": [], "http": {
                     "guard_profiles": [{
                         "name": "g", section: section_map}]}});
-                assert_eq!(
-                    validator.is_valid(&config),
-                    valid,
-                    "guard_profiles.{section}.{field}={value} in {config}"
-                );
-                let loaded = load_via_loader(&config);
-                assert_eq!(
-                    loaded.is_ok(),
-                    valid,
-                    "guard_profiles.{section}.{field}={value} loader agreement: {loaded:?}"
-                );
+                assert_bounds_agree(&config, valid);
             }
         }
     }
@@ -1984,56 +2085,15 @@ fn canonical_schema_http_guard_profile_limits_match_loader() {
         serde_json::json!({"name": "g", "limits": {"header_count": null}}),
     ] {
         let config = serde_json::json!({"edges": [], "http": {"guard_profiles": [profile]}});
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(load_via_loader(&config).is_ok());
+        assert_schema(&config, true);
+        assert_loader(&config, true);
     }
 }
 
 #[test]
-fn canonical_schema_destination_override_confidence_matches_loader() {
-    // Loader (validate/security.rs validate_destination_resolution_override)
-    // applies the same min_confidence.* <= 100 cap to edge and route
-    // destination_resolution overrides; each field is optional.
-    let validator = validator();
-    for (value, valid) in [(100_u64, true), (101_u64, false)] {
-        let config = serde_json::json!({"edges": [
-            {
-                "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
-                "default_action": {"type": "direct"},
-                "destination_resolution": {"min_confidence": {"category": value}},
-            },
-            {
-                "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
-                "routes": [{
-                    "match": {"host": ["api.example.test"], "path": ["/api/*"]},
-                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
-                    "destination_resolution": {"min_confidence": {"reputation": value}},
-                }],
-            },
-        ]});
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "override min_confidence={value} in {config}"
-        );
-        // Bypass load_via_loader's empty-edges fill: edges are present here.
-        let loaded = crate::config::load_config_value(
-            serde_yaml::to_value(config.clone()).unwrap(),
-            "boundary test",
-        );
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "override min_confidence={value} loader agreement: {loaded:?}"
-        );
-    }
-}
-
-#[test]
-fn canonical_schema_ftp_bounds_match_loader() {
+fn canonical_schema_listener_bounds_match_loader() {
     // Loader (validate/listeners.rs) rejects each ftp limit == 0;
     // FtpConfig is always present, so the bounds are unconditional.
-    let validator = validator();
     for field in ["max_request_body_bytes", "max_download_bytes", "timeout_ms"] {
         for (value, valid) in [(0_u64, false), (1_u64, true)] {
             let config = serde_json::json!({"edges": [{
@@ -2041,32 +2101,21 @@ fn canonical_schema_ftp_bounds_match_loader() {
                 "default_action": {"type": "direct"},
                 "ftp": {field: value},
             }]});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "ftp.{field}={value} in {config}"
-            );
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "ftp.{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_bounds_agree(&config, valid);
         }
     }
     let config = serde_json::json!({"edges": [{
         "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
         "default_action": {"type": "direct"},
     }]});
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-}
+    assert_schema(&config, true);
+    assert_loader(&config, true);
 
-#[test]
-fn canonical_schema_connect_udp_bounds_match_loader() {
+    // connect_udp limits must be >= 1 whenever the section is present,
+    // regardless of http3.enabled.
+
     // Loader (validate/listeners.rs) rejects each connect_udp limit == 0
     // whenever connect_udp is present, regardless of http3.enabled.
-    let validator = validator();
     for field in ["idle_timeout_secs", "max_capsule_buffer_bytes"] {
         for (value, valid) in [(0_u64, false), (1_u64, true)] {
             let config = serde_json::json!({"edges": [{
@@ -2074,27 +2123,17 @@ fn canonical_schema_connect_udp_bounds_match_loader() {
                 "default_action": {"type": "direct"},
                 "http3": {"connect_udp": {field: value}},
             }]});
-            assert_eq!(
-                validator.is_valid(&config),
-                valid,
-                "connect_udp.{field}={value} in {config}"
-            );
-            let loaded = load_via_loader(&config);
-            assert_eq!(
-                loaded.is_ok(),
-                valid,
-                "connect_udp.{field}={value} loader agreement: {loaded:?}"
-            );
+            assert_bounds_agree(&config, valid);
         }
     }
-}
 
-#[test]
-fn canonical_schema_connect_ip_bounds_match_loader() {
+    // connect_ip requires mtu >= 1280 and each limit > 0 whenever the
+    // section is present. Template and CIDR shape checks stay loader-only;
+    // only the numeric edges are mirrored.
+
     // Loader (validate/listeners.rs) requires connect_ip mtu >= 1280 and
     // each limit > 0 whenever connect_ip is present. The template and CIDR
     // shape checks stay loader-only; only the numeric edges are mirrored.
-    let validator = validator();
     let connect_ip_with = |patch: serde_json::Value| -> serde_json::Value {
         let mut connect_ip = serde_json::json!({
             "uri_template": "https://proxy.example.test/masque?target={target}&ipproto={ipproto}",
@@ -2117,36 +2156,41 @@ fn canonical_schema_connect_ip_bounds_match_loader() {
         (serde_json::json!({"max_capsule_buffer_bytes": 1}), true),
     ] {
         let config = connect_ip_with(patch.clone());
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "connect_ip {patch} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "connect_ip {patch} loader agreement: {loaded:?}"
-        );
+        assert_bounds_agree(&config, valid);
     }
 }
 
 #[test]
-fn canonical_schema_edge_cache_bounds_match_loader_gating() {
+fn canonical_schema_cache_bounds_match_loader_gating() {
     // Loader (validate/rules/mod.rs validate_cache_policy, called from
-    // validate/listeners.rs) only checks the policy when cache.enabled is
-    // true; disabled or absent policies accept zeros. The schema mirrors this
-    // with the f00ad000 if/then pattern on enabled.
+    // validate/listeners.rs and validate/reverse.rs) only checks the policy
+    // when cache.enabled is true; disabled or absent policies accept zeros.
+    // The schema mirrors this with an if/then pattern on enabled.
     let caches = serde_json::json!([{
         "name": "c1", "endpoint": "redis://127.0.0.1:6379",
     }]);
-    let config_with = |cache: serde_json::Value| {
+    let forward_with = |cache: serde_json::Value| {
         serde_json::json!({
-            "caches": caches,
+            "caches": caches.clone(),
             "edges": [{
                 "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
                 "default_action": {"type": "direct"},
                 "cache": cache,
+            }],
+        })
+    };
+    // Local-response targets cannot enable cache, so the route uses an
+    // upstream target with a direct URL ref.
+    let route_with = |cache: serde_json::Value| {
+        serde_json::json!({
+            "caches": caches.clone(),
+            "edges": [{
+                "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
+                "routes": [{
+                    "match": {},
+                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
+                    "cache": cache,
+                }],
             }],
         })
     };
@@ -2176,37 +2220,8 @@ fn canonical_schema_edge_cache_bounds_match_loader_gating() {
             true,
         ),
     ] {
-        let config = config_with(cache.clone());
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "edge cache {cache} loader agreement: {loaded:?}"
-        );
+        assert_loader(&forward_with(cache), valid);
     }
-}
-
-#[test]
-fn canonical_schema_route_cache_bounds_match_loader_gating() {
-    // Same enabled gating as the edge cache, on reverse routes
-    // (validate/reverse.rs). Local-response targets cannot enable cache, so
-    // the route uses an upstream target with a direct URL ref.
-    let caches = serde_json::json!([{
-        "name": "c1", "endpoint": "redis://127.0.0.1:6379",
-    }]);
-    let config_with = |cache: serde_json::Value| {
-        serde_json::json!({
-            "caches": caches,
-            "edges": [{
-                "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
-                "routes": [{
-                    "match": {},
-                    "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
-                    "cache": cache,
-                }],
-            }],
-        })
-    };
     for (cache, valid) in [
         (
             serde_json::json!({"enabled": true, "backend": "c1", "max_object_bytes": 0}),
@@ -2221,23 +2236,21 @@ fn canonical_schema_route_cache_bounds_match_loader_gating() {
             true,
         ),
     ] {
-        let config = config_with(cache.clone());
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "route cache {cache} loader agreement: {loaded:?}"
-        );
+        assert_loader(&route_with(cache), valid);
     }
 }
 
 #[test]
-fn canonical_schema_rate_limit_fields_match_loader() {
+fn canonical_schema_rate_limit_bounds_match_loader() {
     // Loader (validate/rules/rate_limit.rs, via validate/listeners.rs for
     // edges and rules) rejects each present limit == 0 regardless of
     // `enabled`; absent fields pass. Cross-field presence rules
     // (burst requires rps, enabled requires a section) stay loader-only.
-    let validator = validator();
+
+    // Loader (validate/rules/rate_limit.rs, via validate/listeners.rs for
+    // edges and rules) rejects each present limit == 0 regardless of
+    // `enabled`; absent fields pass. Cross-field presence rules
+    // (burst requires rps, enabled requires a section) stay loader-only.
     let config_with = |rate_limit: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
@@ -2273,17 +2286,7 @@ fn canonical_schema_rate_limit_fields_match_loader() {
         ),
     ] {
         let config = config_with(rate_limit.clone());
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "rate_limit {rate_limit} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "rate_limit {rate_limit} loader agreement: {loaded:?}"
-        );
+        assert_bounds_agree(&config, valid);
     }
     // Rule-level rate_limit shares the same shape and loader function.
     for (rate_limit, valid) in [
@@ -2295,22 +2298,12 @@ fn canonical_schema_rate_limit_fields_match_loader() {
             "default_action": {"type": "direct"},
             "rules": [{"name": "r0", "rate_limit": rate_limit}],
         }]});
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "rule rate_limit {rate_limit} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "rule rate_limit {rate_limit} loader agreement: {loaded:?}"
-        );
+        assert_bounds_agree(&config, valid);
     }
-}
+    // quota.interval_secs is 1..=999999999999999 (private
+    // MAX_STRUCTURED_INTEGER) and quota.amount is required in the same
+    // range; traffic profiles wrap the same shape with a required name.
 
-#[test]
-fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
     // Loader (validate/rules/rate_limit.rs): quota.interval_secs is
     // 1..=999999999999999 (private MAX_STRUCTURED_INTEGER) and quota.amount
     // is required in the same range; traffic profiles wrap the same shape
@@ -2403,12 +2396,11 @@ fn canonical_schema_rate_limit_quota_and_profiles_match_loader() {
 }
 
 #[test]
-fn canonical_schema_resilience_retry_bounds_match_loader() {
+fn canonical_schema_resilience_bounds_match_loader() {
     // Loader (validate/rules/resilience.rs validate_resilience_fields) on
     // reverse routes: attempts/threshold >= 1, budget percent 1..=100 and
     // burst_tokens 1..=u32::MAX/100. The threshold-vs-runtime-cap and the
     // upstream retry-budget ban are cross-field and stay loader-only.
-    let validator = validator();
     let config_with = |resilience: serde_json::Value| {
         serde_json::json!({"edges": [{
             "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
@@ -2485,28 +2477,12 @@ fn canonical_schema_resilience_retry_bounds_match_loader() {
         assert_schema_and_loader_agree(&config, valid, label);
     }
     let config = config_with(serde_json::json!({}));
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
-}
-
-#[test]
-fn canonical_schema_outlier_ejection_bounds_match_loader() {
-    // Loader (validate/rules/resilience.rs): each present
-    // consecutive_failures/latency/ejection limit must be >= 1, as must
-    // success_rate min_requests/stdev_factor_milli/interval_ms;
-    // success_rate min_hosts must be >= 2 (one host has no peer). Absent
-    // fields pass. ejection max_ms >= base_ms is cross-field and stays
-    // loader-only.
-    let config_with = |resilience: serde_json::Value| {
-        serde_json::json!({"edges": [{
-            "kind": "reverse", "name": "back", "listen": "127.0.0.1:18081",
-            "routes": [{
-                "match": {},
-                "target": {"type": "upstream", "upstreams": ["http://127.0.0.1:8080"]},
-                "resilience": resilience,
-            }],
-        }]})
-    };
+    assert_bounds_agree(&config, true);
+    // Outlier ejection: each present consecutive_failures/latency/ejection
+    // limit must be >= 1, as must success_rate
+    // min_requests/stdev_factor_milli/interval_ms; success_rate min_hosts
+    // must be >= 2 (one host has no peer). Absent fields pass. ejection
+    // max_ms >= base_ms is cross-field and stays loader-only.
     for (resilience, valid, label) in [
         (
             serde_json::json!({"outlier_detection": {"consecutive_failures": {"http_5xx": 0}}}),
@@ -2685,7 +2661,6 @@ fn canonical_schema_health_lifecycle_bounds_match_loader() {
 fn canonical_schema_mirror_and_weight_bounds_match_loader() {
     // Loader (validate/reverse.rs): mirror percent is 1..=100,
     // max_mirror_body_bytes >= 1 when set, and weighted backend weight >= 1.
-    let validator = validator();
     let upstream = "http://127.0.0.1:8080";
     for (mirror, valid, label) in [
         (
@@ -2739,258 +2714,8 @@ fn canonical_schema_mirror_and_weight_bounds_match_loader() {
                 ]},
             }],
         }]});
-        assert_eq!(
-            validator.is_valid(&config),
-            valid,
-            "weight={weight} in {config}"
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "weight={weight} loader agreement: {loaded:?}"
-        );
+        assert_bounds_agree(&config, valid);
     }
-}
-
-#[test]
-fn canonical_schema_http_module_settings_match_loader() {
-    // Loader (validate/rules/http_modules.rs) bounds each module type's
-    // parsed settings: compression levels/counts, subrequest timeout and
-    // required max_response_bytes, and cache_purge response_status. Other
-    // types and absent settings stay permissive on both sides.
-    let validator = validator();
-    // cache_purge modules require cache.enabled on the edge
-    // (validate/listeners.rs), so every case carries an enabled cache.
-    let config_with = |module_type: &str, settings: serde_json::Value| {
-        serde_json::json!({
-            "caches": [{"name": "c1", "endpoint": "redis://127.0.0.1:6379"}],
-            "edges": [{
-                "kind": "forward", "name": "front", "listen": "127.0.0.1:18080",
-                "default_action": {"type": "direct"},
-                "cache": {"enabled": true, "backend": "c1"},
-                "http_modules": [{"type": module_type, "settings": settings}],
-            }],
-        })
-    };
-    for (settings, valid, label) in [
-        (
-            serde_json::json!({"min_body_bytes": 0}),
-            false,
-            "min_body_bytes=0",
-        ),
-        (
-            serde_json::json!({"min_body_bytes": 1}),
-            true,
-            "min_body_bytes=1",
-        ),
-        (
-            serde_json::json!({"max_body_bytes": 0}),
-            false,
-            "max_body_bytes=0",
-        ),
-        (
-            serde_json::json!({"gzip_level": 10}),
-            false,
-            "gzip_level=10",
-        ),
-        (serde_json::json!({"gzip_level": 9}), true, "gzip_level=9"),
-        (
-            serde_json::json!({"brotli_level": 12}),
-            false,
-            "brotli_level=12",
-        ),
-        (
-            serde_json::json!({"zstd_level": 23}),
-            false,
-            "zstd_level=23",
-        ),
-        (
-            serde_json::json!({"zstd_level": -1}),
-            false,
-            "zstd_level=-1",
-        ),
-        (serde_json::json!({"zstd_level": 22}), true, "zstd_level=22"),
-        (
-            serde_json::json!({"worker_count": 0}),
-            false,
-            "worker_count=0",
-        ),
-        (
-            serde_json::json!({"worker_count": 256}),
-            true,
-            "worker_count=256",
-        ),
-        (
-            serde_json::json!({"worker_count": 257}),
-            false,
-            "worker_count=257",
-        ),
-        // Integral decimals satisfy the schema's integer type and must
-        // load identically; range validation still applies.
-        (
-            serde_json::json!({"worker_count": 1.0}),
-            true,
-            "worker_count=1.0",
-        ),
-        (
-            serde_json::json!({"worker_count": 256.0}),
-            true,
-            "worker_count=256.0",
-        ),
-        (
-            serde_json::json!({"worker_count": 257.0}),
-            false,
-            "worker_count=257.0",
-        ),
-        (
-            serde_json::json!({"worker_count": 0.0}),
-            false,
-            "worker_count=0.0",
-        ),
-    ] {
-        let config = config_with("response_compression", settings);
-        assert_schema_and_loader_agree(&config, valid, label);
-    }
-    // Integer type agreement: explicit null and fractional values cannot
-    // deserialize as the loader's integer settings (usize/u32/i32) and must
-    // fail the schema too; omitted fields take loader defaults and stay valid.
-    for field in [
-        "min_body_bytes",
-        "max_body_bytes",
-        "gzip_level",
-        "brotli_level",
-        "zstd_level",
-        "worker_count",
-    ] {
-        for (value, label) in [
-            (serde_json::Value::Null, format!("{field}=null")),
-            (serde_json::json!(1.5), format!("{field}=1.5")),
-        ] {
-            let mut settings = serde_json::Map::new();
-            settings.insert(field.to_string(), value);
-            let config = config_with("response_compression", serde_json::Value::Object(settings));
-            let loaded = load_via_loader(&config);
-            assert!(loaded.is_err(), "{label} loader agreement: {loaded:?}");
-        }
-    }
-    // Omitted compression fields take defaults in both.
-    for settings in [
-        serde_json::json!({}),
-        serde_json::json!({"min_body_bytes": 1, "worker_count": 1}),
-    ] {
-        let config = config_with("response_compression", settings.clone());
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
-    }
-    let subrequest_base = serde_json::json!({
-        "name": "auth",
-        "phase": "request_headers",
-        "url": "https://auth.example.test/check",
-        "allowed_schemes": ["https"],
-        "allowed_hosts": ["auth.example.test"],
-        "max_response_bytes": 1024,
-    });
-    let subrequest_with = |key: &str, value: serde_json::Value| {
-        let mut settings = subrequest_base.clone();
-        settings[key] = value;
-        settings
-    };
-    for (settings, valid, label) in [
-        (
-            subrequest_with("timeout_ms", serde_json::json!(0)),
-            false,
-            "timeout_ms=0",
-        ),
-        (
-            subrequest_with("timeout_ms", serde_json::json!(1)),
-            true,
-            "timeout_ms=1",
-        ),
-        (
-            subrequest_with("max_response_bytes", serde_json::json!(0)),
-            false,
-            "max_response_bytes=0",
-        ),
-        (
-            subrequest_with("max_response_bytes", serde_json::Value::Null),
-            false,
-            "max_response_bytes=null",
-        ),
-        (
-            {
-                let mut settings = subrequest_base.clone();
-                settings
-                    .as_object_mut()
-                    .expect("settings object")
-                    .remove("max_response_bytes");
-                settings
-            },
-            false,
-            "max_response_bytes missing",
-        ),
-    ] {
-        let config = config_with("subrequest", settings);
-        assert_schema_and_loader_agree(&config, valid, label);
-    }
-    for (status, valid) in [
-        (199_u64, false),
-        (200_u64, true),
-        (599_u64, true),
-        (600_u64, false),
-    ] {
-        let config = config_with(
-            "cache_purge",
-            serde_json::json!({"response_status": status}),
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "response_status={status} loader agreement: {loaded:?}"
-        );
-    }
-    // cache_purge response_status is a non-optional u16: null and fractions
-    // fail loader deserialization and must fail the schema too; omitted
-    // takes the 204 default and stays valid.
-    for value in [serde_json::Value::Null, serde_json::json!(200.5)] {
-        let config = config_with("cache_purge", serde_json::json!({"response_status": value}));
-        let loaded = load_via_loader(&config);
-        assert!(loaded.is_err(), "loader accepted {config}: {loaded:?}");
-    }
-    // Integral decimals (200.0) satisfy the schema's integer type and
-    // must load identically for the u16 status; fractions, negatives and
-    // out-of-range values stay rejected on both sides.
-    for (status, valid) in [
-        (200.0_f64, true),
-        (599.0_f64, true),
-        (199.0_f64, false),
-        (600.0_f64, false),
-        (-200.0_f64, false),
-    ] {
-        let config = config_with(
-            "cache_purge",
-            serde_json::json!({"response_status": status}),
-        );
-        let loaded = load_via_loader(&config);
-        assert_eq!(
-            loaded.is_ok(),
-            valid,
-            "response_status={status} loader agreement: {loaded:?}"
-        );
-    }
-    for settings in [
-        serde_json::json!({}),
-        serde_json::json!({"response_status": 204}),
-    ] {
-        let config = config_with("cache_purge", settings.clone());
-        assert!(validator.is_valid(&config), "schema rejected {config}");
-        assert!(load_via_loader(&config).is_ok(), "loader rejected {config}");
-    }
-    // Unrelated module types ignore these settings bounds on both sides.
-    let config = config_with("other_module", serde_json::json!({"gzip_level": 99}));
-    assert!(validator.is_valid(&config), "schema rejected {config}");
-    assert!(load_via_loader(&config).is_ok());
 }
 
 #[test]
