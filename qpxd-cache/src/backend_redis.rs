@@ -98,6 +98,18 @@ impl RedisCacheBackend {
         })
     }
 
+    /// Holds an operation slot for one command exchange against the remote
+    /// cache, so the limiter covers checkout through recycling.
+    async fn run<T>(&self, op: impl AsyncFnOnce(&mut RedisConnection) -> Result<T>) -> Result<T> {
+        let _permit = self
+            .active
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
+        self.client.run(op).await
+    }
+
     fn full_key(&self, namespace: &str, key: &str) -> String {
         format!("qpx:{}:{}:{}", self.key_prefix, namespace, key)
     }
@@ -152,6 +164,17 @@ impl RedisClient {
             return Ok(stream);
         }
         self.open().await
+    }
+
+    /// Runs one command exchange on a checked-out connection, returning it to
+    /// the idle pool only when the exchange completed cleanly.
+    async fn run<T>(&self, op: impl AsyncFnOnce(&mut RedisConnection) -> Result<T>) -> Result<T> {
+        let mut stream = self.checkout().await?;
+        let result = op(&mut stream).await;
+        if result.is_ok() {
+            self.recycle(stream).await;
+        }
+        result
     }
 
     async fn recycle(&self, stream: RedisConnection) {
@@ -348,21 +371,18 @@ impl CommitLease for RedisCommitLease {
             ));
         }
         let cmd = encode_command(&[b"GET".to_vec(), self.key.clone().into_bytes()]);
-        let mut stream = self.client.checkout().await?;
-        let result = async {
-            timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
-            read_bulk_string(
-                &mut stream,
-                self.client.timeout,
-                self.client.max_object_bytes_for_lease(),
-            )
-            .await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        let current = result?;
+        let current = self
+            .client
+            .run(async |stream| {
+                timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
+                read_bulk_string(
+                    stream,
+                    self.client.timeout,
+                    self.client.max_object_bytes_for_lease(),
+                )
+                .await
+            })
+            .await?;
         if current.as_deref() == Some(self.token.as_bytes()) {
             return Ok(());
         }
@@ -469,37 +489,19 @@ impl CacheBackend for RedisCacheBackend {
     }
 
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<Bytes>> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
         let cmd = encode_command(&[b"GET".to_vec(), full_key.into_bytes()]);
-        let result = async {
+        self.run(async |stream| {
             timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
-            read_bulk_string(&mut stream, self.client.timeout, self.max_object_bytes).await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+            read_bulk_string(stream, self.client.timeout, self.max_object_bytes).await
+        })
+        .await
     }
 
     async fn get_many(&self, namespace: &str, keys: &[String]) -> Result<Vec<Option<Bytes>>> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
-        let mut stream = self.client.checkout().await?;
         let mut parts = Vec::with_capacity(keys.len() + 1);
         parts.push(b"MGET".to_vec());
         parts.extend(
@@ -507,42 +509,27 @@ impl CacheBackend for RedisCacheBackend {
                 .map(|key| self.full_key(namespace, key).into_bytes()),
         );
         let cmd = encode_command(&parts);
-        let result = async {
+        self.run(async |stream| {
             timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
             read_bulk_string_array(
-                &mut stream,
+                stream,
                 self.client.timeout,
                 keys.len(),
                 self.max_object_bytes,
             )
             .await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+        })
+        .await
     }
 
     async fn get_object(&self, namespace: &str, key: &str) -> Result<Option<CachedBody>> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
         let cmd = encode_command(&[b"GET".to_vec(), full_key.into_bytes()]);
-        let result = async {
+        self.run(async |stream| {
             timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
-            read_bulk_cached_body(&mut stream, self.client.timeout, self.max_object_bytes).await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+            read_bulk_cached_body(stream, self.client.timeout, self.max_object_bytes).await
+        })
+        .await
     }
 
     async fn get_object_stream(
@@ -692,12 +679,6 @@ impl CacheBackend for RedisCacheBackend {
     }
 
     async fn put(&self, namespace: &str, key: &str, value: &[u8], ttl_secs: u64) -> Result<()> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
         if value.len() > self.max_object_bytes {
             return Err(anyhow!(
                 "redis cache put payload too large: {} > {}",
@@ -705,7 +686,6 @@ impl CacheBackend for RedisCacheBackend {
                 self.max_object_bytes
             ));
         }
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
         let cmd = encode_command(&[
             b"SET".to_vec(),
@@ -714,15 +694,11 @@ impl CacheBackend for RedisCacheBackend {
             b"EX".to_vec(),
             ttl_secs.to_string().into_bytes(),
         ]);
-        let result = async {
+        self.run(async |stream| {
             timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
-            read_simple_ok(&mut stream, self.client.timeout).await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+            read_simple_ok(stream, self.client.timeout).await
+        })
+        .await
     }
 
     async fn put_object(
@@ -732,12 +708,6 @@ impl CacheBackend for RedisCacheBackend {
         body: &CachedBody,
         ttl_secs: u64,
     ) -> Result<()> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
         if body.len() > self.max_object_bytes as u64 {
             return Err(anyhow!(
                 "redis cache put payload too large: {} > {}",
@@ -745,24 +715,19 @@ impl CacheBackend for RedisCacheBackend {
                 self.max_object_bytes
             ));
         }
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
-        let result = async {
+        self.run(async |stream| {
             write_set_cached_body(
-                &mut stream,
+                stream,
                 self.client.timeout,
                 full_key.as_bytes(),
                 body,
                 ttl_secs,
             )
             .await?;
-            read_simple_ok(&mut stream, self.client.timeout).await
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+            read_simple_ok(stream, self.client.timeout).await
+        })
+        .await
     }
 
     async fn put_object_stream(
@@ -774,18 +739,11 @@ impl CacheBackend for RedisCacheBackend {
         body_read_timeout: Duration,
         ttl_secs: u64,
     ) -> Result<u64> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
         let max_body_bytes = max_body_bytes.min(self.max_object_bytes);
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
         let tmp_id = REDIS_STREAM_PUT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_key = format!("{full_key}:tmp:{tmp_id}");
-        let result = async {
+        self.run(async |stream| {
             let init = encode_command(&[
                 b"SET".to_vec(),
                 tmp_key.as_bytes().to_vec(),
@@ -794,7 +752,7 @@ impl CacheBackend for RedisCacheBackend {
                 ttl_secs.to_string().into_bytes(),
             ]);
             timeout(self.client.timeout, stream.stream.write_all(&init)).await??;
-            read_simple_ok(&mut stream, self.client.timeout).await?;
+            read_simple_ok(&mut *stream, self.client.timeout).await?;
 
             let mut size = 0usize;
             let mut pending_appends = VecDeque::new();
@@ -815,7 +773,7 @@ impl CacheBackend for RedisCacheBackend {
                 size = next;
                 if !chunk.is_empty() {
                     write_command3(
-                        &mut stream,
+                        &mut *stream,
                         self.client.timeout,
                         b"APPEND",
                         tmp_key.as_bytes(),
@@ -825,7 +783,7 @@ impl CacheBackend for RedisCacheBackend {
                     pending_appends.push_back(size);
                     if pending_appends.len() >= REDIS_APPEND_PIPELINE_WINDOW {
                         validate_next_append_reply(
-                            &mut stream,
+                            &mut *stream,
                             self.client.timeout,
                             &mut pending_appends,
                         )
@@ -834,7 +792,7 @@ impl CacheBackend for RedisCacheBackend {
                 }
             }
             while !pending_appends.is_empty() {
-                validate_next_append_reply(&mut stream, self.client.timeout, &mut pending_appends)
+                validate_next_append_reply(&mut *stream, self.client.timeout, &mut pending_appends)
                     .await?;
             }
 
@@ -844,36 +802,21 @@ impl CacheBackend for RedisCacheBackend {
                 full_key.as_bytes().to_vec(),
             ]);
             timeout(self.client.timeout, stream.stream.write_all(&rename)).await??;
-            read_simple_ok(&mut stream, self.client.timeout).await?;
+            read_simple_ok(stream, self.client.timeout).await?;
             Ok(size as u64)
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+        })
+        .await
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> Result<()> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("redis cache backend operation limiter closed"))?;
-        let mut stream = self.client.checkout().await?;
         let full_key = self.full_key(namespace, key);
         let cmd = encode_command(&[b"DEL".to_vec(), full_key.into_bytes()]);
-        let result = async {
+        self.run(async |stream| {
             timeout(self.client.timeout, stream.stream.write_all(&cmd)).await??;
-            read_integer(&mut stream, self.client.timeout).await?;
+            read_integer(stream, self.client.timeout).await?;
             Ok(())
-        }
-        .await;
-        if result.is_ok() {
-            self.client.recycle(stream).await;
-        }
-        result
+        })
+        .await
     }
 }
 
