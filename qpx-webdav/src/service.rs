@@ -2371,12 +2371,47 @@ mod tests {
     };
     use tempfile::tempdir;
 
-    #[test]
-    fn real_filesystem_and_redb_support_dav_lifecycle() {
+    fn status_sender(
+        service: &TestService,
+    ) -> impl Fn(&str, &str, Vec<u8>, &WebDavRequestContext) -> StatusCode + '_ {
+        move |method, uri, body, context| {
+            service
+                .handle(
+                    http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(body)
+                        .map(Request::from_http)
+                        .unwrap(),
+                    context,
+                )
+                .unwrap()
+                .status()
+        }
+    }
+
+    fn subject_context(subject: &str) -> WebDavRequestContext {
+        WebDavRequestContext {
+            subject: Some(subject.to_owned()),
+            ..Default::default()
+        }
+    }
+
+    type TestService = WebDavService<PersistentWebDavStore<FileSystemDataStore, RedbMetadataStore>>;
+
+    fn persistent_service() -> (tempfile::TempDir, TestService) {
         let directory = tempdir().unwrap();
         let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
         let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        (
+            directory,
+            WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata))),
+        )
+    }
+
+    #[test]
+    fn real_filesystem_and_redb_support_dav_lifecycle() {
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
 
         let mkcol = http::Request::builder()
@@ -2450,10 +2485,7 @@ mod tests {
 
     #[test]
     fn propfind_missing_target_returns_not_found() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
 
         let request = http::Request::builder()
@@ -2469,10 +2501,7 @@ mod tests {
 
     #[test]
     fn propfind_href_round_trips_to_get_for_literal_percent_sequence() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
 
         let mkcol = http::Request::builder()
@@ -2519,10 +2548,7 @@ mod tests {
 
     #[test]
     fn propfind_href_round_trips_for_literal_uri_delimiters() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
 
         let mkcol = http::Request::builder()
@@ -2577,10 +2603,7 @@ mod tests {
 
     #[test]
     fn owned_request_headers_preserve_first_value_and_xml_body_limit() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         let request = |first: &str, second: &str, body: Vec<u8>| {
             Request::from_http(
@@ -2694,10 +2717,7 @@ mod tests {
 
     #[test]
     fn extended_mkcol_creates_collection_with_dead_properties() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let request = http::Request::builder()
             .method("MKCOL")
             .uri("/calendar")
@@ -2723,10 +2743,7 @@ mod tests {
 
     #[test]
     fn put_and_mkcol_require_an_existing_parent_collection() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
 
         for method in ["PUT", "MKCOL", "MKCALENDAR"] {
@@ -2745,10 +2762,7 @@ mod tests {
 
     #[test]
     fn copy_honors_overwrite_parent_and_depth_preconditions() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         for path in ["/source", "/destination"] {
             service
@@ -2829,10 +2843,7 @@ mod tests {
 
     #[test]
     fn copy_and_move_to_descendant_are_forbidden_and_preserve_source() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         service
             .handle(
@@ -2924,10 +2935,7 @@ mod tests {
 
     #[test]
     fn copy_and_move_onto_ancestor_are_forbidden_and_preserve_data() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         service
             .handle(
@@ -3004,10 +3012,7 @@ mod tests {
 
     #[test]
     fn if_header_requires_exact_lock_token_and_accepts_matching_etag() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let resource = ResourceId::parse("/locked").unwrap();
         service.store.put(&resource, b"data", None).unwrap();
         let lock = LockRecord {
@@ -3035,10 +3040,7 @@ mod tests {
 
     #[test]
     fn basicsearch_filters_by_dead_property_and_stays_within_scope() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         for path in ["/docs", "/private"] {
             service
@@ -3103,10 +3105,7 @@ mod tests {
 
     #[test]
     fn dav_propfind_and_search_do_not_disclose_unreadable_members() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let anonymous = WebDavRequestContext::default();
         let bob = WebDavRequestContext {
             subject: Some("bob".to_owned()),
@@ -3156,20 +3155,7 @@ mod tests {
             ..Default::default()
         };
         let collection_acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
-        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-            service
-                .handle(
-                    http::Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .body(body)
-                        .map(Request::from_http)
-                        .unwrap(),
-                    context,
-                )
-                .unwrap()
-                .status()
-        };
+        let send = status_sender(&service);
         assert_eq!(
             send("ACL", "/open", collection_acl, &anonymous),
             StatusCode::OK
@@ -3216,19 +3202,10 @@ mod tests {
 
     #[test]
     fn dav_acl_on_collection_inherits_to_members() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let anonymous = WebDavRequestContext::default();
-        let alice = WebDavRequestContext {
-            subject: Some("alice".to_owned()),
-            ..Default::default()
-        };
-        let bob = WebDavRequestContext {
-            subject: Some("bob".to_owned()),
-            ..Default::default()
-        };
+        let alice = subject_context("alice");
+        let bob = subject_context("bob");
         let send = |method: &str,
                     uri: &str,
                     headers: &[(&str, &str)],
@@ -3323,33 +3300,11 @@ mod tests {
 
     #[test]
     fn dav_acl_policy_is_not_writable_as_a_dead_property() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let anonymous = WebDavRequestContext::default();
-        let alice = WebDavRequestContext {
-            subject: Some("alice".to_owned()),
-            ..Default::default()
-        };
-        let bob = WebDavRequestContext {
-            subject: Some("bob".to_owned()),
-            ..Default::default()
-        };
-        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-            service
-                .handle(
-                    http::Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .body(body)
-                        .map(Request::from_http)
-                        .unwrap(),
-                    context,
-                )
-                .unwrap()
-                .status()
-        };
+        let alice = subject_context("alice");
+        let bob = subject_context("bob");
+        let send = status_sender(&service);
         assert_eq!(
             send("MKCOL", "/c", Vec::new(), &anonymous),
             StatusCode::CREATED
@@ -3398,33 +3353,11 @@ mod tests {
 
     #[test]
     fn dav_copy_carries_acl_only_with_write_acl_at_destination() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let anonymous = WebDavRequestContext::default();
-        let alice = WebDavRequestContext {
-            subject: Some("alice".to_owned()),
-            ..Default::default()
-        };
-        let bob = WebDavRequestContext {
-            subject: Some("bob".to_owned()),
-            ..Default::default()
-        };
-        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-            service
-                .handle(
-                    http::Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .body(body)
-                        .map(Request::from_http)
-                        .unwrap(),
-                    context,
-                )
-                .unwrap()
-                .status()
-        };
+        let alice = subject_context("alice");
+        let bob = subject_context("bob");
+        let send = status_sender(&service);
         let copy = |source: &str, destination: &str, context: &WebDavRequestContext| {
             service
                 .handle(
@@ -3503,20 +3436,7 @@ mod tests {
                 subject: Some("bob".to_owned()),
                 ..Default::default()
             };
-            let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-                service
-                    .handle(
-                        http::Request::builder()
-                            .method(method)
-                            .uri(uri)
-                            .body(body)
-                            .map(Request::from_http)
-                            .unwrap(),
-                        context,
-                    )
-                    .unwrap()
-                    .status()
-            };
+            let send = status_sender(&service);
             let move_to = |source: &str, target: &str, context: &WebDavRequestContext| {
                 service
                     .handle(
@@ -3646,20 +3566,7 @@ mod tests {
                 subject: Some("bob".to_owned()),
                 ..Default::default()
             };
-            let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-                service
-                    .handle(
-                        http::Request::builder()
-                            .method(method)
-                            .uri(uri)
-                            .body(body)
-                            .map(Request::from_http)
-                            .unwrap(),
-                        context,
-                    )
-                    .unwrap()
-                    .status()
-            };
+            let send = status_sender(&service);
             let copy_depth_zero = |source: &str, target: &str, context: &WebDavRequestContext| {
                 service
                     .handle(
@@ -3744,33 +3651,11 @@ mod tests {
 
     #[test]
     fn dav_version_restore_keeps_acl_metadata() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let anonymous = WebDavRequestContext::default();
-        let alice = WebDavRequestContext {
-            subject: Some("alice".to_owned()),
-            ..Default::default()
-        };
-        let bob = WebDavRequestContext {
-            subject: Some("bob".to_owned()),
-            ..Default::default()
-        };
-        let send = |method: &str, uri: &str, body: Vec<u8>, context: &WebDavRequestContext| {
-            service
-                .handle(
-                    http::Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .body(body)
-                        .map(Request::from_http)
-                        .unwrap(),
-                    context,
-                )
-                .unwrap()
-                .status()
-        };
+        let alice = subject_context("alice");
+        let bob = subject_context("bob");
+        let send = status_sender(&service);
         let policy = |bob_privilege: &str| {
             format!(
                 r#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace><D:ace><D:principal><D:href>bob</D:href></D:principal><D:grant><D:privilege><D:{bob_privilege}/></D:privilege></D:grant></D:ace></D:acl>"#
@@ -3840,10 +3725,7 @@ mod tests {
 
     #[test]
     fn dav_acl_uses_verified_identity_and_deny_precedence() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         service
             .handle(
                 http::Request::builder()
@@ -3867,14 +3749,8 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        let alice = WebDavRequestContext {
-            subject: Some("alice".to_owned()),
-            ..Default::default()
-        };
-        let bob = WebDavRequestContext {
-            subject: Some("bob".to_owned()),
-            ..Default::default()
-        };
+        let alice = subject_context("alice");
+        let bob = subject_context("bob");
         assert_eq!(
             service
                 .handle(
@@ -3924,10 +3800,7 @@ mod tests {
 
     #[test]
     fn delta_v_version_control_checkout_checkin_and_update_restore_content() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext {
             subject: Some("alice".to_owned()),
             ..Default::default()
@@ -4041,10 +3914,7 @@ mod tests {
 
     #[test]
     fn caldav_validates_objects_and_answers_query_and_free_busy_reports() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         let calendar = http::Request::builder()
             .method("MKCALENDAR")
@@ -4103,10 +3973,7 @@ mod tests {
 
     #[test]
     fn bind_rebind_unbind_resolve_logical_aliases_without_symlinks() {
-        let directory = tempdir().unwrap();
-        let data = FileSystemDataStore::open(directory.path().join("data")).unwrap();
-        let metadata = RedbMetadataStore::open(directory.path().join("metadata.redb")).unwrap();
-        let service = WebDavService::new(Arc::new(PersistentWebDavStore::new(data, metadata)));
+        let (_directory, service) = persistent_service();
         let context = WebDavRequestContext::default();
         for path in ["/links", "/targets"] {
             service
