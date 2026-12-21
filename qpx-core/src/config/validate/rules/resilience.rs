@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 use cidr::IpCidr;
 
 use crate::config::types::{
-    EndpointLifecycleConfig, GrpcConfig, HealthCheckConfig, ResilienceConfig,
+    EndpointLifecycleConfig, GrpcConfig, HealthCheckConfig, MAX_BURST_TOKENS, ResilienceConfig,
     ReverseAffinityConfig, SseStreamingPolicy, StreamingConfig, XdpConfig,
 };
 
@@ -166,7 +166,6 @@ fn validate_resilience_fields(resilience: &ResilienceConfig, context: &str) -> R
                     "{context} resilience.retry.budget.retry_percent must be in 1..=100"
                 ));
             }
-            const MAX_BURST_TOKENS: u32 = u32::MAX / 100;
             if !(1..=MAX_BURST_TOKENS).contains(&budget.burst_tokens) {
                 return Err(anyhow!(
                     "{context} resilience.retry.budget.burst_tokens must be in 1..={MAX_BURST_TOKENS}"

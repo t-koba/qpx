@@ -99,8 +99,9 @@ pub struct DpopConfig {
     #[serde(default = "default_dpop_replay_cache_capacity")]
     #[schemars(range(min = 1))]
     pub replay_cache_capacity: usize,
-    /// Allowed asymmetric DPoP algorithms.
+    /// Allowed asymmetric DPoP algorithms; at least one is required.
     #[serde(default = "default_dpop_algorithms")]
+    #[schemars(length(min = 1))]
     pub algorithms: Vec<String>,
 }
 

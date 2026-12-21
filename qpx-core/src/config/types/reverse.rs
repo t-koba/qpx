@@ -231,6 +231,7 @@ pub struct ReverseRouteMirrorConfig {
     #[schemars(range(min = 1, max = 100))]
     pub percent: u32,
     #[serde(default)]
+    #[schemars(range(min = 1))]
     pub max_mirror_body_bytes: Option<usize>,
     #[serde(default)]
     pub upstreams: Vec<String>,
@@ -472,12 +473,16 @@ pub struct ResilienceRetryConfig {
     pub budget: Option<RetryBudgetConfig>,
 }
 
+/// Upper bound for a retry-token bucket: `retry_percent` is at most 100, so
+/// a burst larger than a hundredth of the token space can never be refilled.
+pub(crate) const MAX_BURST_TOKENS: u32 = u32::MAX / 100;
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryBudgetConfig {
     #[schemars(range(min = 1, max = 100))]
     pub retry_percent: u32,
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = MAX_BURST_TOKENS))]
     pub burst_tokens: u32,
 }
 
@@ -504,6 +509,7 @@ pub struct HealthCheckConfig {
     #[schemars(range(min = 1))]
     pub fail_threshold: u32,
     #[serde(default = "default_health_check_cooldown_ms")]
+    #[schemars(range(min = 1))]
     pub cooldown_ms: u64,
     #[serde(default)]
     pub http: Option<HttpHealthCheckConfig>,
