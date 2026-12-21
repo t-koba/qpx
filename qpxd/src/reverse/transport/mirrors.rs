@@ -191,7 +191,13 @@ pub(super) fn dispatch_mirrors(
     if mirror_upstreams.is_empty() {
         return;
     }
-    let proxy_name = proxy_name.to_string();
+    let context = MirrorDispatchContext {
+        pools,
+        timeout_dur,
+        health_policy,
+        lifecycle,
+        upstream_trust,
+    };
     let body_len = template.body_len();
     for mirror in mirror_upstreams {
         if mirror
@@ -200,7 +206,6 @@ pub(super) fn dispatch_mirrors(
         {
             continue;
         }
-        let upstream = mirror.upstream;
         let req = match template.build() {
             Ok(req) => req,
             Err(err) => {
@@ -208,38 +213,7 @@ pub(super) fn dispatch_mirrors(
                 continue;
             }
         };
-        let Some(inflight_guard) = upstream.try_hold_inflight(lifecycle.half_open) else {
-            continue;
-        };
-        let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else {
-            continue;
-        };
-        let upstream_for_task = upstream.clone();
-        let target = upstream.origin.clone();
-        let proxy_name = proxy_name.clone();
-        let health_policy = health_policy.clone();
-        let lifecycle = lifecycle.clone();
-        let upstream_trust = upstream_trust.clone();
-        let pools = pools.clone();
-        tokio::spawn(async move {
-            let _mirror_permit = _mirror_permit;
-            let response = timeout(
-                timeout_dur,
-                proxy_http(
-                    &pools,
-                    req,
-                    &target,
-                    proxy_name.as_str(),
-                    upstream_trust.as_deref(),
-                ),
-            )
-            .await;
-            let probe = inflight_guard.release();
-            match response {
-                Ok(Ok(_)) => upstream_for_task.mark_response_success(probe, &lifecycle),
-                Ok(Err(_)) | Err(_) => upstream_for_task.mark_failure(&health_policy),
-            }
-        });
+        spawn_mirror(&context, proxy_name, mirror, req);
     }
 }
 
@@ -258,7 +232,13 @@ pub(super) fn dispatch_streaming_mirrors(input: StreamingMirrorDispatch<'_>) {
     if mirror_upstreams.is_empty() {
         return;
     }
-    let proxy_name = proxy_name.to_string();
+    let context = MirrorDispatchContext {
+        pools,
+        timeout_dur,
+        health_policy,
+        lifecycle,
+        upstream_trust,
+    };
     for (mirror, body) in mirror_upstreams.into_iter().zip(mirror_bodies) {
         let req = match template.build_with_body(body) {
             Ok(req) => req,
@@ -267,40 +247,58 @@ pub(super) fn dispatch_streaming_mirrors(input: StreamingMirrorDispatch<'_>) {
                 continue;
             }
         };
-        let upstream = mirror.upstream;
-        let Some(inflight_guard) = upstream.try_hold_inflight(lifecycle.half_open) else {
-            continue;
-        };
-        let Some(_mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else {
-            continue;
-        };
-        let upstream_for_task = upstream.clone();
-        let target = upstream.origin.clone();
-        let proxy_name = proxy_name.clone();
-        let health_policy = health_policy.clone();
-        let lifecycle = lifecycle.clone();
-        let upstream_trust = upstream_trust.clone();
-        let pools = pools.clone();
-        tokio::spawn(async move {
-            let _mirror_permit = _mirror_permit;
-            let response = timeout(
-                timeout_dur,
-                proxy_http(
-                    &pools,
-                    req,
-                    &target,
-                    proxy_name.as_str(),
-                    upstream_trust.as_deref(),
-                ),
-            )
-            .await;
-            let probe = inflight_guard.release();
-            match response {
-                Ok(Ok(_)) => upstream_for_task.mark_response_success(probe, &lifecycle),
-                Ok(Err(_)) | Err(_) => upstream_for_task.mark_failure(&health_policy),
-            }
-        });
+        spawn_mirror(&context, proxy_name, mirror, req);
     }
+}
+
+struct MirrorDispatchContext {
+    pools: Arc<crate::pool::PoolRegistry>,
+    timeout_dur: Duration,
+    health_policy: HealthCheckRuntime,
+    lifecycle: EndpointLifecycleRuntime,
+    upstream_trust: Option<Arc<CompiledUpstreamTlsTrust>>,
+}
+
+fn spawn_mirror(
+    context: &MirrorDispatchContext,
+    proxy_name: &str,
+    mirror: SelectedMirrorTarget,
+    req: OwnerRequest<Body>,
+) {
+    let upstream = mirror.upstream;
+    let Some(inflight_guard) = upstream.try_hold_inflight(context.lifecycle.half_open) else {
+        return;
+    };
+    let Some(mirror_permit) = try_acquire_mirror_permit(upstream.as_ref()) else {
+        return;
+    };
+    let upstream_for_task = upstream.clone();
+    let target = upstream.origin.clone();
+    let proxy_name = proxy_name.to_string();
+    let health_policy = context.health_policy.clone();
+    let lifecycle = context.lifecycle.clone();
+    let upstream_trust = context.upstream_trust.clone();
+    let pools = context.pools.clone();
+    let timeout_dur = context.timeout_dur;
+    tokio::spawn(async move {
+        let _mirror_permit = mirror_permit;
+        let response = timeout(
+            timeout_dur,
+            proxy_http(
+                &pools,
+                req,
+                &target,
+                proxy_name.as_str(),
+                upstream_trust.as_deref(),
+            ),
+        )
+        .await;
+        let probe = inflight_guard.release();
+        match response {
+            Ok(Ok(_)) => upstream_for_task.mark_response_success(probe, &lifecycle),
+            Ok(Err(_)) | Err(_) => upstream_for_task.mark_failure(&health_policy),
+        }
+    });
 }
 
 fn try_acquire_mirror_permit(upstream: &UpstreamEndpoint) -> Option<OwnedSemaphorePermit> {
