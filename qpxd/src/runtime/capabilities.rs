@@ -345,14 +345,205 @@ mod tests {
         .expect("config")
     }
 
-    fn assert_rejected(yaml: &str, caps: BuildCapabilities, expected: &str) {
-        let config = load_config(yaml);
-        let err = validate_build_capabilities(&config, &caps).expect_err("rejected");
-        let message = err.to_string();
-        assert!(
-            message.contains(expected),
-            "expected {expected:?} in {message:?}"
-        );
+    #[test]
+    fn rejects_config_that_needs_absent_build_capabilities() {
+        type Adjust = fn(&mut BuildCapabilities);
+        let cases: [(&str, &str, Adjust, &str); 9] = [
+            (
+                "tls-inspection-without-mitm",
+                r#"
+edges:
+- kind: forward
+  name: egress
+  listen: 127.0.0.1:8080
+  tls_inspection:
+    enabled: true
+  default_action:
+    type: direct
+"#,
+                |caps| caps.mitm = false,
+                "forward edge egress tls_inspection.enabled requires qpxd feature mitm",
+            ),
+            (
+                "inspect-action-without-mitm",
+                r#"
+edges:
+- kind: transparent
+  name: transparent
+  listen: 127.0.0.1:18080
+  tls_inspection:
+    enabled: true
+  default_action:
+    type: block
+  rules:
+  - name: inspect-example
+    action:
+      type: inspect
+"#,
+                |caps| caps.mitm = false,
+                "transparent edge transparent rule inspect-example action inspect requires qpxd feature mitm",
+            ),
+            (
+                "auth-features-not-built",
+                r#"
+security:
+  auth:
+    users:
+    - username: alice
+      password: secret
+edges:
+- kind: forward
+  name: egress
+  listen: 127.0.0.1:8080
+  default_action:
+    type: block
+  rules:
+  - name: require-local
+    auth:
+      require: [local]
+    action:
+      type: direct
+"#,
+                |caps| caps.auth_basic = false,
+                "security.auth.users requires qpxd feature auth-basic",
+            ),
+            (
+                "acme-without-feature",
+                r#"
+acme:
+  enabled: true
+  email: ops@example.com
+  terms_of_service_agreed: true
+  directory_url: https://acme.example/directory
+  http01_listen: 127.0.0.1:18081
+state_dir: /tmp/qpx-capability-test
+edges:
+- kind: reverse
+  name: site
+  listen: 127.0.0.1:8443
+  tls:
+    certificates:
+    - sni: site.example.com
+  routes:
+  - match:
+      host: [site.example.com]
+    target:
+      type: upstream
+      upstreams: [http://127.0.0.1:8080]
+"#,
+                |caps| caps.acme = false,
+                "acme config requires qpxd feature acme",
+            ),
+            (
+                "http3-without-http3-rustls-and-mitm",
+                r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+"#,
+                |caps| {
+                    caps.http3 = false;
+                    caps.tls_rustls = false;
+                    caps.mitm = false;
+                },
+                "forward edge forward-h3 http3.enabled requires qpxd feature http3",
+            ),
+            (
+                "h3-connect-tcp-without-qpx-backend",
+                r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp_enabled: true
+"#,
+                |caps| caps.http3_backend_qpx = false,
+                "forward edge forward-h3 HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx",
+            ),
+            (
+                "h3-connect-tcp-without-root-policy",
+                r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  http3:
+    enabled: true
+    listen: 127.0.0.1:8443
+    connect_tcp_enabled: true
+"#,
+                |_| {},
+                "forward edge forward-h3 http3.connect_tcp_enabled requires connect_tcp.enabled",
+            ),
+            (
+                "h3-connect-tcp-without-http3",
+                r#"
+edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:8080
+  default_action:
+    type: direct
+  connect_tcp:
+    enabled: true
+  http3:
+    enabled: false
+    connect_tcp_enabled: true
+"#,
+                |_| {},
+                "forward edge forward-h3 http3.connect_tcp_enabled requires http3.enabled",
+            ),
+            (
+                "reverse-tls-without-backend",
+                r#"
+edges:
+- kind: reverse
+  name: site
+  listen: 127.0.0.1:8443
+  tls:
+    certificates:
+    - sni: site.example.com
+      cert: /tmp/site.crt
+      key: /tmp/site.key
+  routes:
+  - match:
+      host: [site.example.com]
+    target:
+      type: upstream
+      upstreams: [http://127.0.0.1:8080]
+"#,
+                |caps| {
+                    caps.tls_rustls = false;
+                    caps.tls_native = false;
+                },
+                "reverse edge site tls requires qpxd feature tls-rustls or tls-native",
+            ),
+        ];
+        for (name, yaml, adjust, expected) in cases {
+            let mut caps = caps_all();
+            adjust(&mut caps);
+            let config = load_config(yaml);
+            let err = validate_build_capabilities(&config, &caps).expect_err(name);
+            assert!(
+                err.to_string().contains(expected),
+                "{name}: expected {expected:?} in {err}"
+            );
+        }
     }
 
     #[test]
@@ -464,134 +655,6 @@ edges:
     }
 
     #[test]
-    fn rejects_tls_inspection_without_mitm() {
-        let mut caps = caps_all();
-        caps.mitm = false;
-        assert_rejected(
-            r#"
-edges:
-- kind: forward
-  name: egress
-  listen: 127.0.0.1:8080
-  tls_inspection:
-    enabled: true
-  default_action:
-    type: direct
-"#,
-            caps,
-            "forward edge egress tls_inspection.enabled requires qpxd feature mitm",
-        );
-    }
-
-    #[test]
-    fn rejects_inspect_action_without_mitm() {
-        let mut caps = caps_all();
-        caps.mitm = false;
-        assert_rejected(
-            r#"
-edges:
-- kind: transparent
-  name: transparent
-  listen: 127.0.0.1:18080
-  tls_inspection:
-    enabled: true
-  default_action:
-    type: block
-  rules:
-  - name: inspect-example
-    action:
-      type: inspect
-"#,
-            caps,
-            "transparent edge transparent rule inspect-example action inspect requires qpxd feature mitm",
-        );
-    }
-
-    #[test]
-    fn rejects_auth_features_that_are_not_built() {
-        let mut caps = caps_all();
-        caps.auth_basic = false;
-        assert_rejected(
-            r#"
-security:
-  auth:
-    users:
-    - username: alice
-      password: secret
-edges:
-- kind: forward
-  name: egress
-  listen: 127.0.0.1:8080
-  default_action:
-    type: block
-  rules:
-  - name: require-local
-    auth:
-      require: [local]
-    action:
-      type: direct
-"#,
-            caps,
-            "security.auth.users requires qpxd feature auth-basic",
-        );
-    }
-
-    #[test]
-    fn rejects_acme_without_acme_feature() {
-        let mut caps = caps_all();
-        caps.acme = false;
-        assert_rejected(
-            r#"
-acme:
-  enabled: true
-  email: ops@example.com
-  terms_of_service_agreed: true
-  directory_url: https://acme.example/directory
-  http01_listen: 127.0.0.1:18081
-state_dir: /tmp/qpx-capability-test
-edges:
-- kind: reverse
-  name: site
-  listen: 127.0.0.1:8443
-  tls:
-    certificates:
-    - sni: site.example.com
-  routes:
-  - match:
-      host: [site.example.com]
-    target:
-      type: upstream
-      upstreams: [http://127.0.0.1:8080]
-"#,
-            caps,
-            "acme config requires qpxd feature acme",
-        );
-    }
-
-    #[test]
-    fn rejects_http3_without_http3_rustls_and_forward_mitm() {
-        let mut caps = caps_all();
-        caps.http3 = false;
-        caps.tls_rustls = false;
-        caps.mitm = false;
-        assert_rejected(
-            r#"
-edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:8080
-  default_action:
-    type: direct
-  http3:
-    enabled: true
-    listen: 127.0.0.1:8443
-"#,
-            caps,
-            "forward edge forward-h3 http3.enabled requires qpxd feature http3",
-        );
-    }
-
-    #[test]
     fn mixed_h2_connect_tcp_with_plain_http3_needs_no_h3_backend() {
         // Auditor finding: root `connect_tcp` (H2) alongside ordinary HTTP/3
         // must be accepted on the `http3-backend-h3` build when no
@@ -642,73 +705,6 @@ edges:
     }
 
     #[test]
-    fn rejects_explicit_h3_connect_tcp_without_qpx_backend() {
-        let mut caps = caps_all();
-        caps.http3_backend_qpx = false;
-        assert_rejected(
-            r#"
-edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:8080
-  default_action:
-    type: direct
-  connect_tcp:
-    enabled: true
-  http3:
-    enabled: true
-    listen: 127.0.0.1:8443
-    connect_tcp_enabled: true
-"#,
-            caps,
-            "forward edge forward-h3 HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx",
-        );
-    }
-
-    #[test]
-    fn rejects_explicit_h3_connect_tcp_without_root_policy() {
-        let caps = caps_all();
-        assert_rejected(
-            r#"
-edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:8080
-  default_action:
-    type: direct
-  http3:
-    enabled: true
-    listen: 127.0.0.1:8443
-    connect_tcp_enabled: true
-"#,
-            caps,
-            "forward edge forward-h3 http3.connect_tcp_enabled requires connect_tcp.enabled",
-        );
-    }
-
-    #[test]
-    fn rejects_explicit_h3_connect_tcp_without_http3() {
-        let caps = caps_all();
-        assert_rejected(
-            r#"
-edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:8080
-  default_action:
-    type: direct
-  connect_tcp:
-    enabled: true
-  http3:
-    enabled: false
-    connect_tcp_enabled: true
-"#,
-            caps,
-            "forward edge forward-h3 http3.connect_tcp_enabled requires http3.enabled",
-        );
-    }
-
-    #[test]
     fn accepts_explicit_h3_connect_tcp_on_qpx_backend() {
         let caps = caps_all();
         let config = load_config(
@@ -729,33 +725,5 @@ edges:
         );
         validate_build_capabilities(&config, &caps)
             .expect("explicit H3 CONNECT-TCP is supported on the qpx backend");
-    }
-
-    #[test]
-    fn rejects_reverse_tls_without_tls_backend() {
-        let mut caps = caps_all();
-        caps.tls_rustls = false;
-        caps.tls_native = false;
-        assert_rejected(
-            r#"
-edges:
-- kind: reverse
-  name: site
-  listen: 127.0.0.1:8443
-  tls:
-    certificates:
-    - sni: site.example.com
-      cert: /tmp/site.crt
-      key: /tmp/site.key
-  routes:
-  - match:
-      host: [site.example.com]
-    target:
-      type: upstream
-      upstreams: [http://127.0.0.1:8080]
-"#,
-            caps,
-            "reverse edge site tls requires qpxd feature tls-rustls or tls-native",
-        );
     }
 }
