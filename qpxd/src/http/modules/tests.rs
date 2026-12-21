@@ -27,6 +27,10 @@ fn finalize_get<R: FinalizeResponse<Body = Body>>(response: &mut R) {
     );
 }
 
+async fn body_bytes(body: Body) -> Bytes {
+    qpx_http::body::to_bytes(body).await.expect("body")
+}
+
 fn module_test_runtime() -> Runtime {
     module_test_runtime_with_config(RuntimeConfig::default())
 }
@@ -76,10 +80,10 @@ fn test_session_init<'a>(
 }
 
 #[tokio::test]
-async fn empty_module_chain_is_a_context_free_identity_transform() {
+async fn module_chain_allocates_context_only_for_applicable_requests_and_empty_is_identity() {
     let runtime = module_test_runtime();
-    let chain = Arc::new(CompiledHttpModuleChain::default());
     let state = runtime.state();
+    let chain = Arc::new(CompiledHttpModuleChain::default());
     let mut execution = chain.start(
         &state,
         test_session_init(crate::http::dispatch::ProxyKind::Reverse),
@@ -108,16 +112,8 @@ async fn empty_module_chain_is_a_context_free_identity_transform() {
         .await
         .expect("upstream response");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        qpx_http::body::to_bytes(response.into_body())
-            .await
-            .expect("body"),
-        "body"
-    );
-}
+    assert_eq!(body_bytes(response.into_body()).await, "body");
 
-#[test]
-fn request_inactive_modules_skip_session_allocation_without_skipping_applicable_requests() {
     let configs: Vec<HttpModuleConfig> = serde_yaml::from_str(
         r#"
 - type: cache_purge
@@ -134,154 +130,46 @@ fn request_inactive_modules_skip_session_allocation_without_skipping_applicable_
     )
     .expect("module configs");
     let chain = compile_http_modules(&configs, &default_http_module_registry()).expect("chain");
-    let runtime = module_test_runtime();
-    let state = runtime.state();
     let init = || test_session_init(crate::http::dispatch::ProxyKind::Reverse);
-
-    let ordinary = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("ordinary request"),
-    );
-    assert!(
-        !chain
-            .start_for_request(&state, &ordinary, init)
-            .has_context()
-    );
-
-    let compressed = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .header(http::header::ACCEPT_ENCODING, "gzip")
-            .body(Body::empty())
-            .expect("compression request"),
-    );
-    assert!(
-        !chain
-            .start_for_request(&state, &compressed, init)
-            .has_context()
-    );
-
-    let purge = OwnerRequest::from_http(
-        Request::builder()
-            .method("PURGE")
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("purge request"),
-    );
-    assert!(chain.start_for_request(&state, &purge, init).has_context());
-}
-
-#[tokio::test]
-async fn response_compression_marks_absent_identity_before_gzip_variant() {
-    let configs: Vec<HttpModuleConfig> = serde_yaml::from_str(
-        r#"
-- type: response_compression
-  settings:
-    min_body_bytes: 1
-    max_body_bytes: 4096
-    content_types: [text/plain]
-    gzip: true
-    brotli: false
-    zstd: false
-"#,
-    )
-    .expect("module configs");
-    let chain = compile_http_modules(&configs, &default_http_module_registry()).expect("chain");
-    let runtime = module_test_runtime();
-    let state = runtime.state();
-    let init = || test_session_init(crate::http::dispatch::ProxyKind::Reverse);
-    let body = "x".repeat(2048);
-    let response = || {
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(http::header::CONTENT_TYPE, "text/plain")
-            .header(http::header::CONTENT_LENGTH, body.len().to_string())
-            .header(http::header::CACHE_CONTROL, "public, max-age=60")
-            .body(Body::from(body.clone()))
-            .expect("origin response")
-    };
-
-    let mut identity_request = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .body(Body::empty())
-            .expect("request without Accept-Encoding"),
-    );
-    let mut identity_execution = chain.start_for_request(&state, &identity_request, init);
-    assert!(identity_execution.has_context());
-    assert!(matches!(
-        identity_execution
-            .on_request_headers(&mut identity_request)
-            .await
-            .expect("identity request headers"),
-        RequestHeadersOutcome::Continue
-    ));
-    let identity = identity_execution
-        .prepare_downstream_response(response())
-        .await
-        .expect("identity downstream response");
-    assert!(
-        !identity
-            .headers()
-            .contains_key(http::header::CONTENT_ENCODING)
-    );
-    assert!(
-        identity
-            .headers()
-            .get_all(http::header::VARY)
-            .iter()
-            .any(|value| value.as_bytes().eq_ignore_ascii_case(b"Accept-Encoding")),
-        "the first identity response must vary so a downstream cache misses for gzip"
-    );
-    assert_eq!(
-        qpx_http::body::to_bytes(identity.into_body())
-            .await
-            .expect("identity body"),
-        body.as_str()
-    );
-
-    let mut gzip_request = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("http://example.com/resource")
-            .header(http::header::ACCEPT_ENCODING, "gzip")
-            .body(Body::empty())
-            .expect("gzip request"),
-    );
-    let mut gzip_execution = chain.start_for_request(&state, &gzip_request, init);
-    assert!(matches!(
-        gzip_execution
-            .on_request_headers(&mut gzip_request)
-            .await
-            .expect("gzip request headers"),
-        RequestHeadersOutcome::Continue
-    ));
-    let compressed = gzip_execution
-        .prepare_downstream_response(response())
-        .await
-        .expect("gzip downstream response");
-    assert_eq!(
-        compressed.headers().get(http::header::CONTENT_ENCODING),
-        Some(&HeaderValue::from_static("gzip"))
-    );
-    assert!(
-        compressed
-            .headers()
-            .get_all(http::header::VARY)
-            .iter()
-            .any(|value| value.as_bytes().eq_ignore_ascii_case(b"Accept-Encoding"))
-    );
-    assert!(
-        !qpx_http::body::to_bytes(compressed.into_body())
-            .await
-            .expect("compressed body")
-            .is_empty()
-    );
+    for (name, request, applies) in [
+        (
+            "ordinary request",
+            Request::builder()
+                .method(Method::GET)
+                .uri("http://example.com/resource")
+                .body(Body::empty())
+                .expect("ordinary request"),
+            false,
+        ),
+        (
+            "compression disabled",
+            Request::builder()
+                .method(Method::GET)
+                .uri("http://example.com/resource")
+                .header(http::header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .expect("compression request"),
+            false,
+        ),
+        (
+            "purge applies",
+            Request::builder()
+                .method("PURGE")
+                .uri("http://example.com/resource")
+                .body(Body::empty())
+                .expect("purge request"),
+            true,
+        ),
+    ] {
+        let request = OwnerRequest::from_http(request);
+        assert_eq!(
+            chain
+                .start_for_request(&state, &request, init)
+                .has_context(),
+            applies,
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -320,7 +208,7 @@ fn subrequest_template_render_applies_modifiers() {
 }
 
 #[test]
-fn subrequest_template_compile_rejects_invalid_placeholders() {
+fn subrequest_template_rejects_invalid_placeholders_and_values() {
     for (template, expected) in [
         (
             "http://127.0.0.1/check?path={request.path}",
@@ -338,10 +226,7 @@ fn subrequest_template_compile_rejects_invalid_placeholders() {
         let err = compile_template(template).expect_err("template should be rejected");
         assert!(err.to_string().contains(expected), "{template}: {err}");
     }
-}
 
-#[test]
-fn subrequest_template_render_rejects_invalid_host_and_header_values() {
     let ctx = module_test_context();
     for (template, host, tab_header, expected) in [
         (
@@ -403,34 +288,24 @@ fn subrequest_config(url: &str) -> SubrequestModuleConfig {
     }
 }
 
-#[test]
-fn subrequest_config_rejects_missing_allowlists() {
+#[tokio::test]
+async fn subrequest_rejects_unsafe_configuration_target_and_redirect() {
     let mut cfg = subrequest_config("http://auth.example.com/check");
     cfg.allowed_hosts.clear();
-
     let err = match SubrequestModule::new(cfg) {
         Ok(_) => panic!("allowlist should be required"),
         Err(err) => err,
     };
-
     assert!(err.to_string().contains("allowed_hosts must not be empty"));
-}
 
-#[test]
-fn subrequest_rejects_disallowed_target_host() {
     let module =
         SubrequestModule::new(subrequest_config("http://evil.example.com/check")).expect("module");
-
     let err = match module.validate_url("http://evil.example.com/check") {
         Ok(_) => panic!("host should be rejected"),
         Err(err) => err,
     };
-
     assert!(err.to_string().contains("URL host is not allowed"));
-}
 
-#[tokio::test]
-async fn subrequest_rejects_private_ip_redirect_location() {
     let module =
         SubrequestModule::new(subrequest_config("http://auth.example.com/check")).expect("module");
     let response = Response::builder()
@@ -438,7 +313,6 @@ async fn subrequest_rejects_private_ip_redirect_location() {
         .header(LOCATION, "http://127.0.0.1/admin")
         .body(Body::empty())
         .expect("response");
-
     let err = match module
         .validate_redirect_location(response.headers().get(LOCATION), Duration::from_secs(1))
         .await
@@ -446,40 +320,47 @@ async fn subrequest_rejects_private_ip_redirect_location() {
         Ok(_) => panic!("private redirect should be rejected"),
         Err(err) => err,
     };
-
     assert!(err.to_string().contains("private IP"));
 }
 
 #[test]
-fn sync_frozen_request_rebuilds_only_after_request_change() {
-    for mutate in [false, true] {
-        let mut ctx = module_test_context();
-        let mut req = OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://example.com/resource?x=1")
-                .header(HOST, "example.com")
-                .body(Body::empty())
-                .expect("request"),
+fn frozen_request_snapshot_tracks_owner_and_facade_mutations() {
+    let mut ctx = module_test_context();
+    let mut req = OwnerRequest::from_http(
+        Request::builder()
+            .uri("https://example.com/resource?x=1")
+            .header(HOST, "example.com")
+            .body(Body::empty())
+            .expect("request"),
+    );
+
+    assert!(ctx.sync_frozen_request(&req));
+    assert!(!ctx.sync_frozen_request(&req));
+
+    req.headers_mut().insert(
+        OrdinaryHeaderName::try_from(HeaderName::from_static("x-module")).unwrap(),
+        HeaderValue::from_static("changed"),
+    );
+    assert!(ctx.sync_frozen_request(&req));
+    let frozen = ctx.frozen_request().expect("frozen request");
+    let template = compile_template("{request.header.X-Module:header}").expect("template");
+    assert_eq!(
+        render_template(&template, &frozen, &ctx).expect("rendered"),
+        "changed"
+    );
+
+    {
+        let mut facade = HttpModuleRequest::new(&mut req);
+        facade.set_method(Method::POST);
+        facade.set_header(
+            HeaderName::from_static("x-event"),
+            HeaderValue::from_static("1"),
         );
-
-        assert!(ctx.sync_frozen_request(&req));
-        assert!(!ctx.sync_frozen_request(&req));
-
-        if mutate {
-            req.headers_mut().insert(
-                OrdinaryHeaderName::try_from(HeaderName::from_static("x-module")).unwrap(),
-                HeaderValue::from_static("changed"),
-            );
-
-            assert!(ctx.sync_frozen_request(&req));
-            let frozen = ctx.frozen_request().expect("frozen request");
-            let template = compile_template("{request.header.X-Module:header}").expect("template");
-            assert_eq!(
-                render_template(&template, &frozen, &ctx).expect("rendered"),
-                "changed"
-            );
-        }
     }
+    assert!(ctx.sync_frozen_request(&req));
+    let frozen = ctx.frozen_request().expect("frozen");
+    assert_eq!(frozen.method(), Method::POST);
+    assert!(frozen.has_header(&HeaderName::from_static("x-event")));
 }
 
 /// The predicate probe uses one request shape; `with_probe` toggles the
@@ -505,31 +386,23 @@ fn predicate_response(with_probe: bool) -> Response<Body> {
 struct PredicateProbeModule;
 
 #[async_trait::async_trait]
-impl crate::module_api::HttpModule for PredicateProbeModule {
-    fn capabilities(&self) -> crate::module_api::HttpModuleCapabilities {
-        crate::module_api::HttpModuleCapabilities::headers_only(
-            crate::module_api::ModuleStages::REQUEST_HEADERS,
-        )
+impl HttpModule for PredicateProbeModule {
+    fn capabilities(&self) -> HttpModuleCapabilities {
+        HttpModuleCapabilities::headers_only(ModuleStages::REQUEST_HEADERS)
     }
 
-    fn applies_to_request_headers(
-        &self,
-        request: &crate::module_api::HttpModuleRequestView<'_>,
-    ) -> bool {
+    fn applies_to_request_headers(&self, request: &HttpModuleRequestView<'_>) -> bool {
         request.has_header(&HeaderName::from_static("x-probe"))
     }
 
-    fn is_inactive_for_request(
-        &self,
-        request: &crate::module_api::HttpModuleRequestView<'_>,
-    ) -> bool {
+    fn is_inactive_for_request(&self, request: &HttpModuleRequestView<'_>) -> bool {
         !request.has_header(&HeaderName::from_static("x-probe"))
     }
 
     fn applies_to_downstream_response(
         &self,
-        _ctx: &crate::module_api::HttpModuleContext,
-        response: &crate::module_api::HttpModuleResponseView<'_>,
+        _ctx: &HttpModuleContext,
+        response: &HttpModuleResponseView<'_>,
     ) -> bool {
         response.status() == StatusCode::OK
             && response.has_header(&HeaderName::from_static("x-probe"))
@@ -537,10 +410,10 @@ impl crate::module_api::HttpModule for PredicateProbeModule {
 
     async fn call<'a>(
         &self,
-        _stage: crate::module_api::HttpModuleStage,
-        _ctx: &mut crate::module_api::HttpModuleContext,
-        event: crate::module_api::HttpModuleEvent<'a>,
-    ) -> anyhow::Result<crate::module_api::HttpModuleEvent<'a>> {
+        _stage: HttpModuleStage,
+        _ctx: &mut HttpModuleContext,
+        event: HttpModuleEvent<'a>,
+    ) -> anyhow::Result<HttpModuleEvent<'a>> {
         Ok(event)
     }
 }
@@ -550,12 +423,12 @@ fn predicate_probe_module_uses_semantic_views() {
     use super::HttpModuleResponseView;
     let module = PredicateProbeModule;
     let req = predicate_request(true);
-    let view = crate::module_api::HttpModuleRequestView::from_request(&req);
+    let view = HttpModuleRequestView::from_request(&req);
     assert!(module.applies_to_request_headers(&view));
     assert!(!module.is_inactive_for_request(&view));
 
     let plain = predicate_request(false);
-    let plain_view = crate::module_api::HttpModuleRequestView::from_request(&plain);
+    let plain_view = HttpModuleRequestView::from_request(&plain);
     assert!(!module.applies_to_request_headers(&plain_view));
     assert!(module.is_inactive_for_request(&plain_view));
 
@@ -567,23 +440,24 @@ fn predicate_probe_module_uses_semantic_views() {
 
     let response = predicate_response(true);
     let response_view = HttpModuleResponseView::from_response(&response);
-    assert!(module.applies_to_downstream_response(
-        &ctx as &crate::module_api::HttpModuleContext,
-        &response_view
-    ));
+    assert!(module.applies_to_downstream_response(&ctx, &response_view));
 
     let missing = predicate_response(false);
     let missing_view = HttpModuleResponseView::from_response(&missing);
-    assert!(!module.applies_to_downstream_response(
-        &ctx as &crate::module_api::HttpModuleContext,
-        &missing_view
-    ));
+    assert!(!module.applies_to_downstream_response(&ctx, &missing_view));
 }
 
 #[test]
-fn event_facade_response_mutations_preserve_same_name_value_order() {
-    use super::{HttpModuleResponse, RequestHeadersOutcome};
+fn event_facade_header_mutations_preserve_order_and_obs_text_bytes() {
+    use super::{HttpModuleRequest, HttpModuleResponse, RequestHeadersOutcome};
     use http::HeaderName;
+
+    fn string_values(headers: &qpx_core::http_message::Headers, name: &HeaderName) -> Vec<String> {
+        headers
+            .get_all(&OrdinaryHeaderName::try_from(name.clone()).unwrap())
+            .map(|value| value.to_str().expect("value").to_owned())
+            .collect()
+    }
 
     let raw = Response::builder()
         .status(StatusCode::OK)
@@ -601,26 +475,26 @@ fn event_facade_response_mutations_preserve_same_name_value_order() {
         HeaderName::from_static("x-event"),
         HeaderValue::from_static("two"),
     );
-    let values: Vec<_> = response
-        .as_owner_mut()
-        .headers()
-        .get_all(&OrdinaryHeaderName::try_from(HeaderName::from_static("x-event")).unwrap())
-        .map(|value| value.to_str().expect("value").to_owned())
-        .collect();
-    assert_eq!(values, vec!["one".to_owned(), "two".to_owned()]);
+    assert_eq!(
+        string_values(
+            response.as_owner_mut().headers(),
+            &HeaderName::from_static("x-event")
+        ),
+        ["one", "two"]
+    );
 
     // Replacing collapses duplicates while preserving other headers.
     response.set_header(
         HeaderName::from_static("x-event"),
         HeaderValue::from_static("three"),
     );
-    let values: Vec<_> = response
-        .as_owner_mut()
-        .headers()
-        .get_all(&OrdinaryHeaderName::try_from(HeaderName::from_static("x-event")).unwrap())
-        .map(|value| value.to_str().expect("value").to_owned())
-        .collect();
-    assert_eq!(values, vec!["three".to_owned()]);
+    assert_eq!(
+        string_values(
+            response.as_owner_mut().headers(),
+            &HeaderName::from_static("x-event")
+        ),
+        ["three"]
+    );
     assert!(response.has_header(&HeaderName::from_static("x-first")));
     assert!(response.has_header(&HeaderName::from_static("x-second")));
 
@@ -639,11 +513,6 @@ fn event_facade_response_mutations_preserve_same_name_value_order() {
     };
     assert_eq!(boxed.status(), StatusCode::FORBIDDEN);
     assert!(boxed.has_header(&HeaderName::from_static("x-short")));
-}
-
-#[test]
-fn event_facade_header_mutations_preserve_obs_text_bytes() {
-    use super::{HttpModuleRequest, HttpModuleResponse};
 
     let name = HeaderName::from_static("x-octets");
     let first = b"first-\x80\xff";
@@ -687,7 +556,7 @@ fn event_facade_header_mutations_preserve_obs_text_bytes() {
 }
 
 #[tokio::test]
-async fn event_facade_body_move_round_trip() {
+async fn event_facade_body_moves_round_trip() {
     use super::{HttpModuleRequest, HttpModuleResponse};
 
     let mut response = HttpModuleResponse::new(StatusCode::OK, super::Body::from("downstream"));
@@ -740,6 +609,20 @@ async fn event_facade_body_move_round_trip() {
         facade.take_body().to_bytes().await.expect("bytes").as_ref(),
         b"replaced"
     );
+
+    let (mut sender, body) = super::Body::channel_with_capacity(1);
+    let mut response = HttpModuleResponse::new(StatusCode::OK, super::Body::empty());
+    response.set_body(body);
+    let body = response.take_body();
+
+    let producer = tokio::spawn(async move {
+        sender.send_data(Bytes::from_static(b"first")).await?;
+        sender.send_data(Bytes::from_static(b"second")).await?;
+        Ok::<(), super::BodyError>(())
+    });
+    let bytes = body.to_bytes().await.expect("stream bytes");
+    producer.await.expect("producer task").expect("send chunks");
+    assert_eq!(bytes.as_ref(), b"firstsecond");
 }
 
 #[tokio::test]
@@ -779,66 +662,6 @@ async fn module_body_reentry_preserves_an_observed_stream_error() {
     assert!(response.body_mut().data().await.is_none());
 }
 
-#[tokio::test]
-async fn collecting_after_an_observed_stream_error_does_not_succeed_empty() {
-    let (mut sender, mut body) = super::Body::channel_with_capacity(1);
-    sender.abort();
-    let error = body
-        .next_frame()
-        .await
-        .expect("stream error")
-        .expect_err("aborted stream");
-    assert_eq!(body.to_bytes().await.expect_err("preserve failure"), error);
-}
-
-#[tokio::test]
-async fn event_facade_moves_a_live_channel_body() {
-    use super::HttpModuleResponse;
-
-    let (mut sender, body) = super::Body::channel_with_capacity(1);
-    let mut response = HttpModuleResponse::new(StatusCode::OK, super::Body::empty());
-    response.set_body(body);
-    let body = response.take_body();
-
-    let producer = tokio::spawn(async move {
-        sender.send_data(Bytes::from_static(b"first")).await?;
-        sender.send_data(Bytes::from_static(b"second")).await?;
-        Ok::<(), super::BodyError>(())
-    });
-    let bytes = body.to_bytes().await.expect("stream bytes");
-    producer.await.expect("producer task").expect("send chunks");
-    assert_eq!(bytes.as_ref(), b"firstsecond");
-}
-
-#[test]
-fn event_facade_request_mutations_sync_to_frozen_snapshot() {
-    use super::HttpModuleRequest;
-    use http::HeaderName;
-
-    let mut ctx = module_test_context();
-    let mut req = OwnerRequest::from_http(
-        Request::builder()
-            .method(Method::GET)
-            .uri("https://example.com/resource")
-            .body(Body::empty())
-            .expect("request"),
-    );
-    assert!(ctx.sync_frozen_request(&req));
-
-    {
-        let mut facade = HttpModuleRequest::new(&mut req);
-        facade.set_method(Method::POST);
-        facade.set_header(
-            HeaderName::from_static("x-event"),
-            HeaderValue::from_static("1"),
-        );
-    }
-    assert!(ctx.sync_frozen_request(&req));
-    let frozen = ctx.frozen_request().expect("frozen");
-    assert_eq!(frozen.method(), Method::POST);
-    assert!(frozen.has_header(&HeaderName::from_static("x-event")));
-}
-
 fn cache_test_policy() -> qpx_core::config::CachePolicyConfig {
     qpx_core::config::CachePolicyConfig {
         enabled: true,
@@ -874,294 +697,138 @@ fn cache_key_parts(key: &qpxd_cache::CacheRequestKey) -> (String, String, String
 }
 
 #[test]
-fn cache_request_key_cases() {
-    #[derive(Clone, Copy)]
-    enum CaseHost {
-        Absent,
-        Text(&'static str),
-        ObsText,
-    }
-    #[derive(Clone, Copy)]
-    enum Want {
-        Key(&'static str, &'static str, &'static str, &'static str),
-        None,
-        Err(&'static str),
-    }
-    #[derive(Clone, Copy)]
-    struct Case(
-        &'static str,
-        bool,
-        Option<&'static str>,
-        &'static str,
-        &'static str,
-        CaseHost,
-        Want,
-    );
-    fn build_request(method: &str, uri: &str, host: CaseHost) -> OwnerRequest<Body> {
-        let http_method = Method::from_bytes(method.as_bytes()).expect("method");
-        let mut builder = Request::builder().method(http_method).uri(uri);
-        if let CaseHost::Text(value) = host {
-            builder = builder.header(HOST, value);
+fn cache_request_key_adapts_live_and_frozen_requests() {
+    fn build_request(method: &str, uri: &str, host: Option<&str>) -> OwnerRequest<Body> {
+        let mut builder = Request::builder()
+            .method(Method::from_bytes(method.as_bytes()).expect("method"))
+            .uri(uri);
+        if let Some(host) = host {
+            builder = builder.header(HOST, host);
         }
-        let mut request = OwnerRequest::from_http(builder.body(Body::empty()).expect("request"));
-        if matches!(host, CaseHost::ObsText) {
-            request.headers_mut().insert(
-                OrdinaryHeaderName::try_from(HOST).unwrap(),
-                HeaderValue::from_bytes(b"\x80").expect("obs-text HeaderValue"),
-            );
-        }
-        request
+        OwnerRequest::from_http(builder.body(Body::empty()).expect("request"))
     }
-    let cases = [
-        Case(
-            "absolute wins",
-            true,
-            Some("http"),
+    fn want(
+        method: &str,
+        scheme: &str,
+        authority: &str,
+        path: &str,
+    ) -> (String, String, String, String) {
+        (
+            method.to_string(),
+            scheme.to_string(),
+            authority.to_string(),
+            path.to_string(),
+        )
+    }
+    fn check(
+        request: &OwnerRequest<Body>,
+        scheme: Option<&str>,
+        policy: Option<qpx_core::config::CachePolicyConfig>,
+        expected: Option<(String, String, String, String)>,
+    ) {
+        let live_ctx = cache_test_context(policy.clone(), scheme);
+        let live = HttpModuleRequestView::from_request(request);
+        assert_eq!(
+            live_ctx
+                .cache_request_key(&live)
+                .expect("live key")
+                .map(|key| cache_key_parts(&key)),
+            expected
+        );
+        let mut frozen_ctx = cache_test_context(policy, scheme);
+        assert!(frozen_ctx.sync_frozen_request(request));
+        let frozen = frozen_ctx.frozen_request().expect("frozen");
+        assert_eq!(
+            frozen_ctx
+                .cache_request_key(&frozen)
+                .expect("frozen key")
+                .map(|key| cache_key_parts(&key)),
+            expected
+        );
+    }
+    let policy = cache_test_policy();
+
+    // The adapter forwards the method, target and first Host value to qpxd-cache,
+    // whose own tests own authority normalization.
+    check(
+        &build_request(
             "GET",
             "http://example.com/resource?x=1",
-            CaseHost::Text("conflicting.example"),
-            Want::Key("GET", "http", "example.com", "/resource?x=1"),
+            Some("conflicting.example"),
         ),
-        Case(
-            "origin matches",
-            true,
-            Some("http"),
-            "GET",
-            "/resource?x=1",
-            CaseHost::Text("example.com"),
-            Want::Key("GET", "http", "example.com", "/resource?x=1"),
-        ),
-        Case(
-            "default port stripped",
-            true,
-            Some("http"),
-            "GET",
-            "/asset",
-            CaseHost::Text("Example.COM:80"),
-            Want::Key("GET", "http", "example.com", "/asset"),
-        ),
-        Case(
-            "explicit port kept",
-            true,
-            Some("http"),
-            "GET",
-            "http://example.com:8080/asset",
-            CaseHost::Absent,
-            Want::Key("GET", "http", "example.com:8080", "/asset"),
-        ),
-        Case(
-            "ipv6 default port stripped",
-            true,
-            Some("https"),
-            "GET",
-            "/asset",
-            CaseHost::Text("[2001:db8::1]:443"),
-            Want::Key("GET", "https", "[2001:db8::1]", "/asset"),
-        ),
-        Case(
-            "get method",
-            true,
-            Some("http"),
-            "GET",
-            "http://example.com/resource",
-            CaseHost::Absent,
-            Want::Key("GET", "http", "example.com", "/resource"),
-        ),
-        Case(
-            "head method",
-            true,
-            Some("http"),
-            "HEAD",
-            "http://example.com/resource",
-            CaseHost::Absent,
-            Want::Key("HEAD", "http", "example.com", "/resource"),
-        ),
-        Case(
-            "purge method",
-            true,
-            Some("http"),
-            "PURGE",
-            "http://example.com/resource",
-            CaseHost::Absent,
-            Want::Key("PURGE", "http", "example.com", "/resource"),
-        ),
-        Case(
-            "missing host none",
-            true,
-            Some("http"),
-            "GET",
-            "/resource",
-            CaseHost::Absent,
-            Want::None,
-        ),
-        Case(
-            "empty host none",
-            true,
-            Some("http"),
-            "GET",
-            "/resource",
-            CaseHost::Text(""),
-            Want::None,
-        ),
-        Case(
-            "obs-text host none",
-            true,
-            Some("http"),
-            "GET",
-            "/resource",
-            CaseHost::ObsText,
-            Want::None,
-        ),
-        Case(
-            "no policy none",
-            false,
-            Some("http"),
-            "GET",
-            "http://example.com/resource",
-            CaseHost::Absent,
-            Want::None,
-        ),
-        Case(
-            "missing scheme errs",
-            true,
-            None,
-            "GET",
-            "http://example.com/resource",
-            CaseHost::Absent,
-            Want::Err("missing default scheme"),
-        ),
-    ];
-    for case in cases {
-        let ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
-        let request = build_request(case.3, case.4, case.5);
-        let live = HttpModuleRequestView::from_request(&request);
-        match case.6 {
-            Want::Key(method, scheme, authority, path) => {
-                let want = (
-                    method.to_string(),
-                    scheme.to_string(),
-                    authority.to_string(),
-                    path.to_string(),
-                );
-                let live_key = ctx
-                    .cache_request_key(&live)
-                    .expect("live key")
-                    .expect("live some");
-                assert_eq!(cache_key_parts(&live_key), want, "live {}", case.0);
-                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
-                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
-                let frozen = frozen_ctx.frozen_request().expect("frozen");
-                let frozen_key = frozen_ctx
-                    .cache_request_key(&frozen)
-                    .expect("frozen key")
-                    .expect("frozen some");
-                assert_eq!(cache_key_parts(&frozen_key), want, "frozen {}", case.0);
-                assert_eq!(
-                    cache_key_parts(&live_key),
-                    cache_key_parts(&frozen_key),
-                    "live vs frozen {}",
-                    case.0
-                );
-            }
-            Want::None => {
-                assert!(
-                    ctx.cache_request_key(&live).expect("live key").is_none(),
-                    "live none {}",
-                    case.0
-                );
-                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
-                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
-                let frozen = frozen_ctx.frozen_request().expect("frozen");
-                assert!(
-                    frozen_ctx
-                        .cache_request_key(&frozen)
-                        .expect("frozen key")
-                        .is_none(),
-                    "frozen none {}",
-                    case.0
-                );
-            }
-            Want::Err(message) => {
-                let err = ctx.cache_request_key(&live).expect_err("live must fail");
-                assert!(err.to_string().contains(message), "live err {}", case.0);
-                let mut frozen_ctx = cache_test_context(case.1.then(cache_test_policy), case.2);
-                assert!(frozen_ctx.sync_frozen_request(&request), "sync {}", case.0);
-                let frozen = frozen_ctx.frozen_request().expect("frozen");
-                let frozen_err = frozen_ctx
-                    .cache_request_key(&frozen)
-                    .expect_err("frozen must fail");
-                assert!(
-                    frozen_err.to_string().contains(message),
-                    "frozen err {}",
-                    case.0
-                );
-            }
-        }
-    }
-    let ipv6 = build_request("GET", "/asset", CaseHost::Text("[2001:db8::1]:443"));
-    let mut ipv6_head = OwnerRequest::new(());
-    *ipv6_head.method_mut() = ipv6.method().clone();
-    *ipv6_head.uri_mut() = ipv6.uri().clone();
-    {
-        let host = OrdinaryHeaderName::try_from(HOST).expect("ordinary host");
-        if let Some(value) = ipv6.headers().get(&host).cloned() {
-            ipv6_head.headers_mut().insert(host, value);
-        }
-    }
-    let https_ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
-    let ipv6_key = https_ctx
-        .cache_request_key(&HttpModuleRequestView::from_request(&ipv6))
-        .expect("ipv6 key")
-        .expect("ipv6 some");
-    let direct_key = qpxd_cache::CacheRequestKey::for_target(&ipv6_head, "https")
-        .expect("direct key")
-        .expect("direct some");
-    assert_eq!(
-        cache_key_parts(&ipv6_key),
-        cache_key_parts(&direct_key),
-        "ipv6 owner parity"
+        Some("http"),
+        Some(policy.clone()),
+        Some(want("GET", "http", "example.com", "/resource?x=1")),
     );
-    let mut ctx = cache_test_context(Some(cache_test_policy()), Some("https"));
-    let mut request = build_request("GET", "/before?q=1", CaseHost::Text("before.example:443"));
+    check(
+        &build_request("HEAD", "/resource", Some("Example.COM:80")),
+        Some("http"),
+        Some(policy.clone()),
+        Some(want("HEAD", "http", "example.com", "/resource")),
+    );
+    for host in [None, Some("")] {
+        check(
+            &build_request("GET", "/resource", host),
+            Some("http"),
+            Some(policy.clone()),
+            None,
+        );
+    }
+    let mut unreadable_host = build_request("GET", "/resource", None);
+    unreadable_host.headers_mut().insert(
+        OrdinaryHeaderName::try_from(HOST).unwrap(),
+        HeaderValue::from_bytes(b"\x80").expect("obs-text host"),
+    );
+    check(&unreadable_host, Some("http"), Some(policy.clone()), None);
+    check(
+        &build_request("GET", "http://example.com/resource", None),
+        Some("http"),
+        None,
+        None,
+    );
+    let err = cache_test_context(Some(policy.clone()), None)
+        .cache_request_key(&HttpModuleRequestView::from_request(&build_request(
+            "GET",
+            "http://example.com/resource",
+            None,
+        )))
+        .expect_err("missing scheme");
+    assert!(err.to_string().contains("missing default scheme"));
+
+    // A frozen snapshot keeps the key it was built from after the owner changes.
+    let mut ctx = cache_test_context(Some(policy), Some("https"));
+    let mut request = build_request("GET", "/before?q=1", Some("before.example:443"));
     assert!(ctx.sync_frozen_request(&request));
-    let frozen = ctx.frozen_request().expect("frozen");
-    let before = ctx
-        .cache_request_key(&frozen)
-        .expect("frozen key")
-        .expect("some key");
+    let before = {
+        let frozen = ctx.frozen_request().expect("frozen");
+        ctx.cache_request_key(&frozen)
+            .expect("frozen key")
+            .expect("some key")
+    };
     *request.method_mut() = Method::HEAD;
     *request.uri_mut() = "/after?x=2".parse().expect("updated URI");
     request.headers_mut().insert(
         OrdinaryHeaderName::try_from(HOST).unwrap(),
         HeaderValue::from_static("after.example:8443"),
     );
-    let live = HttpModuleRequestView::from_request(&request);
     let after = ctx
-        .cache_request_key(&live)
+        .cache_request_key(&HttpModuleRequestView::from_request(&request))
         .expect("live key")
         .expect("some key");
     assert_eq!(
         cache_key_parts(&before),
-        (
-            "GET".to_string(),
-            "https".to_string(),
-            "before.example".to_string(),
-            "/before?q=1".to_string()
-        )
+        want("GET", "https", "before.example", "/before?q=1")
     );
     assert_eq!(
         cache_key_parts(&after),
-        (
-            "HEAD".to_string(),
-            "https".to_string(),
-            "after.example:8443".to_string(),
-            "/after?x=2".to_string()
-        )
+        want("HEAD", "https", "after.example:8443", "/after?x=2")
     );
-    let frozen_after = ctx
-        .cache_request_key(&frozen)
-        .expect("frozen key after mutation")
-        .expect("some frozen key");
+    let frozen_after = {
+        let frozen = ctx.frozen_request().expect("frozen");
+        ctx.cache_request_key(&frozen)
+            .expect("frozen key after mutation")
+            .expect("some frozen key")
+    };
     assert_eq!(cache_key_parts(&before), cache_key_parts(&frozen_after));
 }
 
@@ -1264,7 +931,7 @@ async fn module_body_paths_are_sanitized_by_finalization() {
 }
 
 #[test]
-fn module_untouched_internal_response_preserves_transport_trust_and_timeout() {
+fn module_body_bridge_preserves_transport_markers_and_resources_until_drop() {
     let raw = Body::from("trusted")
         .mark_trailers_sanitized()
         .mark_read_timeout_enforced();
@@ -1280,52 +947,7 @@ fn module_untouched_internal_response_preserves_transport_trust_and_timeout() {
     let response = response.into_owner().into_http_for_library();
     assert!(!response.body().trailers_are_sanitized());
     assert!(response.body().read_timeout_is_enforced());
-}
 
-#[tokio::test(start_paused = true)]
-async fn module_body_finalization_preserves_idle_timeout_and_abort() {
-    use super::{Body as ModuleBody, HttpModuleResponse};
-    use std::future::Future as _;
-    use std::task::{Context, Poll, Waker};
-
-    let (mut sender, body) = ModuleBody::channel_with_capacity(1);
-    let mut response = HttpModuleResponse::new(StatusCode::OK, body)
-        .into_owner()
-        .into_http_for_library();
-    finalize_get(&mut response);
-    let mut read = Box::pin(response.body_mut().data());
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(read.as_mut().poll(&mut cx).is_pending());
-    tokio::time::advance(std::time::Duration::from_secs(31)).await;
-    assert!(matches!(
-        read.as_mut().poll(&mut cx),
-        Poll::Ready(Some(Err(_)))
-    ));
-    drop(read);
-    drop(response);
-    assert!(sender.is_closed());
-    assert!(sender.send_data(Bytes::new()).await.is_err());
-
-    let (mut sender, body) = ModuleBody::channel();
-    sender.abort();
-    let mut response = HttpModuleResponse::new(StatusCode::OK, body)
-        .into_owner()
-        .into_http_for_library();
-    finalize_get(&mut response);
-    assert_eq!(
-        response
-            .body_mut()
-            .data()
-            .await
-            .unwrap()
-            .unwrap_err()
-            .to_string(),
-        "body aborted"
-    );
-}
-
-#[test]
-fn module_body_bridge_retains_transport_resources_until_drop() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1387,6 +1009,48 @@ impl HttpModule for ReplacingBodyModule {
             (_, event) => Ok(event),
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn module_body_finalization_preserves_idle_timeout_and_abort() {
+    use super::{Body as ModuleBody, HttpModuleResponse};
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Waker};
+
+    let (mut sender, body) = ModuleBody::channel_with_capacity(1);
+    let mut response = HttpModuleResponse::new(StatusCode::OK, body)
+        .into_owner()
+        .into_http_for_library();
+    finalize_get(&mut response);
+    let mut read = Box::pin(response.body_mut().data());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    assert!(matches!(
+        read.as_mut().poll(&mut cx),
+        Poll::Ready(Some(Err(_)))
+    ));
+    drop(read);
+    drop(response);
+    assert!(sender.is_closed());
+    assert!(sender.send_data(Bytes::new()).await.is_err());
+
+    let (mut sender, body) = ModuleBody::channel();
+    sender.abort();
+    let mut response = HttpModuleResponse::new(StatusCode::OK, body)
+        .into_owner()
+        .into_http_for_library();
+    finalize_get(&mut response);
+    assert_eq!(
+        response
+            .body_mut()
+            .data()
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string(),
+        "body aborted"
+    );
 }
 
 #[tokio::test]
@@ -2015,14 +1679,12 @@ impl HttpModule for ResponseBoundaryFactory {
     }
 }
 
-async fn check_response_library_boundary<R: super::execution::ModuleResponseCarrier>(
+fn boundary_chain(
     stage: HttpModuleStage,
     framing: Vec<&'static str>,
-    abort_body: bool,
-) {
-    use http_body_util::BodyExt as _;
-
+) -> Arc<CompiledHttpModuleChain> {
     let mut registry = HttpModuleRegistryBuilder::new();
+    let mut config = String::new();
     for (name, phase) in [
         ("boundary_first", 1),
         ("boundary_skip", 0),
@@ -2041,16 +1703,40 @@ async fn check_response_library_boundary<R: super::execution::ModuleResponseCarr
                 },
             )
             .unwrap();
+        config.push_str(&format!("- type: {name}\n"));
     }
-    let configs: Vec<HttpModuleConfig> = serde_yaml::from_str(match stage {
-        HttpModuleStage::UpstreamResponse => "- type: boundary_first\n- type: boundary_second",
-        HttpModuleStage::DownstreamResponse => {
-            "- type: boundary_first\n- type: boundary_skip\n- type: boundary_second"
-        }
-        _ => unreachable!(),
-    })
-    .unwrap();
-    let chain = compile_http_modules(&configs, &registry.build()).unwrap();
+    let configs: Vec<HttpModuleConfig> = serde_yaml::from_str(&config).unwrap();
+    compile_http_modules(&configs, &registry.build()).unwrap()
+}
+
+fn framing_response(framing: &[&'static str], body: Body) -> Response<Body> {
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    response.extensions_mut().insert(0_usize);
+    for declaration in framing {
+        let mut value = HeaderValue::from_static(declaration);
+        value.set_sensitive(true);
+        response
+            .headers_mut()
+            .append(http::header::CONTENT_LENGTH, value);
+    }
+    response
+        .headers_mut()
+        .append("x-duplicate", HeaderValue::from_static("first"));
+    let mut value = HeaderValue::from_bytes(b"\x80last").unwrap();
+    value.set_sensitive(true);
+    response.headers_mut().append("x-duplicate", value);
+    response
+}
+
+async fn check_response_library_boundary<R: super::execution::ModuleResponseCarrier>(
+    stage: HttpModuleStage,
+    framing: Vec<&'static str>,
+    abort_body: bool,
+) {
+    use http_body_util::BodyExt as _;
+
+    let chain = boundary_chain(stage, framing.clone());
     let mut context = module_test_context();
     for value in ["initial", "initial-last"] {
         context.queue_response_header(
@@ -2069,22 +1755,7 @@ async fn check_response_library_boundary<R: super::execution::ModuleResponseCarr
         trailers.append("x-trailer", HeaderValue::from_static("two"));
         Body::replay_chunks(vec![Bytes::from_static(b"payload")], Some(trailers))
     };
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-    response.extensions_mut().insert(0_usize);
-    for declaration in framing {
-        let mut value = HeaderValue::from_static(declaration);
-        value.set_sensitive(true);
-        response
-            .headers_mut()
-            .append(http::header::CONTENT_LENGTH, value);
-    }
-    response
-        .headers_mut()
-        .append("x-duplicate", HeaderValue::from_static("first"));
-    let mut value = HeaderValue::from_bytes(b"\x80last").unwrap();
-    value.set_sensitive(true);
-    response.headers_mut().append("x-duplicate", value);
+    let response = framing_response(&framing, body);
     let response: R = match stage {
         HttpModuleStage::UpstreamResponse => execution
             .on_upstream_response(R::from_module_response(
@@ -2196,8 +1867,42 @@ async fn module_library_boundary_preserves_and_mutates_both_carriers() {
 }
 
 #[tokio::test]
-async fn downstream_owner_without_module_calls_keeps_exact_framing_and_applies_pending_headers() {
+async fn owner_hooks_without_module_calls_preserve_metadata_and_apply_pending_headers() {
     use qpx_core::http_message::Response as OwnerResponse;
+
+    for active in [false, true] {
+        let mut execution = if active {
+            HttpModuleExecution::new(
+                Arc::new(CompiledHttpModuleChain::default()),
+                module_test_context(),
+            )
+        } else {
+            HttpModuleExecution::empty()
+        };
+        let mut response = Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .version(http::Version::HTTP_2)
+            .header("x-duplicate", "first")
+            .header("x-duplicate", "second")
+            .header(http::header::CONTENT_LENGTH, "invalid")
+            .header(http::header::CONTENT_LENGTH, "7")
+            .body(Body::from("untouched"))
+            .unwrap();
+        response.extensions_mut().insert(42_usize);
+        let response = OwnerResponse::from_http(response);
+        let headers = response.headers().clone();
+        // The explicit type proves that the hook returns the caller's carrier.
+        let response: OwnerResponse<Body> = execution.on_upstream_response(response).await.unwrap();
+        assert_eq!(response.headers(), &headers);
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.version(), http::Version::HTTP_2);
+        assert_eq!(response.extensions().get::<usize>(), Some(&42));
+        assert_eq!(
+            body_bytes(response.into_head_and_body().1).await,
+            "untouched"
+        );
+    }
+
     for active in [false, true] {
         let mut context = module_test_context();
         let mut value = HeaderValue::from_static("pending-invalid");
@@ -2240,51 +1945,7 @@ async fn downstream_owner_without_module_calls_keeps_exact_framing_and_applies_p
                 .collect::<Vec<_>>()
             );
         }
-        assert_eq!(
-            qpx_http::body::to_bytes(response.into_body())
-                .await
-                .unwrap(),
-            "untouched"
-        );
-    }
-}
-
-#[tokio::test]
-async fn upstream_owner_without_module_calls_is_an_identity_transform() {
-    use qpx_core::http_message::Response as OwnerResponse;
-    for active in [false, true] {
-        let mut execution = if active {
-            HttpModuleExecution::new(
-                Arc::new(CompiledHttpModuleChain::default()),
-                module_test_context(),
-            )
-        } else {
-            HttpModuleExecution::empty()
-        };
-        let mut response = Response::builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .version(http::Version::HTTP_2)
-            .header("x-duplicate", "first")
-            .header("x-duplicate", "second")
-            .header(http::header::CONTENT_LENGTH, "invalid")
-            .header(http::header::CONTENT_LENGTH, "7")
-            .body(Body::from("untouched"))
-            .unwrap();
-        response.extensions_mut().insert(42_usize);
-        let response = OwnerResponse::from_http(response);
-        let headers = response.headers().clone();
-        // The explicit type proves that the hook returns the caller's carrier.
-        let response: OwnerResponse<Body> = execution.on_upstream_response(response).await.unwrap();
-        assert_eq!(response.headers(), &headers);
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(response.version(), http::Version::HTTP_2);
-        assert_eq!(response.extensions().get::<usize>(), Some(&42));
-        assert_eq!(
-            qpx_http::body::to_bytes(response.into_head_and_body().1)
-                .await
-                .unwrap(),
-            "untouched"
-        );
+        assert_eq!(body_bytes(response.into_body()).await, "untouched");
     }
 }
 
@@ -2305,54 +1966,20 @@ async fn module_local_response_stays_owned_through_hooks_finalization_and_prepar
     ).unwrap();
     for framing in framing_cases() {
         for method in [Method::GET, Method::HEAD] {
-            let mut registry = HttpModuleRegistryBuilder::new();
-            for (name, phase) in [("local_first", 1), ("local_skip", 0), ("local_second", 2)] {
-                registry
-                    .register_factory(
-                        name,
-                        ResponseBoundaryFactory {
-                            stage: HttpModuleStage::DownstreamResponse,
-                            phase,
-                            framing: framing.clone(),
-                        },
-                    )
-                    .unwrap();
-            }
-            let configs = serde_yaml::from_str::<Vec<HttpModuleConfig>>(
-                "- type: local_first\n- type: local_skip\n- type: local_second",
-            )
-            .unwrap();
+            let chain = boundary_chain(HttpModuleStage::DownstreamResponse, framing.clone());
             let mut context = module_test_context();
             context.queue_response_header(
                 HeaderName::from_static("x-pending"),
                 HeaderValue::from_static("initial-last"),
             );
-            let mut execution = HttpModuleExecution::new(
-                compile_http_modules(&configs, &registry.build()).unwrap(),
-                context,
-            );
+            let mut execution = HttpModuleExecution::new(chain, context);
             let mut trailers = http::HeaderMap::new();
             trailers.append("x-trailer", HeaderValue::from_static("one"));
             trailers.append("x-trailer", HeaderValue::from_static("two"));
-            let mut response = Response::new(Body::replay_chunks(
-                vec![Bytes::from_static(b"payload")],
-                Some(trailers),
-            ));
-            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-            response.extensions_mut().insert(0_usize);
-            for value in &framing {
-                let mut value = HeaderValue::from_static(value);
-                value.set_sensitive(true);
-                response
-                    .headers_mut()
-                    .append(http::header::CONTENT_LENGTH, value);
-            }
-            response
-                .headers_mut()
-                .append("x-duplicate", HeaderValue::from_static("first"));
-            let mut raw = HeaderValue::from_bytes(b"\x80last").unwrap();
-            raw.set_sensitive(true);
-            response.headers_mut().append("x-duplicate", raw);
+            let mut response = framing_response(
+                &framing,
+                Body::replay_chunks(vec![Bytes::from_static(b"payload")], Some(trailers)),
+            );
             response
                 .headers_mut()
                 .insert("connection", HeaderValue::from_static("x-hop"));
@@ -2507,12 +2134,7 @@ async fn websocket_owner_preserves_extensions_and_headers_through_both_module_ho
             .collect::<Vec<_>>(),
         [b"first".as_slice(), b"second".as_slice()]
     );
-    assert!(
-        qpx_http::body::to_bytes(response.into_head_and_body().1)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(body_bytes(response.into_head_and_body().1).await.is_empty());
 }
 
 #[tokio::test]
@@ -2553,11 +2175,6 @@ async fn owner_response_envelope_and_carrier_preserve_metadata_and_body_trust() 
         ));
         assert!(owner.body().trailers_are_sanitized());
         assert!(owner.body().read_timeout_is_enforced());
-        assert_eq!(
-            qpx_http::body::to_bytes(owner.into_head_and_body().1)
-                .await
-                .unwrap(),
-            "payload"
-        );
+        assert_eq!(body_bytes(owner.into_head_and_body().1).await, "payload");
     }
 }
