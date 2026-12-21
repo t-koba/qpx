@@ -8,7 +8,7 @@ use anyhow::anyhow;
 use bytes::Bytes;
 use std::time::Duration;
 
-use super::{ResponseSendState, stop_recv_stream};
+use super::{ResponseSendState, abort_bidi_stream, stop_recv_stream};
 
 /// Send half of an HTTP/3 request stream.
 pub struct RequestSendStream {
@@ -63,6 +63,19 @@ impl RequestSendStream {
     }
 }
 
+/// Aborts after a receive-side error: a combined stream resets its send half
+/// too, a receive-only stream just stops reading.
+fn abort_on_recv_error(
+    send: Option<&mut quinn::SendStream>,
+    recv: &mut quinn::RecvStream,
+    code: u64,
+) {
+    match send {
+        Some(send) => abort_bidi_stream(send, recv, code),
+        None => stop_recv_stream(recv, code),
+    }
+}
+
 /// Receive half of an HTTP/3 request stream.
 #[derive(Debug)]
 pub struct RequestRecvStream {
@@ -92,7 +105,7 @@ impl RequestRecvStream {
         self.stream_id
     }
 
-    async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
+    pub(super) async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
         let limits = self.frame_payload_limits();
         super::read_next_frame_header(&mut self.recv, limits).await
     }
@@ -105,7 +118,7 @@ impl RequestRecvStream {
         }
     }
 
-    async fn discard_frame_payload(&mut self, len: usize) -> Result<()> {
+    pub(super) async fn discard_frame_payload(&mut self, len: usize) -> Result<()> {
         super::discard_frame_payload(&mut self.recv, self.read_timeout, len).await
     }
 
@@ -120,6 +133,16 @@ impl RequestRecvStream {
 
     /// Receives one DATA frame payload.
     pub async fn recv_data(&mut self) -> Result<Option<Bytes>> {
+        self.recv_data_inner(None).await
+    }
+
+    /// The DATA receive loop, shared with the combined [`super::RequestStream`].
+    /// `send` is the send half when the stream is still combined, so an error
+    /// resets both directions exactly as it did before the split.
+    pub(super) async fn recv_data_inner(
+        &mut self,
+        mut send: Option<&mut quinn::SendStream>,
+    ) -> Result<Option<Bytes>> {
         if self.closed {
             return Ok(None);
         }
@@ -133,13 +156,13 @@ impl RequestRecvStream {
                 return Ok(None);
             };
             if self.pending_trailers.is_some() && matches!(ty, FRAME_DATA | FRAME_HEADERS) {
-                stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
+                abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_FRAME_UNEXPECTED);
                 return Err(anyhow!("received HTTP/3 frame after trailers").into());
             }
             match ty {
                 FRAME_DATA => {
                     if let Err(err) = self.enforce_received_data_frame_len(len) {
-                        stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
+                        abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
                         return Err(err);
                     }
                     self.pending_data_frame_bytes = len;
@@ -160,19 +183,19 @@ impl RequestRecvStream {
                     {
                         Ok(trailers) => self.pending_trailers = Some(trailers),
                         Err(err) => {
-                            stop_recv_stream(&mut self.recv, err.code());
+                            abort_on_recv_error(send.as_deref_mut(), &mut self.recv, err.code());
                             return Err(anyhow!(err.to_string()).into());
                         }
                     }
                     if let Err(err) = self.enforce_received_content_length_complete() {
-                        stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
+                        abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
                         return Err(err);
                     }
                     continue;
                 }
                 _ => {
                     if let Err(close) = validate_message_stream_frame(ty) {
-                        stop_recv_stream(&mut self.recv, close.code);
+                        abort_on_recv_error(send.as_deref_mut(), &mut self.recv, close.code);
                         return Err(anyhow!(close.message).into());
                     }
                     self.discard_frame_payload(len).await?;
@@ -194,7 +217,7 @@ impl RequestRecvStream {
         )
     }
 
-    fn enforce_received_content_length_complete(&self) -> Result<()> {
+    pub(super) fn enforce_received_content_length_complete(&self) -> Result<()> {
         super::enforce_received_content_length_complete(
             self.receives_response_body,
             self.declared_request_body_bytes,
@@ -206,11 +229,18 @@ impl RequestRecvStream {
 
     /// Receives trailers, if present.
     pub async fn recv_trailers(&mut self) -> Result<Option<http::HeaderMap>> {
+        self.recv_trailers_inner(None).await
+    }
+
+    pub(super) async fn recv_trailers_inner(
+        &mut self,
+        mut send: Option<&mut quinn::SendStream>,
+    ) -> Result<Option<http::HeaderMap>> {
         if self.pending_trailers.is_some() {
             return Ok(self.pending_trailers.take());
         }
         while !self.closed {
-            if self.recv_data().await?.is_some() {
+            if self.recv_data_inner(send.as_deref_mut()).await?.is_some() {
                 continue;
             }
         }
