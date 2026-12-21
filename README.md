@@ -163,8 +163,7 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   and does not establish external WebSocket interoperability.
 - `http3-backend-qpx` is the default clean-room `qpx-h3` backend for advanced
   HTTP/3 use cases, including generic extended-CONNECT relay and opt-in
-  CONNECT-TCP draft-18 capsule framing. `RESET_STREAM_AT` final-size handling
-  and the required flow-control capsules are not implemented.
+  CONNECT-TCP draft-18 capsule framing.
 - Reverse HTTP/3 passthrough is backend-neutral because it is raw UDP/QUIC
   session routing inside `qpxd`.
 
