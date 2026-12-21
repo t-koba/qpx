@@ -8,6 +8,31 @@ use bytes::Buf;
     feature = "tls-rustls",
     feature = "mitm"
 ))]
+fn forward_h3_edge_config(tcp_port: u16, udp_port: u16, state_dir_yaml: &str) -> String {
+    format!(
+        r#"edges:
+- kind: forward
+  name: forward-h3
+  listen: 127.0.0.1:{tcp_port}
+  default_action:
+    type: direct
+  tls_inspection:
+    enabled: true
+    verify_upstream: false
+  rules: []
+  http3:
+    enabled: true
+    listen: 127.0.0.1:{udp_port}
+state_dir: {state_dir_yaml}
+"#
+    )
+}
+
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -> Result<()> {
     let deadline = Duration::from_secs(5);
@@ -35,21 +60,9 @@ async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -
         "warn,qpx_h3::server=trace",
         |tcp_port, udp_port| {
             format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-state_dir: {state_dir_yaml}
-runtime:
+                "{}{}",
+                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
+                r#"runtime:
   max_h3_streams_per_connection: 1
   acceptor_tasks_per_listener: 1
   reuse_port: false"#,
@@ -2077,21 +2090,9 @@ async fn forward_h3_standard_max_connection_duration_drains_gracefully() -> Resu
         dir.path().join("forward-h3-age.log"),
         |tcp_port, udp_port| {
             format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-state_dir: {state_dir_yaml}
-runtime:
+                "{}{}",
+                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
+                r#"runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
   max_connection_duration_ms: 2000"#,
@@ -2216,21 +2217,9 @@ async fn forward_h3_standard_max_connection_duration_closes_idle() -> Result<()>
         dir.path().join("forward-h3-age-idle.log"),
         |tcp_port, udp_port| {
             format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-state_dir: {state_dir_yaml}
-runtime:
+                "{}{}",
+                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
+                r#"runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
   max_connection_duration_ms: 2000"#,
@@ -2300,21 +2289,9 @@ async fn forward_h3_standard_max_connection_duration_expires_stalled_header() ->
         dir.path().join("forward-h3-age-stalled.log"),
         |tcp_port, udp_port| {
             format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-state_dir: {state_dir_yaml}
-runtime:
+                "{}{}",
+                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
+                r#"runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
   max_connection_duration_ms: 2000"#,
