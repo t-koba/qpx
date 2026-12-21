@@ -25,7 +25,10 @@ mod perf_harness;
 mod yaml_support;
 
 use common::{pick_free_tcp_port, temp_dir};
-use h3_client_support::{build_h3_test_client_config, build_quinn_client_endpoint};
+use h3_client_support::{
+    build_h3_test_client_config, build_quinn_client_endpoint, ok_qpx_response_head,
+    shutdown_qpx_extended_stream,
+};
 use perf_harness::{
     PerfOperation, PerfReport, PerfThresholds, QpxdHandle, profile_timeout, profile_total_requests,
     report_perf,
@@ -442,31 +445,4 @@ fn build_qpx_h3_server_config() -> Result<quinn::ServerConfig> {
     transport.max_concurrent_uni_streams(64_u32.into());
     server_config.migration(false);
     Ok(server_config)
-}
-
-fn ok_qpx_response_head(capsule_protocol: bool) -> http::Response<()> {
-    let mut response = http::Response::builder()
-        .status(http::StatusCode::OK)
-        .body(())
-        .expect("static response");
-    if capsule_protocol {
-        response.headers_mut().insert(
-            http::header::HeaderName::from_static("capsule-protocol"),
-            http::HeaderValue::from_static("?1"),
-        );
-    }
-    response
-}
-
-async fn shutdown_qpx_extended_stream(mut stream: qpx_h3::ExtendedConnectStream) -> Result<()> {
-    let _ = stream.request_stream.finish().await;
-    if let Some(task) = stream.datagram_task.take() {
-        task.abort();
-        let _ = task.await;
-    }
-    if let Some(driver) = stream.driver.take() {
-        driver.abort();
-        let _ = driver.await;
-    }
-    Ok(())
 }

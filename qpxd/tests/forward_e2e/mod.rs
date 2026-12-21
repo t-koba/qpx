@@ -22,6 +22,12 @@ use common::spawn_qpxd_on_random_tcp_udp_ports;
 use common::yaml_quote_path;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use common::{build_h3_test_client_config, build_quinn_client_endpoint};
+#[cfg(all(
+    feature = "http3-backend-qpx",
+    feature = "tls-rustls",
+    feature = "mitm"
+))]
+use common::{ok_qpx_response_head, shutdown_qpx_extended_stream};
 use common::{read_http1_head, serve_tcp_echo_once, spawn_qpxd_on_random_port, temp_dir};
 #[cfg(feature = "auth-basic")]
 use common::{send_http1_and_read_head, serve_http1_capture_once};
@@ -427,41 +433,4 @@ fn build_qpx_h3_tls_configs() -> Result<(quinn::ServerConfig, quinn::ClientConfi
     let client_config = quinn::ClientConfig::new(Arc::new(client_quic));
 
     Ok((server_config, client_config))
-}
-
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
-fn ok_qpx_response_head(capsule_protocol: bool) -> http::Response<()> {
-    let mut response = http::Response::builder()
-        .status(http::StatusCode::OK)
-        .body(())
-        .expect("static response");
-    if capsule_protocol {
-        response.headers_mut().insert(
-            http::header::HeaderName::from_static("capsule-protocol"),
-            http::HeaderValue::from_static("?1"),
-        );
-    }
-    response
-}
-
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
-async fn shutdown_qpx_extended_stream(mut stream: qpx_h3::ExtendedConnectStream) -> Result<()> {
-    let _ = stream.request_stream.finish().await;
-    if let Some(task) = stream.datagram_task.take() {
-        task.abort();
-        let _ = task.await;
-    }
-    if let Some(driver) = stream.driver.take() {
-        driver.abort();
-        let _ = driver.await;
-    }
-    Ok(())
 }
