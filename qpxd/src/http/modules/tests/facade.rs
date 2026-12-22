@@ -181,7 +181,8 @@ fn event_facade_header_mutations_preserve_order_and_obs_text_bytes() {
 async fn event_facade_body_moves_round_trip() {
     use super::super::{HttpModuleRequest, HttpModuleResponse};
 
-    let mut response = HttpModuleResponse::new(StatusCode::OK, super::super::Body::from("downstream"));
+    let mut response =
+        HttpModuleResponse::new(StatusCode::OK, super::super::Body::from("downstream"));
     let body = response.take_body();
     assert_eq!(
         body.to_bytes().await.expect("bytes").as_ref(),

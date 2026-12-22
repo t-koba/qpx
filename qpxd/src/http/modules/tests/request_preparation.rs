@@ -92,10 +92,12 @@ async fn module_replaced_request_trailers_are_validated_after_mitm_preparation()
                 if forbidden {
                     trailers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("99"));
                 }
-                super::super::HttpModuleRequest::new(&mut request).set_body(super::super::Body::replay_chunks(
-                    vec![Bytes::from_static(b"one"), Bytes::from_static(b"two")],
-                    Some(trailers),
-                ));
+                super::super::HttpModuleRequest::new(&mut request).set_body(
+                    super::super::Body::replay_chunks(
+                        vec![Bytes::from_static(b"one"), Bytes::from_static(b"two")],
+                        Some(trailers),
+                    ),
+                );
                 prepare_module_request_body_in_place(&mut request);
                 // This is the prepared body's upstream-sender boundary: forbidden
                 // trailers become an error, never a frame the sender could emit.
@@ -135,7 +137,8 @@ async fn module_request_preparation_leaves_untouched_bodies_and_consumes_replace
         prepare_request_with_headers_in_place(&mut request, "qpx", None, false);
         if preparation != "untouched" {
             *request.version_mut() = http::Version::HTTP_11;
-            super::super::HttpModuleRequest::new(&mut request).set_body(super::super::Body::from("replacement"));
+            super::super::HttpModuleRequest::new(&mut request)
+                .set_body(super::super::Body::from("replacement"));
             if preparation == "backend" {
                 prepare_request_with_headers_in_place(&mut request, "qpx", None, false);
             } else {
