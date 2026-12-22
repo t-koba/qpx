@@ -12,6 +12,9 @@
 - CONNECT-TCP requests must use the draft `/.well-known/masque/tcp/{target_host}/{target_port}/`
   template or a configured `uri_template`; the legacy `?target_host=...&target_port=...` query
   target form is no longer accepted.
+- Forward CONNECT rate-limit rejections now carry the same audit record and
+  access-log context on every transport (HTTP/1, HTTP/2 and HTTP/3), with
+  outcome `rate_limited`.
 - Forward edges can restrict direct CONNECT-UDP destinations with
   `http3.connect_udp.allowed_destination_cidrs`; HTTP/2 and HTTP/3 resource limits and QUIC
   migration are configurable. qpx-H3 adds bounded admission by initial RFC 9218 urgency and opt-in

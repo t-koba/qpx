@@ -156,6 +156,18 @@ pub(super) async fn admit_connect(
             false,
         );
         request_limits.apply_rate_limit_fields(response.headers_mut(), Some(retry_after));
+        let log_context = identity.to_log_context(matched_rule_name, None, None);
+        ConnectAuditContext {
+            state,
+            listener_name,
+            remote_ip: remote_addr.ip(),
+            audit_host,
+            path,
+            matched_rule: matched_rule_name,
+            decision_service_policy_id: None,
+            log_context: &log_context,
+        }
+        .annotate(&mut response, DispatchOutcome::RateLimited);
         return Ok(std::ops::ControlFlow::Break(response));
     }
     let decision_service = enforce_decision_service(
@@ -205,10 +217,7 @@ pub(super) async fn admit_connect(
     )? {
         std::ops::ControlFlow::Continue(allow) => (allow.headers, allow.timeout_override),
         std::ops::ControlFlow::Break((mut response, outcome)) => {
-            // Preserve the existing H1/H2 behavior for profile-based rate limits.
-            if !matches!(outcome, DispatchOutcome::RateLimited) {
-                audit.annotate(&mut response, outcome);
-            }
+            audit.annotate(&mut response, outcome);
             return Ok(std::ops::ControlFlow::Break(response));
         }
     };
