@@ -51,7 +51,7 @@ qpxd-cache/src/types/cached_headers.rs	ord	expect	1
 qpxd-cache/src/vary/mod.rs	ord	expect	1
 qpxd/src/exporter/mod.rs	push_utf8_preview_chunks	expect	1
 qpxd/src/forward/h3/qpx/connect_upstream.rs	open_upstream_qpx_connect_udp_stream	expect	1
-qpxd/src/forward/h3/qpx/handler.rs	handle_http_request	expect	1
+qpxd/src/forward/h3/qpx/handler/mod.rs	handle_http_request	expect	1
 qpxd/src/http/codec/h1.rs	finish_parsed_http1_request	expect	1
 qpxd/src/http/dispatch/cache.rs	buffer_query_for_cache_key	expect	1
 qpxd/src/http/modules/response_compression.rs	ord	expect	1
@@ -92,7 +92,7 @@ qpxd/src/reverse/transport/dispatch.rs	execute_reverse_request	expect	2
 qpxd/src/reverse/transport/dispatch/browser_reports/mod.rs	collect_browser_reports	expect	3
 qpxd/src/reverse/transport/dispatch/browser_reports/mod.rs	reporting_problem_response	expect	2
 qpxd/src/reverse/transport/dispatch/browser_reports/mod.rs	single_media_type	expect	1
-qpxd/src/reverse/transport/dispatch/plain.rs	try_dispatch_unconditional_plain_reverse_request	expect	1
+qpxd/src/reverse/transport/dispatch/plain/mod.rs	try_dispatch_unconditional_plain_reverse_request	expect	1
 qpxd/src/reverse/transport/dispatch/prepare_cors.rs	prepare_cors_preflight	expect	2
 qpxd/src/reverse/transport/dispatch/route_constraints.rs	enforce_selected_reverse_route_constraints	expect	2
 qpxd/src/reverse/transport/dispatch/route_constraints.rs	fetch_metadata_rejection	expect	1
