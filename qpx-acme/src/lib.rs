@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+mod dns_hook;
 mod provisioner;
 mod schedule;
 mod store;
