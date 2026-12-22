@@ -216,9 +216,15 @@ impl<S: WebDavStore> WebDavService<S> {
             request.method().as_str(),
             "PUT" | "DELETE" | "PROPPATCH" | "ACL" | "MOVE"
         ) && !self.store.versions(resource)?.is_empty()
-            && self.store.checkout_owner(resource)?.as_deref() != context.subject.as_deref()
         {
-            return Ok(PreparedRequest::Respond(StatusCode::CONFLICT));
+            let checkout = self.store.checkout_owner(resource)?;
+            let checked_out = matches!(
+                (context.subject.as_deref(), checkout.as_deref()),
+                (Some(subject), Some(owner)) if subject == owner
+            );
+            if !checked_out {
+                return Ok(PreparedRequest::Respond(StatusCode::CONFLICT));
+            }
         }
         Ok(PreparedRequest::Continue {
             request_resource,
@@ -262,7 +268,7 @@ impl<S: WebDavStore> WebDavService<S> {
             "CHECKIN" => self.checkin(&resource, context),
             "UPDATE" => self.update_version(&resource, request.headers(), false),
             "MERGE" => self.update_version(&resource, request.headers(), true),
-            "REPORT" => self.report(&resource, request.body()),
+            "REPORT" => self.report(context, &resource, request.body()),
             "BIND" => self.bind(&request_resource, request.body(), false),
             "REBIND" => self.bind(&request_resource, request.body(), true),
             "UNBIND" => self.unbind(&request_resource, request.body()),

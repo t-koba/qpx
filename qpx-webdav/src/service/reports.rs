@@ -43,7 +43,12 @@ pub(super) fn calendar_text_filter_matches(body: &[u8], filter: &CalendarTextFil
 }
 
 impl<S: WebDavStore> WebDavService<S> {
-    pub(super) fn report(&self, resource: &ResourceId, body: &[u8]) -> Result<Response<Vec<u8>>> {
+    pub(super) fn report(
+        &self,
+        context: &WebDavRequestContext,
+        resource: &ResourceId,
+        body: &[u8],
+    ) -> Result<Response<Vec<u8>>> {
         match parse_report(body)? {
             ReportRequest::VersionTree => self.version_report(resource),
             ReportRequest::CalendarQuery {
@@ -51,12 +56,20 @@ impl<S: WebDavStore> WebDavService<S> {
                 start,
                 end,
                 text_filters,
-            } => self.calendar_query(resource, component.as_deref(), start, end, &text_filters),
-            ReportRequest::FreeBusy { start, end } => self.free_busy(resource, start, end),
+            } => self.calendar_query(
+                context,
+                resource,
+                component.as_deref(),
+                start,
+                end,
+                &text_filters,
+            ),
+            ReportRequest::FreeBusy { start, end } => self.free_busy(context, resource, start, end),
         }
     }
     pub(super) fn calendar_query(
         &self,
+        context: &WebDavRequestContext,
         collection: &ResourceId,
         component: Option<&str>,
         start: Option<CalendarInstant>,
@@ -71,6 +84,9 @@ impl<S: WebDavStore> WebDavService<S> {
             let Some(metadata) = self.store.metadata(&child)? else {
                 continue;
             };
+            if !self.member_readable(context, &child)? {
+                continue;
+            }
             if metadata.is_collection || !is_calendar_content_type(metadata.content_type.as_deref())
             {
                 continue;
@@ -127,6 +143,7 @@ impl<S: WebDavStore> WebDavService<S> {
     }
     pub(super) fn free_busy(
         &self,
+        context: &WebDavRequestContext,
         collection: &ResourceId,
         start: CalendarInstant,
         end: CalendarInstant,
@@ -139,6 +156,9 @@ impl<S: WebDavStore> WebDavService<S> {
             let Some(metadata) = self.store.metadata(&child)? else {
                 continue;
             };
+            if !self.member_readable(context, &child)? {
+                continue;
+            }
             if metadata.is_collection || !is_calendar_content_type(metadata.content_type.as_deref())
             {
                 continue;
@@ -164,6 +184,17 @@ impl<S: WebDavStore> WebDavService<S> {
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("text/calendar; charset=utf-8"),
         )
+    }
+    /// A member is listed only when the requester may read it, matching
+    /// PROPFIND and SEARCH disclosure.
+    fn member_readable(
+        &self,
+        context: &WebDavRequestContext,
+        resource: &ResourceId,
+    ) -> Result<bool> {
+        let resolved = self.store.resolve_binding(resource)?;
+        let properties = self.store.properties(&resolved)?;
+        self.acl_allows_properties(context, &Method::GET, &resolved, &properties)
     }
     pub(super) fn is_calendar_collection(&self, resource: &ResourceId) -> Result<bool> {
         Ok(self.store.properties(resource)?.iter().any(|property| {

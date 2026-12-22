@@ -1715,3 +1715,110 @@ fn bind_rebind_unbind_resolve_logical_aliases_without_symlinks() {
             .is_err()
     );
 }
+
+#[test]
+fn versioned_resource_writes_require_a_matching_checkout() {
+    let (_directory, service) = persistent_service();
+    let anonymous = WebDavRequestContext::default();
+    let alice = subject_context("alice");
+    let send = |method: &str, body: Vec<u8>, context: &WebDavRequestContext| {
+        service
+            .handle(
+                http::Request::builder()
+                    .method(method)
+                    .uri("/versioned.txt")
+                    .body(body)
+                    .map(Request::from_http)
+                    .unwrap(),
+                context,
+            )
+            .unwrap()
+            .status()
+    };
+    assert_eq!(
+        send("PUT", b"version one".to_vec(), &anonymous),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send("VERSION-CONTROL", Vec::new(), &anonymous),
+        StatusCode::OK
+    );
+    // Versioned and not checked out: an anonymous writer has no checkout to
+    // match, so it is refused exactly like a named principal.
+    assert_eq!(
+        send("PUT", b"version two".to_vec(), &anonymous),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(send("CHECKOUT", Vec::new(), &alice), StatusCode::OK);
+    assert_eq!(
+        send("PUT", b"version two".to_vec(), &alice),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[test]
+fn caldav_reports_do_not_disclose_unreadable_members() {
+    let (_directory, service) = persistent_service();
+    let anonymous = WebDavRequestContext::default();
+    let alice = subject_context("alice");
+    let bob = subject_context("bob");
+    let send = |method: &str,
+                uri: &str,
+                headers: &[(&str, &str)],
+                body: Vec<u8>,
+                context: &WebDavRequestContext| {
+        let mut request = http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        service
+            .handle(request.body(body).map(Request::from_http).unwrap(), context)
+            .unwrap()
+    };
+    assert_eq!(
+        send("MKCALENDAR", "/events", &[], Vec::new(), &anonymous).status(),
+        StatusCode::CREATED
+    );
+    let event = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART:20260711T010000Z\r\nDTEND:20260711T020000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    assert_eq!(
+        send(
+            "PUT",
+            "/events/meeting.ics",
+            &[("content-type", "text/calendar; charset=utf-8")],
+            event.to_vec(),
+            &anonymous
+        )
+        .status(),
+        StatusCode::CREATED
+    );
+    let acl = br#"<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href>alice</D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"#.to_vec();
+    assert_eq!(
+        send("ACL", "/events/meeting.ics", &[], acl, &anonymous).status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send("GET", "/events/meeting.ics", &[], Vec::new(), &bob).status(),
+        StatusCode::FORBIDDEN
+    );
+    let query = br#"<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range start="20260711T000000Z" end="20260712T000000Z"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"#.to_vec();
+    let free_busy = br#"<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260711T000000Z" end="20260712T000000Z"/></C:free-busy-query>"#.to_vec();
+    let response = send("REPORT", "/events", &[], query.clone(), &bob);
+    assert_eq!(response.status(), StatusCode::MULTI_STATUS);
+    let body = String::from_utf8(response.into_head_and_body().1).unwrap();
+    assert!(!body.contains("meeting.ics"), "{body}");
+    assert!(!body.contains("BEGIN:VCALENDAR"), "{body}");
+    let response = send("REPORT", "/events", &[], free_busy.clone(), &bob);
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(response.into_head_and_body().1).unwrap();
+    assert!(!body.contains("FREEBUSY:2026"), "{body}");
+    // A member the requester may read is still listed.
+    let response = send("REPORT", "/events", &[], query, &alice);
+    let body = String::from_utf8(response.into_head_and_body().1).unwrap();
+    assert!(body.contains("meeting.ics"), "{body}");
+    let response = send("REPORT", "/events", &[], free_busy, &alice);
+    let body = String::from_utf8(response.into_head_and_body().1).unwrap();
+    assert!(
+        body.contains("FREEBUSY:20260711T010000Z/20260711T020000Z"),
+        "{body}"
+    );
+}
