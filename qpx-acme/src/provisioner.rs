@@ -1,8 +1,8 @@
 use crate::{AcmeResult, AcmeRuntime};
 use anyhow::{Context, Result, anyhow};
 use instant_acme::{
-    Account, AccountCredentials, ChallengeType, Identifier, NewAccount, NewOrder, OrderStatus,
-    RetryPolicy,
+    Account, AccountCredentials, CertificateIdentifier, ChallengeType, Identifier, NewAccount,
+    NewOrder, OrderStatus, RetryPolicy,
 };
 use qpx_core::config::{AcmeConfig, Config};
 use qpx_core::tls::{load_cert_chain, load_private_key};
@@ -24,6 +24,12 @@ const POST_ISSUANCE_DEFERRAL: Duration = Duration::from_secs(24 * 3600);
 const POST_ISSUANCE_EXPIRY_MARGIN: Duration = Duration::from_secs(3600);
 const MANAGER_PASS_INTERVAL: Duration = Duration::from_secs(3600);
 const MANAGER_WAKEUP_MIN_DELAY: Duration = Duration::from_millis(1);
+// RFC 9773 section 4.3.2: Retry-After is both the minimum and maximum poll
+// interval, so pathological values are clamped rather than trusted.
+const ARI_POLL_FLOOR: Duration = Duration::from_secs(60);
+const ARI_POLL_CEILING: Duration = Duration::from_secs(24 * 3600);
+const ARI_ERROR_BACKOFF_INITIAL: Duration = Duration::from_secs(300);
+const ARI_ERROR_BACKOFF_MAX: Duration = Duration::from_secs(6 * 3600);
 
 /// Per-SNI renewal deferrals. One owner for the post-issuance reprieve and the
 /// failure backoff keeps their deadlines, expiry and retention on one rule.
@@ -89,12 +95,115 @@ impl Deferrals {
     }
 }
 
+/// Per-SNI renewal schedules fetched from the directory's `renewalInfo`
+/// endpoint (RFC 9773). One owner for the CA-suggested window, the poll
+/// deadline and the error backoff keeps renewal decisions on a single state.
+#[derive(Default)]
+pub(crate) struct AriSchedules {
+    entries: HashMap<String, AriSchedule>,
+    unsupported: bool,
+}
+
+#[derive(Clone, Copy)]
+struct AriSchedule {
+    renew_at: Option<SystemTime>,
+    next_poll: SystemTime,
+    failures: u32,
+}
+
+impl AriSchedules {
+    fn renew_at(&self, sni: &str) -> Option<SystemTime> {
+        self.entries
+            .get(&sni.to_ascii_lowercase())
+            .and_then(|schedule| schedule.renew_at)
+    }
+
+    fn poll_due(&self, sni: &str, now: SystemTime) -> bool {
+        self.entries
+            .get(&sni.to_ascii_lowercase())
+            .is_none_or(|schedule| now >= schedule.next_poll)
+    }
+
+    fn record_window(
+        &mut self,
+        sni: &str,
+        renew_at: SystemTime,
+        retry_after: Duration,
+        now: SystemTime,
+    ) {
+        let key = sni.to_ascii_lowercase();
+        let failures = self
+            .entries
+            .get(&key)
+            .map_or(0, |schedule| schedule.failures);
+        self.entries.insert(
+            key,
+            AriSchedule {
+                renew_at: Some(renew_at),
+                next_poll: now + retry_after.clamp(ARI_POLL_FLOOR, ARI_POLL_CEILING),
+                failures,
+            },
+        );
+    }
+
+    fn record_failure(&mut self, sni: &str, now: SystemTime) {
+        let key = sni.to_ascii_lowercase();
+        let previous = self.entries.get(&key).copied();
+        let failures = previous.map_or(1, |schedule| schedule.failures.saturating_add(1));
+        self.entries.insert(
+            key,
+            AriSchedule {
+                renew_at: previous.and_then(|schedule| schedule.renew_at),
+                next_poll: now
+                    + failure_backoff_for_streak(
+                        ARI_ERROR_BACKOFF_INITIAL,
+                        ARI_ERROR_BACKOFF_MAX,
+                        failures,
+                    ),
+                failures,
+            },
+        );
+    }
+
+    fn record_unsupported(&mut self) {
+        self.unsupported = true;
+        self.entries.clear();
+    }
+
+    fn is_unsupported(&self) -> bool {
+        self.unsupported
+    }
+
+    fn clear(&mut self, sni: &str) {
+        self.entries.remove(&sni.to_ascii_lowercase());
+    }
+
+    fn retain_desired(&mut self, desired: &HashSet<String>) {
+        self.entries.retain(|sni, _| desired.contains(sni));
+    }
+
+    fn next_deadline(&self) -> Option<SystemTime> {
+        self.entries
+            .values()
+            .flat_map(|schedule| schedule.renew_at.into_iter().chain([schedule.next_poll]))
+            .min()
+    }
+}
+
 fn deferrals(state: &AcmeRuntime) -> std::sync::MutexGuard<'_, Deferrals> {
     state
         .deferrals
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+fn ari(state: &AcmeRuntime) -> std::sync::MutexGuard<'_, AriSchedules> {
+    state
+        .ari
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> Duration {
     let mut backoff = initial;
     for _ in 1..streak {
@@ -111,7 +220,9 @@ fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> 
 // expired deadlines wake on the next pass with a positive delay to avoid spinning;
 // a deadline that became due during a pass must not be omitted from this wakeup.
 fn manager_pass_delay(state: &AcmeRuntime, now: SystemTime) -> Duration {
-    let Some(deadline) = deferrals(state).next_deadline() else {
+    let deferral_deadline = deferrals(state).next_deadline();
+    let ari_deadline = ari(state).next_deadline();
+    let Some(deadline) = deferral_deadline.into_iter().chain(ari_deadline).min() else {
         return MANAGER_PASS_INTERVAL;
     };
     match deadline.duration_since(now) {
@@ -146,6 +257,7 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         let snis = desired_acme_snis(current_operational.as_ref());
         let desired: HashSet<String> = snis.iter().cloned().collect();
         deferrals(state.as_ref()).retain_desired(&desired);
+        ari(state.as_ref()).retain_desired(&desired);
         state.store.retain_snis(&desired);
         #[cfg(feature = "http3")]
         state.quic_store.retain_snis(&desired);
@@ -181,6 +293,7 @@ pub async fn run_manager(state: Arc<AcmeRuntime>) -> AcmeResult<()> {
         };
 
         for sni in snis {
+            refresh_ari(state.as_ref(), &acct, &sni, SystemTime::now()).await;
             if let Err(err) =
                 ensure_certificate_if_eligible(state.as_ref(), &acct, &sni, SystemTime::now).await
             {
@@ -305,7 +418,13 @@ fn reuse_decision_at(state: &AcmeRuntime, sni: &str, now: SystemTime) -> Result<
     if now < not_before {
         return Ok(ReuseDecision::Unusable);
     }
-    if should_renew_at(not_before, not_after, state.renew_before_days, now)? {
+    if should_renew_at(
+        not_before,
+        not_after,
+        state.renew_before_days,
+        ari(state).renew_at(sni),
+        now,
+    )? {
         return Ok(ReuseDecision::Due);
     }
     if load_cert_into_store(state, sni)? {
@@ -346,7 +465,13 @@ fn record_issuance_deferral(
     now: SystemTime,
 ) -> Result<()> {
     let (not_before, not_after) = read_leaf_validity(cert_path)?;
-    if !should_renew_at(not_before, not_after, state.renew_before_days, now)? {
+    if !should_renew_at(
+        not_before,
+        not_after,
+        state.renew_before_days,
+        ari(state).renew_at(sni),
+        now,
+    )? {
         return Ok(());
     }
     let deadline = now
@@ -564,10 +689,81 @@ async fn ensure_certificate(state: &AcmeRuntime, account: &Account, sni: &str) -
             "ACME certificate/key pair missing after issuance for {sni}"
         ));
     }
+    // The new leaf has a new identity, so its CA window must be fetched afresh.
+    ari(state).clear(sni);
     if let Err(err) = record_issuance_deferral(state, sni, &cert_path, SystemTime::now()) {
         warn!(sni = %sni, error = ?err, "failed to record post-issuance deferral");
     }
+    refresh_ari(state, account, sni, SystemTime::now()).await;
     Ok(())
+}
+
+/// Refreshes the CA-directed renewal window for one SNI when its poll
+/// deadline is due. A failure never fails renewal: it only backs off the next
+/// poll, and the operator's lead schedule keeps deciding until a window is
+/// available again.
+async fn refresh_ari(state: &AcmeRuntime, account: &Account, sni: &str, now: SystemTime) {
+    let (unsupported, poll_due) = {
+        let schedules = ari(state);
+        (schedules.is_unsupported(), schedules.poll_due(sni, now))
+    };
+    if unsupported || !poll_due {
+        return;
+    }
+    let (cert_path, _) = cert_paths_for_sni(state, sni);
+    let Ok(chain) = load_cert_chain(&cert_path) else {
+        ari(state).clear(sni);
+        return;
+    };
+    let (_, not_after) = match leaf_validity(&chain, sni) {
+        Ok(validity) => validity,
+        Err(err) => {
+            warn!(sni = %sni, error = ?err, "cannot read acme certificate validity for renewal information");
+            ari(state).clear(sni);
+            return;
+        }
+    };
+    // RFC 9773 section 4.3: never poll once the certificate has expired.
+    if now >= not_after {
+        ari(state).clear(sni);
+        return;
+    }
+    let Some(leaf) = chain.first() else {
+        ari(state).clear(sni);
+        return;
+    };
+    let cert_id = match CertificateIdentifier::try_from(leaf) {
+        Ok(cert_id) => cert_id,
+        Err(err) => {
+            warn!(sni = %sni, error = %err, "acme certificate has no renewal information identifier");
+            ari(state).record_failure(sni, now);
+            return;
+        }
+    };
+    match account.renewal_info(&cert_id).await {
+        Ok((info, retry_after)) => {
+            let now = SystemTime::now();
+            let window = offset_to_system_time(info.suggested_window.start.unix_timestamp_nanos())
+                .zip(offset_to_system_time(
+                    info.suggested_window.end.unix_timestamp_nanos(),
+                ))
+                .and_then(|(start, end)| {
+                    ari_renewal_time(start, end, not_after, now, &cert_id.to_string())
+                });
+            match window {
+                Some(renew_at) => ari(state).record_window(sni, renew_at, retry_after, now),
+                None => {
+                    warn!(sni = %sni, "acme renewal information suggested an unusable window");
+                    ari(state).record_failure(sni, now);
+                }
+            }
+        }
+        Err(instant_acme::Error::Unsupported(_)) => ari(state).record_unsupported(),
+        Err(err) => {
+            warn!(sni = %sni, error = ?err, "acme renewal information fetch failed");
+            ari(state).record_failure(sni, now);
+        }
+    }
 }
 
 enum ChallengeCleanup {
@@ -1047,9 +1243,51 @@ fn should_renew_at(
     not_before: SystemTime,
     not_after: SystemTime,
     renew_before_days: u64,
+    ari_renew_at: Option<SystemTime>,
     now: SystemTime,
 ) -> Result<bool> {
+    // A CA-suggested window is authoritative while it still leaves time before
+    // expiry; otherwise the operator's lead schedule decides.
+    if let Some(renew_at) = ari_renew_at.filter(|renew_at| *renew_at < not_after) {
+        return Ok(now >= renew_at);
+    }
     Ok(now >= renewal_point(not_before, not_after, renew_before_days)?)
+}
+
+/// The instant a suggested window asks for renewal: immediately once the
+/// window has started, otherwise a stable point inside it derived from the
+/// certificate identity, so a fleet renewing distinct certificates does not
+/// wake at one instant. A window that is empty or reaches past expiry adds no
+/// information and leaves the operator's lead schedule in charge.
+fn ari_renewal_time(
+    window_start: SystemTime,
+    window_end: SystemTime,
+    not_after: SystemTime,
+    now: SystemTime,
+    identity: &str,
+) -> Option<SystemTime> {
+    if window_end <= window_start || window_end >= not_after {
+        return None;
+    }
+    if window_start <= now {
+        return Some(now);
+    }
+    let span = window_end.duration_since(window_start).ok()?;
+    // FNV-1a is stable across processes and hosts: every instance sharing a
+    // certificate picks the same point instead of a fresh random one.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in identity.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let fraction = hash as f64 / (u64::MAX as f64 + 1.0);
+    Some(window_start + span.mul_f64(fraction))
+}
+
+/// Converts a certificate timestamp to [`SystemTime`], rejecting instants
+/// before the Unix epoch.
+fn offset_to_system_time(unix_nanos: i128) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_nanos(u64::try_from(unix_nanos).ok()?))
 }
 
 fn read_leaf_validity(cert_path: &Path) -> Result<(SystemTime, SystemTime)> {
@@ -1295,6 +1533,7 @@ mod tests {
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
                 deferrals: Mutex::new(Deferrals::default()),
+                ari: Mutex::new(AriSchedules::default()),
             })
         }
 
@@ -1396,7 +1635,13 @@ mod tests {
         not_after: SystemTime,
         renew_before_days: u64,
     ) -> Result<bool> {
-        should_renew_at(not_before, not_after, renew_before_days, SystemTime::now())
+        should_renew_at(
+            not_before,
+            not_after,
+            renew_before_days,
+            None,
+            SystemTime::now(),
+        )
     }
 
     #[cfg(unix)]
@@ -2181,7 +2426,7 @@ mod tests {
         let (not_before, not_after) = read_leaf_validity(&cert_path).unwrap();
         let receipt = SystemTime::now();
         assert!(not_before <= receipt && receipt < not_after);
-        assert!(should_renew_at(not_before, not_after, 30, receipt).unwrap());
+        assert!(should_renew_at(not_before, not_after, 30, None, receipt).unwrap());
         assert!(!reuse_existing_certificate(&fixture.0, TEST_SNI).unwrap());
 
         record_issuance_deferral(&fixture.0, TEST_SNI, &cert_path, receipt).unwrap();
@@ -2978,6 +3223,7 @@ edges:
                 tokens: Arc::new(Http01TokenStore::new()),
                 tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
                 deferrals: Mutex::new(Deferrals::default()),
+                ari: Mutex::new(AriSchedules::default()),
             });
             Self { state, dir }
         }
@@ -3444,5 +3690,113 @@ edges:
             Some((completion + FAILURE_BACKOFF_INITIAL, 1)),
             "deadline must start when the failing CA attempt completes"
         );
+    }
+
+    #[test]
+    fn ari_window_selects_a_stable_point_inside_the_window() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let end = start + Duration::from_secs(3600);
+        let not_after = end + Duration::from_secs(86_400);
+        let now = start - Duration::from_secs(60);
+        let point = ari_renewal_time(start, end, not_after, now, "aki.serial").expect("window");
+        assert!(point >= start && point < end, "{point:?}");
+        assert_eq!(
+            Some(point),
+            ari_renewal_time(start, end, not_after, now, "aki.serial")
+        );
+        assert_ne!(
+            Some(point),
+            ari_renewal_time(start, end, not_after, now, "other.serial")
+        );
+    }
+
+    #[test]
+    fn ari_window_rules_prefer_now_and_ignore_unusable_windows() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let end = start + Duration::from_secs(3600);
+        let not_after = end + Duration::from_secs(86_400);
+        let now = start + Duration::from_secs(10);
+        // A window that already started asks for renewal now.
+        assert_eq!(
+            Some(now),
+            ari_renewal_time(start, end, not_after, now, "id")
+        );
+        // Empty and expiry-reaching windows add no information.
+        assert_eq!(None, ari_renewal_time(start, start, not_after, now, "id"));
+        assert_eq!(None, ari_renewal_time(start, end, end, now, "id"));
+    }
+
+    #[test]
+    fn ari_window_overrides_the_fallback_only_before_expiry() {
+        let not_before = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let not_after = not_before + Duration::from_secs(90 * 86_400);
+        let now = not_before + Duration::from_secs(30 * 86_400);
+        let day = Duration::from_secs(86_400);
+        // The CA may ask for an early renewal...
+        assert!(should_renew_at(not_before, not_after, 30, Some(now - day), now).unwrap());
+        // ...or delay past the operator's lead...
+        assert!(!should_renew_at(not_before, not_after, 30, Some(now + day), now).unwrap());
+        // ...but a window reaching past expiry is ignored, so the fallback decides.
+        let late = not_after - Duration::from_secs(12 * 3600);
+        let near_expiry = not_after - Duration::from_secs(3600);
+        assert!(!should_renew_at(not_before, not_after, 30, Some(near_expiry), late).unwrap());
+        assert!(should_renew_at(not_before, not_after, 30, Some(not_after + day), late).unwrap());
+        // Without ARI the operator's lead decides.
+        assert!(should_renew_at(not_before, not_after, 30, None, now + 30 * day).unwrap());
+    }
+
+    #[test]
+    fn ari_schedule_clamps_the_poll_hint() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let renew_at = now + Duration::from_secs(3600);
+        let mut schedules = AriSchedules::default();
+        schedules.record_window("Example.COM", renew_at, Duration::from_secs(1), now);
+        assert_eq!(Some(renew_at), schedules.renew_at("example.com"));
+        assert!(!schedules.poll_due("example.com", now + ARI_POLL_FLOOR - Duration::from_secs(1)));
+        assert!(schedules.poll_due("example.com", now + ARI_POLL_FLOOR));
+        schedules.record_window(
+            "example.com",
+            renew_at,
+            Duration::from_secs(7 * 86_400),
+            now,
+        );
+        assert!(schedules.poll_due("example.com", now + ARI_POLL_CEILING));
+        assert!(!schedules.poll_due(
+            "example.com",
+            now + ARI_POLL_CEILING - Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn ari_failure_backoff_grows_to_the_ceiling_and_keeps_the_window() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let renew_at = now + Duration::from_secs(3600);
+        let mut schedules = AriSchedules::default();
+        schedules.record_window("sni", renew_at, Duration::from_secs(120), now);
+        schedules.record_failure("sni", now);
+        assert_eq!(Some(renew_at), schedules.renew_at("sni"));
+        assert!(!schedules.poll_due(
+            "sni",
+            now + ARI_ERROR_BACKOFF_INITIAL - Duration::from_secs(1)
+        ));
+        assert!(schedules.poll_due("sni", now + ARI_ERROR_BACKOFF_INITIAL));
+        for _ in 0..40 {
+            schedules.record_failure("sni", now);
+        }
+        assert!(schedules.poll_due("sni", now + ARI_ERROR_BACKOFF_MAX));
+        assert!(!schedules.poll_due("sni", now + ARI_ERROR_BACKOFF_MAX - Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn ari_unsupported_stops_polling_and_retention_drops_retired_names() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut schedules = AriSchedules::default();
+        schedules.record_window("a", now, Duration::from_secs(120), now);
+        schedules.record_window("b", now, Duration::from_secs(120), now);
+        schedules.retain_desired(&HashSet::from(["a".to_string()]));
+        assert!(schedules.renew_at("b").is_none());
+        schedules.record_unsupported();
+        assert!(schedules.is_unsupported());
+        assert!(schedules.renew_at("a").is_none());
     }
 }

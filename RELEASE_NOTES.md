@@ -72,6 +72,10 @@
 - Default rustls/AWS-LC TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside
   classical compatibility. TLS certificate compression supports Brotli, ACME DNS hooks have bounded
   time and output, and `qpxf` supports nonpersistent FastCGI.
+- ACME renewals follow the CA's Renewal Information (ARI, RFC 9773) when the directory offers it:
+  a started window renews immediately, a future one at a stable point inside it, and polling honors
+  the CA's `Retry-After` (clamped to 1 minute-1 day) with backoff on errors. Without ARI,
+  `renew_before_days` keeps deciding.
 - Selected integer settings accept integral decimal forms such as `200.0`; fractional and
   out-of-range values remain invalid.
 

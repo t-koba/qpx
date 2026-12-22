@@ -5,8 +5,8 @@
 mod provisioner;
 mod store;
 
-use provisioner::Deferrals;
 pub use provisioner::run_manager;
+use provisioner::{AriSchedules, Deferrals};
 pub use store::AcmeCertStore;
 #[cfg(feature = "http3")]
 pub use store::AcmeQuicCertStore;
@@ -76,6 +76,7 @@ pub struct AcmeRuntime {
     pub(crate) tokens: Arc<Http01TokenStore>,
     pub(crate) tls_alpn01: Arc<TlsAlpn01CertStore>,
     pub(crate) deferrals: Mutex<Deferrals>,
+    pub(crate) ari: Mutex<AriSchedules>,
 }
 
 static STATE: OnceLock<Arc<AcmeRuntime>> = OnceLock::new();
@@ -143,6 +144,7 @@ pub fn init(
         tokens: Arc::new(Http01TokenStore::new()),
         tls_alpn01: Arc::new(TlsAlpn01CertStore::new()),
         deferrals: Mutex::new(Deferrals::default()),
+        ari: Mutex::new(AriSchedules::default()),
     });
 
     let _ = STATE.set(rt.clone());

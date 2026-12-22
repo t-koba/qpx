@@ -491,9 +491,14 @@ effective initial, so an initial-only value above 86400 is rejected rather than
 clamped. Local validation and reuse of a persisted pair remain available during that
 backoff, so restoring a valid pair recovers without waiting for the deadline. Like the
 post-success deferral, it is lost on restart.
-qpx does not query ACME Renewal Information (ARI) or randomize the hourly manager
-loop, so these guards are not a general no-churn guarantee for private or backdated
-profiles. A
+When the ACME directory advertises Renewal Information (ARI, RFC 9773), qpx follows
+the CA's suggested window instead of `renew_before_days` while that window still
+leaves time before expiry: a window that has started renews immediately, a future one
+at a stable point inside it. The poll interval honors the CA's `Retry-After` clamped
+to between one minute and one day, and failed queries back off from five minutes up
+to six hours; a directory without ARI keeps the lead schedule. The hourly manager
+loop itself is not randomized, so these guards are not a general no-churn guarantee
+for private or backdated profiles. A
 timed-out set hook triggers the configured clear hook
 before renewal moves on. On Unix, timeout/cancellation kills the hook's process
 group; on Windows, the shell is assigned to a Job Object before it is resumed,
