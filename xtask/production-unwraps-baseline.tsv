@@ -40,7 +40,7 @@ qpxd-cache/src/backend_disk/file.rs	ensure_private_dir	expect	1
 qpxd-cache/src/backend_disk/hot.rs	acquire	expect	1
 qpxd-cache/src/backend_http.rs	ord	expect	1
 qpxd-cache/src/directives.rs	ord	expect	1
-qpxd-cache/src/entry.rs	ord	expect	1
+qpxd-cache/src/entry/mod.rs	ord	expect	1
 qpxd-cache/src/freshness.rs	ord	expect	1
 qpxd-cache/src/invalidate.rs	ord	expect	1
 qpxd-cache/src/key/mod.rs	host_name	expect	1
@@ -96,7 +96,7 @@ qpxd/src/reverse/transport/dispatch/plain/mod.rs	try_dispatch_unconditional_plai
 qpxd/src/reverse/transport/dispatch/prepare_cors.rs	prepare_cors_preflight	expect	2
 qpxd/src/reverse/transport/dispatch/route_constraints.rs	enforce_selected_reverse_route_constraints	expect	2
 qpxd/src/reverse/transport/dispatch/route_constraints.rs	fetch_metadata_rejection	expect	1
-qpxd/src/reverse/transport/mirrors.rs	request_is_templateable	expect	1
+qpxd/src/reverse/transport/mirrors/mod.rs	request_is_templateable	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	content_length	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	request_is_retryable	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	request_may_have_body	expect	1
