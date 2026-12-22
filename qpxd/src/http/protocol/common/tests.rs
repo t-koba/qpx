@@ -1,0 +1,523 @@
+use crate::http::protocol::common::*;
+use http_body_util::BodyExt as _;
+
+#[tokio::test]
+async fn connect_established_owner_preserves_finalized_output() {
+    use crate::http::protocol::l7::{
+        finalize_response_with_headers, finalize_response_with_headers_in_place,
+    };
+    use qpx_core::http_message::OrdinaryHeaderName;
+
+    let control = qpx_core::rules::CompiledHeaderControl::compile(
+        &serde_yaml::from_str(
+            "response_set: {date: 'Tue, 01 Jan 2030 00:00:00 GMT', content-length: '7', transfer-encoding: chunked, trailer: x-end, connection: x-hop, x-hop: removed, capsule-protocol: '?0'}",
+        )
+        .expect("header config"),
+    )
+    .expect("header control");
+    for version in [
+        http::Version::HTTP_10,
+        http::Version::HTTP_11,
+        http::Version::HTTP_2,
+        http::Version::HTTP_3,
+    ] {
+        for capsule in [false, true] {
+            for header_control in [None, Some(&control)] {
+                let mut owner: OwnerResponse<Body> = connect_established_response();
+                assert_eq!(owner.status(), StatusCode::OK);
+                assert_eq!(owner.version(), http::Version::HTTP_11);
+                assert_eq!(owner.headers().declared_content_length(), Ok(None));
+                // Former construction path, retained only as the parity oracle.
+                let mut expected = Response::new(Body::empty());
+                qpx_http::protocol::semantics::strip_message_body_headers(expected.headers_mut());
+                if capsule {
+                    owner.headers_mut().insert(
+                        OrdinaryHeaderName::try_from("capsule-protocol").unwrap(),
+                        http::HeaderValue::from_static("?1"),
+                    );
+                    expected
+                        .headers_mut()
+                        .insert("capsule-protocol", http::HeaderValue::from_static("?1"));
+                }
+                let expected = finalize_response_with_headers(
+                    &http::Method::CONNECT,
+                    version,
+                    "edge",
+                    expected,
+                    header_control,
+                    false,
+                );
+                finalize_response_with_headers_in_place(
+                    &http::Method::CONNECT,
+                    version,
+                    "edge",
+                    &mut owner,
+                    header_control,
+                    false,
+                );
+                let mut actual = owner.into_http_for_codec().expect("valid CONNECT framing");
+                let mut expected = expected;
+                assert_eq!(actual.status(), expected.status());
+                assert_eq!(actual.version(), expected.version());
+                // With no configured Date, finalization may cross a second boundary.
+                assert!(actual.headers_mut().remove("date").is_some());
+                assert!(expected.headers_mut().remove("date").is_some());
+                assert_eq!(actual.headers(), expected.headers());
+                for name in ["content-length", "transfer-encoding", "trailer", "x-hop"] {
+                    assert!(!actual.headers().contains_key(name));
+                }
+                assert!(
+                    qpx_http::body::to_bytes(actual.into_body())
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn blocked_owner_preserves_text_response_and_finalization_output() {
+    use crate::http::protocol::l7::{
+        finalize_response_with_headers, finalize_response_with_headers_in_place,
+    };
+    use http_body_util::BodyExt;
+    use qpx_core::http_message::Response as OwnerResponse;
+
+    let control = qpx_core::rules::CompiledHeaderControl::compile(
+        &serde_yaml::from_str(
+            "response_set:\n  date: 'Tue, 01 Jan 2030 00:00:00 GMT'\n  connection: x-hop\n  x-hop: removed\nresponse_add:\n  set-cookie: 'a=1'\n",
+        )
+        .expect("header config"),
+    )
+    .expect("header control");
+    for message in ["", "blocked: café\r\n"] {
+        let initial: OwnerResponse<Body> = blocked_response(message);
+        assert_eq!(initial.status(), StatusCode::FORBIDDEN);
+        assert_eq!(initial.version(), http::Version::HTTP_11);
+        assert_eq!(initial.headers().declared_content_length(), Ok(None));
+        let initial = initial
+            .into_http_for_codec()
+            .expect("valid initial framing");
+        assert!(initial.headers().is_empty());
+        let body = initial.into_body().collect().await.expect("body");
+        assert_eq!(body.to_bytes(), message.as_bytes());
+        for method in [http::Method::GET, http::Method::HEAD, http::Method::CONNECT] {
+            for version in [
+                http::Version::HTTP_10,
+                http::Version::HTTP_11,
+                http::Version::HTTP_2,
+                http::Version::HTTP_3,
+            ] {
+                let mut owner = blocked_response(message);
+                // This is the former builder and finalization path.
+                let expected = finalize_response_with_headers(
+                    &method,
+                    version,
+                    "edge",
+                    http::Response::builder()
+                        .status(StatusCode::FORBIDDEN)
+                        .body(Body::from(message.to_owned()))
+                        .expect("baseline response"),
+                    Some(&control),
+                    false,
+                );
+                finalize_response_with_headers_in_place(
+                    &method,
+                    version,
+                    "edge",
+                    &mut owner,
+                    Some(&control),
+                    false,
+                );
+                let actual = owner.into_http_for_codec().expect("valid final framing");
+                assert_eq!(actual.status(), expected.status());
+                assert_eq!(actual.version(), expected.version());
+                assert_eq!(actual.headers(), expected.headers());
+                assert!(!actual.headers().contains_key("x-hop"));
+                let actual_body = actual.into_body().collect().await.expect("actual body");
+                let expected_body = expected.into_body().collect().await.expect("expected body");
+                assert_eq!(actual_body.to_bytes(), expected_body.to_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn trim_http_ows_removes_only_ascii_space_and_tab() {
+    assert_eq!(trim_http_ows(" \tvalue\t "), "value");
+    assert_eq!(trim_http_ows("\t "), "");
+    assert_eq!(
+        trim_http_ows("\u{00a0}value\u{00a0}"),
+        "\u{00a0}value\u{00a0}"
+    );
+}
+
+#[test]
+fn trim_http_ows_len_counts_the_same_bytes_without_requiring_utf8() {
+    assert_eq!(trim_http_ows_len(b" \tvalue\t "), 5);
+    assert_eq!(trim_http_ows_len(b" \t "), 0);
+    assert_eq!(trim_http_ows_len(b"\x80value\x80"), 7);
+}
+use crate::runtime::Runtime;
+use qpx_core::config::{ActionConfig, ActionKind, Config, IngressEdgeConfig, IngressEdgeMode};
+
+fn base_runtime() -> Runtime {
+    let config = Config {
+        security: qpx_core::config::SecurityConfig::default(),
+        edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
+            name: "forward".to_string(),
+            mode: IngressEdgeMode::Forward,
+            listen: "127.0.0.1:0".to_string(),
+            default_action: ActionConfig {
+                kind: ActionKind::Direct,
+                upstream: None,
+                local_response: None,
+            },
+            original_dst: None,
+            tls_inspection: None,
+            rules: Vec::new(),
+            connection_filter: Vec::new(),
+            streaming: None,
+            grpc: None,
+            sse: None,
+            streaming_requirement: None,
+            upstream_proxy: None,
+            http3: None,
+            connect_tcp: None,
+            ftp: Default::default(),
+            xdp: None,
+            cache: None,
+            capture: None,
+            rate_limit: None,
+            policy_context: None,
+            http: None,
+            http_guard_profile: None,
+            destination_resolution: None,
+            http_modules: Vec::new(),
+        })],
+        ..Config::default()
+    };
+    Runtime::new(config).expect("runtime")
+}
+
+#[test]
+fn resolve_named_upstream_accepts_bare_authority() {
+    let runtime = base_runtime();
+    let state = runtime.state();
+    let action = ActionConfig {
+        kind: ActionKind::Proxy,
+        upstream: Some("127.0.0.1:3128".to_string()),
+        local_response: None,
+    };
+    let resolved = resolve_named_upstream(&action, &state, None).expect("resolve");
+    assert_eq!(
+        resolved.as_ref().map(|upstream| upstream.label()),
+        Some("127.0.0.1:3128")
+    );
+}
+
+async fn read_http1_request_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{Duration, timeout};
+
+    timeout(Duration::from_secs(5), async {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0_u8; 1];
+            stream
+                .read_exact(&mut byte)
+                .await
+                .expect("read request head");
+            head.push(byte[0]);
+            assert!(head.len() <= 8192, "request head exceeded its bound");
+        }
+        head
+    })
+    .await
+    .expect("request head timeout")
+}
+
+#[tokio::test]
+async fn shared_client_handles_100_continue_with_buffered_request_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let head = read_http1_request_head(&mut stream).await;
+        let head = String::from_utf8(head).expect("request head is text");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("expect: 100-continue\r\n")
+        );
+        stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .await
+            .expect("write interim response");
+        let mut body = [0_u8; 4];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut body))
+            .await
+            .expect("request body timeout")
+            .expect("read request body");
+        assert_eq!(&body, b"data");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone")
+            .await
+            .expect("write final response");
+    });
+
+    let request = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(format!("http://{authority}/continue"))
+        .header(http::header::EXPECT, "100-continue")
+        .header(http::header::CONTENT_LENGTH, "4")
+        .body(Body::from("data"))
+        .expect("request");
+    let response = timeout(
+        Duration::from_secs(5),
+        request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+    )
+    .await
+    .expect("shared-client request timeout")
+    .expect("shared-client request");
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let body = timeout(Duration::from_secs(5), response.into_body().collect())
+        .await
+        .expect("response body timeout")
+        .expect("response body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), b"done");
+    timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server timeout")
+        .expect("server task");
+}
+
+#[tokio::test]
+async fn shared_client_enforces_configured_header_limit() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let _head = read_http1_request_head(&mut stream).await;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nx-filler: ").await;
+        let _ = stream.write_all(&vec![b'a'; 16 * 1024]).await;
+        let _ = stream.write_all(b"\r\ncontent-length: 0\r\n\r\n").await;
+    });
+
+    let request = http::Request::builder()
+        .uri(format!("http://{authority}/large-head"))
+        .body(Body::empty())
+        .expect("request");
+    let result = timeout(
+        Duration::from_secs(5),
+        request_with_shared_client(request, 8 * 1024),
+    )
+    .await
+    .expect("shared-client request timeout");
+    assert!(
+        result.is_err(),
+        "the configured header limit must reject an oversized response head"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn shared_client_reports_request_body_error() {
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.expect("accept");
+        // Keep the connection open so only the failed request body can
+        // complete the client's request future.
+        std::future::pending::<()>().await;
+    });
+
+    let (mut sender, body) = Body::channel();
+    sender.abort();
+    let request = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(format!("http://{authority}/body-error"))
+        .body(body)
+        .expect("request");
+    let result = timeout(
+        Duration::from_secs(3),
+        request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+    )
+    .await
+    .expect("request body error timeout");
+    assert!(
+        result.is_err(),
+        "failed request body must fail the client request"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn shared_client_reports_truncated_response_body() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let _head = read_http1_request_head(&mut stream).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nxy")
+            .await
+            .expect("write truncated response");
+    });
+
+    let request = http::Request::builder()
+        .uri(format!("http://{authority}/truncated"))
+        .body(Body::empty())
+        .expect("request");
+    let response = timeout(
+        Duration::from_secs(5),
+        request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+    )
+    .await
+    .expect("shared-client request timeout")
+    .expect("response head");
+    let body = timeout(Duration::from_secs(5), response.into_body().collect())
+        .await
+        .expect("response body timeout");
+    assert!(
+        body.is_err(),
+        "truncated Content-Length must fail body collection"
+    );
+    timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server timeout")
+        .expect("server task");
+}
+
+#[tokio::test]
+async fn shared_client_treats_rejected_upgrade_as_an_ordinary_response() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let head = read_http1_request_head(&mut stream).await;
+        let head = String::from_utf8(head).expect("request head is text");
+        assert!(head.to_ascii_lowercase().contains("upgrade: websocket\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
+            .await
+            .expect("write non-upgrade response");
+    });
+
+    let request = http::Request::builder()
+        .uri(format!("http://{authority}/upgrade"))
+        .header(http::header::CONNECTION, "Upgrade")
+        .header(http::header::UPGRADE, "websocket")
+        .body(Body::empty())
+        .expect("request");
+    let response = timeout(
+        Duration::from_secs(5),
+        request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+    )
+    .await
+    .expect("shared-client request timeout")
+    .expect("response");
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let body = timeout(Duration::from_secs(5), response.into_body().collect())
+        .await
+        .expect("response body timeout")
+        .expect("response body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), b"no");
+    timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server timeout")
+        .expect("server task");
+}
+
+#[tokio::test]
+async fn shared_client_emits_one_canonical_content_length() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let authority = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut captured = Vec::new();
+        loop {
+            let mut chunk = [0_u8; 1024];
+            let count = timeout(Duration::from_secs(5), stream.read(&mut chunk))
+                .await
+                .expect("request head timeout")
+                .expect("read request");
+            assert_ne!(count, 0, "client closed before completing the request head");
+            captured.extend_from_slice(&chunk[..count]);
+            assert!(captured.len() <= 8192, "request head exceeded its bound");
+            if captured.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write response");
+        captured
+    });
+
+    let request = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(format!("http://{authority}/canonical-length"))
+        .header(http::header::CONTENT_LENGTH, "0, 0")
+        .body(qpx_http::body::Body::empty())
+        .expect("request");
+    let response =
+        request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES)
+            .await
+            .expect("shared-client request");
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let captured = timeout(Duration::from_secs(5), server)
+        .await
+        .expect("capture timeout")
+        .expect("capture task");
+    let captured = String::from_utf8(captured).expect("request is text");
+    let content_length_lines: Vec<_> = captured
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("content-length:"))
+        .collect();
+    assert_eq!(content_length_lines, ["content-length: 0"]);
+}
+
+#[test]
+fn resolve_named_upstream_accepts_bare_authority_from_listener() {
+    let runtime = base_runtime();
+    let state = runtime.state();
+    let action = ActionConfig {
+        kind: ActionKind::Proxy,
+        upstream: None,
+        local_response: None,
+    };
+    let resolved =
+        resolve_named_upstream(&action, &state, Some("127.0.0.1:3128")).expect("resolve");
+    assert_eq!(
+        resolved.as_ref().map(|upstream| upstream.label()),
+        Some("127.0.0.1:3128")
+    );
+}
