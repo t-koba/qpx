@@ -3,10 +3,11 @@
 #![warn(missing_docs)]
 
 mod provisioner;
+mod schedule;
 mod store;
 
 pub use provisioner::run_manager;
-use provisioner::{AriSchedules, Deferrals};
+use schedule::{AriSchedules, Deferrals};
 pub use store::AcmeCertStore;
 #[cfg(feature = "http3")]
 pub use store::AcmeQuicCertStore;
