@@ -61,6 +61,14 @@ impl RedbMetadataStore {
         })
     }
 
+    /// Reload the read snapshot after a subtree operation rewrote many rows.
+    fn refresh_snapshot(&self) -> Result<()> {
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot.properties = load_properties(&self.database)?;
+        snapshot.content_types = load_content_types(&self.database)?;
+        self.snapshot.store(Arc::new(snapshot));
+        Ok(())
+    }
     fn read_properties(&self, resource: &ResourceId) -> Result<Vec<DeadProperty>> {
         Ok(self
             .snapshot
@@ -303,94 +311,168 @@ impl WebDavMetadataStore for RedbMetadataStore {
         let transaction = self.database.begin_write()?;
         {
             let mut properties = transaction.open_table(PROPERTIES)?;
-            properties.remove(resource.as_str())?;
+            for (key, _) in subtree_bytes(&properties, resource)? {
+                properties.remove(key.as_str())?;
+            }
             let mut content_types = transaction.open_table(CONTENT_TYPES)?;
-            content_types.remove(resource.as_str())?;
+            for (key, _) in subtree_strings(&content_types, resource)? {
+                content_types.remove(key.as_str())?;
+            }
+            let mut versions = transaction.open_table(VERSIONS)?;
+            for (key, _) in subtree_bytes(&versions, resource)? {
+                versions.remove(key.as_str())?;
+            }
+            let mut checkouts = transaction.open_table(CHECKOUTS)?;
+            for (key, _) in subtree_strings(&checkouts, resource)? {
+                checkouts.remove(key.as_str())?;
+            }
             let mut locks = transaction.open_table(LOCKS)?;
-            let tokens = locks
-                .iter()?
-                .filter_map(|entry| {
-                    let (token, value) = entry.ok()?;
-                    let lock: LockRecord = serde_json::from_slice(value.value()).ok()?;
-                    (lock.resource == *resource).then(|| token.value().to_string())
-                })
-                .collect::<Vec<_>>();
+            let mut tokens = Vec::new();
+            for entry in locks.iter()? {
+                let (token, value) = entry?;
+                let lock: LockRecord = serde_json::from_slice(value.value())?;
+                if within(resource, lock.resource.as_str()) {
+                    tokens.push(token.value().to_owned());
+                }
+            }
             for token in tokens {
                 locks.remove(token.as_str())?;
             }
         }
         transaction.commit()?;
-        self.replace_properties_snapshot(resource, Vec::new());
-        self.replace_content_type_snapshot(resource, None);
-        Ok(())
+        self.refresh_snapshot()
     }
 
     fn copy_resource_metadata(&self, source: &ResourceId, destination: &ResourceId) -> Result<()> {
-        let properties = self.read_properties(source)?;
-        self.set_properties(destination, &properties)?;
-        let content_type = self.content_type(source)?;
-        self.set_content_type(destination, content_type.as_deref())
+        let _snapshot_write = self.snapshot_write_lock.lock();
+        let transaction = self.database.begin_write()?;
+        {
+            let mut properties = transaction.open_table(PROPERTIES)?;
+            for (key, _) in subtree_bytes(&properties, destination)? {
+                properties.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_bytes(&properties, source)? {
+                let destination_key = rebase(source, destination, &key)?;
+                properties.insert(destination_key.as_str(), value.as_slice())?;
+            }
+            let mut content_types = transaction.open_table(CONTENT_TYPES)?;
+            for (key, _) in subtree_strings(&content_types, destination)? {
+                content_types.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_strings(&content_types, source)? {
+                let destination_key = rebase(source, destination, &key)?;
+                content_types.insert(destination_key.as_str(), value.as_str())?;
+            }
+            let mut versions = transaction.open_table(VERSIONS)?;
+            for (key, _) in subtree_bytes(&versions, destination)? {
+                versions.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_bytes(&versions, source)? {
+                let destination_key = rebase(source, destination, &key)?;
+                let mut records: Vec<VersionRecord> = serde_json::from_slice(&value)?;
+                for record in &mut records {
+                    record.resource = rebase(source, destination, record.resource.as_str())?;
+                }
+                let encoded = serde_json::to_vec(&records)?;
+                versions.insert(destination_key.as_str(), encoded.as_slice())?;
+            }
+            let mut checkouts = transaction.open_table(CHECKOUTS)?;
+            for (key, _) in subtree_strings(&checkouts, destination)? {
+                checkouts.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_strings(&checkouts, source)? {
+                let destination_key = rebase(source, destination, &key)?;
+                checkouts.insert(destination_key.as_str(), value.as_str())?;
+            }
+        }
+        transaction.commit()?;
+        self.refresh_snapshot()
     }
 
     fn move_resource_metadata(&self, source: &ResourceId, destination: &ResourceId) -> Result<()> {
         let _snapshot_write = self.snapshot_write_lock.lock();
-        let mut properties = self.read_properties(source)?;
         // ACL metadata belongs to the destination unless the source itself
         // carries an ACL: a move without one must not replace or remove it.
-        if !properties
+        let source_properties = self.read_properties(source)?;
+        let preserved_acl = if source_properties
             .iter()
             .any(|property| is_acl_property(&property.namespace, &property.name))
         {
-            properties.extend(
-                self.read_properties(destination)?
-                    .into_iter()
-                    .filter(|property| is_acl_property(&property.namespace, &property.name)),
-            );
-        }
-        let content_type = self.snapshot.load().content_types.get(source).cloned();
+            Vec::new()
+        } else {
+            self.read_properties(destination)?
+                .into_iter()
+                .filter(|property| is_acl_property(&property.namespace, &property.name))
+                .collect::<Vec<_>>()
+        };
         let transaction = self.database.begin_write()?;
         {
-            let mut table = transaction.open_table(PROPERTIES)?;
-            table.remove(source.as_str())?;
-            if properties.is_empty() {
-                table.remove(destination.as_str())?;
-            } else {
-                let encoded = serde_json::to_vec(&properties)?;
-                table.insert(destination.as_str(), encoded.as_slice())?;
+            let mut properties = transaction.open_table(PROPERTIES)?;
+            for (key, _) in subtree_bytes(&properties, destination)? {
+                properties.remove(key.as_str())?;
+            }
+            let mut root_properties = Vec::new();
+            for (key, value) in subtree_bytes(&properties, source)? {
+                properties.remove(key.as_str())?;
+                let destination_key = rebase(source, destination, &key)?;
+                if destination_key == *destination {
+                    root_properties = serde_json::from_slice(&value)?;
+                }
+                properties.insert(destination_key.as_str(), value.as_slice())?;
+            }
+            if !preserved_acl.is_empty() {
+                root_properties.extend(preserved_acl);
+                let encoded = serde_json::to_vec(&root_properties)?;
+                properties.insert(destination.as_str(), encoded.as_slice())?;
             }
             let mut content_types = transaction.open_table(CONTENT_TYPES)?;
-            let content_type = content_types
-                .remove(source.as_str())?
-                .map(|value| value.value().to_owned());
-            if let Some(content_type) = content_type {
-                content_types.insert(destination.as_str(), content_type.as_str())?;
+            for (key, _) in subtree_strings(&content_types, destination)? {
+                content_types.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_strings(&content_types, source)? {
+                content_types.remove(key.as_str())?;
+                let destination_key = rebase(source, destination, &key)?;
+                content_types.insert(destination_key.as_str(), value.as_str())?;
             }
             let mut versions = transaction.open_table(VERSIONS)?;
-            let version_value = versions
-                .remove(source.as_str())?
-                .map(|encoded| encoded.value().to_vec());
-            if let Some(value) = version_value {
-                let mut records = serde_json::from_slice::<Vec<VersionRecord>>(&value)?;
+            for (key, _) in subtree_bytes(&versions, destination)? {
+                versions.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_bytes(&versions, source)? {
+                versions.remove(key.as_str())?;
+                let destination_key = rebase(source, destination, &key)?;
+                let mut records: Vec<VersionRecord> = serde_json::from_slice(&value)?;
                 for record in &mut records {
-                    record.resource = destination.clone();
+                    record.resource = rebase(source, destination, record.resource.as_str())?;
                 }
                 let encoded = serde_json::to_vec(&records)?;
-                versions.insert(destination.as_str(), encoded.as_slice())?;
+                versions.insert(destination_key.as_str(), encoded.as_slice())?;
             }
             let mut checkouts = transaction.open_table(CHECKOUTS)?;
-            let checkout_owner = checkouts
-                .remove(source.as_str())?
-                .map(|owner| owner.value().to_owned());
-            if let Some(value) = checkout_owner {
-                checkouts.insert(destination.as_str(), value.as_str())?;
+            for (key, _) in subtree_strings(&checkouts, destination)? {
+                checkouts.remove(key.as_str())?;
+            }
+            for (key, value) in subtree_strings(&checkouts, source)? {
+                checkouts.remove(key.as_str())?;
+                let destination_key = rebase(source, destination, &key)?;
+                checkouts.insert(destination_key.as_str(), value.as_str())?;
+            }
+            let mut locks = transaction.open_table(LOCKS)?;
+            let mut moved_locks = Vec::new();
+            for entry in locks.iter()? {
+                let (token, value) = entry?;
+                let mut lock: LockRecord = serde_json::from_slice(value.value())?;
+                if within(source, lock.resource.as_str()) {
+                    lock.resource = rebase(source, destination, lock.resource.as_str())?;
+                    moved_locks.push((token.value().to_owned(), serde_json::to_vec(&lock)?));
+                }
+            }
+            for (token, value) in moved_locks {
+                locks.insert(token.as_str(), value.as_slice())?;
             }
         }
         transaction.commit()?;
-        self.replace_properties_snapshot(source, Vec::new());
-        self.replace_properties_snapshot(destination, properties);
-        self.replace_content_type_snapshot(source, None);
-        self.replace_content_type_snapshot(destination, content_type);
-        Ok(())
+        self.refresh_snapshot()
     }
 
     fn versions(&self, resource: &ResourceId) -> Result<Vec<VersionRecord>> {
@@ -565,6 +647,59 @@ fn resolve_with_bindings(
         current = ResourceId::from_literal(&format!("{}{suffix}", target.as_str()))?;
     }
     anyhow::bail!("WebDAV binding resolution exceeds 32 hops")
+}
+
+/// True when `resource` is `root` or lies inside its collection subtree.
+fn within(root: &ResourceId, resource: &str) -> bool {
+    root.is_root()
+        || resource == root.as_str()
+        || resource
+            .strip_prefix(root.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The path a row under `old_root` takes under `new_root`.
+fn rebase(old_root: &ResourceId, new_root: &ResourceId, resource: &str) -> Result<ResourceId> {
+    let suffix = if old_root.is_root() {
+        resource
+    } else {
+        &resource[old_root.as_str().len()..]
+    };
+    ResourceId::from_literal(&format!(
+        "{}{}",
+        new_root.as_str().trim_end_matches('/'),
+        suffix
+    ))
+}
+
+/// Byte-valued rows of a table that belong to `root` or its descendants.
+fn subtree_bytes(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    root: &ResourceId,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut rows = Vec::new();
+    for entry in table.iter()? {
+        let (key, value) = entry?;
+        if within(root, key.value()) {
+            rows.push((key.value().to_owned(), value.value().to_vec()));
+        }
+    }
+    Ok(rows)
+}
+
+/// String-valued rows of a table that belong to `root` or its descendants.
+fn subtree_strings(
+    table: &impl ReadableTable<&'static str, &'static str>,
+    root: &ResourceId,
+) -> Result<Vec<(String, String)>> {
+    let mut rows = Vec::new();
+    for entry in table.iter()? {
+        let (key, value) = entry?;
+        if within(root, key.value()) {
+            rows.push((key.value().to_owned(), value.value().to_owned()));
+        }
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

@@ -1822,3 +1822,83 @@ fn caldav_reports_do_not_disclose_unreadable_members() {
         "{body}"
     );
 }
+
+#[test]
+fn collection_delete_removes_descendant_metadata() {
+    let (_directory, service) = persistent_service();
+    let context = WebDavRequestContext::default();
+    let send = |method: &str, uri: &str, body: Vec<u8>| {
+        service
+            .handle(
+                http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(body)
+                    .map(Request::from_http)
+                    .unwrap(),
+                &context,
+            )
+            .unwrap()
+            .status()
+    };
+    assert_eq!(send("MKCOL", "/c", Vec::new()), StatusCode::CREATED);
+    assert_eq!(
+        send("PUT", "/c/f.txt", b"data".to_vec()),
+        StatusCode::CREATED
+    );
+    let lockinfo = br#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#.to_vec();
+    assert_eq!(send("LOCK", "/c/f.txt", lockinfo), StatusCode::OK);
+    assert_eq!(send("DELETE", "/c", Vec::new()), StatusCode::NO_CONTENT);
+    assert_eq!(send("MKCOL", "/c", Vec::new()), StatusCode::CREATED);
+    // The deleted child's lock must not block the recreated path.
+    assert_eq!(
+        send("PUT", "/c/f.txt", b"data".to_vec()),
+        StatusCode::CREATED
+    );
+}
+
+#[test]
+fn collection_move_and_copy_keep_descendant_metadata() {
+    let (_directory, service) = persistent_service();
+    let context = WebDavRequestContext::default();
+    let send = |method: &str, uri: &str, headers: &[(&str, &str)], body: Vec<u8>| {
+        let mut request = http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        service
+            .handle(
+                request.body(body).map(Request::from_http).unwrap(),
+                &context,
+            )
+            .unwrap()
+            .status()
+    };
+    let content_type = |path: &str| {
+        service
+            .store
+            .content_type(&ResourceId::parse(path).unwrap())
+            .unwrap()
+    };
+    assert_eq!(send("MKCOL", "/a", &[], Vec::new()), StatusCode::CREATED);
+    assert_eq!(
+        send(
+            "PUT",
+            "/a/f.txt",
+            &[("content-type", "text/calendar")],
+            b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_vec()
+        ),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send("MOVE", "/a", &[("destination", "/b")], Vec::new()),
+        StatusCode::CREATED
+    );
+    assert_eq!(content_type("/b/f.txt").as_deref(), Some("text/calendar"));
+    assert_eq!(content_type("/a/f.txt"), None);
+    assert_eq!(
+        send("COPY", "/b", &[("destination", "/c")], Vec::new()),
+        StatusCode::CREATED
+    );
+    assert_eq!(content_type("/c/f.txt").as_deref(), Some("text/calendar"));
+}
