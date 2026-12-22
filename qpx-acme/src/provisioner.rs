@@ -689,6 +689,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::ConfigProvider;
+    #[cfg(unix)]
     use crate::schedule::{AriSchedules, Deferrals};
     #[cfg(unix)]
     use crate::store::{AcmeCertStore, Http01TokenStore, TlsAlpn01CertStore};
@@ -877,6 +878,7 @@ mod tests {
         Ok(reuse_decision_at(state, sni, SystemTime::now())? == ReuseDecision::Reusable)
     }
 
+    #[cfg(unix)]
     fn should_renew(
         not_before: SystemTime,
         not_after: SystemTime,
