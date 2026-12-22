@@ -61,14 +61,6 @@ impl RedbMetadataStore {
         })
     }
 
-    /// Reload the read snapshot after a subtree operation rewrote many rows.
-    fn refresh_snapshot(&self) -> Result<()> {
-        let mut snapshot = (**self.snapshot.load()).clone();
-        snapshot.properties = load_properties(&self.database)?;
-        snapshot.content_types = load_content_types(&self.database)?;
-        self.snapshot.store(Arc::new(snapshot));
-        Ok(())
-    }
     fn read_properties(&self, resource: &ResourceId) -> Result<Vec<DeadProperty>> {
         Ok(self
             .snapshot
@@ -326,6 +318,10 @@ impl WebDavMetadataStore for RedbMetadataStore {
             for (key, _) in subtree_strings(&checkouts, resource)? {
                 checkouts.remove(key.as_str())?;
             }
+            let mut bindings = transaction.open_table(BINDINGS)?;
+            for (alias, _) in subtree_strings(&bindings, resource)? {
+                bindings.remove(alias.as_str())?;
+            }
             let mut locks = transaction.open_table(LOCKS)?;
             let mut tokens = Vec::new();
             for entry in locks.iter()? {
@@ -340,11 +336,25 @@ impl WebDavMetadataStore for RedbMetadataStore {
             }
         }
         transaction.commit()?;
-        self.refresh_snapshot()
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot
+            .properties
+            .retain(|id, _| !within(resource, id.as_str()));
+        snapshot
+            .content_types
+            .retain(|id, _| !within(resource, id.as_str()));
+        snapshot
+            .bindings
+            .retain(|alias, _| !within(resource, alias.as_str()));
+        self.snapshot.store(Arc::new(snapshot));
+        Ok(())
     }
 
     fn copy_resource_metadata(&self, source: &ResourceId, destination: &ResourceId) -> Result<()> {
         let _snapshot_write = self.snapshot_write_lock.lock();
+        let mut copied_properties = Vec::new();
+        let mut copied_content_types = Vec::new();
+        let mut copied_bindings = Vec::new();
         let transaction = self.database.begin_write()?;
         {
             let mut properties = transaction.open_table(PROPERTIES)?;
@@ -352,41 +362,71 @@ impl WebDavMetadataStore for RedbMetadataStore {
                 properties.remove(key.as_str())?;
             }
             for (key, value) in subtree_bytes(&properties, source)? {
-                let destination_key = rebase(source, destination, &key)?;
-                properties.insert(destination_key.as_str(), value.as_slice())?;
+                let key = rebase(source, destination, &key)?;
+                properties.insert(key.as_str(), value.as_slice())?;
+                copied_properties.push((key, serde_json::from_slice(&value)?));
             }
             let mut content_types = transaction.open_table(CONTENT_TYPES)?;
             for (key, _) in subtree_strings(&content_types, destination)? {
                 content_types.remove(key.as_str())?;
             }
             for (key, value) in subtree_strings(&content_types, source)? {
-                let destination_key = rebase(source, destination, &key)?;
-                content_types.insert(destination_key.as_str(), value.as_str())?;
+                let key = rebase(source, destination, &key)?;
+                content_types.insert(key.as_str(), value.as_str())?;
+                copied_content_types.push((key, value));
             }
             let mut versions = transaction.open_table(VERSIONS)?;
             for (key, _) in subtree_bytes(&versions, destination)? {
                 versions.remove(key.as_str())?;
             }
             for (key, value) in subtree_bytes(&versions, source)? {
-                let destination_key = rebase(source, destination, &key)?;
+                let key = rebase(source, destination, &key)?;
                 let mut records: Vec<VersionRecord> = serde_json::from_slice(&value)?;
                 for record in &mut records {
                     record.resource = rebase(source, destination, record.resource.as_str())?;
                 }
-                let encoded = serde_json::to_vec(&records)?;
-                versions.insert(destination_key.as_str(), encoded.as_slice())?;
+                versions.insert(key.as_str(), serde_json::to_vec(&records)?.as_slice())?;
             }
             let mut checkouts = transaction.open_table(CHECKOUTS)?;
             for (key, _) in subtree_strings(&checkouts, destination)? {
                 checkouts.remove(key.as_str())?;
             }
             for (key, value) in subtree_strings(&checkouts, source)? {
-                let destination_key = rebase(source, destination, &key)?;
-                checkouts.insert(destination_key.as_str(), value.as_str())?;
+                let key = rebase(source, destination, &key)?;
+                checkouts.insert(key.as_str(), value.as_str())?;
+            }
+            let mut bindings = transaction.open_table(BINDINGS)?;
+            for (alias, _) in subtree_strings(&bindings, destination)? {
+                bindings.remove(alias.as_str())?;
+            }
+            for (alias, target) in subtree_strings(&bindings, source)? {
+                let alias = rebase(source, destination, &alias)?;
+                let target = ResourceId::from_canonical(&target)?;
+                let target = if within(source, target.as_str()) {
+                    rebase(source, destination, target.as_str())?
+                } else {
+                    target
+                };
+                bindings.insert(alias.as_str(), target.as_str())?;
+                copied_bindings.push((alias, target));
             }
         }
         transaction.commit()?;
-        self.refresh_snapshot()
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot
+            .properties
+            .retain(|id, _| !within(destination, id.as_str()));
+        snapshot
+            .content_types
+            .retain(|id, _| !within(destination, id.as_str()));
+        snapshot
+            .bindings
+            .retain(|alias, _| !within(destination, alias.as_str()));
+        snapshot.properties.extend(copied_properties);
+        snapshot.content_types.extend(copied_content_types);
+        snapshot.bindings.extend(copied_bindings);
+        self.snapshot.store(Arc::new(snapshot));
+        Ok(())
     }
 
     fn move_resource_metadata(&self, source: &ResourceId, destination: &ResourceId) -> Result<()> {
@@ -405,25 +445,33 @@ impl WebDavMetadataStore for RedbMetadataStore {
                 .filter(|property| is_acl_property(&property.namespace, &property.name))
                 .collect::<Vec<_>>()
         };
+        let mut moved_properties = Vec::new();
+        let mut moved_content_types = Vec::new();
+        let mut moved_bindings = Vec::new();
         let transaction = self.database.begin_write()?;
         {
             let mut properties = transaction.open_table(PROPERTIES)?;
             for (key, _) in subtree_bytes(&properties, destination)? {
                 properties.remove(key.as_str())?;
             }
-            let mut root_properties = Vec::new();
+            let mut root_properties = None;
             for (key, value) in subtree_bytes(&properties, source)? {
                 properties.remove(key.as_str())?;
-                let destination_key = rebase(source, destination, &key)?;
-                if destination_key == *destination {
-                    root_properties = serde_json::from_slice(&value)?;
+                let key = rebase(source, destination, &key)?;
+                let decoded: Vec<DeadProperty> = serde_json::from_slice(&value)?;
+                if key == *destination {
+                    root_properties = Some(decoded.clone());
                 }
-                properties.insert(destination_key.as_str(), value.as_slice())?;
+                properties.insert(key.as_str(), value.as_slice())?;
+                moved_properties.push((key, decoded));
             }
             if !preserved_acl.is_empty() {
-                root_properties.extend(preserved_acl);
-                let encoded = serde_json::to_vec(&root_properties)?;
+                let mut merged = root_properties.unwrap_or_default();
+                merged.extend(preserved_acl.iter().cloned());
+                let encoded = serde_json::to_vec(&merged)?;
                 properties.insert(destination.as_str(), encoded.as_slice())?;
+                moved_properties.retain(|(key, _)| key != destination);
+                moved_properties.push((destination.clone(), merged));
             }
             let mut content_types = transaction.open_table(CONTENT_TYPES)?;
             for (key, _) in subtree_strings(&content_types, destination)? {
@@ -431,8 +479,9 @@ impl WebDavMetadataStore for RedbMetadataStore {
             }
             for (key, value) in subtree_strings(&content_types, source)? {
                 content_types.remove(key.as_str())?;
-                let destination_key = rebase(source, destination, &key)?;
-                content_types.insert(destination_key.as_str(), value.as_str())?;
+                let key = rebase(source, destination, &key)?;
+                content_types.insert(key.as_str(), value.as_str())?;
+                moved_content_types.push((key, value));
             }
             let mut versions = transaction.open_table(VERSIONS)?;
             for (key, _) in subtree_bytes(&versions, destination)? {
@@ -440,13 +489,12 @@ impl WebDavMetadataStore for RedbMetadataStore {
             }
             for (key, value) in subtree_bytes(&versions, source)? {
                 versions.remove(key.as_str())?;
-                let destination_key = rebase(source, destination, &key)?;
+                let key = rebase(source, destination, &key)?;
                 let mut records: Vec<VersionRecord> = serde_json::from_slice(&value)?;
                 for record in &mut records {
                     record.resource = rebase(source, destination, record.resource.as_str())?;
                 }
-                let encoded = serde_json::to_vec(&records)?;
-                versions.insert(destination_key.as_str(), encoded.as_slice())?;
+                versions.insert(key.as_str(), serde_json::to_vec(&records)?.as_slice())?;
             }
             let mut checkouts = transaction.open_table(CHECKOUTS)?;
             for (key, _) in subtree_strings(&checkouts, destination)? {
@@ -454,8 +502,24 @@ impl WebDavMetadataStore for RedbMetadataStore {
             }
             for (key, value) in subtree_strings(&checkouts, source)? {
                 checkouts.remove(key.as_str())?;
-                let destination_key = rebase(source, destination, &key)?;
-                checkouts.insert(destination_key.as_str(), value.as_str())?;
+                let key = rebase(source, destination, &key)?;
+                checkouts.insert(key.as_str(), value.as_str())?;
+            }
+            let mut bindings = transaction.open_table(BINDINGS)?;
+            for (alias, _) in subtree_strings(&bindings, destination)? {
+                bindings.remove(alias.as_str())?;
+            }
+            for (alias, target) in subtree_strings(&bindings, source)? {
+                bindings.remove(alias.as_str())?;
+                let alias = rebase(source, destination, &alias)?;
+                let target = ResourceId::from_canonical(&target)?;
+                let target = if within(source, target.as_str()) {
+                    rebase(source, destination, target.as_str())?
+                } else {
+                    target
+                };
+                bindings.insert(alias.as_str(), target.as_str())?;
+                moved_bindings.push((alias, target));
             }
             let mut locks = transaction.open_table(LOCKS)?;
             let mut moved_locks = Vec::new();
@@ -472,9 +536,22 @@ impl WebDavMetadataStore for RedbMetadataStore {
             }
         }
         transaction.commit()?;
-        self.refresh_snapshot()
+        let mut snapshot = (**self.snapshot.load()).clone();
+        snapshot
+            .properties
+            .retain(|id, _| !within(source, id.as_str()) && !within(destination, id.as_str()));
+        snapshot
+            .content_types
+            .retain(|id, _| !within(source, id.as_str()) && !within(destination, id.as_str()));
+        snapshot.bindings.retain(|alias, _| {
+            !within(source, alias.as_str()) && !within(destination, alias.as_str())
+        });
+        snapshot.properties.extend(moved_properties);
+        snapshot.content_types.extend(moved_content_types);
+        snapshot.bindings.extend(moved_bindings);
+        self.snapshot.store(Arc::new(snapshot));
+        Ok(())
     }
-
     fn versions(&self, resource: &ResourceId) -> Result<Vec<VersionRecord>> {
         let transaction = self.database.begin_read()?;
         let table = transaction.open_table(VERSIONS)?;
@@ -672,13 +749,34 @@ fn rebase(old_root: &ResourceId, new_root: &ResourceId, resource: &str) -> Resul
     ))
 }
 
+/// Half-open key range that contains every canonical path of the subtree.
+fn subtree_range(root: &ResourceId) -> (String, Option<String>) {
+    let start = root.as_str().to_owned();
+    let mut end = start.as_bytes().to_vec();
+    while let Some(byte) = end.pop() {
+        if byte < u8::MAX {
+            end.push(byte + 1);
+            break;
+        }
+    }
+    (
+        start,
+        String::from_utf8(end).ok().filter(|end| !end.is_empty()),
+    )
+}
+
 /// Byte-valued rows of a table that belong to `root` or its descendants.
 fn subtree_bytes(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     root: &ResourceId,
 ) -> Result<Vec<(String, Vec<u8>)>> {
+    let (start, end) = subtree_range(root);
+    let entries = match end.as_deref() {
+        Some(end) => table.range(start.as_str()..end)?,
+        None => table.range(start.as_str()..)?,
+    };
     let mut rows = Vec::new();
-    for entry in table.iter()? {
+    for entry in entries {
         let (key, value) = entry?;
         if within(root, key.value()) {
             rows.push((key.value().to_owned(), value.value().to_vec()));
@@ -692,8 +790,13 @@ fn subtree_strings(
     table: &impl ReadableTable<&'static str, &'static str>,
     root: &ResourceId,
 ) -> Result<Vec<(String, String)>> {
+    let (start, end) = subtree_range(root);
+    let entries = match end.as_deref() {
+        Some(end) => table.range(start.as_str()..end)?,
+        None => table.range(start.as_str()..)?,
+    };
     let mut rows = Vec::new();
-    for entry in table.iter()? {
+    for entry in entries {
         let (key, value) = entry?;
         if within(root, key.value()) {
             rows.push((key.value().to_owned(), value.value().to_owned()));
@@ -701,7 +804,6 @@ fn subtree_strings(
     }
     Ok(rows)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

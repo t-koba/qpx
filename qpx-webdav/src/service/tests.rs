@@ -1902,3 +1902,89 @@ fn collection_move_and_copy_keep_descendant_metadata() {
     );
     assert_eq!(content_type("/c/f.txt").as_deref(), Some("text/calendar"));
 }
+
+#[test]
+fn collection_metadata_changes_follow_bindings() {
+    let (_directory, service) = persistent_service();
+    let context = WebDavRequestContext::default();
+    let send = |method: &str, uri: &str, headers: &[(&str, &str)]| {
+        let mut request = http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        service
+            .handle(
+                request.body(Vec::new()).map(Request::from_http).unwrap(),
+                &context,
+            )
+            .unwrap()
+            .status()
+    };
+    let alias = ResourceId::parse("/a/alias").unwrap();
+    let target = ResourceId::parse("/target").unwrap();
+    assert_eq!(send("MKCOL", "/a", &[]), StatusCode::CREATED);
+    assert_eq!(send("MKCOL", "/target", &[]), StatusCode::CREATED);
+    service.store.put_binding(&alias, &target, false).unwrap();
+    assert_eq!(
+        send("MOVE", "/a", &[("destination", "/b")]),
+        StatusCode::CREATED
+    );
+    assert_eq!(service.store.resolve_binding(&alias).unwrap(), alias);
+    let moved = ResourceId::parse("/b/alias").unwrap();
+    assert_eq!(service.store.resolve_binding(&moved).unwrap(), target);
+    assert_eq!(
+        send("COPY", "/b", &[("destination", "/c")]),
+        StatusCode::CREATED
+    );
+    let copied = ResourceId::parse("/c/alias").unwrap();
+    assert_eq!(service.store.resolve_binding(&copied).unwrap(), target);
+    assert_eq!(send("DELETE", "/c", &[]), StatusCode::NO_CONTENT);
+    assert_eq!(service.store.resolve_binding(&copied).unwrap(), copied);
+}
+
+#[test]
+fn collection_metadata_changes_respect_segment_boundaries() {
+    let (_directory, service) = persistent_service();
+    let context = WebDavRequestContext::default();
+    let send = |method: &str, uri: &str, headers: &[(&str, &str)], body: Vec<u8>| {
+        let mut request = http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        service
+            .handle(
+                request.body(body).map(Request::from_http).unwrap(),
+                &context,
+            )
+            .unwrap()
+            .status()
+    };
+    for collection in ["/a", "/ab"] {
+        assert_eq!(
+            send("MKCOL", collection, &[], Vec::new()),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            send(
+                "PUT",
+                &format!("{collection}/f.txt"),
+                &[("content-type", "text/calendar")],
+                b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_vec()
+            ),
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        send("DELETE", "/a", &[], Vec::new()),
+        StatusCode::NO_CONTENT
+    );
+    // /ab is a sibling, not a descendant: its metadata survives /a's deletion.
+    assert_eq!(
+        service
+            .store
+            .content_type(&ResourceId::parse("/ab/f.txt").unwrap())
+            .unwrap()
+            .as_deref(),
+        Some("text/calendar")
+    );
+}
