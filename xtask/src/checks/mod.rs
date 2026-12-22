@@ -1952,10 +1952,7 @@ pub(crate) fn check_raw_metric_macro_baseline(root: &Path) -> Result<()> {
         }
         for path in rust_files_under(&src)? {
             let name = path.file_name().and_then(|value| value.to_str());
-            if is_test_file(&path)
-                || name.is_some_and(|name| name == "metrics.rs")
-                || path.ends_with("xtask/src/checks.rs")
-            {
+            if is_test_file(&path) || name.is_some_and(|name| name == "metrics.rs") {
                 continue;
             }
             let content = fs::read_to_string(&path)
