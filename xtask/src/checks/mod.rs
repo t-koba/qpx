@@ -927,7 +927,7 @@ fn check_secure_file_write_boundaries(root: &Path) -> Result<()> {
     let secure_file = fs::read_to_string(root.join("qpx-core/src/secure_file.rs"))?;
     let tls_ca = fs::read_to_string(root.join("qpx-core/src/tls/ca.rs"))?;
     let acme = fs::read_to_string(root.join("qpx-acme/src/paths.rs"))?;
-    let shm_ring = fs::read_to_string(root.join("qpx-core/src/shm_ring.rs"))?;
+    let shm_ring = fs::read_to_string(root.join("qpx-core/src/shm_ring/mod.rs"))?;
     let qpxr_hub = fs::read_to_string(root.join("qpxr/src/hub.rs"))?;
     let violations =
         secure_file_write_boundary_violations(&secure_file, &tls_ca, &acme, &shm_ring, &qpxr_hub);
