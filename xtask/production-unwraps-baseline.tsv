@@ -100,7 +100,7 @@ qpxd/src/reverse/transport/mirrors/mod.rs	request_is_templateable	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	content_length	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	request_is_retryable	expect	1
 qpxd/src/reverse/transport/request_template/mod.rs	request_may_have_body	expect	1
-qpxd/src/transparent/destination.rs	resolve_http_target	expect	1
+qpxd/src/transparent/destination/mod.rs	resolve_http_target	expect	1
 qpxd/src/upstream/connect.rs	build_upstream_connect_request	expect	3
 qpxd/src/upstream/http1/mod.rs	ensure_host_header	expect	1
 qpxd/src/upstream/origin/dns/mod.rs	query_raw_dns_with	expect	1
