@@ -118,7 +118,9 @@ check_crate() {
 # verify signature schemes (the qpx-http verifier delegates to it), and qpx-h3 re-exports
 # `qpx_http::priority::StreamPriority` (RFC 9218) instead of defining its own copy, so the
 # priority type and its dictionary parser have one owner in qpx-http.
-check_crate qpx-core 694a6ca9d324513619b37d1f6455925e8e883fcc656a8c5ac8261b49e52c9208
+# `secure_dir::reject_symlink` is the shared no-follow symlink guard for path writers in
+# qpx-core, qpx-observability and the disk cache.
+check_crate qpx-core 40207bab0f182b4b0e205941b87e38f8add7e29f7d84a74748b5743f3cf147b4
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
