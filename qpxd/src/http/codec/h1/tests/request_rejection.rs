@@ -1,0 +1,181 @@
+use super::*;
+
+#[tokio::test]
+async fn rejected_connect_closes_http1_connection() {
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (read_half, mut write_half) = tokio::io::split(server);
+    let response = Response::builder()
+        .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        .header(CONTENT_LENGTH, "0")
+        .body(Body::empty())
+        .expect("response");
+    let mut head_buf = BytesMut::new();
+
+    let keep_alive = send_http1_response_with_interim(
+        &mut write_half,
+        Version::HTTP_11,
+        &Method::CONNECT,
+        OwnerResponse::from_http(response),
+        &[],
+        true,
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+        &mut head_buf,
+    )
+    .await
+    .expect("send response");
+    drop(write_half);
+    drop(read_half);
+
+    assert!(!keep_alive);
+    let mut raw = Vec::new();
+    client.read_to_end(&mut raw).await.expect("read response");
+    let text = String::from_utf8(raw).expect("utf8");
+    assert!(text.starts_with("HTTP/1.1 407"));
+    assert!(text.contains("Connection: close"));
+}
+
+#[tokio::test]
+async fn rejected_request_heads_close_without_reaching_service() {
+    for (head, expected_status) in [
+        // Malformed request line and ambiguous field framing.
+        ("BAD REQUEST\r\n\r\n", "HTTP/1.1 400"),
+        (
+            "POST /first HTTP/1.1\nHost: example.test\n\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost : example.test\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        // HTTP/1.0 does not define Transfer-Encoding.
+        (
+            "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 400",
+        ),
+        // HTTP/1.1 forbids combining Transfer-Encoding and Content-Length.
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 400",
+        ),
+        // An empty or comma-only coding leaves the body length undetermined:
+        // the pipelined follow-up must not be parsed as a second request.
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: ,\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding:\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+    ] {
+        assert_served_head_rejected(head, expected_status).await;
+    }
+
+    // An oversized head is refused with 431 instead of being read forever.
+    let oversized =
+        String::from_utf8(request_head_with_total_bytes(MAX_HEADER_BYTES + 1)).expect("ASCII head");
+    assert_served_head_rejected(&oversized, "HTTP/1.1 431").await;
+}
+
+#[tokio::test]
+async fn framing_rejected_h1_request_never_recycles_upstream_connection() {
+    // The recycler is the pool boundary. A request whose framing is rejected
+    // by the H1 client writer must be dropped, never handed back as idle.
+    let (stream, mut peer) = tokio::io::duplex(1024);
+    let recycles = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recycled = Arc::clone(&recycles);
+    let recycler = crate::upstream::raw_http1::Http1ConnectionRecycler::new(
+        move |_stream: tokio::io::DuplexStream,
+              _read_buf: bytes::BytesMut,
+              _write_buf: bytes::BytesMut| {
+            recycled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    );
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/")
+        .version(Version::HTTP_11)
+        .body(Body::empty())
+        .expect("request");
+    request
+        .headers_mut()
+        .append(CONTENT_LENGTH, HeaderValue::from_static("5"));
+    request
+        .headers_mut()
+        .append(CONTENT_LENGTH, HeaderValue::from_static("6"));
+
+    let error = crate::upstream::raw_http1::send_http1_request_with_interim_reusable_with_response_body_timeout(
+        stream,
+        BytesMut::new(),
+        BytesMut::new(),
+        request,
+        recycler,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        Http1ReadLimits::new(RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,MAX_HEADER_BYTES),
+    )
+    .await
+    .err()
+    .expect("conflicting content-length must be rejected");
+    assert!(
+        error.to_string().contains("conflicting content-length"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(recycles.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let mut wire = Vec::new();
+    peer.read_to_end(&mut wire).await.expect("upstream EOF");
+    assert!(wire.is_empty(), "rejected request was written: {wire:?}");
+}
+
+#[tokio::test]
+async fn http11_chunked_and_http10_plain_controls_reach_service() {
+    for request in [
+        // Valid chunked control: empty chunked body.
+        "POST /chunked HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+        // Valid HTTP/1.0 without Transfer-Encoding.
+        "GET /plain HTTP/1.0\r\nHost: example.test\r\n\r\n",
+        // Valid HTTP/1.1 without Transfer-Encoding.
+        "GET /plain HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
+    ] {
+        let (service, calls) = CountingService::new();
+        let (listener, addr) = bind_loopback().await;
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept");
+            serve_http1_with_interim(socket, service, Duration::from_secs(5))
+                .await
+                .expect("serve control");
+        });
+
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write control request");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.expect("read response");
+        let text = String::from_utf8(raw).expect("utf8");
+        assert!(
+            text.contains("HTTP/1.1 200") || text.contains("HTTP/1.0 200"),
+            "expected 200 for {request:?}, got {text:?}"
+        );
+        assert!(
+            text.ends_with("OK"),
+            "control body for {request:?}: {text:?}"
+        );
+        server.await.expect("server task");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "control {request:?} must reach the service"
+        );
+    }
+}
