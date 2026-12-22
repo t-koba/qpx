@@ -182,10 +182,20 @@ impl AriSchedules {
         self.entries.retain(|sni, _| desired.contains(sni));
     }
 
-    fn next_deadline(&self) -> Option<SystemTime> {
+    /// The next future instant with ARI work. A deadline that is already past
+    /// is consumed by the current pass (a poll or a renewal attempt), and a
+    /// suppressed renewal is paced by the deferral deadlines, so counting it
+    /// here would only spin the manager.
+    fn next_deadline(&self, now: SystemTime) -> Option<SystemTime> {
         self.entries
             .values()
-            .flat_map(|schedule| schedule.renew_at.into_iter().chain([schedule.next_poll]))
+            .flat_map(|schedule| {
+                schedule
+                    .renew_at
+                    .into_iter()
+                    .chain([schedule.next_poll])
+                    .filter(|deadline| *deadline > now)
+            })
             .min()
     }
 }
@@ -221,7 +231,7 @@ fn failure_backoff_for_streak(initial: Duration, max: Duration, streak: u32) -> 
 // a deadline that became due during a pass must not be omitted from this wakeup.
 fn manager_pass_delay(state: &AcmeRuntime, now: SystemTime) -> Duration {
     let deferral_deadline = deferrals(state).next_deadline();
-    let ari_deadline = ari(state).next_deadline();
+    let ari_deadline = ari(state).next_deadline(now);
     let Some(deadline) = deferral_deadline.into_iter().chain(ari_deadline).min() else {
         return MANAGER_PASS_INTERVAL;
     };
@@ -3074,6 +3084,41 @@ mod tests {
             }
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn manager_pass_delay_schedules_only_future_ari_deadlines() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let fixture = CertFixture::new();
+        let state = &fixture.0;
+        let past = now - Duration::from_secs(60);
+
+        // A started window is consumed by this pass's renewal attempt; the next
+        // poll, not the past window, paces the loop.
+        ari(state).record_window(TEST_SNI, past, Duration::from_secs(6 * 3600), now);
+        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
+
+        // A suppressed renewal must not turn the pass into a 1 ms spin: the
+        // failure backoff deadline paces the retry.
+        deferrals(state).record_failure(
+            TEST_SNI,
+            now,
+            Duration::from_secs(300),
+            FAILURE_BACKOFF_MAX,
+        );
+        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(300));
+
+        // The same holds while a post-issuance deferral keeps the due pair in service.
+        deferrals(state).clear_failure(TEST_SNI);
+        deferrals(state).record_issuance(TEST_SNI, now + Duration::from_secs(20 * 3600));
+        assert_eq!(manager_pass_delay(state, now), MANAGER_PASS_INTERVAL);
+
+        // A future window still wakes the pass at its own time.
+        deferrals(state).issuance.remove(TEST_SNI);
+        let renew_at = now + Duration::from_secs(600);
+        ari(state).record_window(TEST_SNI, renew_at, Duration::from_secs(6 * 3600), now);
+        assert_eq!(manager_pass_delay(state, now), Duration::from_secs(600));
+    }
+
     #[cfg(unix)]
     #[test]
     fn expired_deferrals_are_swept_even_when_their_sni_is_not_visited() {
