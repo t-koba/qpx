@@ -323,12 +323,23 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(2),
-        send_http1_request_with_interim(
-            MAX_HEADER_BYTES,
+        super::send_http1_request_with_interim_inner(
             stream,
+            BytesMut::new(),
+            BytesMut::new(),
             request,
-            idle_timeout,
-            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            super::Http1ExchangeTimeouts {
+                // The origin only answers after draining the upload, so a
+                // loaded runner must not turn that into a head-read failure;
+                // this case is about the request-write idle timeout.
+                head_idle: Duration::from_secs(5),
+                request_write_idle: idle_timeout,
+                response_body: super::Http1ReadLimits::new(
+                    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                    MAX_HEADER_BYTES,
+                ),
+            },
+            None,
         ),
     )
     .await
