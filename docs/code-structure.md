@@ -163,7 +163,7 @@ internal compatibility re-exports.
   glue. Grown incrementally as self-contained modules are lifted out of
   `qpxd`; `qpxd` imports them directly from this crate (no compat re-exports).
 - `qpxd-cache`: RFC 9111 + RFC 5861 cache and opt-in RFC 9875 Cache Groups:
-  `entry.rs`, `freshness.rs`, `vary.rs`, `groups.rs`, `store/`, `lookup_ops.rs`,
+  `entry.rs`, `freshness.rs`, `vary/`, `groups.rs`, `store/`, `lookup_ops.rs`,
   `invalidate.rs`, `directives.rs`, disk / Redis / HTTP backends, `metrics.rs`.
 - `qpx-auth`: `authenticator.rs`, `local.rs` (zeroized password digests), and
   `util.rs` constant-time compares.
