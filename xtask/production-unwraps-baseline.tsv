@@ -9,8 +9,8 @@ qpx-http/src/body/spool.rs	handle_mut	expect	1
 qpx-http/src/client_cert/mod.rs	client_cert_chain_name	expect	1
 qpx-http/src/client_cert/mod.rs	client_cert_name	expect	1
 qpx-http/src/connect_ip.rs	decode_address	expect	1
-qpx-http/src/protocol/method.rs	has_valid_if_match	expect	1
-qpx-http/src/protocol/method.rs	has_valid_if_unmodified_since	expect	1
+qpx-http/src/protocol/method/mod.rs	has_valid_if_match	expect	1
+qpx-http/src/protocol/method/mod.rs	has_valid_if_unmodified_since	expect	1
 qpx-http/src/protocol/semantics.rs	append_via_for_version	expect	1
 qpx-http/src/protocol/semantics.rs	connection_nominated_header_names	expect	1
 qpx-http/src/protocol/semantics.rs	parse_host_header	expect	1
@@ -53,7 +53,7 @@ qpxd/src/exporter/mod.rs	push_utf8_preview_chunks	expect	1
 qpxd/src/forward/h3/qpx/connect_upstream.rs	open_upstream_qpx_connect_udp_stream	expect	1
 qpxd/src/forward/h3/qpx/handler/mod.rs	handle_http_request	expect	1
 qpxd/src/http/codec/h1.rs	finish_parsed_http1_request	expect	1
-qpxd/src/http/dispatch/cache.rs	buffer_query_for_cache_key	expect	1
+qpxd/src/http/dispatch/cache/mod.rs	buffer_query_for_cache_key	expect	1
 qpxd/src/http/modules/response_compression.rs	ord	expect	1
 qpxd/src/http/modules/response_compression/accept.rs	parse_quality	expect	1
 qpxd/src/http/modules/subrequest/mod.rs	run_built_request	expect	1
