@@ -137,9 +137,21 @@ fn content_length_backstop_rejects_explicit_reads_even_alongside_owner_calls() {
     }
     let owner_source = "fn reader() { let _ = h.get(CONTENT_LENGTH); }";
     assert!(
-        content_length_direct_read_violations(CONTENT_LENGTH_OWNER, owner_source)
-            .unwrap()
-            .is_empty()
+        content_length_direct_read_violations(
+            "qpx-core/src/http_content_length/mod.rs",
+            owner_source,
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        content_length_direct_read_violations(
+            "qpx-core/src/http_content_length_extra.rs",
+            owner_source
+        )
+        .unwrap()
+        .len()
+            == 1
     );
     assert!(content_length_direct_read_violations("qpx-http/src/codec.rs", "fn {").is_err());
 }

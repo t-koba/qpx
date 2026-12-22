@@ -695,7 +695,9 @@ fn secret_zeroize_boundary_violations(decision_signature: &str, auth_local: &str
 /// Parsing and canonicalization live here; opaque `Headers` enforce ownership
 /// in-domain. This is only a syntactic backstop at raw codec/library boundaries:
 /// no aliases, helper-name inventory, macro expansion or dataflow inference.
-const CONTENT_LENGTH_OWNER: &str = "qpx-core/src/http_content_length.rs";
+/// Module that owns Content-Length parsing and canonicalization; every file
+/// under it is exempt from the direct-read backstop.
+const CONTENT_LENGTH_OWNER: &str = "qpx-core/src/http_content_length";
 
 fn check_content_length_single_owner(root: &Path) -> Result<()> {
     let mut violations = Vec::new();
@@ -725,7 +727,7 @@ fn check_content_length_single_owner(root: &Path) -> Result<()> {
 }
 
 fn content_length_direct_read_violations(path: &str, content: &str) -> Result<Vec<String>> {
-    if path == CONTENT_LENGTH_OWNER || is_test_file(Path::new(path)) {
+    if Path::new(path).starts_with(CONTENT_LENGTH_OWNER) || is_test_file(Path::new(path)) {
         return Ok(Vec::new());
     }
     let syntax = syn::parse_file(content).with_context(|| format!("failed to parse {path}"))?;
