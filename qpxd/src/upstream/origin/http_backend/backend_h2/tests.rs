@@ -1,0 +1,320 @@
+use super::*;
+use hyper::header::{HOST, VIA};
+use qpx_core::http_message::OrdinaryHeaderName;
+
+#[test]
+fn h2_request_preparation_keeps_proxy_headers_out_of_internal_path() -> Result<()> {
+    let request = || -> Result<OwnerRequest<Body>> {
+        Ok(OwnerRequest::from_http(
+            Http1Request::builder()
+                .method("GET")
+                .uri("http://incoming.invalid/path?x=1")
+                .header(HOST, "incoming.invalid")
+                .body(Body::empty())?,
+        ))
+    };
+
+    let host = OrdinaryHeaderName::try_from(HOST).expect("host is an ordinary field");
+    let via = OrdinaryHeaderName::try_from(VIA).expect("via is an ordinary field");
+    let proxy = prepare_proxy_h2_request(request()?, "https", "proxy.invalid", "qpx-test")?;
+    assert_eq!(proxy.version(), http::Version::HTTP_2);
+    assert_eq!(proxy.uri().to_string(), "https://proxy.invalid/path?x=1");
+    assert!(!proxy.headers().contains_key(&host));
+    assert_eq!(
+        proxy
+            .headers()
+            .get(&via)
+            .and_then(|value| value.to_str().ok()),
+        Some("1.1 qpx-test")
+    );
+
+    let internal = prepare_h2_request(request()?, "https", "internal.invalid", None)?;
+    assert_eq!(internal.version(), http::Version::HTTP_2);
+    assert_eq!(
+        internal.uri().to_string(),
+        "https://internal.invalid/path?x=1"
+    );
+    assert!(!internal.headers().contains_key(&host));
+    assert!(!internal.headers().contains_key(&via));
+    Ok(())
+}
+
+#[tokio::test]
+async fn recv_h2_response_with_interim_keeps_buffered_early_hints() -> Result<()> {
+    async fn drive_to_idle<F>(connection: &mut F)
+    where
+        F: Future<Output = std::result::Result<(), h2::Error>> + Unpin,
+    {
+        if let Some(result) = futures_util::future::poll_immediate(&mut *connection).await {
+            result.expect("h2 connection stays open");
+        }
+    }
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (mut client, mut client_connection) = h2::client::handshake(client_io).await?;
+    let mut server_connection = h2::server::handshake(server_io).await?;
+    drive_to_idle(&mut client_connection).await;
+
+    let request = ::http::Request::builder()
+        .method("GET")
+        .uri("https://origin.test/preload")
+        .body(())
+        .expect("request");
+    let (mut response_future, _send_stream) = client.send_request(request, true)?;
+    drive_to_idle(&mut client_connection).await;
+
+    let (request, mut respond) = server_connection.accept().await.expect("accept request")?;
+    assert_eq!(request.method(), ::http::Method::GET);
+
+    let hints = ::http::Response::builder()
+        .status(::http::StatusCode::EARLY_HINTS)
+        .header(::http::header::LINK, "</app.css>; rel=preload")
+        .body(())
+        .expect("informational response");
+    respond.send_informational(hints)?;
+    let final_response = ::http::Response::builder()
+        .status(::http::StatusCode::OK)
+        .body(())
+        .expect("final response");
+    respond.send_response(final_response, true)?;
+
+    // Flush both heads and let the client process them before the receive
+    // helper runs: the 103 must already be queued behind the final 200.
+    for _ in 0..2 {
+        poll_fn(|cx| {
+            if let Poll::Ready(result) = server_connection.poll_closed(cx) {
+                result.expect("h2 server connection stays open");
+            }
+            Poll::Ready(())
+        })
+        .await;
+    }
+    drive_to_idle(&mut client_connection).await;
+
+    let (interim, response) = recv_h2_response_with_interim(&mut response_future).await?;
+    assert_eq!(response.status(), ::http::StatusCode::OK);
+    assert_eq!(
+        interim.len(),
+        1,
+        "buffered 103 must survive an already-buffered final response"
+    );
+    assert_eq!(interim[0].status, ::http::StatusCode::EARLY_HINTS);
+    assert_eq!(
+        interim[0]
+            .headers_for_egress()
+            .get(::http::header::LINK)
+            .and_then(|value| value.to_str().ok()),
+        Some("</app.css>; rel=preload")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn final_h2_response_does_not_wait_for_request_upload() -> Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client, client_connection) = h2::client::handshake(client_io).await?;
+    tokio::spawn(async move {
+        let _ = client_connection.await;
+    });
+
+    let server_task = tokio::spawn(async move {
+        let mut server_connection = h2::server::handshake(server_io).await?;
+        let (_request, mut respond) = server_connection.accept().await.expect("accept request")?;
+        let response = ::http::Response::builder()
+            .status(::http::StatusCode::FORBIDDEN)
+            .body(())
+            .expect("final response");
+        let mut send_stream = respond.send_response(response, false)?;
+        send_stream.send_data(Bytes::from_static(b"denied"), true)?;
+        poll_fn(|cx| match server_connection.poll_closed(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(()),
+            Poll::Ready(Err(err)) => panic!("server connection failed: {err}"),
+            Poll::Pending => Poll::Pending,
+        })
+        .await;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let (upload_sender, body) = Body::channel();
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("https://origin.test/upload")
+        .body(body)?;
+    let exchange = timeout(
+        Duration::from_secs(2),
+        send_h2_request_with_sender(request, client, None, None),
+    )
+    .await
+    .expect("final response must arrive before upload EOF")?;
+    assert_eq!(exchange.response.status(), ::http::StatusCode::FORBIDDEN);
+    let bytes = timeout(
+        Duration::from_secs(2),
+        qpx_http::body::to_bytes(exchange.response.into_head_and_body().1),
+    )
+    .await
+    .expect("response body must be readable before upload EOF")?;
+    assert_eq!(bytes.as_ref(), b"denied");
+
+    drop(upload_sender);
+    server_task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn h2_early_final_response_aborts_upload_when_body_dropped() -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::time::timeout;
+
+    struct DropMarker(Arc<AtomicBool>);
+    impl Drop for DropMarker {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client, client_connection) = h2::client::handshake(client_io).await?;
+    tokio::spawn(async move {
+        let _ = client_connection.await;
+    });
+    tokio::spawn(async move {
+        let mut server_connection = h2::server::handshake(server_io).await?;
+        let (_request, mut respond) = server_connection.accept().await.expect("accept")?;
+        let response = ::http::Response::builder()
+            .status(::http::StatusCode::FORBIDDEN)
+            .body(())
+            .expect("final response");
+        respond.send_response(response, true)?;
+        poll_fn(|cx| {
+            if let Poll::Ready(result) = server_connection.poll_closed(cx) {
+                result.expect("server connection stays open");
+            }
+            Poll::Ready(())
+        })
+        .await;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (upload_sender, mut body) = Body::channel();
+    body.retain_resource(DropMarker(dropped.clone()));
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("https://origin.test/upload")
+        .body(body)?;
+    let exchange = timeout(
+        std::time::Duration::from_secs(2),
+        send_h2_request_with_sender(request, client, None, None),
+    )
+    .await
+    .expect("final response")?;
+    drop(exchange.response);
+    let _ = timeout(std::time::Duration::from_millis(200), async {
+        while !dropped.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        dropped.load(Ordering::Acquire),
+        "ending the exchange must abort the request upload"
+    );
+    drop(upload_sender);
+    Ok(())
+}
+
+#[tokio::test]
+async fn h2_response_error_aborts_upload() -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::time::timeout;
+
+    struct DropMarker(Arc<AtomicBool>);
+    impl Drop for DropMarker {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client, client_connection) = h2::client::handshake(client_io).await?;
+    tokio::spawn(async move {
+        let _ = client_connection.await;
+    });
+    tokio::spawn(async move {
+        let mut server_connection = h2::server::handshake(server_io).await?;
+        let (_request, mut respond) = server_connection.accept().await.expect("accept")?;
+        respond.send_reset(h2::Reason::INTERNAL_ERROR);
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (upload_sender, mut body) = Body::channel();
+    body.retain_resource(DropMarker(dropped.clone()));
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("https://origin.test/upload")
+        .body(body)?;
+    let result = timeout(
+        std::time::Duration::from_secs(2),
+        send_h2_request_with_sender(request, client, None, None),
+    )
+    .await
+    .expect("origin reset must fail the exchange");
+    assert!(result.is_err(), "origin reset must fail the exchange");
+    let _ = timeout(std::time::Duration::from_millis(200), async {
+        while !dropped.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        dropped.load(Ordering::Acquire),
+        "a failed exchange must abort the request upload"
+    );
+    drop(upload_sender);
+    Ok(())
+}
+
+#[tokio::test]
+async fn h2_upload_failure_is_returned_while_response_is_pending() -> Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client, client_connection) = h2::client::handshake(client_io).await?;
+    tokio::spawn(async move {
+        let _ = client_connection.await;
+    });
+    let server_task = tokio::spawn(async move {
+        let mut server_connection = h2::server::handshake(server_io).await?;
+        let (_request, _respond) = server_connection.accept().await.expect("accept request")?;
+        poll_fn(|cx| match server_connection.poll_closed(cx) {
+            Poll::Ready(result) => Poll::Ready(result),
+            Poll::Pending => Poll::Pending,
+        })
+        .await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let (mut upload_sender, body) = Body::channel();
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("https://origin.test/upload")
+        .body(body)?;
+    let exchange = send_h2_request_with_sender(request, client, None, None);
+    upload_sender.abort();
+    let result = timeout(Duration::from_secs(2), exchange)
+        .await
+        .expect("a failed upload must end the exchange while response is pending");
+    assert!(
+        result.is_err(),
+        "the aborted upload must be returned, not waited on"
+    );
+    server_task.abort();
+    Ok(())
+}
