@@ -234,6 +234,7 @@ where
                     listener_upstream_trust.as_deref(),
                     upstream_timeout,
                     "forward MITM upstream conn",
+                    state.plan.limits.http1_max_header_bytes,
                 )
                 .await?;
                 let upstream_cert = Arc::new(upstream_cert);

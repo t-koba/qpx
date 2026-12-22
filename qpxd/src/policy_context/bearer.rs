@@ -1213,10 +1213,13 @@ async fn authority_request(
     request: Request<Body>,
 ) -> Result<OwnerResponse<Body>> {
     match url.scheme() {
-        "http" => crate::http::protocol::common::request_with_shared_client(request)
-            .await
-            .map(OwnerResponse::from_http)
-            .map_err(Into::into),
+        "http" => crate::http::protocol::common::request_with_shared_client(
+            request,
+            state.plan.limits.http1_max_header_bytes,
+        )
+        .await
+        .map(OwnerResponse::from_http)
+        .map_err(Into::into),
         "https" => {
             crate::upstream::origin::shared_reverse_https_request_with_trust(
                 &state.pools,

@@ -273,6 +273,7 @@ pub(super) async fn complete_transparent_request(
             upstream_timeout,
             upgrade_wait_timeout,
             tunnel_idle_timeout,
+            max_header_bytes: state.plan.limits.http1_max_header_bytes,
             http_modules: &mut http_modules,
             export_session: export_session.as_ref(),
             request_method: &request_method,

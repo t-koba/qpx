@@ -16,6 +16,7 @@ pub(super) struct TransparentWebsocketInput<'a> {
     pub(super) upstream_timeout: Duration,
     pub(super) upgrade_wait_timeout: Duration,
     pub(super) tunnel_idle_timeout: Duration,
+    pub(super) max_header_bytes: usize,
     pub(super) http_modules: &'a mut crate::http::modules::HttpModuleExecution,
     pub(super) export_session: Option<&'a crate::exporter::ExportSession>,
     pub(super) request_method: &'a hyper::Method,
@@ -34,6 +35,7 @@ pub(super) async fn proxy_transparent_websocket(
         upstream_timeout,
         upgrade_wait_timeout,
         tunnel_idle_timeout,
+        max_header_bytes,
         http_modules,
         export_session,
         request_method,
@@ -52,6 +54,7 @@ pub(super) async fn proxy_transparent_websocket(
         tunnel_label: "transparent",
         upstream_context: "transparent websocket upstream proxy",
         direct_context: "transparent websocket direct",
+        max_header_bytes,
         export_session,
     })
     .await?;
@@ -131,6 +134,7 @@ mod tests {
                     upstream_timeout: Duration::from_secs(2),
                     upgrade_wait_timeout: Duration::from_secs(2),
                     tunnel_idle_timeout: Duration::from_secs(2),
+                    max_header_bytes: qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
                     http_modules: &mut modules,
                     request_method: &hyper::Method::GET,
                     proxy_name: "qpx-test",

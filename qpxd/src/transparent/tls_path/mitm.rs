@@ -83,6 +83,7 @@ where
         trust.as_deref(),
         upstream_timeout,
         "transparent MITM upstream conn",
+        runtime.state().plan.limits.http1_max_header_bytes,
     )
     .await?;
     let upstream_cert = Arc::new(upstream_cert);

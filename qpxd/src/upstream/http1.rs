@@ -31,6 +31,7 @@ pub struct WebsocketProxyConfig<'a> {
     pub tunnel_label: &'static str,
     pub upstream_context: &'a str,
     pub direct_context: &'a str,
+    pub max_header_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -263,6 +264,7 @@ pub(crate) async fn open_upstream_proxy_sender(
     timeout_dur: Option<Duration>,
     context: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
     let tcp = match timeout_dur {
         Some(dur) => timeout(dur, TcpStream::connect(endpoint.authority.as_str())).await??,
@@ -272,9 +274,13 @@ pub(crate) async fn open_upstream_proxy_sender(
         UpstreamProxyScheme::Http => {
             let (sender, conn) = match timeout_dur {
                 Some(dur) => {
-                    timeout(dur, qpx_http::protocol::common::handshake_http1(tcp)).await??
+                    timeout(
+                        dur,
+                        qpx_http::protocol::common::handshake_http1(tcp, max_header_bytes),
+                    )
+                    .await??
                 }
-                None => qpx_http::protocol::common::handshake_http1(tcp).await?,
+                None => qpx_http::protocol::common::handshake_http1(tcp, max_header_bytes).await?,
             };
             let authority = endpoint.authority.clone();
             let context = context.to_string();
@@ -308,9 +314,13 @@ pub(crate) async fn open_upstream_proxy_sender(
             };
             let (sender, conn) = match timeout_dur {
                 Some(dur) => {
-                    timeout(dur, qpx_http::protocol::common::handshake_http1(tls)).await??
+                    timeout(
+                        dur,
+                        qpx_http::protocol::common::handshake_http1(tls, max_header_bytes),
+                    )
+                    .await??
                 }
-                None => qpx_http::protocol::common::handshake_http1(tls).await?,
+                None => qpx_http::protocol::common::handshake_http1(tls, max_header_bytes).await?,
             };
             let authority = endpoint.authority.clone();
             let context = context.to_string();
@@ -333,14 +343,21 @@ pub(crate) async fn open_http1_sender(
     authority: &str,
     timeout_dur: Option<Duration>,
     context: &str,
+    max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
     let stream = match timeout_dur {
         Some(dur) => timeout(dur, TcpStream::connect(authority)).await??,
         None => TcpStream::connect(authority).await?,
     };
     let (sender, conn) = match timeout_dur {
-        Some(dur) => timeout(dur, qpx_http::protocol::common::handshake_http1(stream)).await??,
-        None => qpx_http::protocol::common::handshake_http1(stream).await?,
+        Some(dur) => {
+            timeout(
+                dur,
+                qpx_http::protocol::common::handshake_http1(stream, max_header_bytes),
+            )
+            .await??
+        }
+        None => qpx_http::protocol::common::handshake_http1(stream, max_header_bytes).await?,
     };
     let authority = authority.to_string();
     let context = context.to_string();
@@ -371,6 +388,7 @@ pub(crate) async fn proxy_websocket_http1_owned(
         tunnel_label,
         upstream_context,
         direct_context,
+        max_header_bytes,
     } = cfg;
     let (expected_accept, offered_protocols) =
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
@@ -384,6 +402,7 @@ pub(crate) async fn proxy_websocket_http1_owned(
             Some(timeout_dur),
             upstream_context,
             upstream_proxy.trust(),
+            max_header_bytes,
         )
         .await?;
         if req.uri().scheme().is_none() || req.uri().authority().is_none() {
@@ -391,8 +410,13 @@ pub(crate) async fn proxy_websocket_http1_owned(
         }
         sender
     } else {
-        let sender =
-            open_http1_sender(direct_connect_authority, Some(timeout_dur), direct_context).await?;
+        let sender = open_http1_sender(
+            direct_connect_authority,
+            Some(timeout_dur),
+            direct_context,
+            max_header_bytes,
+        )
+        .await?;
         ensure_origin_form_uri(&mut req)?;
         ensure_host_header(&mut req, direct_host_header)?;
         sender
@@ -425,14 +449,19 @@ pub(crate) async fn proxy_http1_request(
     direct_authority: &str,
     timeout_dur: Duration,
     proxy_pool: &crate::upstream::pool::UpstreamProxyPool,
+    max_header_bytes: usize,
 ) -> Result<OwnerResponse<Body>> {
     ensure_absolute_uri(&mut req, "http", direct_authority)?;
     *req.version_mut() = http::Version::HTTP_11;
     let response = if let Some(upstream) = upstream_proxy {
-        send_via_upstream_proxy(req, upstream, timeout_dur, proxy_pool).await?
+        send_via_upstream_proxy(req, upstream, timeout_dur, proxy_pool, max_header_bytes).await?
     } else {
         let hyper_req = into_http1_for_codec(req)?;
-        timeout(timeout_dur, request_with_shared_client(hyper_req)).await??
+        timeout(
+            timeout_dur,
+            request_with_shared_client(hyper_req, max_header_bytes),
+        )
+        .await??
     };
     Ok(OwnerResponse::from_http(response))
 }
@@ -534,10 +563,16 @@ mod tests {
             1
         );
         let pool = crate::upstream::pool::UpstreamProxyPool::default();
-        let response =
-            proxy_http1_request(req, None, &addr.to_string(), Duration::from_secs(3), &pool)
-                .await
-                .unwrap();
+        let response = proxy_http1_request(
+            req,
+            None,
+            &addr.to_string(),
+            Duration::from_secs(3),
+            &pool,
+            qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), http::StatusCode::OK);
         assert_eq!(
             response.headers().declared_content_length().unwrap(),
@@ -557,6 +592,41 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn configured_http1_header_limit_bounds_upstream_response_head() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0; 1024];
+            while !data.windows(4).any(|window| window == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                data.extend_from_slice(&buf[..n]);
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nx-filler: ").await;
+            let _ = stream.write_all(&vec![b'a'; 16 * 1024]).await;
+            let _ = stream.write_all(b"\r\ncontent-length: 0\r\n\r\n").await;
+        });
+        let limit = 1024;
+        let mut sender = open_http1_sender(
+            &addr.to_string(),
+            Some(Duration::from_secs(3)),
+            "test",
+            limit,
+        )
+        .await
+        .unwrap();
+        let req = http::Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
+        let err = sender.send_request(req).await.unwrap_err();
+        assert!(err.is_parse_too_large(), "{err}");
+        server.abort();
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub(super) struct ForwardWebsocketInput<'a> {
     pub(super) upstream_timeout: Duration,
     pub(super) upgrade_wait_timeout: Duration,
     pub(super) tunnel_idle_timeout: Duration,
+    pub(super) max_header_bytes: usize,
     pub(super) export_session: Option<&'a crate::exporter::ExportSession>,
     pub(super) request_method: &'a Method,
     pub(super) proxy_name: &'a str,
@@ -140,6 +141,7 @@ pub(super) async fn proxy_forward_websocket(
         upstream_timeout,
         upgrade_wait_timeout,
         tunnel_idle_timeout,
+        max_header_bytes,
         export_session,
         request_method,
         proxy_name,
@@ -157,6 +159,7 @@ pub(super) async fn proxy_forward_websocket(
         tunnel_label: "forward",
         upstream_context: "forward websocket upstream proxy",
         direct_context: "forward websocket direct",
+        max_header_bytes,
         export_session,
     })
     .await?;

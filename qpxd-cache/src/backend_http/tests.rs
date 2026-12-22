@@ -36,6 +36,7 @@ async fn http_response_stream_error_does_not_complete_put_or_write_metadata() {
             auth_header_env: None,
         },
         None,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
     )
     .expect("backend");
     let (mut sender, body) = Body::channel();
@@ -127,6 +128,7 @@ async fn backend_serving(
             auth_header_env: None,
         },
         None,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
     )
     .expect("backend");
     let server = tokio::spawn(async move {
@@ -224,6 +226,7 @@ fn backend_at_with_ttl(
             auth_header_env: None,
         },
         None,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
     )
     .expect("backend")
 }
@@ -245,9 +248,13 @@ fn http_backend_rejects_lease_ttl_shorter_than_a_heartbeat_tick() {
         max_object_bytes: 1024,
         auth_header_env: None,
     };
-    let err = HttpCacheBackend::new(config, None)
-        .err()
-        .expect("sub-tick lease must be rejected");
+    let err = HttpCacheBackend::new(
+        config,
+        None,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+    )
+    .err()
+    .expect("sub-tick lease must be rejected");
     assert!(err.to_string().contains("at least 30"), "{err}");
 }
 
@@ -659,6 +666,7 @@ async fn http_local_only_coordination_is_explicitly_opt_in() {
             auth_header_env: None,
         },
         None,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
     )
     .expect("backend");
     let lease = backend

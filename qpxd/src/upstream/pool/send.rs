@@ -19,6 +19,7 @@ pub(crate) async fn send_via_upstream_proxy(
     upstream: &ResolvedUpstreamProxy,
     timeout_dur: Duration,
     pool: &UpstreamProxyPool,
+    max_header_bytes: usize,
 ) -> Result<Response<Body>> {
     let endpoint = upstream.endpoint().clone();
     set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());
@@ -40,8 +41,13 @@ pub(crate) async fn send_via_upstream_proxy(
         Some(mut pooled) if !pooled.is_closed() => {
             match timeout(timeout_dur, pooled.ready()).await {
                 Ok(Ok(())) => pooled,
-                _ => match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust())
-                    .await
+                _ => match open_upstream_proxy_sender(
+                    &endpoint,
+                    timeout_dur,
+                    upstream.trust(),
+                    max_header_bytes,
+                )
+                .await
                 {
                     Ok(sender) => sender,
                     Err(err) => {
@@ -51,7 +57,14 @@ pub(crate) async fn send_via_upstream_proxy(
                 },
             }
         }
-        _ => match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust()).await {
+        _ => match open_upstream_proxy_sender(
+            &endpoint,
+            timeout_dur,
+            upstream.trust(),
+            max_header_bytes,
+        )
+        .await
+        {
             Ok(sender) => sender,
             Err(err) => {
                 upstream.mark_connect_error();
@@ -80,14 +93,20 @@ pub(crate) async fn send_via_upstream_proxy(
                 upstream.mark_reset();
                 return Err(err.into_error().into());
             };
-            let mut fresh =
-                match open_upstream_proxy_sender(&endpoint, timeout_dur, upstream.trust()).await {
-                    Ok(sender) => sender,
-                    Err(err) => {
-                        upstream.mark_connect_error();
-                        return Err(err);
-                    }
-                };
+            let mut fresh = match open_upstream_proxy_sender(
+                &endpoint,
+                timeout_dur,
+                upstream.trust(),
+                max_header_bytes,
+            )
+            .await
+            {
+                Ok(sender) => sender,
+                Err(err) => {
+                    upstream.mark_connect_error();
+                    return Err(err);
+                }
+            };
             match timeout(timeout_dur, fresh.send_request(req)).await {
                 Ok(Ok(response)) => {
                     let response = response.map(Body::from);
@@ -192,8 +211,16 @@ async fn open_upstream_proxy_sender(
     endpoint: &UpstreamProxyEndpoint,
     timeout_dur: Duration,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<UpstreamProxySender> {
-    open_proxy_sender_once(endpoint, Some(timeout_dur), "upstream proxy pooled", trust).await
+    open_proxy_sender_once(
+        endpoint,
+        Some(timeout_dur),
+        "upstream proxy pooled",
+        trust,
+        max_header_bytes,
+    )
+    .await
 }
 
 async fn open_upstream_proxy_stream(

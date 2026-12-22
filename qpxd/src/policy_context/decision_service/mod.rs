@@ -433,8 +433,11 @@ async fn decision_service_round_trip(
     let (status, body_len, raw_response) = match cfg.endpoint.scheme() {
         "http" => {
             timeout(cfg.timeout, async {
-                let response =
-                    crate::http::protocol::common::request_with_shared_client(request).await?;
+                let response = crate::http::protocol::common::request_with_shared_client(
+                    request,
+                    pools.direct_origin.http1_max_header_bytes(),
+                )
+                .await?;
                 let status = response.status();
                 validate_decision_service_content_length(
                     declared_content_length(response.headers()).ok().flatten(),
@@ -552,9 +555,12 @@ async fn fetch_oauth2_client_credentials_token(
     let response = match provider.endpoint.scheme() {
         "http" => {
             timeout(cfg.timeout, async {
-                crate::http::protocol::common::request_with_shared_client(request)
-                    .await
-                    .map(qpx_core::http_message::Response::from_http)
+                crate::http::protocol::common::request_with_shared_client(
+                    request,
+                    pools.direct_origin.http1_max_header_bytes(),
+                )
+                .await
+                .map(qpx_core::http_message::Response::from_http)
             })
             .await??
         }

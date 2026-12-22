@@ -1,7 +1,12 @@
 ## HTTP and proxying
 
 - `runtime.http1_max_header_bytes` configures the qpxd HTTP/1 request, origin
-  response and trailer limits (default unchanged at 128 KiB per block).
+  response and trailer limits, and now also bounds every hyper-based HTTP/1
+  client: upstream-proxy and origin senders, WebSocket and MITM origin
+  connections, TLS health probes, the cache HTTP backend, the decision service
+  and Bearer JWKS fetches. The shared client cannot go below hyper's 8 KiB
+  buffer, so smaller configured values apply exactly on direct handshakes and
+  as 8 KiB there (default unchanged at 128 KiB per block).
 - `http3-backend-qpx` is now the default HTTP/3 backend; `http3-backend-h3` remains as an opt-in
   interop backend that relays WebSocket extended CONNECT (RFC 9220) and rejects unknown
   `:protocol` tokens. CONNECT-UDP works with either backend; RFC 9484 CONNECT-IP requires

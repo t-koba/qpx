@@ -6,7 +6,7 @@ use hyper_util::rt::TokioExecutor;
 use qpx_core::config::ActionConfig;
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 /// Trims only HTTP optional whitespace (SP and HTAB).
@@ -89,16 +89,47 @@ pub(crate) fn http_version_label(version: http::Version) -> &'static str {
     }
 }
 
-pub(crate) fn shared_http_client() -> &'static Client<HttpConnector, Body> {
-    static CLIENT: OnceLock<Client<HttpConnector, Body>> = OnceLock::new();
-    CLIENT.get_or_init(|| Client::builder(TokioExecutor::new()).build(HttpConnector::new()))
+/// hyper rejects a connection buffer smaller than its 8 KiB initial buffer.
+const SHARED_HTTP_CLIENT_MIN_BUF_SIZE: usize = 8 * 1024;
+
+/// Shared HTTP/1 client for one header limit.
+///
+/// hyper-util's legacy builder exposes no `max_header_size`, but an unset
+/// header limit falls back to the connection buffer bound, so
+/// `http1_max_buf_size` is the available way to make the configured HTTP/1
+/// header limit govern this client. The client is rebuilt when the configured
+/// limit changes (config reload).
+pub(crate) fn shared_http_client(max_header_bytes: usize) -> Client<HttpConnector, Body> {
+    type Cached = (usize, Client<HttpConnector, Body>);
+    static CLIENT: OnceLock<RwLock<Option<Cached>>> = OnceLock::new();
+    let cache = CLIENT.get_or_init(|| RwLock::new(None));
+    if let Some((limit, client)) = cache.read().expect("shared http client cache").as_ref()
+        && *limit == max_header_bytes
+    {
+        return client.clone();
+    }
+    let mut slot = cache.write().expect("shared http client cache");
+    if let Some((limit, client)) = slot.as_ref()
+        && *limit == max_header_bytes
+    {
+        return client.clone();
+    }
+    let client = Client::builder(TokioExecutor::new())
+        .http1_max_buf_size(max_header_bytes.max(SHARED_HTTP_CLIENT_MIN_BUF_SIZE))
+        .build(HttpConnector::new());
+    *slot = Some((max_header_bytes, client.clone()));
+    client
 }
 
 pub(crate) async fn request_with_shared_client(
     mut req: http::Request<Body>,
+    max_header_bytes: usize,
 ) -> Result<Response<Body>, hyper_util::client::legacy::Error> {
     qpx_core::http_content_length::canonicalize_content_length(req.headers_mut());
-    Ok(shared_http_client().request(req).await?.map(Body::from))
+    Ok(shared_http_client(max_header_bytes)
+        .request(req)
+        .await?
+        .map(Body::from))
 }
 
 pub(crate) fn resolve_named_upstream(
@@ -437,10 +468,13 @@ mod tests {
             .header(http::header::CONTENT_LENGTH, "4")
             .body(Body::from("data"))
             .expect("request");
-        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
-            .await
-            .expect("shared-client request timeout")
-            .expect("shared-client request");
+        let response = timeout(
+            Duration::from_secs(5),
+            request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+        )
+        .await
+        .expect("shared-client request timeout")
+        .expect("shared-client request");
         assert_eq!(response.status(), http::StatusCode::OK);
         let body = timeout(Duration::from_secs(5), response.into_body().collect())
             .await
@@ -452,6 +486,39 @@ mod tests {
             .await
             .expect("server timeout")
             .expect("server task");
+    }
+
+    #[tokio::test]
+    async fn shared_client_enforces_configured_header_limit() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let authority = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let _head = read_http1_request_head(&mut stream).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nx-filler: ").await;
+            let _ = stream.write_all(&vec![b'a'; 16 * 1024]).await;
+            let _ = stream.write_all(b"\r\ncontent-length: 0\r\n\r\n").await;
+        });
+
+        let request = http::Request::builder()
+            .uri(format!("http://{authority}/large-head"))
+            .body(Body::empty())
+            .expect("request");
+        let result = timeout(
+            Duration::from_secs(5),
+            request_with_shared_client(request, 8 * 1024),
+        )
+        .await
+        .expect("shared-client request timeout");
+        assert!(
+            result.is_err(),
+            "the configured header limit must reject an oversized response head"
+        );
+        server.abort();
     }
 
     #[tokio::test]
@@ -475,9 +542,12 @@ mod tests {
             .uri(format!("http://{authority}/body-error"))
             .body(body)
             .expect("request");
-        let result = timeout(Duration::from_secs(3), request_with_shared_client(request))
-            .await
-            .expect("request body error timeout");
+        let result = timeout(
+            Duration::from_secs(3),
+            request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+        )
+        .await
+        .expect("request body error timeout");
         assert!(
             result.is_err(),
             "failed request body must fail the client request"
@@ -506,10 +576,13 @@ mod tests {
             .uri(format!("http://{authority}/truncated"))
             .body(Body::empty())
             .expect("request");
-        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
-            .await
-            .expect("shared-client request timeout")
-            .expect("response head");
+        let response = timeout(
+            Duration::from_secs(5),
+            request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+        )
+        .await
+        .expect("shared-client request timeout")
+        .expect("response head");
         let body = timeout(Duration::from_secs(5), response.into_body().collect())
             .await
             .expect("response body timeout");
@@ -548,10 +621,13 @@ mod tests {
             .header(http::header::UPGRADE, "websocket")
             .body(Body::empty())
             .expect("request");
-        let response = timeout(Duration::from_secs(5), request_with_shared_client(request))
-            .await
-            .expect("shared-client request timeout")
-            .expect("response");
+        let response = timeout(
+            Duration::from_secs(5),
+            request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES),
+        )
+        .await
+        .expect("shared-client request timeout")
+        .expect("response");
         assert_eq!(response.status(), http::StatusCode::OK);
         let body = timeout(Duration::from_secs(5), response.into_body().collect())
             .await
@@ -602,9 +678,10 @@ mod tests {
             .header(http::header::CONTENT_LENGTH, "0, 0")
             .body(qpx_http::body::Body::empty())
             .expect("request");
-        let response = request_with_shared_client(request)
-            .await
-            .expect("shared-client request");
+        let response =
+            request_with_shared_client(request, qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES)
+                .await
+                .expect("shared-client request");
         assert_eq!(response.status(), http::StatusCode::OK);
         let captured = timeout(Duration::from_secs(5), server)
             .await

@@ -89,9 +89,12 @@ pub(crate) async fn spawn_http1_send_request(
     )
     .await;
     let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
-    let (sender, connection) = qpx_http::protocol::common::handshake_http1(stream)
-        .await
-        .expect("handshake");
+    let (sender, connection) = qpx_http::protocol::common::handshake_http1(
+        stream,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+    )
+    .await
+    .expect("handshake");
     tokio::spawn(async move {
         let _ = connection.await;
     });

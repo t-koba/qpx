@@ -336,6 +336,7 @@ pub(super) async fn handle_reverse_websocket_upgrade<R: ReverseTerminalResponse>
             upgrade_wait_timeout,
             tunnel_idle_timeout,
             route.upstream_trust.as_deref(),
+            state.plan.limits.http1_max_header_bytes,
         ),
     )
     .await;

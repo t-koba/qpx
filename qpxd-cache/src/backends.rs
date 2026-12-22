@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub fn build_backends(
     configs: &[CacheBackendConfig],
     generated_user_agent: Option<&str>,
+    http1_max_header_bytes: usize,
 ) -> Result<HashMap<String, Arc<dyn CacheBackend>>> {
     let mut out = HashMap::with_capacity(configs.len());
     for cfg in configs {
@@ -14,6 +15,7 @@ pub fn build_backends(
             "http" => Arc::new(super::backend_http::HttpCacheBackend::new(
                 cfg.clone(),
                 generated_user_agent,
+                http1_max_header_bytes,
             )?),
             "disk" => Arc::new(super::backend_disk::DiskCacheBackend::new(cfg.clone())?),
             "redis" => Arc::new(super::backend_redis::RedisCacheBackend::new(cfg.clone())?),
@@ -45,9 +47,13 @@ mod tests {
             }))
             .unwrap();
             let error = if kind == "http" {
-                super::super::backend_http::HttpCacheBackend::new(cfg, None)
-                    .err()
-                    .unwrap()
+                super::super::backend_http::HttpCacheBackend::new(
+                    cfg,
+                    None,
+                    qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+                )
+                .err()
+                .unwrap()
             } else {
                 super::super::backend_redis::RedisCacheBackend::new(cfg)
                     .err()

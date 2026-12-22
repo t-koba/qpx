@@ -204,6 +204,7 @@ pub(super) async fn mitm_h3_connect_stream(input: MitmH3ConnectInput) -> Result<
             trust.as_deref(),
             upstream_timeout,
             "forward HTTP/3 MITM upstream conn",
+            runtime.state().plan.limits.http1_max_header_bytes,
         )
         .await?;
         let upstream_cert = Arc::new(upstream_cert);

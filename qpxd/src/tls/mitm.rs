@@ -47,6 +47,7 @@ pub(crate) async fn connect_mitm_upstream(
     trust: Option<&CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
     log_context: &'static str,
+    max_header_bytes: usize,
 ) -> Result<(
     Arc<tokio::sync::Mutex<qpx_http::protocol::common::Http1SendRequest>>,
     UpstreamCertificateInfo,
@@ -60,7 +61,7 @@ pub(crate) async fn connect_mitm_upstream(
     .await??;
     let (sender, conn) = timeout(
         timeout_dur,
-        qpx_http::protocol::common::handshake_http1(server_tls),
+        qpx_http::protocol::common::handshake_http1(server_tls, max_header_bytes),
     )
     .await??;
     tokio::spawn(async move {

@@ -15,6 +15,7 @@ pub(crate) struct DispatchWebsocketProxyInput<'a> {
     pub(crate) tunnel_label: &'static str,
     pub(crate) upstream_context: &'a str,
     pub(crate) direct_context: &'a str,
+    pub(crate) max_header_bytes: usize,
     pub(crate) export_session: Option<&'a crate::exporter::ExportSession>,
 }
 
@@ -32,6 +33,7 @@ pub(crate) async fn proxy_dispatch_websocket_http1(
         tunnel_label,
         upstream_context,
         direct_context,
+        max_header_bytes,
         export_session,
     } = input;
     if let Some(session) = export_session {
@@ -50,6 +52,7 @@ pub(crate) async fn proxy_dispatch_websocket_http1(
             tunnel_label,
             upstream_context,
             direct_context,
+            max_header_bytes,
         },
     )
     .await

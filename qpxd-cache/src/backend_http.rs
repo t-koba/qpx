@@ -39,6 +39,7 @@ pub struct HttpCacheBackend {
     writer_lease_renewal: Duration,
     allow_local_only_remote_coordination: bool,
     max_object_bytes: usize,
+    http1_max_header_bytes: usize,
     auth_header: Option<(http::HeaderName, http::HeaderValue)>,
     user_agent: Option<http::HeaderValue>,
     idle: Arc<AsyncMutex<Vec<Http1SendRequest>>>,
@@ -46,7 +47,11 @@ pub struct HttpCacheBackend {
 }
 
 impl HttpCacheBackend {
-    pub fn new(cfg: CacheBackendConfig, generated_user_agent: Option<&str>) -> Result<Self> {
+    pub fn new(
+        cfg: CacheBackendConfig,
+        generated_user_agent: Option<&str>,
+        http1_max_header_bytes: usize,
+    ) -> Result<Self> {
         if cfg.writer_mode == qpx_core::config::CacheWriterMode::Shared {
             return Err(anyhow!(
                 "writer_mode shared is supported only by the disk backend on Unix"
@@ -87,6 +92,7 @@ impl HttpCacheBackend {
             writer_lease_renewal,
             allow_local_only_remote_coordination: cfg.allow_local_only_remote_coordination,
             max_object_bytes: cfg.max_object_bytes,
+            http1_max_header_bytes,
             auth_header,
             user_agent,
             idle: Arc::new(AsyncMutex::new(Vec::new())),
@@ -123,7 +129,7 @@ impl HttpCacheBackend {
             "http" => {
                 let (sender, conn) = timeout(
                     self.timeout,
-                    qpx_http::protocol::common::handshake_http1(tcp),
+                    qpx_http::protocol::common::handshake_http1(tcp, self.http1_max_header_bytes),
                 )
                 .await??;
                 tokio::spawn(async move {
@@ -136,7 +142,7 @@ impl HttpCacheBackend {
                     timeout(self.timeout, connect_client_http1(host, tcp, true, None)).await??;
                 let (sender, conn) = timeout(
                     self.timeout,
-                    qpx_http::protocol::common::handshake_http1(tls),
+                    qpx_http::protocol::common::handshake_http1(tls, self.http1_max_header_bytes),
                 )
                 .await??;
                 tokio::spawn(async move {

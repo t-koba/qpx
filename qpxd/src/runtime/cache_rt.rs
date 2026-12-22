@@ -24,6 +24,7 @@ impl CacheRuntime {
         let backends = qpxd_cache::build_backends(
             &config.operational.caches,
             config.operational.identity.generated_user_agent.as_deref(),
+            config.operational.runtime.http1_max_header_bytes,
         )?;
         Ok(Self {
             backends,

@@ -420,6 +420,7 @@ impl ReverseRouter {
         nameserver_ttl: Duration,
         query_timeout: Duration,
         ttl_fallback: Duration,
+        http1_max_header_bytes: usize,
     ) {
         self.spawn_discovery_tasks(nameserver_ttl, query_timeout, ttl_fallback);
         let spawn_one = |route_kind: &'static str,
@@ -470,6 +471,7 @@ impl ReverseRouter {
                                     &upstream.origin,
                                     policy.http.as_deref(),
                                     trust.as_deref(),
+                                    http1_max_header_bytes,
                                 )
                             )
                             .await,

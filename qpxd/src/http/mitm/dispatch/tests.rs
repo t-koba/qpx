@@ -79,9 +79,12 @@ action:
     );
     let runtime = Runtime::new(config).expect("runtime");
     let (client_io, _server_io) = tokio::io::duplex(8192);
-    let (sender, _connection) = qpx_http::protocol::common::handshake_http1(client_io)
-        .await
-        .expect("handshake");
+    let (sender, _connection) = qpx_http::protocol::common::handshake_http1(
+        client_io,
+        qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+    )
+    .await
+    .expect("handshake");
     let (body_sender, body) = Body::channel();
     let request = Request::builder()
         .method(http::Method::POST)
@@ -224,9 +227,12 @@ async fn mitm_forwards_owned_request_bytes_and_body() {
                 .await
                 .expect("upstream server");
         });
-        let (sender, connection) = qpx_http::protocol::common::handshake_http1(client_io)
-            .await
-            .expect("handshake");
+        let (sender, connection) = qpx_http::protocol::common::handshake_http1(
+            client_io,
+            qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+        )
+        .await
+        .expect("handshake");
         let connection = tokio::spawn(connection);
         let sender = Arc::new(Mutex::new(sender));
         let (mut body_tx, body) = Body::channel();
@@ -386,9 +392,12 @@ async fn mitm_websocket_upstream_upgrade_relays_bytes_and_rejects_bad_accept() {
                     .await
                     .expect("upstream server connection");
             });
-            let (sender, connection) = qpx_http::protocol::common::handshake_http1(client_io)
-                .await
-                .expect("upstream client handshake");
+            let (sender, connection) = qpx_http::protocol::common::handshake_http1(
+                client_io,
+                qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+            )
+            .await
+            .expect("upstream client handshake");
             let connection = tokio::spawn(async move {
                 connection
                     .with_upgrades()

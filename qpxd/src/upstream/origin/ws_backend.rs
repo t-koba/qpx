@@ -17,6 +17,7 @@ use qpx_http::tls::builder::connect_client_http1;
 use super::OriginEndpoint;
 use super::dispatch::{OriginScheme, origin_scheme};
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn proxy_websocket(
     req: OwnerRequest<Body>,
     origin: &OriginEndpoint,
@@ -25,6 +26,7 @@ pub(crate) async fn proxy_websocket(
     upgrade_wait_timeout: Duration,
     tunnel_idle_timeout: Duration,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<OwnerResponse<Body>> {
     let scheme = match origin_scheme(origin)? {
         OriginScheme::Ws | OriginScheme::Http => OriginScheme::Ws,
@@ -56,6 +58,7 @@ pub(crate) async fn proxy_websocket(
                 tunnel_label: "reverse_edges",
                 upstream_context: "reverse_edges websocket upstream proxy",
                 direct_context: "reverse_edges websocket direct",
+                max_header_bytes,
             },
         )
         .await;
@@ -70,6 +73,7 @@ pub(crate) async fn proxy_websocket(
         upgrade_wait_timeout,
         tunnel_idle_timeout,
         trust,
+        max_header_bytes,
     )
     .await
 }
@@ -88,6 +92,7 @@ fn prepare_websocket_request(
     Ok(req)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_wss(
     mut req: OwnerRequest<Body>,
     connect_authority: &str,
@@ -96,6 +101,7 @@ async fn proxy_wss(
     upgrade_wait_timeout: Duration,
     tunnel_idle_timeout: Duration,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<OwnerResponse<Body>> {
     let (expected_accept, offered_protocols) =
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
@@ -110,7 +116,7 @@ async fn proxy_wss(
     .0;
     let (mut sender, conn) = timeout(
         timeout_dur,
-        qpx_http::protocol::common::handshake_http1(tls),
+        qpx_http::protocol::common::handshake_http1(tls, max_header_bytes),
     )
     .await??;
     let authority = connect_authority.to_string();

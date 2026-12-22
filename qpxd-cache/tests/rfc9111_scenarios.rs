@@ -214,7 +214,12 @@ fn backend_cases(name: &str) -> Vec<BackendCase> {
         BackendCase {
             name: "disk".to_string(),
             policy: policy_for_backend("disk"),
-            backends: build_backends(&[disk_cfg], None).expect("disk backend"),
+            backends: build_backends(
+                &[disk_cfg],
+                None,
+                qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
+            )
+            .expect("disk backend"),
             cleanup: Some(disk_path),
         },
     ]

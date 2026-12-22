@@ -154,6 +154,7 @@ pub(super) async fn prepare_forward_dispatch(
             tunnel_idle_timeout: Duration::from_millis(
                 state.plan.limits.timeouts.tunnel_idle_timeout_ms,
             ),
+            max_header_bytes: state.plan.limits.http1_max_header_bytes,
             export_session: export_session.as_ref(),
             request_method,
             proxy_name,

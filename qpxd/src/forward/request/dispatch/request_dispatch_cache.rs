@@ -149,6 +149,7 @@ fn maybe_spawn_forward_background_revalidation(
             http_authority.as_str(),
             upstream_timeout,
             &runtime_state.pools.upstream_proxy,
+            runtime_state.plan.limits.http1_max_header_bytes,
         )
         .await
         else {

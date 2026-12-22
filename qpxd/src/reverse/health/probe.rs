@@ -15,6 +15,7 @@ pub(in crate::reverse) async fn probe_upstream(
     origin: &OriginEndpoint,
     http: Option<&HttpHealthCheckRuntime>,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<()> {
     if let Some(cfg) = http {
         let normalized = if origin.upstream.starts_with("ws://") {
@@ -27,7 +28,7 @@ pub(in crate::reverse) async fn probe_upstream(
         if normalized.starts_with("http://") || normalized.starts_with("https://") {
             let mut normalized_origin = origin.clone();
             normalized_origin.upstream = normalized;
-            return probe_http(&normalized_origin, cfg, trust).await;
+            return probe_http(&normalized_origin, cfg, trust, max_header_bytes).await;
         }
     }
     let addr = tcp_probe_authority(origin)?;
@@ -43,12 +44,13 @@ async fn probe_http(
     origin: &OriginEndpoint,
     cfg: &HttpHealthCheckRuntime,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<()> {
     let url = Url::parse(origin.upstream.as_str())?;
     let scheme = url.scheme();
     match scheme {
-        "http" => probe_http_plain(origin, &url, cfg).await,
-        "https" => probe_http_tls(origin, &url, cfg, trust).await,
+        "http" => probe_http_plain(origin, &url, cfg, max_header_bytes).await,
+        "https" => probe_http_tls(origin, &url, cfg, trust, max_header_bytes).await,
         other => Err(anyhow!("unsupported health check scheme: {}", other)),
     }
 }
@@ -57,6 +59,7 @@ async fn probe_http_plain(
     origin: &OriginEndpoint,
     _url: &Url,
     cfg: &HttpHealthCheckRuntime,
+    max_header_bytes: usize,
 ) -> Result<()> {
     let connect_authority = origin.connect_authority(80)?;
     let host_header = origin.host_header_authority(80)?;
@@ -70,13 +73,15 @@ async fn probe_http_plain(
             .method(cfg.method.clone())
             .uri(uri)
             .body(Body::empty())?;
-        let resp = crate::http::protocol::common::request_with_shared_client(req).await?;
+        let resp = crate::http::protocol::common::request_with_shared_client(req, max_header_bytes)
+            .await?;
         return validate_probe_status(resp.status(), cfg);
     }
     let mut sender = crate::upstream::http1::open_http1_sender(
         connect_authority.as_str(),
         None,
         "reverse health check conn",
+        max_header_bytes,
     )
     .await?;
     let req = Request::builder()
@@ -94,13 +99,15 @@ async fn probe_http_tls(
     _url: &Url,
     cfg: &HttpHealthCheckRuntime,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_header_bytes: usize,
 ) -> Result<()> {
     let authority = origin.host_header_authority(443)?;
     let addr = origin.connect_authority(443)?;
     let server_name = origin.tls_server_name()?;
     let tcp = TcpStream::connect(addr).await?;
     let (tls, _cert) = connect_client_http1(server_name.as_str(), tcp, true, trust).await?;
-    let (mut sender, conn) = qpx_http::protocol::common::handshake_http1(tls).await?;
+    let (mut sender, conn) =
+        qpx_http::protocol::common::handshake_http1(tls, max_header_bytes).await?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
