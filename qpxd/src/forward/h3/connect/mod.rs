@@ -1,3 +1,5 @@
+#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+pub(super) mod admission;
 pub(super) mod parse;
 #[cfg(feature = "http3-backend-qpx")]
 pub(crate) mod tcp;

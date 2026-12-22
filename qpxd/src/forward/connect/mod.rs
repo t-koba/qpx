@@ -38,9 +38,9 @@ mod tunnel;
 #[cfg(feature = "http3")]
 pub(in crate::forward) mod udp_upstream;
 
+pub(crate) use self::admission::ConnectChallengeTarget;
 use self::admission::{
-    ConnectAdmission, ConnectAdmissionInput, ConnectChallengeTarget, ConnectResponseContext,
-    admit_connect,
+    ConnectAdmission, ConnectAdmissionInput, ConnectResponseContext, admit_connect,
 };
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;

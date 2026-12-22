@@ -1,28 +1,23 @@
 use super::super::super::backend_h3::ForwardH3Handler;
+use super::super::admission::{
+    H3ConnectAdmission, H3ConnectAdmissionInput, H3ConnectResponse, admit_h3_connect,
+};
 use super::super::parse::{format_authority, validate_h3_connect_head};
-use super::super::{H3ConnectRuleContextInput, build_h3_connect_rule_context};
 use super::target::{H3ConnectTargetInput, prepare_h3_connect_target};
 use super::{H3ConnectAuditContext, PreparedH3Connect, send_h3_policy_response};
 use crate::destination::DestinationInputs;
-use crate::forward::connect::decision_service::apply_connect_decision_service;
-#[cfg(feature = "auth-basic")]
-use crate::forward::h3::connect::finalize_h3_connect_auth_response;
-#[cfg(feature = "auth-basic")]
-use crate::forward::request::proxy_auth_required;
-use crate::http::dispatch::DispatchOutcome;
-use crate::http::local_response::finalized_local_response;
-use crate::http::protocol::common::blocked_response as blocked;
+use crate::forward::connect::ConnectChallengeTarget;
 use crate::http3::listener::H3ConnInfo;
 use crate::http3::server::{
     H3ServerRequestStream, h3_static_response_send_timeout, send_h3_response,
     send_h3_static_response,
 };
 use crate::policy_context::{
-    DecisionServiceInput, DecisionServiceMode, IdentityRequestContext, enforce_decision_service,
-    identity_response_for_error, resolve_identity, sanitize_headers_for_policy,
+    IdentityRequestContext, identity_response_for_error, resolve_identity,
+    sanitize_headers_for_policy,
 };
 use anyhow::{Result, anyhow};
-use qpx_core::config::{ActionKind, ConnectUdpConfig};
+use qpx_core::config::ConnectUdpConfig;
 use tracing::warn;
 
 pub(crate) async fn prepare_h3_connect_request(
@@ -203,47 +198,46 @@ pub(crate) async fn prepare_h3_connect_request(
             return Ok(None);
         }};
     }
-    #[cfg(feature = "auth-basic")]
-    macro_rules! respond_with_unmatched_policy {
-        ($response:expr, $outcome:expr, $log_context:expr) => {{ respond_with_policy!($response, $outcome, None, None, $log_context) }};
-    }
-    let ctx = build_h3_connect_rule_context(H3ConnectRuleContextInput {
-        remote_ip: conn.remote_addr.ip(),
-        port,
-        host: host.as_str(),
-        path: audit_path.as_deref(),
-        authority: req_authority.as_str(),
-        destination: &destination,
-        headers: &sanitized_headers,
-    });
-
-    let (mut action, matched_rule) = match crate::forward::evaluate_forward_policy(
-        &handler.runtime,
-        handler.listener_name.as_ref(),
-        ctx,
-        &sanitized_headers,
-        "CONNECT",
-        auth_uri.as_str(),
+    let admission = admit_h3_connect(
+        H3ConnectAdmissionInput {
+            state: &state,
+            runtime: &handler.runtime,
+            listener_name: handler.listener_name.as_ref(),
+            remote_addr: conn.remote_addr,
+            proxy_name,
+            effective_policy: &effective_policy,
+            policy_headers: &sanitized_headers,
+            sanitized_headers: &sanitized_headers,
+            req_authority: req_authority.as_str(),
+            destination: &destination,
+            host: host.as_str(),
+            port,
+            path: audit_path.as_deref(),
+            uri: auth_uri.as_str(),
+            challenge: ConnectChallengeTarget::ProxyAuth,
+        },
+        &mut identity,
     )
-    .await
-    {
-        Ok(crate::forward::ForwardPolicyDecision::Allow(allowed)) => {
-            identity.supplement_builtin_auth(allowed.authenticated_user.as_ref());
-            (
-                allowed.action,
-                allowed.matched_rule.map(|rule| rule.to_string()),
-            )
-        }
-        #[cfg(feature = "auth-basic")]
-        Ok(crate::forward::ForwardPolicyDecision::Challenge(challenge)) => {
-            let log_context = identity.to_log_context(None, None, None);
-            let response = finalize_h3_connect_auth_response(
-                proxy_name,
-                proxy_auth_required(challenge, state.messages.proxy_auth_required.as_str()),
+    .await?;
+    let allow = match admission {
+        H3ConnectAdmission::Allow(allow) => *allow,
+        H3ConnectAdmission::Respond(respond) => {
+            let H3ConnectResponse {
+                response,
+                outcome,
+                matched_rule,
+                decision_service_policy_id,
+                log_context,
+            } = *respond;
+            respond_with_policy!(
+                response,
+                outcome,
+                matched_rule.as_deref(),
+                decision_service_policy_id.as_deref(),
+                &log_context
             );
-            respond_with_unmatched_policy!(response, DispatchOutcome::Challenge, &log_context);
         }
-        Err(err) => {
+        H3ConnectAdmission::PolicyError(err) => {
             if is_connect_udp {
                 warn!(
                     error = ?err,
@@ -265,145 +259,20 @@ pub(crate) async fn prepare_h3_connect_request(
             return Ok(None);
         }
     };
-    let selected_plan = state
-        .plan
-        .ingress_edge_execution_plan(handler.listener_name.as_ref(), matched_rule.as_deref())
-        .ok_or_else(|| anyhow!("compiled HTTP/3 CONNECT listener execution plan not found"))?;
-    let matched_rule_name = matched_rule.as_deref();
-
-    let (request_limit_ctx, mut request_limits, retry_after) =
-        crate::forward::connect::acquire_initial_connect_rate_limit(
-            &state.policy.rate_limiters,
-            &selected_plan.rate_limits,
-            conn.remote_addr.ip(),
-            &identity,
-            matched_rule_name,
-        )?;
-    if let Some(retry_after) = retry_after {
-        let log_context = identity.to_log_context(matched_rule_name, None, None);
-        let response = super::super::h3_connect_rate_limited_response(
-            proxy_name,
-            None,
-            &request_limits,
-            Some(retry_after),
-        );
-        respond_with_policy!(
-            response,
-            DispatchOutcome::RateLimited,
-            matched_rule_name,
-            None,
-            &log_context
-        );
-    }
-
-    let decision_service = enforce_decision_service(
-        &state,
-        &effective_policy,
-        DecisionServiceInput {
-            mode: DecisionServiceMode::ForwardConnect,
-            proxy_kind: crate::http::dispatch::ProxyKind::Forward,
-            proxy_name,
-            scope_name: handler.listener_name.as_ref(),
-            remote_ip: conn.remote_addr.ip(),
-            dst_port: Some(port),
-            host: Some(host.as_str()),
-            sni: Some(host.as_str()),
-            method: Some("CONNECT"),
-            path: audit_path.as_deref(),
-            uri: Some(auth_uri.as_str()),
-            matched_rule: matched_rule_name,
-            matched_route: None,
-            action: Some(&action),
-            headers: Some(&sanitized_headers),
-            identity: &identity,
-        },
-    )
-    .await?;
-    let (decision_service_policy_id, log_context) =
-        decision_service.tagged_log_context(&identity, matched_rule_name, None);
-    let (response_headers, timeout_override, rate_limit_profile) =
-        match apply_connect_decision_service(
-            decision_service,
-            http::Version::HTTP_3,
-            proxy_name,
-            state.messages.forbidden.as_str(),
-            &state.policy.rate_limiters,
-            &mut request_limits,
-            &request_limit_ctx,
-            &mut action,
-        )? {
-            std::ops::ControlFlow::Continue(allow) => (
-                allow.headers,
-                allow.timeout_override,
-                allow.rate_limit_profile,
-            ),
-            std::ops::ControlFlow::Break((response, outcome)) => {
-                respond_with_policy!(
-                    response,
-                    outcome,
-                    matched_rule_name,
-                    decision_service_policy_id.as_deref(),
-                    &log_context
-                );
-            }
-        };
-
-    match action.kind {
-        ActionKind::Block => {
-            let mut response = blocked(state.messages.blocked.as_str());
-            crate::http::protocol::l7::finalize_response_with_headers_in_place(
-                &http::Method::CONNECT,
-                http::Version::HTTP_3,
-                proxy_name,
-                &mut response,
-                response_headers.as_deref(),
-                false,
-            );
-            respond_with_policy!(
-                response,
-                DispatchOutcome::Block,
-                matched_rule_name,
-                decision_service_policy_id.as_deref(),
-                &log_context
-            );
-        }
-        ActionKind::Respond => {
-            let local = action
-                .local_response
-                .as_ref()
-                .ok_or_else(|| anyhow!("respond action requires local_response"))?;
-            let response = finalized_local_response(
-                &http::Method::CONNECT,
-                http::Version::HTTP_3,
-                proxy_name,
-                local,
-                response_headers.as_deref(),
-            )?;
-            respond_with_policy!(
-                response,
-                DispatchOutcome::Respond,
-                matched_rule_name,
-                decision_service_policy_id.as_deref(),
-                &log_context
-            );
-        }
-        ActionKind::Inspect => {}
-        ActionKind::Tunnel | ActionKind::Direct | ActionKind::Proxy => {}
-    }
 
     Ok(Some(Box::new(PreparedH3Connect {
         authority: format_authority(&host, port),
         host,
         port,
-        action,
-        response_headers,
-        log_context,
-        matched_rule,
-        decision_service_policy_id,
+        action: allow.action,
+        response_headers: allow.response_headers,
+        log_context: allow.log_context,
+        matched_rule: allow.matched_rule,
+        decision_service_policy_id: allow.decision_service_policy_id,
         audit_path,
-        timeout_override,
-        rate_limit_profile,
-        rate_limit_context: request_limit_ctx,
+        timeout_override: allow.timeout_override,
+        rate_limit_profile: allow.rate_limit_profile,
+        rate_limit_context: allow.rate_limit_context,
         sanitized_headers,
     })))
 }

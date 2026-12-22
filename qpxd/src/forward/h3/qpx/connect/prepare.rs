@@ -27,7 +27,7 @@ use tracing::warn;
 
 mod policy;
 
-use self::policy::{apply_connect_rate_limits, evaluate_connect_policy};
+use self::policy::admit_qpx_connect;
 
 #[derive(Debug)]
 pub(super) struct PreparedQpxConnect {
@@ -87,12 +87,6 @@ pub(super) struct ConnectPolicyContext {
     pub(super) audit_path: Option<String>,
 }
 
-pub(super) struct EvaluatedConnectPolicy {
-    pub(super) context: ConnectPolicyContext,
-    pub(super) action: ActionConfig,
-    pub(super) matched_rule: Option<String>,
-}
-
 pub(super) async fn prepare_qpx_connect_request(
     mut input: PrepareQpxConnectInput<'_>,
 ) -> Result<Option<Box<PreparedQpxConnect>>> {
@@ -126,12 +120,7 @@ pub(super) async fn prepare_qpx_connect_request(
             return Err(error);
         }
     };
-    let Some(evaluated) = evaluate_connect_policy(&mut input, context).await? else {
-        return Ok(None);
-    };
-    let Some(prepared) =
-        apply_connect_rate_limits(&mut input, evaluated, original_incremental).await?
-    else {
+    let Some(prepared) = admit_qpx_connect(&mut input, context, original_incremental).await? else {
         return Ok(None);
     };
     Ok(Some(Box::new(prepared)))

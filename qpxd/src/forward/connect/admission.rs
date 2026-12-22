@@ -65,7 +65,7 @@ pub(super) struct ConnectAdmissionInput<'a> {
 /// Which authentication scheme a CONNECT request challenges with: proxy
 /// authentication (407) for tunnel CONNECT, origin authentication (401) for
 /// CONNECT-TCP.
-pub(super) enum ConnectChallengeTarget {
+pub(crate) enum ConnectChallengeTarget {
     ProxyAuth,
     OriginAuth,
 }
