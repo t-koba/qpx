@@ -314,9 +314,12 @@ cargo build -p qpxd -p qpxf
 - Reverse-route CORS lives at `edges[kind=reverse].routes[].http.cors`. qpx answers matching preflights before the target and makes the configured policy authoritative over target response fields. See `reverse-cors-origin.yaml` and [`docs/cors.md`](../docs/cors.md).
 - Browser-origin request and response enforcement lives under `routes[].http.fetch_metadata`, `browser_security`, `cookies`, `reporting_collector`, and `client_certificate`. See [`docs/browser-origin-security.md`](../docs/browser-origin-security.md).
 - `runtime.http1_max_header_bytes` (positive, default `131072` bytes) caps each
-  qpxd-parsed HTTP/1 request/response head and trailer block. Bodies and read-ahead
-  bytes after a complete block do not count; HTTP/2, HTTP/3 and Hyper handshake
-  limits are separate.
+  qpxd-parsed HTTP/1 request/response head and trailer block and bounds every
+  Hyper-based HTTP/1 client qpxd opens: upstream-proxy and origin senders,
+  WebSocket/MITM origin connections, health probes, the cache HTTP backend, the
+  decision service and Bearer JWKS fetches (the shared client is floored at
+  Hyper's 8 KiB minimum buffer). Bodies and read-ahead bytes after a complete
+  block do not count; HTTP/2 and HTTP/3 limits are separate.
 - Downstream HTTP/2 servers (forward, transparent, and reverse plaintext/TLS) use
   `runtime.h2_server_max_header_list_size_bytes` (default `131072`, 128 KiB) and
   `runtime.h2_server_max_concurrent_streams` (default `256`). Both accept integers
