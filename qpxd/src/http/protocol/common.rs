@@ -103,12 +103,20 @@ pub(crate) fn shared_http_client(max_header_bytes: usize) -> Client<HttpConnecto
     type Cached = (usize, Client<HttpConnector, Body>);
     static CLIENT: OnceLock<RwLock<Option<Cached>>> = OnceLock::new();
     let cache = CLIENT.get_or_init(|| RwLock::new(None));
-    if let Some((limit, client)) = cache.read().expect("shared http client cache").as_ref()
+    // A panic while holding the cache lock cannot corrupt the cached client, so
+    // a poisoned lock is recovered rather than failing the request.
+    let read = cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((limit, client)) = read.as_ref()
         && *limit == max_header_bytes
     {
         return client.clone();
     }
-    let mut slot = cache.write().expect("shared http client cache");
+    drop(read);
+    let mut slot = cache
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((limit, client)) = slot.as_ref()
         && *limit == max_header_bytes
     {
