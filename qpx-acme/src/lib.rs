@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod dns_hook;
+mod paths;
 mod provisioner;
 mod schedule;
 mod store;
@@ -122,9 +123,9 @@ pub fn init(
     let state_dir = PathBuf::from(state_root).join("acme");
     let certs_dir = state_dir.join("certs");
     let account_path = state_dir.join("account.json");
-    provisioner::ensure_dir(&state_dir, 0o700)
+    paths::ensure_dir(&state_dir, 0o700)
         .with_context(|| format!("failed to create ACME state dir {}", state_dir.display()))?;
-    provisioner::ensure_dir(&certs_dir, 0o700)
+    paths::ensure_dir(&certs_dir, 0o700)
         .with_context(|| format!("failed to create ACME certs dir {}", certs_dir.display()))?;
 
     let rt = Arc::new(AcmeRuntime {

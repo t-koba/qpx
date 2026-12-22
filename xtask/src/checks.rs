@@ -924,7 +924,7 @@ fn function_body_section<'a>(content: &'a str, signature: &str) -> Option<&'a st
 fn check_secure_file_write_boundaries(root: &Path) -> Result<()> {
     let secure_file = fs::read_to_string(root.join("qpx-core/src/secure_file.rs"))?;
     let tls_ca = fs::read_to_string(root.join("qpx-core/src/tls/ca.rs"))?;
-    let acme = fs::read_to_string(root.join("qpx-acme/src/provisioner.rs"))?;
+    let acme = fs::read_to_string(root.join("qpx-acme/src/paths.rs"))?;
     let shm_ring = fs::read_to_string(root.join("qpx-core/src/shm_ring.rs"))?;
     let qpxr_hub = fs::read_to_string(root.join("qpxr/src/hub.rs"))?;
     let violations =
