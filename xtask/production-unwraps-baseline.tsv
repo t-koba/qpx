@@ -62,7 +62,7 @@ qpxd/src/http/policy/guard.rs	validate_invalid_framing	expect	2
 qpxd/src/http/policy/guard.rs	validate_smuggling	expect	1
 qpxd/src/http/policy/guard/multipart.rs	multipart_boundary_from_headers	expect	1
 qpxd/src/http/protocol/base_fields.rs	extract_authority	expect	1
-qpxd/src/http/protocol/forwarded.rs	apply_forwarded_policy	expect	4
+qpxd/src/http/protocol/forwarded/mod.rs	apply_forwarded_policy	expect	4
 qpxd/src/http/protocol/header_control.rs	set_proxy_authorization_header	expect	1
 qpxd/src/http/protocol/l7.rs	collect_header_values	expect	1
 qpxd/src/http/protocol/l7.rs	consume_request_hop_headers	expect	4
