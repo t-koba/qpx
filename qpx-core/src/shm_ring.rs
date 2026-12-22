@@ -1006,12 +1006,8 @@ fn resolve_trusted_shm_symlink(path: &Path, meta: &fs::Metadata) -> Result<PathB
 }
 
 fn ensure_not_symlink(path: &Path, label: &str) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(anyhow!("{label} must not be a symlink: {}", path.display()));
-    }
-    Ok(())
+    crate::secure_dir::reject_symlink(path, label)
+        .map_err(|error| ShmRingError::Backend(error.into()))
 }
 
 fn ensure_not_symlink_under_default_dir(path: &Path, label: &str) -> Result<()> {

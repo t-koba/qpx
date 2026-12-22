@@ -1865,7 +1865,7 @@ fn collect_cache_files_inner(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 fn read_disk_cache_header_sync(path: &Path) -> Result<DiskCacheRead> {
-    reject_symlink(path)?;
+    qpx_core::secure_dir::reject_symlink(path, "disk cache path")?;
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let mut magic = vec![0; DISK_CACHE_MAGIC.len()];
@@ -1950,7 +1950,7 @@ fn retire_metadata_trailer_sync(path: &Path) -> Result<()> {
     if read.header.meta_len == 0 {
         return Ok(());
     }
-    reject_symlink(path)?;
+    qpx_core::secure_dir::reject_symlink(path, "disk cache path")?;
     let mut file = OpenOptions::new().write(true).open(path)?;
     file.seek(std::io::SeekFrom::Start(
         read.total_len - read.header.meta_len,
@@ -2077,18 +2077,6 @@ fn invalidate_ensured_dir(dir: &Path) {
     {
         set.remove(dir.as_os_str().as_encoded_bytes());
     }
-}
-
-fn reject_symlink(path: &Path) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(anyhow!(
-            "refusing symlinked disk cache path {}",
-            path.display()
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

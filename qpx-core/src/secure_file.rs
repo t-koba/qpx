@@ -485,14 +485,9 @@ pub fn validate_secure_file_handle(file: &File, path: &Path) -> Result<()> {
 }
 
 fn ensure_not_symlink(path: &Path) -> Result<()> {
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(SecureFileError::Symlink {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
+    crate::secure_dir::reject_symlink(path, "secure file").map_err(|_| SecureFileError::Symlink {
+        path: path.to_path_buf(),
+    })
 }
 
 fn already_exists(err: &SecureFileError) -> bool {

@@ -177,6 +177,24 @@ pub fn ensure_private_dir(path: &Path, label: &str) -> Result<(), SecureDirError
     ensure_dir_chain(path, label, true)
 }
 
+/// Refuses `path` when it exists and is a symbolic link.
+///
+/// The entry itself is inspected without following it, so a link planted in
+/// place of an expected file or directory cannot redirect a later write.
+/// Callers that open the path must still use no-follow semantics where the
+/// platform offers them; `label` names the path's purpose in the error.
+pub fn reject_symlink(path: &Path, label: &str) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::other(format!(
+            "{label} must not be a symlink: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn ensure_dir_chain(path: &Path, label: &str, restrict: bool) -> Result<(), SecureDirError> {
     for component in path.components() {
         if matches!(component, Component::ParentDir) {

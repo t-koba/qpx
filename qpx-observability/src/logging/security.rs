@@ -1,7 +1,8 @@
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
+#[cfg(not(unix))]
+use anyhow::anyhow;
 
 pub(super) fn ensure_private_log_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -19,16 +20,4 @@ pub(super) fn ensure_private_log_dir(path: &Path) -> Result<()> {
             "refusing file logging on this platform: private ACL and reparse-point protection is not implemented"
         ))
     }
-}
-
-pub(super) fn reject_symlink_path(path: &Path) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(anyhow!(
-            "refusing to write logs through symlink path {}",
-            path.display()
-        ));
-    }
-    Ok(())
 }

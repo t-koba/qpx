@@ -13,7 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 mod security;
 
-use security::{ensure_private_log_dir, reject_symlink_path};
+use security::ensure_private_log_dir;
 
 use super::tracing_support::{OtelGuard, build_otel_layer};
 use crate::ObservabilityResult;
@@ -443,7 +443,7 @@ fn build_log_sink(
         .unwrap_or_else(|| PathBuf::from("."));
     ensure_private_log_dir(&dir)
         .with_context(|| format!("{label}: failed to prepare log directory {}", dir.display()))?;
-    reject_symlink_path(&path)
+    qpx_core::secure_dir::reject_symlink(&path, "log path")
         .with_context(|| format!("{label}: invalid log path {}", path.display()))?;
     let file_name = path
         .file_name()
@@ -598,7 +598,7 @@ fn reject_symlinked_rotation_targets(dir: &Path, base_name: &str, rotation: &str
         if !is_rotation_suffix(rotation, suffix) {
             continue;
         }
-        reject_symlink_path(&dir.join(name))?;
+        qpx_core::secure_dir::reject_symlink(&dir.join(name), "log path")?;
     }
     Ok(())
 }
