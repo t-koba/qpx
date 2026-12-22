@@ -13,9 +13,9 @@ use super::{
 use crate::destination::DestinationMetadata;
 use crate::forward::connect::ConnectChallengeTarget;
 use crate::forward::connect::decision_service::apply_connect_decision_service;
+use crate::forward::policy::{ForwardPolicyDecision, evaluate_forward_policy};
 #[cfg(feature = "auth-basic")]
 use crate::forward::request::{http_auth_required, proxy_auth_required};
-use crate::forward::{ForwardPolicyDecision, evaluate_forward_policy};
 use crate::http::dispatch::{DispatchOutcome, ProxyKind};
 use crate::http::local_response::finalized_local_response;
 use crate::http::protocol::common::blocked_response;

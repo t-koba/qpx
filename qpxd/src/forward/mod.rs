@@ -41,9 +41,9 @@ mod policy;
 mod request;
 
 #[cfg(feature = "mitm")]
-pub(crate) use policy::evaluate_forward_policy_staged;
-#[cfg(any(feature = "mitm", all(feature = "http3", feature = "http3-backend-h3")))]
-pub(crate) use policy::{ForwardPolicyDecision, evaluate_forward_policy};
+pub(crate) use policy::{
+    ForwardPolicyDecision, evaluate_forward_policy, evaluate_forward_policy_staged,
+};
 pub(crate) use request::handle_request_inner;
 #[cfg(feature = "mitm")]
 #[cfg(feature = "auth-basic")]
