@@ -758,6 +758,32 @@ async fn wait_for_cache_index_publications(
     }
 }
 
+/// Waits until the object store holds a representation with this body.
+///
+/// The index count is global to the store, so a late publication from an
+/// earlier scenario can satisfy a count threshold before this scenario's
+/// representation is stored; the body itself is the exact signal.
+async fn wait_for_cached_body(store: TestCacheStore, body: &[u8]) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let stored = store
+            .lock()
+            .await
+            .values()
+            .any(|value| value.windows(body.len()).any(|window| window == body));
+        if stored {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(anyhow!(
+                "timed out waiting for the cached representation of {:?}",
+                String::from_utf8_lossy(body)
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn handle_cache_backend(
     req: Request<hyper::body::Incoming>,
     store: Arc<Mutex<HashMap<String, Vec<u8>>>>,

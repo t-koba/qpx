@@ -304,6 +304,7 @@ caches:
         ));
     }
     wait_for_cache_index_publications(cache_store.clone(), 8).await?;
+    wait_for_cached_body(cache_store.clone(), b"STALE-FALLBACK-A").await?;
 
     let stale_request = format!("GET {stale_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
     let (status, _, body) =
