@@ -30,7 +30,7 @@ mod destination;
 mod http;
 #[cfg(feature = "http3")]
 pub(crate) mod quic;
-#[cfg(test)]
+#[cfg(all(test, feature = "http3"))]
 mod tests_support;
 mod tls_path;
 #[cfg(feature = "http3")]
