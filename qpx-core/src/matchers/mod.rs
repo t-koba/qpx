@@ -20,6 +20,7 @@ use destination::CompiledDestinationMatch;
 use headers::{HeaderMatcherFast, HeaderMatcherRegex};
 use identity::{CompiledCertificateMatch, CompiledTlsFingerprintMatch};
 use numeric::CompiledNumericMatcher;
+pub(crate) use numeric::validate_numeric_pattern;
 use rpc::CompiledRpcMatch;
 use std::collections::HashSet;
 use std::sync::Arc;

@@ -45,6 +45,14 @@ pub(super) fn match_optional_numeric(
     }
 }
 
+/// Validates one numeric matcher pattern with the grammar the compiler uses,
+/// so configuration validation and runtime matching cannot disagree.
+pub(crate) fn validate_numeric_pattern(raw: &str) -> anyhow::Result<()> {
+    parse_numeric_range(raw)
+        .map(|_| ())
+        .map_err(|err| anyhow::anyhow!(err))
+}
+
 fn parse_numeric_range(raw: &str) -> Result<Option<NumericRange>> {
     let raw = raw.trim();
     if raw.is_empty() {

@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 
 use crate::config::types::{CertificateMatchConfig, MatchConfig, RpcMatchConfig};
+use crate::matchers::validate_numeric_pattern;
 
 use super::header::{validate_header_name, validate_non_empty_ascii};
 use super::{Validate, validate_optional};
@@ -191,59 +192,8 @@ pub(crate) fn validate_pattern_list(values: &[String], context: &str) -> Result<
 
 fn validate_numeric_patterns(values: &[String], context: &str) -> Result<()> {
     for value in values {
-        parse_numeric_matcher(value)
+        validate_numeric_pattern(value)
             .map_err(|e| anyhow!("{context} has invalid matcher {value}: {e}"))?;
     }
     Ok(())
-}
-
-fn parse_numeric_matcher(raw: &str) -> Result<(Option<u64>, Option<u64>)> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err(anyhow!("empty matcher"));
-    }
-    if let Some(rest) = raw.strip_prefix(">=") {
-        return Ok((Some(parse_numeric_value(rest)?), None));
-    }
-    if let Some(rest) = raw.strip_prefix('>') {
-        let value = parse_numeric_value(rest)?;
-        return Ok((Some(value.saturating_add(1)), None));
-    }
-    if let Some(rest) = raw.strip_prefix("<=") {
-        return Ok((None, Some(parse_numeric_value(rest)?)));
-    }
-    if let Some(rest) = raw.strip_prefix('<') {
-        let value = parse_numeric_value(rest)?;
-        return Ok((None, Some(value.saturating_sub(1))));
-    }
-    if let Some((start, end)) = raw.split_once('-') {
-        let start = parse_numeric_value(start)?;
-        let end = parse_numeric_value(end)?;
-        if start > end {
-            return Err(anyhow!("range start must be <= end"));
-        }
-        return Ok((Some(start), Some(end)));
-    }
-    let exact = parse_numeric_value(raw)?;
-    Ok((Some(exact), Some(exact)))
-}
-
-fn parse_numeric_value(raw: &str) -> Result<u64> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err(anyhow!("empty numeric value"));
-    }
-    let (digits, scale) = match raw.chars().last().unwrap_or_default() {
-        'k' | 'K' => (&raw[..raw.len() - 1], 1024u64),
-        'm' | 'M' => (&raw[..raw.len() - 1], 1024u64 * 1024),
-        'g' | 'G' => (&raw[..raw.len() - 1], 1024u64 * 1024 * 1024),
-        _ => (raw, 1u64),
-    };
-    let value = digits
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| anyhow!("must be an integer"))?;
-    value
-        .checked_mul(scale)
-        .ok_or_else(|| anyhow!("numeric value overflow"))
 }
