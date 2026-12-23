@@ -3,13 +3,15 @@ use arc_swap::ArcSwapOption;
 use hyper::Request;
 use hyper::header::{HOST, HeaderValue};
 use qpx_core::http_message::{
-    OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
+    Headers, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_http::body::Body;
 use std::cell::RefCell;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant};
+#[cfg(feature = "http3")]
+use tracing::warn;
 
 use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatcher::attach_interim_response_heads;
@@ -192,17 +194,47 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
     }?;
-    Ok(complete_http_response(proxied, options.cache_started, qpx_http::now_millis).await)
+    Ok(complete_http_response(
+        proxied,
+        origin,
+        trust,
+        options.cache_started,
+        qpx_http::now_millis,
+        async |headers| {
+            #[cfg(feature = "http3")]
+            h3_pool::record_h3_alt_svc(origin, headers).await;
+            #[cfg(not(feature = "http3"))]
+            let _ = headers;
+        },
+    )
+    .await)
 }
 
 pub(crate) async fn complete_http_response(
     proxied: Http1ResponseWithInterim,
+    origin: &OriginEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
     cache_started: Option<Instant>,
     now_millis: impl FnOnce() -> u64,
+    record_h3_alt_svc: impl AsyncFnOnce(&Headers),
 ) -> (Http1ResponseWithInterim, Option<CacheResponseReceipt>) {
-    // Sample both clocks at the response head, before local work such as caching.
+    // Sample both clocks at the response head, before local work such as Alt-Svc recording.
     let receipt =
         cache_started.map(|started| CacheResponseReceipt::capture_at(started, now_millis()));
+    #[cfg(not(feature = "http3"))]
+    {
+        let _ = origin;
+        let _ = trust;
+        let _ = &record_h3_alt_svc;
+    }
+    #[cfg(feature = "http3")]
+    if origin_scheme(origin)
+        .is_ok_and(|scheme| matches!(scheme, OriginScheme::Https | OriginScheme::Wss))
+        && trust.is_none()
+    {
+        // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
+        record_h3_alt_svc(proxied.response.headers()).await;
+    }
     (proxied, receipt)
 }
 
@@ -281,7 +313,30 @@ async fn proxy_https_with_options_with_response_body_timeout(
     verify_upstream_cert: bool,
     options: HttpOriginOptions<'_>,
 ) -> Result<Http1ResponseWithInterim> {
-    let _ = options.timeout;
+    #[cfg(feature = "http3")]
+    if verify_upstream_cert
+        && trust.is_none()
+        && h3_pool::request_can_use_alt_svc_h3(&req)
+        && let Some(h3_origin) = h3_pool::cached_alt_svc_h3_endpoint(origin).await?
+    {
+        let h3_req = h3_pool::clone_empty_body_request(&req)?;
+        match h3_pool::proxy_h3_origin(
+            &pools.h3_origin,
+            h3_req,
+            &h3_origin,
+            proxy_name,
+            None,
+            options.timeout,
+        )
+        .await
+        {
+            Ok(proxied) => return Ok(proxied),
+            Err(err) => {
+                h3_pool::forget_alt_svc_h3_endpoint(origin).await;
+                warn!(error = ?err, "Alt-Svc HTTP/3 upstream attempt failed; falling back to HTTPS");
+            }
+        }
+    }
 
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority(default_port)?;

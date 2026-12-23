@@ -20,9 +20,15 @@ use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, timeout};
 
+mod alt_svc;
 mod metrics;
 mod pool;
 mod response;
+
+pub(super) use self::alt_svc::{
+    cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint, record_h3_alt_svc,
+    request_can_use_alt_svc_h3,
+};
 
 use self::response::{
     InflightStreamGuard, abort_h3_request_relay, h3_response_to_owner, join_h3_request_relay,
@@ -236,6 +242,16 @@ pub(super) async fn proxy_h3_origin(
         upstream_cert: Some(pooled.upstream_cert.clone()),
         response_finalized: false,
     })
+}
+
+pub(super) fn clone_empty_body_request(req: &OwnerRequest<Body>) -> Result<OwnerRequest<Body>> {
+    let mut out = OwnerRequest::new(Body::empty());
+    *out.method_mut() = req.method().clone();
+    *out.uri_mut() = req.uri().clone();
+    *out.version_mut() = req.version();
+    *out.headers_mut() = req.headers().clone();
+    *out.extensions_mut() = req.extensions().clone();
+    Ok(out)
 }
 
 fn h3_dial_remaining(deadline: Instant, now: Instant) -> Duration {

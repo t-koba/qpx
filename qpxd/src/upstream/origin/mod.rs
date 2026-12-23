@@ -13,8 +13,10 @@ pub(crate) use dns::resolve_upstream_socket_addr;
 pub(crate) use dns::{
     discover_origin_endpoints, dns_query_timeout, dns_ttl_fallback, nameserver_cache_ttl,
 };
+#[cfg(feature = "http3")]
+pub(crate) use http_backend::H3OriginPool;
 pub(crate) use http_backend::{
-    DirectOriginPools, H3OriginPool, HttpOriginOptions, PreparedPlainHttp1ConnectionAffinity,
+    DirectOriginPools, HttpOriginOptions, PreparedPlainHttp1ConnectionAffinity,
     PreparedPlainHttp1Origin, PreparedPlainHttp1Session, prepare_plain_http1_origin,
     prepare_proxy_http1_request, proxy_direct_plain_http1_raw_response_with_interim,
     proxy_direct_plain_http1_with_interim, proxy_http, proxy_http_with_interim_timeout,

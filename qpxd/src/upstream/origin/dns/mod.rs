@@ -18,6 +18,7 @@ use super::{OriginEndpoint, dispatch::default_port_for_scheme, parse_origin_targ
 pub(super) const DNS_TYPE_A: u16 = 1;
 pub(super) const DNS_TYPE_AAAA: u16 = 28;
 pub(super) const DNS_TYPE_SRV: u16 = 33;
+pub(super) const DNS_TYPE_HTTPS: u16 = 65;
 const DNS_CLASS_IN: u16 = 1;
 const DNS_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const DNS_TTL_FALLBACK: Duration = Duration::from_secs(30);
@@ -123,7 +124,7 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                 ttl_fallback,
             )
             .await?;
-            let endpoints = records
+            let mut endpoints = records
                 .into_iter()
                 .map(|record| {
                     OriginEndpoint::discovered(
@@ -136,7 +137,21 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                     )
                 })
                 .collect::<Vec<_>>();
-            let next_delay = delay;
+            let mut next_delay = delay;
+            if matches!(base.scheme.as_deref(), Some("https" | "h3"))
+                && let Ok((mut h3_endpoints, h3_delay)) = resolve_https_h3_endpoints(
+                    logical_host.as_str(),
+                    logical_port,
+                    config.port,
+                    nameservers,
+                    query_timeout,
+                    ttl_fallback,
+                )
+                .await
+            {
+                endpoints.append(&mut h3_endpoints);
+                next_delay = next_delay.min(h3_delay);
+            }
             Ok((endpoints, clamp_refresh_delay(next_delay, config)))
         }
         UpstreamDiscoveryKind::Srv => {
@@ -342,12 +357,129 @@ async fn query_dns_srv_records(
     parse_srv_records(response.as_slice())
 }
 
+async fn resolve_https_h3_endpoints(
+    logical_host: &str,
+    logical_port: u16,
+    configured_port: Option<u16>,
+    nameservers: &[SocketAddr],
+    query_timeout: Duration,
+    ttl_fallback: Duration,
+) -> Result<(Vec<OriginEndpoint>, Duration)> {
+    let mut records = query_dns_https_records(logical_host, nameservers, query_timeout).await?;
+    let mut alias_ttl = records
+        .iter()
+        .filter(|record| record.priority == 0)
+        .map(|record| Duration::from_secs(record.ttl_secs as u64))
+        .min();
+    let mut followed_aliases = HashSet::new();
+    for _ in 0..4 {
+        let aliases = records
+            .iter()
+            .filter(|record| record.priority == 0)
+            .filter_map(|record| record.target.as_deref())
+            .filter(|target| followed_aliases.insert(normalize_dns_name(target)))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if aliases.is_empty() {
+            break;
+        }
+        for alias in aliases {
+            let alias_records =
+                query_dns_https_records(alias.as_str(), nameservers, query_timeout).await?;
+            for record in &alias_records {
+                if record.priority == 0 {
+                    alias_ttl = Some(match alias_ttl {
+                        Some(current) => current.min(Duration::from_secs(record.ttl_secs as u64)),
+                        None => Duration::from_secs(record.ttl_secs as u64),
+                    });
+                }
+            }
+            records.extend(alias_records);
+        }
+    }
+    let mut endpoints = Vec::new();
+    let mut ttl = alias_ttl;
+    let mut service_records = records
+        .into_iter()
+        .filter(|record| record.priority != 0)
+        .collect::<Vec<_>>();
+    service_records.sort_by_key(|record| record.priority);
+    for record in service_records {
+        if !record
+            .alpn
+            .iter()
+            .any(|alpn| alpn.eq_ignore_ascii_case(b"h3") || alpn.starts_with(b"h3-"))
+        {
+            continue;
+        }
+        let connect_port = configured_port.or(record.port).unwrap_or(logical_port);
+        let target = record
+            .target
+            .as_deref()
+            .unwrap_or(record.owner_name.as_str());
+        let h3_upstream = format!(
+            "h3://{}",
+            qpx_http::protocol::address::format_authority_host_port(logical_host, logical_port)
+        );
+        ttl = Some(match ttl {
+            Some(current) => current.min(Duration::from_secs(record.ttl_secs as u64)),
+            None => Duration::from_secs(record.ttl_secs as u64),
+        });
+        if record.ipv4_hints.is_empty() && record.ipv6_hints.is_empty() {
+            let (addresses, address_delay) =
+                resolve_host_records(target, nameservers, query_timeout, ttl_fallback).await?;
+            ttl = Some(ttl.unwrap_or(address_delay).min(address_delay));
+            endpoints.extend(addresses.into_iter().map(|address| {
+                OriginEndpoint::discovered(
+                    h3_upstream.as_str(),
+                    address.addr.to_string(),
+                    connect_port,
+                    logical_host.to_string(),
+                    logical_port,
+                    logical_host.to_string(),
+                )
+            }));
+        } else {
+            endpoints.extend(record.ipv4_hints.iter().map(|addr| {
+                OriginEndpoint::discovered(
+                    h3_upstream.as_str(),
+                    addr.to_string(),
+                    connect_port,
+                    logical_host.to_string(),
+                    logical_port,
+                    logical_host.to_string(),
+                )
+            }));
+            endpoints.extend(record.ipv6_hints.iter().map(|addr| {
+                OriginEndpoint::discovered(
+                    h3_upstream.as_str(),
+                    addr.to_string(),
+                    connect_port,
+                    logical_host.to_string(),
+                    logical_port,
+                    logical_host.to_string(),
+                )
+            }));
+        }
+    }
+    Ok((endpoints, ttl.unwrap_or(ttl_fallback)))
+}
+
+async fn query_dns_https_records(
+    name: &str,
+    nameservers: &[SocketAddr],
+    query_timeout: Duration,
+) -> Result<Vec<DnsHttpsRecord>> {
+    let response = query_raw_dns(name, DNS_TYPE_HTTPS, nameservers, query_timeout).await?;
+    parse_https_records(response.as_slice())
+}
+
 mod parser;
 mod query;
 use self::parser::{
-    DnsARecord, DnsResponseStatus, DnsSrvRecord, dns_response_is_truncated_match,
-    dns_response_query_status, encode_dns_name as encode_dns_name_inner, parse_address_records,
-    parse_srv_records,
+    DnsARecord, DnsHttpsRecord, DnsResponseStatus, DnsSrvRecord, dns_response_is_truncated_match,
+    dns_response_query_status, encode_dns_name as encode_dns_name_inner, normalize_dns_name,
+    parse_address_records, parse_https_records, parse_srv_records,
 };
 #[cfg(test)]
 pub(super) use self::parser::{dns_response_matches_query, encode_dns_name, parse_dns_name};
