@@ -397,7 +397,7 @@ jobs:
         run: command -v google-chrome
       - name: run external H3 client
         env:
-          QPXD_BIN: ${{ runner.temp }}/external-h3-qpxd-${{ matrix.backend }}/qpxd
+          QPXD_BIN: ${{ runner.temp }}/external-h3-qpxd/qpxd
           AIOQUIC_DIR: ${{ runner.temp }}/aioquic
           CURL_HTTP3_BIN: ${{ runner.temp }}/curl-install/bin/curl
           NGTCP2_CLIENT_BIN: ${{ runner.temp }}/ngtcp2/examples/gtlsclient
