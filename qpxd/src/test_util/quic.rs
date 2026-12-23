@@ -1,4 +1,4 @@
-//! Fixtures shared by the transparent QUIC and UDP test modules.
+//! QUIC test fixtures shared by the transparent QUIC/UDP and reverse HTTP/3 test modules.
 use crate::http3::capsule::encode_quic_varint;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};

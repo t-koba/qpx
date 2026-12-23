@@ -1,6 +1,6 @@
+use crate::test_util::quic::client_initial;
 use crate::tls::sniff::extract_client_hello_info_from_handshake;
 use crate::transparent::quic::*;
-use crate::transparent::tests_support::client_initial;
 
 #[test]
 fn extract_quic_client_hello_info_parses_metadata() {

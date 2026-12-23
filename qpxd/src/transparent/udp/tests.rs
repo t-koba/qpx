@@ -1,7 +1,7 @@
 use super::*;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
 use crate::runtime::Runtime;
-use crate::transparent::tests_support::client_initial;
+use crate::test_util::quic::client_initial;
 use qpx_core::config::{
     ActionConfig, ActionKind, Config, Http3IngressEdgeConfig, IngressEdgeConfig, IngressEdgeMode,
     MatchConfig, RuleConfig, TlsFingerprintMatchConfig,

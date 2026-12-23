@@ -1,3 +1,6 @@
+#[cfg(feature = "http3")]
+pub(crate) mod quic;
+
 use std::io::Read;
 use std::net::SocketAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
