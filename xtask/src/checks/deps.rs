@@ -1,7 +1,7 @@
 use super::*;
 
-const DEPENDENCY_DUPLICATE_NAME_MAX: usize = 35;
-const DENY_SKIP_ENTRY_MAX: usize = 53;
+const DEPENDENCY_DUPLICATE_NAME_MAX: usize = 32;
+const DENY_SKIP_ENTRY_MAX: usize = 35;
 
 pub(crate) fn check_dependency_duplicate_baseline(root: &Path) -> Result<()> {
     let lock_path = root.join("Cargo.lock");
