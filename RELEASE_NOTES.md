@@ -167,4 +167,5 @@
 
 ## Security
 
+- ACME material directories and the MITM CA state directory now use qpx's one private-directory policy: existing components must be owned by root or the current user and not writable by others, trusted symlink components are resolved and validated, and Windows targets receive an owner-only ACL.
 - Updated Wasmtime to 50.0.5 and `serde_json` to patched releases. Decision-service signing secrets and PKCS#8 private-key buffers are zeroized when their compiled signer is dropped.

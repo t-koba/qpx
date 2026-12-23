@@ -123,9 +123,9 @@ pub fn init(
     let state_dir = PathBuf::from(state_root).join("acme");
     let certs_dir = state_dir.join("certs");
     let account_path = state_dir.join("account.json");
-    paths::ensure_dir(&state_dir, 0o700)
+    paths::ensure_dir(&state_dir)
         .with_context(|| format!("failed to create ACME state dir {}", state_dir.display()))?;
-    paths::ensure_dir(&certs_dir, 0o700)
+    paths::ensure_dir(&certs_dir)
         .with_context(|| format!("failed to create ACME certs dir {}", certs_dir.display()))?;
 
     let rt = Arc::new(AcmeRuntime {

@@ -2,10 +2,11 @@
 //!
 //! A directory chain is only private when every existing component is a real
 //! directory owned by root or the current user and is not writable by another
-//! local user. Callers that keep sensitive material in a directory (shared
-//! memory rings, capture files, logs) use [`ensure_private_dir`](crate::secure_dir::ensure_private_dir), and callers
-//! that only need a trusted parent (socket directories, shared runtime bases)
-//! use [`ensure_trusted_dir`](crate::secure_dir::ensure_trusted_dir), so one implementation owns those checks and
+//! local user. Callers that keep sensitive material in a directory (MITM CA
+//! state, ACME material, shared memory rings, capture files, logs) use
+//! [`ensure_private_dir`](crate::secure_dir::ensure_private_dir), and callers that only need a trusted
+//! parent (socket directories, shared runtime bases) use
+//! [`ensure_trusted_dir`](crate::secure_dir::ensure_trusted_dir), so one implementation owns those checks and
 //! their error vocabulary.
 
 use std::fs;
@@ -144,6 +145,18 @@ pub enum SecureDirError {
         /// Underlying I/O error.
         #[source]
         source: io::Error,
+    },
+    /// Restricting the target directory to an owner-only ACL failed.
+    #[cfg(windows)]
+    #[error("failed to restrict {label} directory ACL {path}")]
+    SetAcl {
+        /// Caller-provided name of the directory's purpose.
+        label: String,
+        /// Path whose ACL could not be set.
+        path: PathBuf,
+        /// Underlying ACL error.
+        #[source]
+        source: crate::secure_file::SecureFileError,
     },
 }
 
@@ -383,7 +396,18 @@ fn set_private_dir_permissions(path: &Path, label: &str) -> Result<(), SecureDir
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn set_private_dir_permissions(path: &Path, label: &str) -> Result<(), SecureDirError> {
+    crate::secure_file::apply_owner_only_directory_acl(path).map_err(|source| {
+        SecureDirError::SetAcl {
+            label: label.to_string(),
+            path: path.to_path_buf(),
+            source,
+        }
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn set_private_dir_permissions(_path: &Path, _label: &str) -> Result<(), SecureDirError> {
     Ok(())
 }

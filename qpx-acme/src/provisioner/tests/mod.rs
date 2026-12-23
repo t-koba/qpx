@@ -62,7 +62,7 @@ fn pair_for_sni(sni: &str) -> (rcgen::Certificate, KeyPair) {
 #[cfg(unix)]
 fn write_pair_for_sni(state: &AcmeRuntime, sni: &str, cert: &rcgen::Certificate, key: &KeyPair) {
     let (cert_path, key_path) = cert_paths_for_sni(state, sni);
-    ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+    ensure_dir(cert_path.parent().unwrap()).unwrap();
     write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
     write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
 }
@@ -74,7 +74,7 @@ struct CertFixture(AcmeRuntime);
 impl CertFixture {
     fn new() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        // Canonicalize so macOS /var (/private/var symlink) does not trip ensure_dir.
+        // Name the real directory even where the temp path is reached through a symlink.
         let base = std::fs::canonicalize(std::env::temp_dir())
             .expect("canonicalize system temp directory");
         let dir = base.join(format!(
@@ -86,7 +86,7 @@ impl CertFixture {
                 .as_nanos(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        ensure_dir(&dir, 0o700).unwrap();
+        ensure_dir(&dir).unwrap();
         Self(AcmeRuntime {
             operational_config_provider: Arc::new(UnusedConfigProvider),
             directory_url: String::new(),
@@ -824,7 +824,7 @@ impl ManagerFixture {
                 .as_nanos(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        ensure_dir(&dir, 0o700).unwrap();
+        ensure_dir(&dir).unwrap();
         let config = manager_config(&dir, "desired", desired_sni);
         let state = Arc::new(AcmeRuntime {
             operational_config_provider: Arc::new(FixedConfigProvider(Arc::new(config))),

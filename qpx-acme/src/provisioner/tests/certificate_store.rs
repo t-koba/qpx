@@ -243,7 +243,7 @@ fn cert_stores_drop_entries_outside_desired_snis() {
     let retired = "retired.example";
     let (retired_cert, retired_key) = test_pair();
     let (cert_path, key_path) = cert_paths_for_sni(&fixture.0, retired);
-    ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+    ensure_dir(cert_path.parent().unwrap()).unwrap();
     write_bytes_file(&key_path, retired_key.serialize_pem().as_bytes(), 0o600).unwrap();
     write_bytes_file(&cert_path, retired_cert.pem().as_bytes(), 0o644).unwrap();
     load_cert_into_store(&fixture.0, retired).unwrap();

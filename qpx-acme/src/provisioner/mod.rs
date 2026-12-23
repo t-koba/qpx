@@ -489,7 +489,7 @@ async fn ensure_certificate(state: &AcmeRuntime, account: &Account, sni: &str) -
         .await
         .with_context(|| "acme poll_certificate failed")?;
 
-    ensure_dir(cert_path.parent().unwrap_or(&state.certs_dir), 0o700)?;
+    ensure_dir(cert_path.parent().unwrap_or(&state.certs_dir))?;
     // These writes are not a transaction. If interrupted, pair validation prevents publication
     // and the next ensure retries issuance even if the old leaf is not yet due for renewal.
     write_bytes_file(&key_path, key_pem.as_bytes(), 0o600)?;

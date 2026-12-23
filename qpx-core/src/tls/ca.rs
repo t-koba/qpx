@@ -1,4 +1,4 @@
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
 };
@@ -216,157 +216,23 @@ fn ensure_path_not_symlink(path: &Path, label: &str) -> Result<()> {
 }
 
 fn ensure_private_state_dir(path: &Path) -> Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    current = resolve_trusted_state_symlink(&current, &meta)?;
-                    continue;
-                }
-                if !meta.is_dir() {
-                    return Err(anyhow!(
-                        "state dir component is not a directory: {}",
-                        current.display()
-                    )
-                    .into());
-                }
-                reject_untrusted_state_ancestor(&current, &meta)?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).with_context(|| {
-                    format!("failed to create state dir component {}", current.display())
-                })?;
-                set_private_directory_permissions(&current)?;
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(windows)]
-    {
-        set_private_directory_permissions(path)?;
-    }
-    Ok(())
-}
-
-fn set_private_directory_permissions(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(windows)]
-    {
-        crate::secure_file::apply_owner_only_directory_acl(path).map_err(|err| anyhow!("{err}"))?;
-    }
+    // The CA key is only trusted where qpx implements private directory
+    // semantics; an unknown platform must fail closed rather than silently
+    // keep the key readable by others.
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = path;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn reject_untrusted_state_ancestor(path: &Path, meta: &fs::Metadata) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let mode = meta.mode();
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let sticky_bit = u32::from(libc::S_ISVTX);
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    let sticky_bit = libc::S_ISVTX;
-    let sticky = mode & sticky_bit != 0;
-    // SAFETY: geteuid has no preconditions and only reads the current process credentials.
-    let euid = unsafe { libc::geteuid() };
-
-    if meta.uid() != 0 && meta.uid() != euid {
         return Err(anyhow!(
-            "refusing state dir ancestor not owned by root or current user: {}",
+            "refusing to use MITM state directory on this platform: private ACL and reparse-point protection is not implemented: {}",
             path.display()
         )
         .into());
     }
-    if sticky && mode & 0o022 != 0 && meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing sticky writable state dir ancestor not owned by root or current user: {}",
-            path.display()
-        )
-        .into());
+    #[cfg(any(unix, windows))]
+    {
+        crate::secure_dir::ensure_private_dir(path, "MITM state dir")
+            .map_err(anyhow::Error::from)?;
+        Ok(())
     }
-    if mode & 0o002 != 0 && !sticky {
-        return Err(anyhow!(
-            "refusing attacker-writable state dir ancestor {}",
-            path.display()
-        )
-        .into());
-    }
-    if !sticky && mode & 0o020 != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "refusing group-writable state dir ancestor not owned by current user: {}",
-            path.display()
-        )
-        .into());
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn resolve_trusted_state_symlink(path: &Path, meta: &fs::Metadata) -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-
-    // SAFETY: geteuid has no preconditions and only reads the current process credentials.
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != 0 && meta.uid() != euid {
-        return Err(anyhow!(
-            "state dir path must not contain untrusted symlink component: {}",
-            path.display()
-        )
-        .into());
-    }
-    let resolved = fs::canonicalize(path).with_context(|| {
-        format!(
-            "failed to resolve trusted state dir symlink {}",
-            path.display()
-        )
-    })?;
-    let resolved_meta = fs::metadata(&resolved)?;
-    if !resolved_meta.is_dir() {
-        return Err(anyhow!(
-            "state dir symlink target is not a directory: {}",
-            resolved.display()
-        )
-        .into());
-    }
-    reject_untrusted_state_ancestor(&resolved, &resolved_meta)?;
-    Ok(resolved)
-}
-
-#[cfg(not(unix))]
-fn resolve_trusted_state_symlink(path: &Path, _meta: &fs::Metadata) -> Result<PathBuf> {
-    Err(anyhow!(
-        "state dir path must not contain symlinks: {}",
-        path.display()
-    )
-    .into())
-}
-
-#[cfg(windows)]
-fn reject_untrusted_state_ancestor(_path: &Path, _meta: &fs::Metadata) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn reject_untrusted_state_ancestor(path: &Path, _meta: &fs::Metadata) -> Result<()> {
-    Err(anyhow!(
-        "refusing to use MITM state directory on this platform: private ACL and reparse-point protection is not implemented: {}",
-        path.display()
-    ))
 }
 
 #[cfg(windows)]

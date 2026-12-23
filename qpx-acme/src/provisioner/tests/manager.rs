@@ -37,7 +37,7 @@ async fn manager_drops_retired_snis_while_account_init_fails() {
 
     let (cert, key) = test_pair();
     let (cert_path, key_path) = cert_paths_for_sni(&state, retired);
-    ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+    ensure_dir(cert_path.parent().unwrap()).unwrap();
     write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
     write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
     assert!(load_cert_into_store(&state, retired).unwrap());
@@ -49,7 +49,7 @@ async fn manager_drops_retired_snis_while_account_init_fails() {
     // account init will keep failing; the loader still validates it.
     let desired = "desired.example";
     let (cert_path, key_path) = cert_paths_for_sni(&state, desired);
-    ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+    ensure_dir(cert_path.parent().unwrap()).unwrap();
     write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
     write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
 
@@ -102,7 +102,7 @@ async fn manager_loads_due_local_pair_while_account_init_fails() {
     // without an issuance deferral or an available CA account.
     let (cert, key) = backdated_due_pair_for_sni(desired);
     let (cert_path, key_path) = cert_paths_for_sni(&state, desired);
-    ensure_dir(cert_path.parent().unwrap(), 0o700).unwrap();
+    ensure_dir(cert_path.parent().unwrap()).unwrap();
     write_bytes_file(&key_path, key.serialize_pem().as_bytes(), 0o600).unwrap();
     write_bytes_file(&cert_path, cert.pem().as_bytes(), 0o644).unwrap();
     fs::write(&state.account_path, b"not-json").unwrap();
