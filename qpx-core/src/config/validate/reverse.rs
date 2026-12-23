@@ -102,22 +102,7 @@ pub(super) fn validate_reverse_edge_configs(
             reverse_edge.sse.as_ref(),
             &format!("reverse_edge {}", reverse_edge.name),
         )?;
-        for pattern in &reverse_edge.sni_host_exceptions {
-            if pattern.trim().is_empty() {
-                return Err(anyhow!(
-                    "reverse_edge {} has empty sni_host_exceptions pattern",
-                    reverse_edge.name
-                ));
-            }
-            globset::Glob::new(pattern).map_err(|e| {
-                anyhow!(
-                    "reverse_edge {} invalid sni_host_exceptions glob {}: {}",
-                    reverse_edge.name,
-                    pattern,
-                    e
-                )
-            })?;
-        }
+        validate_sni_host_exceptions(reverse_edge)?;
 
         validate_reverse_edge_tls(config, reverse_edge)?;
 
@@ -161,6 +146,25 @@ pub(super) fn validate_reverse_edge_configs(
     Ok(())
 }
 
+fn validate_sni_host_exceptions(reverse_edge: &ReverseEdgeConfig) -> Result<()> {
+    for pattern in &reverse_edge.sni_host_exceptions {
+        if pattern.trim().is_empty() {
+            return Err(anyhow!(
+                "reverse_edge {} has empty sni_host_exceptions pattern",
+                reverse_edge.name
+            ));
+        }
+        globset::Glob::new(pattern).map_err(|e| {
+            anyhow!(
+                "reverse_edge {} invalid sni_host_exceptions glob {}: {}",
+                reverse_edge.name,
+                pattern,
+                e
+            )
+        })?;
+    }
+    Ok(())
+}
 fn validate_reverse_routes(
     config: &Config,
     reverse_edge: &ReverseEdgeConfig,
