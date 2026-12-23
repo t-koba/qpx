@@ -394,36 +394,13 @@ fn valid_uri_component(value: &str, query: bool) -> bool {
                 return false;
             }
             index += 3;
-        } else if is_pchar(byte) || byte == b'/' || (query && byte == b'?') {
+        } else if qpx_core::uri::is_pchar(byte) || byte == b'/' || (query && byte == b'?') {
             index += 1;
         } else {
             return false;
         }
     }
     true
-}
-
-fn is_pchar(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'-' | b'.'
-                | b'_'
-                | b'~'
-                | b'!'
-                | b'$'
-                | b'&'
-                | b'\''
-                | b'('
-                | b')'
-                | b'*'
-                | b'+'
-                | b','
-                | b';'
-                | b'='
-                | b':'
-                | b'@'
-        )
 }
 
 pub(super) fn push_decoded_field<S: FieldSink>(

@@ -135,28 +135,7 @@ fn valid_uri_path(path: &str) -> bool {
             i += 3;
             continue;
         }
-        if !bytes[i].is_ascii_alphanumeric()
-            && !matches!(
-                bytes[i],
-                b'-' | b'.'
-                    | b'_'
-                    | b'~'
-                    | b'!'
-                    | b'$'
-                    | b'&'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'*'
-                    | b'+'
-                    | b','
-                    | b';'
-                    | b'='
-                    | b':'
-                    | b'@'
-                    | b'/'
-            )
-        {
+        if !qpx_core::uri::is_pchar(bytes[i]) && bytes[i] != b'/' {
             return false;
         }
         i += 1;

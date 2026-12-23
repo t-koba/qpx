@@ -57,5 +57,7 @@ pub mod shm_ring;
 pub mod text_pattern;
 /// TLS configuration, certificate, trust, and MITM CA helpers.
 pub mod tls;
+/// RFC 3986 URI character classes shared by the protocol codecs.
+pub mod uri;
 /// RFC 6570 URI template parsing, expansion, and reverse matching.
 pub mod uri_template;
