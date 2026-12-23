@@ -36,6 +36,15 @@ pub(in crate::reverse) async fn probe_upstream(
     Ok(())
 }
 
+/// Active probes speak TCP (with HTTP/1 or HTTP/2 over it). An h3 endpoint is a
+/// QUIC alternative to the same origin service: a TCP connect says nothing about
+/// whether it can serve, so its health follows the service's TCP endpoints and
+/// the h3 pool's passive reports instead of being ejected by a probe that cannot
+/// reach it.
+pub(in crate::reverse) fn probe_applies(origin: &OriginEndpoint) -> bool {
+    !origin.upstream.starts_with("h3://")
+}
+
 fn tcp_probe_authority(origin: &OriginEndpoint) -> Result<Cow<'_, str>> {
     origin.connect_authority_ref(443)
 }
@@ -131,6 +140,16 @@ mod tests {
     fn tcp_probe_authority_uses_ws_default_port() {
         let origin = OriginEndpoint::direct("ws://origin.example");
         assert_eq!(tcp_probe_authority(&origin).unwrap(), "origin.example:80");
+    }
+
+    #[test]
+    fn tcp_probe_does_not_apply_to_h3_origins() {
+        assert!(!probe_applies(&OriginEndpoint::direct(
+            "h3://origin.example"
+        )));
+        assert!(probe_applies(&OriginEndpoint::direct(
+            "https://origin.example"
+        )));
     }
 
     #[test]

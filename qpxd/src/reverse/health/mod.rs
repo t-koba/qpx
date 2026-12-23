@@ -15,7 +15,7 @@ use crate::upstream::origin::OriginEndpoint;
 
 mod probe;
 
-pub(super) use self::probe::probe_upstream;
+pub(super) use self::probe::{probe_applies, probe_upstream};
 pub(super) use crate::runtime::now_millis;
 
 #[derive(Debug, Clone)]

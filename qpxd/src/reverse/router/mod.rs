@@ -1,6 +1,6 @@
 use super::health::{
     EndpointLifecycleRuntime, HealthCheckRuntime, PassiveHealthRuntime, UpstreamEndpoint,
-    now_millis, probe_upstream,
+    now_millis, probe_applies, probe_upstream,
 };
 use crate::http::modules::HttpModuleRegistry;
 use crate::http::policy::response_policy::HttpResponseRuleEngine;
@@ -463,6 +463,9 @@ impl ReverseRouter {
                         upstreams.extend(endpoints.iter().cloned());
                     }
                     for upstream in &upstreams {
+                        if !probe_applies(&upstream.origin) {
+                            continue;
+                        }
                         let probe = upstream.active_probe(&lifecycle, passive.as_ref());
                         let healthy = matches!(
                             timeout(
