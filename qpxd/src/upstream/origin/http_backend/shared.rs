@@ -9,7 +9,7 @@ use crate::upstream::raw_http1::{
     send_http1_request_with_interim_reusable_with_response_body_timeout,
 };
 use anyhow::{Result, anyhow};
-use hyper::header::{HOST, HeaderValue};
+use hyper::header::{CONTENT_LENGTH, HOST, HeaderValue, TRANSFER_ENCODING};
 use qpx_core::http_message::{
     OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
@@ -130,4 +130,50 @@ pub(super) async fn send_tls_http1_with_recycle_with_response_body_timeout(
     .await?;
     proxied.upstream_cert = Some(entry.upstream_cert);
     Ok(proxied)
+}
+
+/// Sends an absolute-URI plain-HTTP request through the direct origin pool.
+///
+/// The plain-HTTP counterpart of [`shared_reverse_https_request_with_trust`]
+/// for internal requests (decision service, OAuth, authority introspection)
+/// that must not open their own unpooled client.
+pub(crate) async fn shared_reverse_http_request(
+    pools: &crate::pool::PoolRegistry,
+    req: OwnerRequest<Body>,
+) -> Result<OwnerResponse<Body>> {
+    let mut req = req.into_http_for_codec()?;
+    let parsed = url::Url::parse(req.uri().to_string().as_str())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("absolute request URI missing host"))?
+        .to_string();
+    let port = parsed
+        .port()
+        .unwrap_or_else(|| super::super::dispatch::default_port_for_scheme(parsed.scheme()));
+    let authority = qpx_http::protocol::address::format_authority_host_port(&host, port);
+    // Internal requests are built in memory, so no ingress declared their
+    // length; state the exact body length instead of letting the raw HTTP/1
+    // writer fall back to chunked framing.
+    if let Some(length) = http_body::Body::size_hint(req.body()).exact()
+        && !req.headers().contains_key(CONTENT_LENGTH)
+        && !req.headers().contains_key(TRANSFER_ENCODING)
+    {
+        req.headers_mut().insert(
+            CONTENT_LENGTH,
+            qpx_core::http_content_length::canonical_content_length_value(length),
+        );
+    }
+    let origin = super::OriginEndpoint::direct(format!("http://{authority}"));
+    let mut proxied = super::proxy_plain_http(
+        pools,
+        OwnerRequest::from_http(req),
+        &origin,
+        "shared http origin",
+        None,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+        crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+    )
+    .await?;
+    attach_interim_response_heads(&mut proxied.response, proxied.interim);
+    Ok(proxied.response)
 }

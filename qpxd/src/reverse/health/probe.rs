@@ -63,20 +63,6 @@ async fn probe_http_plain(
 ) -> Result<()> {
     let connect_authority = origin.connect_authority(80)?;
     let host_header = origin.host_header_authority(80)?;
-    if !origin.uses_connect_override() {
-        let uri = Uri::builder()
-            .scheme("http")
-            .authority(connect_authority.as_str())
-            .path_and_query(cfg.path.as_ref())
-            .build()?;
-        let req = Request::builder()
-            .method(cfg.method.clone())
-            .uri(uri)
-            .body(Body::empty())?;
-        let resp = crate::http::protocol::common::request_with_shared_client(req, max_header_bytes)
-            .await?;
-        return validate_probe_status(resp.status(), cfg);
-    }
     let mut sender = crate::upstream::http1::open_http1_sender(
         connect_authority.as_str(),
         None,

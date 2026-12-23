@@ -215,18 +215,13 @@ pub(super) async fn authority_request(
     url: &Url,
     request: Request<Body>,
 ) -> Result<OwnerResponse<Body>> {
+    let request = qpx_core::http_message::Request::from_http(request);
     match url.scheme() {
-        "http" => crate::http::protocol::common::request_with_shared_client(
-            request,
-            state.plan.limits.http1_max_header_bytes,
-        )
-        .await
-        .map(OwnerResponse::from_http)
-        .map_err(Into::into),
+        "http" => crate::upstream::origin::shared_reverse_http_request(&state.pools, request).await,
         "https" => {
             crate::upstream::origin::shared_reverse_https_request_with_trust(
                 &state.pools,
-                qpx_core::http_message::Request::from_http(request),
+                request,
                 None,
             )
             .await

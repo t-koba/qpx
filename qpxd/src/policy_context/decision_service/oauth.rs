@@ -99,31 +99,23 @@ pub(super) async fn fetch_oauth2_client_credentials_token(
         request = request.header(http::header::AUTHORIZATION, authorization);
     }
     let request = request.body(Body::from(body))?;
-    let response = match provider.endpoint.scheme() {
-        "http" => {
-            timeout(cfg.timeout, async {
-                crate::http::protocol::common::request_with_shared_client(
-                    request,
-                    pools.direct_origin.http1_max_header_bytes(),
-                )
-                .await
-                .map(qpx_core::http_message::Response::from_http)
-            })
-            .await??
-        }
-        "https" => {
-            timeout(cfg.timeout, async {
+    let scheme = provider.endpoint.scheme();
+    let response = timeout(cfg.timeout, async {
+        let request = qpx_core::http_message::Request::from_http(request);
+        match scheme {
+            "http" => crate::upstream::origin::shared_reverse_http_request(pools, request).await,
+            "https" => {
                 crate::upstream::origin::shared_reverse_https_request_with_trust(
                     pools,
-                    qpx_core::http_message::Request::from_http(request),
+                    request,
                     cfg.upstream_trust.as_deref(),
                 )
                 .await
-            })
-            .await??
+            }
+            scheme => Err(anyhow!("unsupported OAuth token endpoint scheme: {scheme}")),
         }
-        scheme => return Err(anyhow!("unsupported OAuth token endpoint scheme: {scheme}")),
-    };
+    })
+    .await??;
     if !response.status().is_success() {
         return Err(anyhow!(
             "OAuth token endpoint returned {}",

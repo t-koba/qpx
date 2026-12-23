@@ -97,11 +97,11 @@ x509-parser.workspace = true
 
 # HTTP
 hyper.workspace = true
-hyper-util.workspace = true
 http.workspace = true
 h2.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+hyper-util.workspace = true
 httparse.workspace = true
 memchr.workspace = true
 libc.workspace = true
@@ -142,6 +142,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 qpx-dev-deps.workspace = true
+# The integration tests' HTTP/1 client; production code uses its own connections.
+hyper-util = { workspace = true, features = ["client-legacy"] }
 # HTTP/3 client for integration tests.
 qpx-h3 = { path = "../qpx-h3" }
 # Test peer only: the reference h3 client exercises qpx-h3's server and

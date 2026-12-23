@@ -1,12 +1,10 @@
 use crate::upstream::pool::ConnectionPool;
 use anyhow::{Result, anyhow};
-use hyper::{Response, StatusCode};
-use hyper_util::client::legacy::{Client, connect::HttpConnector};
-use hyper_util::rt::TokioExecutor;
+use hyper::StatusCode;
 use qpx_core::config::ActionConfig;
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Trims only HTTP optional whitespace (SP and HTAB).
@@ -87,57 +85,6 @@ pub(crate) fn http_version_label(version: http::Version) -> &'static str {
         http::Version::HTTP_3 => "HTTP/3",
         _ => "HTTP/1.1",
     }
-}
-
-/// hyper rejects a connection buffer smaller than its 8 KiB initial buffer.
-const SHARED_HTTP_CLIENT_MIN_BUF_SIZE: usize = 8 * 1024;
-
-/// Shared HTTP/1 client for one header limit.
-///
-/// hyper-util's legacy builder exposes no `max_header_size`, but an unset
-/// header limit falls back to the connection buffer bound, so
-/// `http1_max_buf_size` is the available way to make the configured HTTP/1
-/// header limit govern this client. The client is rebuilt when the configured
-/// limit changes (config reload).
-pub(crate) fn shared_http_client(max_header_bytes: usize) -> Client<HttpConnector, Body> {
-    type Cached = (usize, Client<HttpConnector, Body>);
-    static CLIENT: OnceLock<RwLock<Option<Cached>>> = OnceLock::new();
-    let cache = CLIENT.get_or_init(|| RwLock::new(None));
-    // A panic while holding the cache lock cannot corrupt the cached client, so
-    // a poisoned lock is recovered rather than failing the request.
-    let read = cache
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((limit, client)) = read.as_ref()
-        && *limit == max_header_bytes
-    {
-        return client.clone();
-    }
-    drop(read);
-    let mut slot = cache
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((limit, client)) = slot.as_ref()
-        && *limit == max_header_bytes
-    {
-        return client.clone();
-    }
-    let client = Client::builder(TokioExecutor::new())
-        .http1_max_buf_size(max_header_bytes.max(SHARED_HTTP_CLIENT_MIN_BUF_SIZE))
-        .build(HttpConnector::new());
-    *slot = Some((max_header_bytes, client.clone()));
-    client
-}
-
-pub(crate) async fn request_with_shared_client(
-    mut req: http::Request<Body>,
-    max_header_bytes: usize,
-) -> Result<Response<Body>, hyper_util::client::legacy::Error> {
-    qpx_core::http_content_length::canonicalize_content_length(req.headers_mut());
-    Ok(shared_http_client(max_header_bytes)
-        .request(req)
-        .await?
-        .map(Body::from))
 }
 
 pub(crate) fn resolve_named_upstream(

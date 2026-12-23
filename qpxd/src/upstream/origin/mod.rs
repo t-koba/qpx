@@ -19,7 +19,7 @@ pub(crate) use http_backend::{
     prepare_proxy_http1_request, proxy_direct_plain_http1_raw_response_with_interim,
     proxy_direct_plain_http1_with_interim, proxy_http, proxy_http_with_interim_timeout,
     proxy_http_with_options, proxy_http_with_receipt,
-    proxy_prepared_plain_http1_head_raw_response_with_interim,
+    proxy_prepared_plain_http1_head_raw_response_with_interim, shared_reverse_http_request,
     shared_reverse_https_request_with_trust,
 };
 pub(crate) use ws_backend::proxy_websocket;
@@ -128,14 +128,6 @@ impl OriginEndpoint {
 
     pub(crate) fn label(&self) -> &str {
         self.label.as_ref()
-    }
-
-    pub(crate) fn uses_connect_override(&self) -> bool {
-        self.connect_host.is_some()
-            || self.connect_port.is_some()
-            || self.logical_host.is_some()
-            || self.logical_port.is_some()
-            || self.tls_name.is_some()
     }
 
     pub(crate) fn direct_plain_http1_authorities(&self) -> Option<(&str, &str)> {

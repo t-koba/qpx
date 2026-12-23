@@ -7,6 +7,7 @@ use qpx_core::config::{
     ActionConfig, ActionKind, DecisionServiceAuthorityConfig, DecisionServiceConstraintsConfig,
     DecisionServiceMappingTargetDocument, HeaderControl,
 };
+use qpx_core::http_content_length::declared_content_length;
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
 use serde_json::json;

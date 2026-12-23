@@ -59,7 +59,9 @@ use self::backend_h2::{
 };
 pub(crate) use self::pool::DirectOriginPools;
 use self::pool::{HttpsConnectionAcquisition, acquire_https_connection, https_origin_pool_key};
-pub(crate) use self::shared::shared_reverse_https_request_with_trust;
+pub(crate) use self::shared::{
+    shared_reverse_http_request, shared_reverse_https_request_with_trust,
+};
 
 fn prepare_origin_request_head(
     mut req: OwnerRequest<Body>,

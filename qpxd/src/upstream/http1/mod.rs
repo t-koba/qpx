@@ -1,4 +1,3 @@
-use crate::http::protocol::common::request_with_shared_client;
 use crate::http::protocol::header_control::set_proxy_authorization_header;
 use crate::http::protocol::websocket::spawn_upgrade_tunnel;
 use crate::upstream::origin::OriginEndpoint;
@@ -456,12 +455,19 @@ pub(crate) async fn proxy_http1_request(
     let response = if let Some(upstream) = upstream_proxy {
         send_via_upstream_proxy(req, upstream, timeout_dur, proxy_pool, max_header_bytes).await?
     } else {
-        let hyper_req = into_http1_for_codec(req)?;
-        timeout(
-            timeout_dur,
-            request_with_shared_client(hyper_req, max_header_bytes),
+        let mut sender = open_http1_sender(
+            direct_authority,
+            Some(timeout_dur),
+            "direct http1 origin",
+            max_header_bytes,
         )
-        .await??
+        .await?;
+        ensure_origin_form_uri(&mut req)?;
+        ensure_host_header(&mut req, direct_authority)?;
+        let hyper_req = into_http1_for_codec(req)?;
+        timeout(timeout_dur, sender.send_request(hyper_req))
+            .await??
+            .map(Body::from)
     };
     Ok(OwnerResponse::from_http(response))
 }

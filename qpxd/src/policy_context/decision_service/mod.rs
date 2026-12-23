@@ -13,7 +13,6 @@ use qpx_core::config::{
     DecisionServiceMappingTargetDocument, HeaderControl, LocalResponseConfig,
     OAuth2ClientAuthMethod, UpstreamTlsTrustConfig,
 };
-use qpx_core::http_content_length::declared_content_length;
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
@@ -410,52 +409,34 @@ async fn decision_service_round_trip(
     builder = apply_http_message_signature(builder, cfg, &body)?;
     let request = builder.body(Body::from(body))?;
 
-    let (status, body_len, raw_response) = match cfg.endpoint.scheme() {
-        "http" => {
-            timeout(cfg.timeout, async {
-                let response = crate::http::protocol::common::request_with_shared_client(
-                    request,
-                    pools.direct_origin.http1_max_header_bytes(),
-                )
-                .await?;
-                let status = response.status();
-                validate_decision_service_content_length(
-                    declared_content_length(response.headers()).ok().flatten(),
-                    cfg.max_response_bytes,
-                )?;
-                let (body_len, response) = parse_decision_service_response_body(
-                    response.into_body(),
-                    cfg.max_response_bytes,
-                )
-                .await?;
-                anyhow::Ok((status, body_len, response))
-            })
-            .await??
-        }
-        "https" => {
-            timeout(cfg.timeout, async {
-                let response = crate::upstream::origin::shared_reverse_https_request_with_trust(
+    let scheme = cfg.endpoint.scheme();
+    let (status, body_len, raw_response) = timeout(cfg.timeout, async {
+        let request = qpx_core::http_message::Request::from_http(request);
+        let response = match scheme {
+            "http" => crate::upstream::origin::shared_reverse_http_request(pools, request).await,
+            "https" => {
+                crate::upstream::origin::shared_reverse_https_request_with_trust(
                     pools,
-                    qpx_core::http_message::Request::from_http(request),
+                    request,
                     cfg.upstream_trust.as_deref(),
                 )
-                .await?;
-                let status = response.status();
-                validate_decision_service_content_length(
-                    response.headers().declared_content_length().ok().flatten(),
-                    cfg.max_response_bytes,
-                )?;
-                let (body_len, response) = parse_decision_service_response_body(
-                    response.into_head_and_body().1,
-                    cfg.max_response_bytes,
-                )
-                .await?;
-                anyhow::Ok((status, body_len, response))
-            })
-            .await??
-        }
-        other => return Err(anyhow!("unsupported decision_service scheme: {}", other)),
-    };
+                .await
+            }
+            other => Err(anyhow!("unsupported decision_service scheme: {other}")),
+        }?;
+        let status = response.status();
+        validate_decision_service_content_length(
+            response.headers().declared_content_length().ok().flatten(),
+            cfg.max_response_bytes,
+        )?;
+        let (body_len, response) = parse_decision_service_response_body(
+            response.into_head_and_body().1,
+            cfg.max_response_bytes,
+        )
+        .await?;
+        anyhow::Ok((status, body_len, response))
+    })
+    .await??;
     if !status.is_success() {
         return Err(anyhow!("decision_service returned {}", status));
     }

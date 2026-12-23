@@ -64,12 +64,6 @@ impl From<hyper::Error> for BodyError {
     }
 }
 
-impl From<hyper_util::client::legacy::Error> for BodyError {
-    fn from(value: hyper_util::client::legacy::Error) -> Self {
-        Self::new(value.to_string())
-    }
-}
-
 impl From<ChannelSendError> for BodyError {
     fn from(value: ChannelSendError) -> Self {
         Self::new(value.to_string())
