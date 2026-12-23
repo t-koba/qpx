@@ -827,4 +827,4 @@ mod connect_udp_tests {
 }
 
 #[cfg(test)]
-mod capsule_eof_tests;
+mod tests;
