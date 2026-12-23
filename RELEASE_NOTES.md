@@ -28,6 +28,9 @@
   H3 settings must set `response_priority_enabled` (`false` preserves equal service). HTTP/2 extended
   CONNECT EOF and malformed HTTP/1 framing now follow protocol rules. Large HTTP/2 responses
   pace their flow-controlled sends in window-backed slices, improving tail latency for single-stream transfers.
+- HTTP/3 responses to a successful CONNECT no longer forward `Content-Length` or `Trailer`:
+  the stream carries tunnel data, so a declared length neither bounds it nor reaches the
+  client, matching HTTP/1 and HTTP/2.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - The legacy draft-05 WebTransport relay is removed: the `:protocol webtransport` extended-CONNECT
   tunnel, the `runtime.webtransport_datagram_channel_capacity` and
