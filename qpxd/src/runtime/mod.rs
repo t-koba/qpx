@@ -44,6 +44,10 @@ pub use security_rt::SecurityRuntime;
 #[cfg(test)]
 use config_rt::{expand_named_sets_in_config, expand_upstream_trust_profiles_in_config};
 
+/// Intrinsic idle bound for body, tunnel and trailer I/O when no deployment
+/// timeout is configured. Deployment policy lives in `plan.limits.timeouts` and
+/// the runtime configuration; this is only the fallback for paths that have no
+/// plan, so it is not a setting in disguise.
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_TIMER_DURATION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 

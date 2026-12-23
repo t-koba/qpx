@@ -35,8 +35,11 @@ pub(crate) use request::{
 const INITIAL_READ_BUF_SIZE: usize = 2 * 1024;
 pub(crate) const READ_BUF_SIZE: usize = 512 * 1024;
 const MAX_EMITTED_BODY_FRAME_SIZE: usize = READ_BUF_SIZE;
+/// Raw HTTP/1 response-body and request-write idle fallback for paths without
+/// a plan timeout; deployment policy is passed in by callers (see
+/// `runtime::DEFAULT_IDLE_TIMEOUT`).
 pub(crate) const RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT: tokio::time::Duration =
-    tokio::time::Duration::from_secs(30);
+    crate::runtime::DEFAULT_IDLE_TIMEOUT;
 
 #[derive(Debug)]
 pub(crate) struct UpstreamConnectionClosed;

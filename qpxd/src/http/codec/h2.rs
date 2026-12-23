@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::time::Duration;
 
-pub(crate) const H2_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// HTTP/2 body idle fallback for paths without a plan timeout; deployment
+/// policy is passed in by callers (see `runtime::DEFAULT_IDLE_TIMEOUT`).
+pub(crate) const H2_BODY_IDLE_TIMEOUT: Duration = crate::runtime::DEFAULT_IDLE_TIMEOUT;
 const H2_ABANDONED_REQUEST_DRAIN_LIMIT: usize = 1024 * 1024;
 const H2_INITIAL_STREAM_WINDOW_SIZE: u32 = 1024 * 1024;
 const H2_INITIAL_CONNECTION_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
