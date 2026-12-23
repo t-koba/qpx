@@ -1,10 +1,10 @@
 use crate::H3Result as Result;
 use crate::protocol::{
     ConnectionClose, ControlFrameHeaderError, FRAME_SETTINGS, H3_CLOSED_CRITICAL_STREAM,
-    H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR,
-    H3_STREAM_CREATION_ERROR, PeerControlState, PeerSettings, STREAM_CONTROL, STREAM_PUSH,
-    STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, decode_settings_frame_from_reader,
-    discard_frame_payload, read_frame_header, read_frame_header_after_idle, read_varint,
+    H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, H3_STREAM_CREATION_ERROR,
+    PeerControlState, PeerSettings, STREAM_CONTROL, STREAM_PUSH, STREAM_QPACK_DECODER,
+    STREAM_QPACK_ENCODER, decode_settings_frame_from_reader, discard_frame_payload,
+    read_frame_header, read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::QpackConnection;
 use crate::server::{Protocol, Settings};
@@ -87,28 +87,9 @@ pub(super) async fn recv_response_with_interim(
     request_stream: &mut RequestStream,
     timeout_dur: Duration,
 ) -> Result<(Vec<http::Response<()>>, http::Response<()>)> {
-    let mut interim = Vec::new();
-    loop {
-        let response = timeout(timeout_dur, recv_response_head(request_stream))
-            .await
-            .map_err(|_| anyhow!("extended CONNECT response timed out"))??;
-        if response.status().is_informational() {
-            if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
-                request_stream.abort_with_code(H3_FRAME_UNEXPECTED);
-                return Err(anyhow!("HTTP/3 interim response must not use 101").into());
-            }
-            interim.push(response);
-            continue;
-        }
-        return Ok((interim, response));
-    }
-}
-
-async fn recv_response_head(request_stream: &mut RequestStream) -> Result<http::Response<()>> {
-    Ok(request_stream
-        .recv_response_head()
-        .await?
-        .ok_or_else(|| anyhow!("response stream closed before headers"))?)
+    timeout(timeout_dur, request_stream.recv_response_with_interim())
+        .await
+        .map_err(|_| anyhow!("extended CONNECT response timed out"))?
 }
 
 async fn drive_connection(

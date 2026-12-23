@@ -600,7 +600,12 @@ async fn session_opens_an_ordinary_request_stream() -> anyhow::Result<()> {
         .uri("https://localhost/hello")
         .body(())?;
     let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
-    assert_eq!(exchange.response.status(), http::StatusCode::OK);
+    let (_, response) = timeout(
+        TEST_TIMEOUT,
+        exchange.request_stream.recv_response_with_interim(),
+    )
+    .await??;
+    assert_eq!(response.status(), http::StatusCode::OK);
     let mut body = Vec::new();
     while let Some(chunk) = timeout(TEST_TIMEOUT, exchange.request_stream.recv_data()).await?? {
         body.extend_from_slice(&chunk);

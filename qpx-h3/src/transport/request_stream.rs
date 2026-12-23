@@ -1,15 +1,10 @@
 use crate::H3Result as Result;
-use crate::protocol::{
-    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
-    H3_MESSAGE_ERROR, validate_message_stream_frame,
-};
+use crate::protocol::{ActivePriorityGuard, H3_CONNECT_ERROR, H3_MESSAGE_ERROR};
 use crate::qpack::QpackConnection;
-use anyhow::anyhow;
 use bytes::Bytes;
 
 use super::{
-    RequestRecvStream, RequestSendStream, RequestStreamConfig, ResponseSendState,
-    abort_bidi_stream, declared_response_body_length,
+    RequestRecvStream, RequestSendStream, RequestStreamConfig, ResponseSendState, abort_bidi_stream,
 };
 
 /// Server-only parameters for [`RequestStream::new_server_response`].
@@ -26,7 +21,6 @@ pub(crate) struct ServerResponseParams {
 pub struct RequestStream {
     send: quinn::SendStream,
     response_state: Option<ResponseSendState>,
-    response_head_request: bool,
     recv: RequestRecvStream,
 }
 
@@ -42,7 +36,6 @@ impl RequestStream {
         Self {
             send,
             response_state: None,
-            response_head_request: request_method == http::Method::HEAD,
             recv: RequestRecvStream {
                 recv,
                 stream_id,
@@ -55,6 +48,7 @@ impl RequestStream {
                 declared_request_body_bytes: None,
                 received_request_body_bytes: 0,
                 receives_response_body: true,
+                response_head_request: request_method == http::Method::HEAD,
                 response_head_received: false,
                 declared_response_body_bytes: None,
                 received_response_body_bytes: 0,
@@ -84,7 +78,6 @@ impl RequestStream {
                 declared_content_length: None,
                 sent_body_bytes: 0,
             }),
-            response_head_request: false,
             recv: RequestRecvStream {
                 recv,
                 stream_id,
@@ -97,6 +90,7 @@ impl RequestStream {
                 declared_request_body_bytes: params.declared_request_body_bytes,
                 received_request_body_bytes: 0,
                 receives_response_body: false,
+                response_head_request: false,
                 response_head_received: false,
                 declared_response_body_bytes: None,
                 received_response_body_bytes: 0,
@@ -185,54 +179,16 @@ impl RequestStream {
         )
     }
 
-    pub(crate) async fn recv_response_head(&mut self) -> Result<Option<http::Response<()>>> {
-        loop {
-            let Some((ty, len)) = self.recv.read_next_frame_header().await? else {
-                self.recv.closed = true;
-                self.recv.enforce_received_content_length_complete()?;
-                return Ok(None);
-            };
-            if ty == FRAME_DATA {
-                self.abort_with_code(H3_FRAME_UNEXPECTED);
-                return Err(
-                    anyhow!("received DATA before response HEADERS on HTTP/3 stream").into(),
-                );
-            }
-            if let Err(close) = validate_message_stream_frame(ty) {
-                self.abort_with_code(close.code);
-                return Err(anyhow!(close.message).into());
-            }
-            if ty != FRAME_HEADERS {
-                self.recv.discard_frame_payload(len).await?;
-                continue;
-            }
-            let decoded = match self
-                .recv
-                .qpack
-                .decode_response_head_from_reader(
-                    self.recv.stream_id,
-                    &mut self.recv.recv,
-                    len,
-                    self.recv.read_timeout,
-                )
-                .await
-            {
-                Ok(decoded) => decoded,
-                Err(err) => {
-                    self.abort_with_code(err.code());
-                    return Err(anyhow!(err.to_string()).into());
-                }
-            };
-            self.recv.response_head_received = true;
-            self.recv.declared_response_body_bytes =
-                declared_response_body_length(&decoded.response, self.response_head_request)?;
-            self.recv.received_response_body_bytes = 0;
-            return Ok(Some(decoded.response));
-        }
+    /// Receives the next response head, if any.
+    pub async fn recv_response_head(&mut self) -> Result<Option<http::Response<()>>> {
+        self.recv.recv_response_head().await
     }
 
-    pub(crate) fn abort_with_code(&mut self, code: u64) {
-        abort_bidi_stream(&mut self.send, &mut self.recv.recv, code);
+    /// Receives the final response head, collecting interim (1xx) responses.
+    pub(crate) async fn recv_response_with_interim(
+        &mut self,
+    ) -> Result<(Vec<http::Response<()>>, http::Response<()>)> {
+        self.recv.recv_response_with_interim().await
     }
 
     /// Stops receiving request body bytes.

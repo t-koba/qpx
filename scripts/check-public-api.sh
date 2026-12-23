@@ -132,7 +132,7 @@ check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8c
 # The same retirement removed Protocol::WebTransport, WebTransportSession, its bidi/uni
 # stream wrappers, the OpenStreams webtransport openers, the Settings webtransport
 # fields and RequestHandler::handle_webtransport_connect.
-check_crate qpx-h3 8511bf610f9c6bbf3be6d04cfb61333b1fda18f9558bd4c09b4ca469f1861bfb
+check_crate qpx-h3 e79d6b5f3032ff2973719fc780f47e725ac5567a43809ccef386d175cdefa85c
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 # qpx-observability's listing likewise references qpx_core::http_message::message types,
 # so the same qpx-core canonical path change moved its fingerprint; no qpx-observability

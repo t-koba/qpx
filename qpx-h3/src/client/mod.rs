@@ -48,11 +48,11 @@ pub struct ExtendedConnectStream {
 }
 
 /// Opened ordinary HTTP/3 request stream on a reusable session.
+///
+/// The request head is sent; the caller writes the request body and reads
+/// the response with
+/// [`RequestStream::recv_response_with_interim`](crate::RequestStream::recv_response_with_interim).
 pub struct ClientRequestStream {
-    /// Interim responses received before the final response.
-    pub interim: Vec<http::Response<()>>,
-    /// Final response head.
-    pub response: http::Response<()>,
     /// Request stream.
     pub request_stream: RequestStream,
     _session: ClientSession,
@@ -275,14 +275,10 @@ impl ClientSession {
         let inner = self.inner.clone();
         let SessionRequestSetup {
             request_stream,
-            interim,
-            response,
             session_stream_use,
             ..
         } = open_session_request_stream(&inner, &request, None, timeout_dur).await?;
         Ok(ClientRequestStream {
-            interim,
-            response,
             request_stream,
             _session: self.clone(),
             _session_stream_use: session_stream_use,
@@ -426,13 +422,11 @@ pub async fn open_extended_connect_stream(
 
 struct SessionRequestSetup {
     request_stream: RequestStream,
-    interim: Vec<http::Response<()>>,
-    response: http::Response<()>,
     stream_id: u64,
     session_stream_use: ClientSessionStreamUse,
 }
 
-/// Opens one request stream on `inner` and reads the response head.
+/// Opens one request stream on `inner` and sends the request head.
 ///
 /// Ordinary requests and extended CONNECT differ only in the `:protocol`
 /// field and in what the caller does with the stream afterwards, so the
@@ -488,11 +482,8 @@ async fn open_session_request_stream(
         drop(session_stream_use);
         return Err(err);
     }
-    let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
     Ok(SessionRequestSetup {
         request_stream,
-        interim,
-        response,
         stream_id,
         session_stream_use,
     })
@@ -512,12 +503,11 @@ async fn open_extended_connect_on_session(
         false,
     )?;
     let SessionRequestSetup {
-        request_stream,
-        interim,
-        response,
+        mut request_stream,
         stream_id,
         session_stream_use,
     } = open_session_request_stream(&inner, &request, protocol, timeout_dur).await?;
+    let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
     let datagrams = if inner.settings.enable_datagram
         && inner.peer_settings.enable_datagram
         && response.status().is_success()

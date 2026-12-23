@@ -8,7 +8,9 @@ use anyhow::anyhow;
 use bytes::Bytes;
 use std::time::Duration;
 
-use super::{ResponseSendState, abort_bidi_stream, stop_recv_stream};
+use super::{
+    ResponseSendState, abort_bidi_stream, declared_response_body_length, stop_recv_stream,
+};
 
 /// Send half of an HTTP/3 request stream.
 pub struct RequestSendStream {
@@ -90,6 +92,7 @@ pub struct RequestRecvStream {
     pub(super) declared_request_body_bytes: Option<u64>,
     pub(super) received_request_body_bytes: usize,
     pub(super) receives_response_body: bool,
+    pub(super) response_head_request: bool,
     pub(super) response_head_received: bool,
     pub(super) declared_response_body_bytes: Option<u64>,
     pub(super) received_response_body_bytes: usize,
@@ -103,6 +106,75 @@ impl RequestRecvStream {
     /// Returns the QUIC stream id.
     pub fn id(&self) -> u64 {
         self.stream_id
+    }
+
+    /// Receives the final response head, collecting interim (1xx) responses.
+    ///
+    /// The 101 status is refused: HTTP/3 has no protocol switch.
+    pub async fn recv_response_with_interim(
+        &mut self,
+    ) -> Result<(Vec<http::Response<()>>, http::Response<()>)> {
+        let mut interim = Vec::new();
+        loop {
+            let response = self
+                .recv_response_head()
+                .await?
+                .ok_or_else(|| anyhow!("response stream closed before headers"))?;
+            if response.status().is_informational() {
+                if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+                    stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
+                    return Err(anyhow!("HTTP/3 interim response must not use 101").into());
+                }
+                interim.push(response);
+                continue;
+            }
+            return Ok((interim, response));
+        }
+    }
+
+    pub(super) async fn recv_response_head(&mut self) -> Result<Option<http::Response<()>>> {
+        loop {
+            let Some((ty, len)) = self.read_next_frame_header().await? else {
+                self.closed = true;
+                self.enforce_received_content_length_complete()?;
+                return Ok(None);
+            };
+            if ty == FRAME_DATA {
+                stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
+                return Err(
+                    anyhow!("received DATA before response HEADERS on HTTP/3 stream").into(),
+                );
+            }
+            if let Err(close) = validate_message_stream_frame(ty) {
+                stop_recv_stream(&mut self.recv, close.code);
+                return Err(anyhow!(close.message).into());
+            }
+            if ty != FRAME_HEADERS {
+                self.discard_frame_payload(len).await?;
+                continue;
+            }
+            let decoded = match self
+                .qpack
+                .decode_response_head_from_reader(
+                    self.stream_id,
+                    &mut self.recv,
+                    len,
+                    self.read_timeout,
+                )
+                .await
+            {
+                Ok(decoded) => decoded,
+                Err(err) => {
+                    stop_recv_stream(&mut self.recv, err.code());
+                    return Err(anyhow!(err.to_string()).into());
+                }
+            };
+            self.response_head_received = true;
+            self.declared_response_body_bytes =
+                declared_response_body_length(&decoded.response, self.response_head_request)?;
+            self.received_response_body_bytes = 0;
+            return Ok(Some(decoded.response));
+        }
     }
 
     pub(super) async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
