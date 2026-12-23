@@ -1,7 +1,7 @@
 use super::codec::{decode_prefixed_int, decode_string};
 use super::encoder::{
     EncoderInstruction, FieldSectionPrefix, apply_encoder_instruction, decode_field_section_prefix,
-    decode_required_insert_count, track_field_section_size,
+    field_section_prefix, track_field_section_size,
 };
 use super::errors::FieldDecodeError;
 use super::static_table::static_field;
@@ -394,26 +394,13 @@ impl DecoderState {
         sign_bit: u8,
         delta_base: usize,
     ) -> std::result::Result<FieldSectionPrefix, FieldDecodeError> {
-        let required_insert_count = decode_required_insert_count(
+        field_section_prefix(
             encoded_insert_count,
+            sign_bit,
+            delta_base,
             self.table.total_inserted(),
             self.table.max_capacity(),
-        )?;
-        let base = if required_insert_count == 0 {
-            0
-        } else if sign_bit == 0 {
-            required_insert_count
-                .checked_add(delta_base)
-                .ok_or_else(|| FieldDecodeError::decompression_failed("QPACK base overflow"))?
-        } else {
-            required_insert_count
-                .checked_sub(delta_base + 1)
-                .ok_or_else(|| FieldDecodeError::decompression_failed("invalid QPACK base index"))?
-        };
-        Ok(FieldSectionPrefix {
-            required_insert_count,
-            base,
-        })
+        )
     }
 
     pub(super) fn total_inserted(&self) -> usize {

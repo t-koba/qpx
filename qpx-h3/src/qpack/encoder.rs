@@ -29,7 +29,24 @@ pub(super) fn decode_field_section_prefix(
         .map_err(FieldDecodeError::from)?
         .1 as usize;
     let (sign_bit, delta_base) = decode_prefixed_int(cursor, 7).map_err(FieldDecodeError::from)?;
-    let delta_base = delta_base as usize;
+    field_section_prefix(
+        encoded_insert_count as usize,
+        sign_bit,
+        delta_base as usize,
+        total_inserted,
+        max_table_capacity,
+    )
+}
+
+/// Resolves a decoded field section prefix to the insertion count it depends
+/// on and the Base index it addresses (RFC 9204 section 4.5.1).
+pub(super) fn field_section_prefix(
+    encoded_insert_count: usize,
+    sign_bit: u8,
+    delta_base: usize,
+    total_inserted: usize,
+    max_table_capacity: usize,
+) -> std::result::Result<FieldSectionPrefix, FieldDecodeError> {
     let required_insert_count =
         decode_required_insert_count(encoded_insert_count, total_inserted, max_table_capacity)?;
     let base = if required_insert_count == 0 {
