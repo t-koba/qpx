@@ -13,6 +13,7 @@ use qpx_h3::{ClientRequestStream, ClientSession, RequestSendStream, Settings};
 use qpx_http::body::Body;
 use qpx_http::protocol::semantics::validate_request_trailers;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::net::lookup_host;
@@ -288,19 +289,44 @@ where
         .map_err(anyhow::Error::from)
 }
 
+/// Dials the origin, trying every address the authority resolves to.
+///
+/// A first address that fails quickly (an unreachable address family, a
+/// refused port) must not hide one that serves, so the next address is tried
+/// while the shared deadline still has time; an attempt that consumes the
+/// deadline is final and its error is returned.
 async fn connect_h3_origin(
     key: &OriginKey,
     trust: Option<&CompiledUpstreamTlsTrust>,
     deadline: Instant,
 ) -> Result<H3PooledConnection> {
-    let upstream_addr = h3_dial_phase(
+    let addresses = h3_dial_phase(
         deadline,
         "HTTP/3 upstream DNS resolution timed out",
         lookup_host(key.connect_authority.as_str()),
     )
-    .await?
-    .next()
-    .ok_or_else(|| anyhow!("HTTP/3 upstream resolved no addresses"))?;
+    .await?;
+    let mut last_error = None;
+    for upstream_addr in addresses {
+        match connect_h3_origin_at(key, trust, upstream_addr, deadline).await {
+            Ok(connection) => return Ok(connection),
+            Err(err) => {
+                if h3_dial_remaining(deadline, Instant::now()).is_zero() {
+                    return Err(err);
+                }
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("HTTP/3 upstream resolved no addresses")))
+}
+
+async fn connect_h3_origin_at(
+    key: &OriginKey,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    upstream_addr: SocketAddr,
+    deadline: Instant,
+) -> Result<H3PooledConnection> {
     let bind_addr = upstream_client_bind_addr(upstream_addr);
     let mut endpoint = quinn::Endpoint::client(bind_addr)?;
     endpoint.set_default_client_config(build_h3_client_config(key.verify_upstream_cert, trust)?);
