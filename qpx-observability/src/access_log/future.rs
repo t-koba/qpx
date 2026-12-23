@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
-/// Future returned by [`AccessLogService`].
+/// Future returned by [`AccessLogService`](super::AccessLogService).
 #[derive(Debug)]
 pub struct AccessLogFuture<F> {
     pub(super) inner: F,
