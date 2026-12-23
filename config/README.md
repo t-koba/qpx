@@ -41,21 +41,17 @@ edges:
           pkcs12_password_env: QPX_TLS_PKCS12_PASSWORD
 ```
 
-## HTTP/3 backend choice
+## HTTP/3
 
-HTTP/3 backend selection is a build-time `qpxd` feature choice. YAML does not select the backend.
-
-- `http3-backend-h3` is the opt-in upstream-`h3` backend for standard HTTP/3, CONNECT-UDP / MASQUE datagram relay, and upstream HTTP/3 chaining. Its `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as RFC 9220 `websocket`; qpx generic-relays recognized tokens without qpx-specific token validation, while unrecognized tokens are rejected before that relay.
-- `http3-backend-qpx` is the default clean-room backend for CONNECT-UDP / MASQUE, generic extended-CONNECT relay (including tokens the `h3` parser rejects), reverse termination, and HTTP/3 CONNECT-TCP capsule framing.
-- Reverse HTTP/3 passthrough is backend-neutral and works with either backend because it is raw UDP/QUIC routing rather than HTTP/3 framing.
+HTTP/3 is a build-time `qpxd` feature (`http3`, on by default) served by the clean-room `qpx-h3` stack: CONNECT-UDP / MASQUE, CONNECT-IP, generic extended-CONNECT relay, reverse termination, and HTTP/3 CONNECT-TCP capsule framing. Reverse HTTP/3 passthrough needs no HTTP/3 stack because it is raw UDP/QUIC routing rather than HTTP/3 framing.
 
 ### HTTP/3 response priority
 
 On a forward or terminating reverse edge with `http3.enabled: true`, set
 `http3.response_priority_enabled: true` to schedule active responses by the
-initial request `Priority` header. This requires `http3-backend-qpx`; the
-`http3-backend-h3` backend, transparent edges and QUIC passthrough reject the opt-in.
-The default (`false`) keeps equal, fair QUIC service for ordinary responses.
+initial request `Priority` header. Transparent edges and QUIC passthrough
+reject the opt-in. The default (`false`) keeps equal, fair QUIC service for
+ordinary responses.
 Neither mode changes request admission.
 
 Strict mode maps urgency `u=0` (most urgent) through `u=7` to Quinn levels
@@ -141,7 +137,7 @@ examples.
 - `forward-local-dev-direct.yaml` and `forward-http3-connect-udp-local-dev-direct.yaml` are exceptions: they intentionally use `default_action: direct` for local development and are bound to loopback.
 - `99-test-fixtures/` samples are for automated tests only and may use `default_action: direct` on loopback listeners.
 
-For either HTTP/3 backend, `http3.connect_udp.allowed_destination_cidrs` on a
+Over HTTP/3, `http3.connect_udp.allowed_destination_cidrs` on a
 forward edge optionally restricts direct RFC 9298 single-target CONNECT-UDP
 egress. The list accepts IPv4 and IPv6 CIDRs and defaults to `[]` (no CIDR
 restriction). With a nonempty list, qpx connects to the first resolved address
@@ -151,11 +147,11 @@ does not replace the edge's routing and access policy. It does not apply to
 chained CONNECT-UDP (the upstream proxy resolves the destination), CONNECT-IP,
 or classic TCP CONNECT. The separate `connect_tcp.allowed_destination_cidrs`
 list applies the same first-matching-address rule to direct CONNECT-TCP egress
-over HTTP/2 extended CONNECT and, on `http3-backend-qpx` builds, HTTP/3. The
-optional `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport:
-absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
-`true` explicitly requests it (requiring `http3.enabled`, root
-`connect_tcp.enabled`, and the qpx backend).
+over HTTP/2 extended CONNECT and HTTP/3. The optional
+`http3.connect_tcp_enabled` flag selects only the HTTP/3 transport: absent
+(default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and `true`
+explicitly requests it (requiring `http3.enabled` and root
+`connect_tcp.enabled`).
 
 ## Use-case index
 
@@ -192,17 +188,17 @@ absent (default) is automatic, `false` disables only HTTP/3 CONNECT-TCP, and
 - `reverse-tls-acme-letsencrypt.yaml`: reverse TLS termination with ACME / Let's Encrypt (HTTP-01), including `directory_url` override for staging/private ACME endpoints.
 - `reverse-tls-passthrough-sni.yaml`: SNI-based TLS passthrough split.
 - `reverse-http2-tls.yaml`: reverse TLS with HTTP/2 downstream.
-- `reverse-http3-terminate.yaml`: reverse HTTP/3 terminate mode. Works with either backend.
-- `reverse-http3-passthrough.yaml`: reverse HTTP/3 UDP passthrough mode. Backend-neutral.
+- `reverse-http3-terminate.yaml`: reverse HTTP/3 terminate mode.
+- `reverse-http3-passthrough.yaml`: reverse HTTP/3 UDP passthrough mode.
 - `reverse-websocket-upstream.yaml`: reverse publish profile for `ws://` and `wss://` upstream backends, including health checks.
 - `reverse-http-guard-lite.yaml`: lightweight reverse-edge request hardening via reusable `http.guard_profiles`.
 - `reverse-rpc-aware-policy.yaml`: response-stage RPC-aware policy for `gRPC`, `Connect`, and `gRPC-Web`, including protocol-correct local responses.
 
 ### 04-http3-and-masque (`config/usecases/04-http3-and-masque`)
-- `forward-http3-connect-udp.yaml`: forward HTTP/3 + CONNECT-UDP (MASQUE) sample (safe default deny). Works with either backend.
-- `forward-http3-connect-udp-local-dev-direct.yaml`: development-only allow-by-default HTTP/3 + CONNECT-UDP (loopback only). Works with either backend.
-- `forward-http3-connect-udp-uri-template.yaml`: CONNECT-UDP URI template enforcement sample. Works with either backend.
-- `forward-http3-extended-connect.yaml`: generic HTTP/3 extended-CONNECT sample with direct and chained routes. The YAML does not select an HTTP/3 backend; arbitrary or unrecognized `:protocol` tokens require `http3-backend-qpx`, since `http3-backend-h3` rejects tokens its parser does not recognize; recognized tokens such as `websocket` use the generic relay on either backend.
+- `forward-http3-connect-udp.yaml`: forward HTTP/3 + CONNECT-UDP (MASQUE) sample (safe default deny).
+- `forward-http3-connect-udp-local-dev-direct.yaml`: development-only allow-by-default HTTP/3 + CONNECT-UDP (loopback only).
+- `forward-http3-connect-udp-uri-template.yaml`: CONNECT-UDP URI template enforcement sample.
+- `forward-http3-extended-connect.yaml`: generic HTTP/3 extended-CONNECT sample with direct and chained routes. The generic relay forwards any `:protocol` token, including `websocket`.
 
 ### 05-caching (`config/usecases/05-caching`)
 - `forward-redis.yaml`: forward cache with Redis (`redis://`).

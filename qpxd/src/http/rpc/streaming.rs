@@ -10,7 +10,7 @@ use http::HeaderMap;
 
 const DEFAULT_MAX_CONNECT_TRAILER_BYTES: u64 = 64 * 1024;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[derive(Debug)]
 pub(crate) struct ConnectFrameObserver {
     state: FrameParseState,
@@ -20,7 +20,7 @@ pub(crate) struct ConnectFrameObserver {
     summary: FramedBodySummary,
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 impl ConnectFrameObserver {
     pub(crate) fn new(max_message_bytes: Option<u64>, max_trailer_bytes: Option<u64>) -> Self {
         Self {
@@ -133,21 +133,21 @@ impl ConnectFrameObserver {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[derive(Debug)]
 pub(crate) struct StreamingRpcObserver {
     protocol: String,
     inner: StreamingRpcInner,
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[derive(Debug)]
 enum StreamingRpcInner {
     Grpc(GrpcFrameObserver),
     Connect(ConnectFrameObserver),
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 impl StreamingRpcObserver {
     pub(crate) fn protocol(&self) -> &str {
         self.protocol.as_str()
@@ -168,7 +168,7 @@ impl StreamingRpcObserver {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn streaming_rpc_protocol(
     headers: &HeaderMap,
     fallback: Option<&str>,
@@ -177,8 +177,8 @@ pub(crate) fn streaming_rpc_protocol(
         .filter(|protocol| matches!(protocol.as_str(), "grpc" | "grpc_web" | "connect"))
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
+#[cfg(feature = "http3")]
 pub(crate) fn streaming_rpc_observer(
     headers: &HeaderMap,
     fallback: Option<&str>,
@@ -197,7 +197,7 @@ pub(crate) fn streaming_rpc_observer(
     )
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn request_streaming_rpc_protocol(
     headers: &qpx_core::http_message::Headers,
 ) -> Option<String> {
@@ -205,7 +205,7 @@ pub(crate) fn request_streaming_rpc_protocol(
         .filter(|protocol| matches!(protocol.as_str(), "grpc" | "grpc_web" | "connect"))
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn request_streaming_rpc_observer(
     headers: &qpx_core::http_message::Headers,
     max_message_bytes: Option<u64>,
@@ -243,14 +243,14 @@ fn streaming_rpc_observer_for_protocol(
     Some(StreamingRpcObserver { protocol, inner })
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn is_connect_streaming_response(headers: &HeaderMap) -> bool {
     response_content_type(headers)
         .as_deref()
         .is_some_and(|value| rpc_protocol_from_content_type(value) == Some("connect"))
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn grpc_streaming_label(
     protocol: &str,
     request_messages: Option<usize>,

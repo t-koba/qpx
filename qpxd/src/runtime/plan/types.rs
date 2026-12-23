@@ -323,7 +323,7 @@ pub enum CompiledEdge {
 
 #[derive(Clone)]
 pub struct CompiledForwardEdge {
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     pub response_priority_enabled: bool,
     pub name: Arc<str>,
     pub listener: CompiledListenerSettings,
@@ -372,7 +372,7 @@ impl CompiledListenerSettings {
 
 #[derive(Clone)]
 pub struct CompiledReverseEdge {
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     pub response_priority_enabled: bool,
     pub name: Arc<str>,
     pub flags: PlanFlags,

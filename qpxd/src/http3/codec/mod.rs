@@ -1,10 +1,6 @@
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-use ::http::Request as Http1Request;
 use ::http::Response as Http1Response;
 use anyhow::{Result, anyhow};
 use http::header::COOKIE;
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-use qpx_core::http_message::Request;
 use qpx_http::protocol::semantics::{
     response_status_forbids_content_length, response_status_has_no_body,
 };
@@ -74,20 +70,6 @@ pub(crate) fn sanitize_interim_response_for_h3(
 // the fail-closed default; per-route guard `header_count` remains the policy
 // knob for stricter limits.
 pub(crate) const H3_MAX_HEADER_COUNT: usize = 128;
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[derive(Debug, thiserror::Error)]
-#[error("HTTP/3 request header fields exceeded configured limits")]
-struct H3HeaderCountTooLarge;
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-pub(crate) fn h3_request_to_owned<B>(mut req: Http1Request<B>) -> Result<Request<B>> {
-    if req.headers().len() > H3_MAX_HEADER_COUNT {
-        return Err(H3HeaderCountTooLarge.into());
-    }
-    *req.version_mut() = http::Version::HTTP_3;
-    Ok(Request::from_http(req))
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedH3ResponseHead {

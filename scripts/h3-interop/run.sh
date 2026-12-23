@@ -5,7 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${QPX_H3_INTEROP_OUT_DIR:-$ROOT_DIR/target/interop}"
 OUT_FILE="${QPX_H3_INTEROP_JSON:-$OUT_DIR/qpx-h3-matrix.json}"
 REQUESTED="${1:-all}"
-BACKENDS="${QPX_H3_INTEROP_BACKENDS:-h3 qpx_h3}"
 COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || printf unknown)"
 TESTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT_PARENT="$(dirname "$OUT_FILE")"
@@ -14,7 +13,7 @@ mkdir -p "$OUT_PARENT"
 rm -f "$OUT_FILE"
 TMP_ROWS="$(mktemp "${TMPDIR:-/tmp}/qpx-h3-rows.XXXXXX")"
 trap 'rm -f "$TMP_ROWS"' EXIT
-KNOWN_LIMITATION="aggregate repository suite pass; feature-gated tests vary by backend; not protocol-specific or external-interoperability evidence"
+KNOWN_LIMITATION="aggregate repository suite pass; not protocol-specific or external-interoperability evidence"
 
 # Opt-in qlog capture: when the caller sets a nonempty QPX_QLOG_DIR, each
 # backend/scenario row gets a fresh unique mktemp -d subdirectory
@@ -141,37 +140,31 @@ run_contract() {
   fi
 }
 
-for backend in $BACKENDS; do
-  case "$backend" in
-    h3) features="http3-backend-h3,tls-rustls,mitm$QLOG_FEATURE_SUFFIX" ;;
-    qpx_h3) features="http3-backend-qpx,tls-rustls,mitm$QLOG_FEATURE_SUFFIX" ;;
-    *) echo "unknown backend: $backend" >&2; exit 2 ;;
-  esac
-  case "$REQUESTED" in
-    all)
-      run_contract "$backend" "h3_streaming_e2e suite" \
-        "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
-      run_contract "$backend" "forward_e2e suite" \
-        "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
-      run_contract "$backend" "reverse_h3_e2e suite" \
-        "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
-      ;;
-    streaming)
-      run_contract "$backend" "h3_streaming_e2e suite" \
-        "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
-      ;;
-    connect)
-      run_contract "$backend" "forward_e2e suite" \
-        "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
-      ;;
-    reverse)
-      run_contract "$backend" "reverse_h3_e2e suite" \
-        "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
-      ;;
-    *) echo "unknown scenario: $REQUESTED" >&2; exit 2 ;;
-  esac
-done
-
+backend=qpx_h3
+features="http3,mitm$QLOG_FEATURE_SUFFIX"
+case "$REQUESTED" in
+  all)
+    run_contract "$backend" "h3_streaming_e2e suite" \
+      "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
+    run_contract "$backend" "forward_e2e suite" \
+      "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
+    run_contract "$backend" "reverse_h3_e2e suite" \
+      "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
+    ;;
+  streaming)
+    run_contract "$backend" "h3_streaming_e2e suite" \
+      "cargo test -p qpxd --test h3_streaming_e2e --locked --features $features -- --test-threads=1"
+    ;;
+  connect)
+    run_contract "$backend" "forward_e2e suite" \
+      "cargo test -p qpxd --test forward_e2e --locked --features $features -- --test-threads=1"
+    ;;
+  reverse)
+    run_contract "$backend" "reverse_h3_e2e suite" \
+      "cargo test -p qpxd --test reverse_h3_e2e --locked --features $features -- --test-threads=1"
+    ;;
+  *) echo "unknown scenario: $REQUESTED" >&2; exit 2 ;;
+esac
 mkdir -p "$OUT_DIR"
 if ! write_matrix; then
   echo "failed to write H3 interoperability matrix" >&2

@@ -1,9 +1,9 @@
 use super::*;
-#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+#[cfg(all(feature = "auth-basic", feature = "http3"))]
 use base64::Engine;
 use bytes::Buf;
 
-#[cfg(any(feature = "http3-backend-qpx", feature = "http3-backend-h3"))]
+#[cfg(feature = "http3")]
 fn forward_h3_edge_config(tcp_port: u16, udp_port: u16, state_dir_yaml: &str) -> String {
     format!(
         r#"edges:
@@ -24,11 +24,7 @@ state_dir: {state_dir_yaml}
     )
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -> Result<()> {
     let deadline = Duration::from_secs(5);
@@ -144,13 +140,8 @@ async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -
 }
 
 // When both features are enabled, qpxd selects the qpx-h3 listener.
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[tokio::test]
-async fn forward_h3_standard_connect_incremental_concurrency_limit() -> Result<()> {
-    assert_classic_connect_incremental_concurrency_limit().await
-}
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn forward_h3_qpx_connect_incremental_concurrency_limit() -> Result<()> {
     assert_classic_connect_incremental_concurrency_limit().await
@@ -256,13 +247,8 @@ runtime:
 // CONNECT-UDP exercises the dedicated UDP handlers (standard/udp.rs and
 // qpx/connect/udp.rs), not the classic CONNECT path above. Both backends must
 // signal an Incremental concurrency rejection on the wire.
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[tokio::test]
-async fn forward_h3_standard_connect_udp_incremental_concurrency_limit() -> Result<()> {
-    assert_connect_udp_incremental_concurrency_limit().await
-}
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn forward_h3_qpx_connect_udp_incremental_concurrency_limit() -> Result<()> {
     assert_connect_udp_incremental_concurrency_limit().await
@@ -484,11 +470,7 @@ runtime:
     Ok(())
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_h3_qpx_connect_tcp_streams_data_and_both_fin_signals() -> Result<()> {
     let dir = temp_dir("qpxd-forward-qpx-connect-tcp-e2e")?;
@@ -637,7 +619,7 @@ runtime:
 }
 
 #[cfg(all(
-    feature = "http3-backend-qpx",
+    feature = "http3",
     feature = "tls-rustls",
     feature = "mitm",
     feature = "auth-basic"
@@ -804,11 +786,7 @@ runtime:
     Ok(())
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_h3_qpx_extended_connect_websocket_smoke() -> Result<()> {
     let (upstream_addr, upstream_client_config, upstream_task) =
@@ -1158,9 +1136,8 @@ runtime:
     Ok(())
 }
 
-// Runs against the selected backend: stock h3 by default, qpx-h3 with
-// --features http3-backend-qpx. A response reset, not merely a relay log or
-// connection failure, is the observable result of malformed capsule EOF.
+// A response reset, not merely a relay log or connection failure, is the
+// observable result of malformed capsule EOF.
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forward_h3_connect_udp_capsule_eof() -> Result<()> {
@@ -1291,11 +1268,7 @@ runtime:
     Ok(())
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 async fn assert_qpx_test_tunnel_echo(
     handler: QpxH3NonWebSocketTunnelEchoHandler,
     dir_name: &str,
@@ -1367,11 +1340,7 @@ async fn assert_qpx_test_tunnel_echo(
     Ok(())
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 pub(super) async fn forward_h3_qpx_non_websocket_extended_connect_direct() -> Result<()> {
     assert_qpx_test_tunnel_echo(
@@ -1420,7 +1389,7 @@ runtime:
 }
 
 #[cfg(all(
-    feature = "http3-backend-qpx",
+    feature = "http3",
     feature = "tls-rustls",
     feature = "mitm",
     feature = "auth-basic"
@@ -1497,839 +1466,19 @@ runtime:
 // Standard-backend generic extended CONNECT (RFC 9220 websocket) E2E. Uses the
 // stock h3 0.0.9 crate on both ends (no qpx-h3) and sends no Sec-WebSocket-*
 // headers to prove the generic relay performs no WebSocket validation.
-#[cfg(all(
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx"),
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_standard_extended_connect_websocket_smoke() -> Result<()> {
-    let deadline = Duration::from_secs(5);
-
-    // Local H3 origin: accepts one websocket extended CONNECT per upstream QUIC
-    // connection, records :protocol + handshake header, echoes client bytes
-    // then sends its own. Critically, the origin KEEPS its H3 connection open
-    // after the CONNECT stream ends (it finishes only the stream, then waits
-    // for the proxy to tear down its side): the proxy must still release its
-    // upstream connection driver promptly. Before the seq678 fix the handler
-    // awaited its connection driver while retaining the last `SendRequest`, so
-    // `poll_close` never completed and the handler hung whenever the origin
-    // kept the connection open like this.
-    let certified =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])?;
-    let cert_der = certified.cert.der().clone();
-    let key_der = certified.signing_key.serialize_der();
-    let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
-    let mut server_tls =
-        quinn::rustls::ServerConfig::builder_with_provider(provider.clone().into())
-            .with_protocol_versions(&[&quinn::rustls::version::TLS13])
-            .map_err(|_| anyhow!("origin tls versions"))?
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert_der],
-                quinn::rustls::pki_types::PrivateKeyDer::Pkcs8(
-                    quinn::rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
-                ),
-            )?;
-    server_tls.alpn_protocols = vec![b"h3".to_vec()];
-    server_tls.max_early_data_size = 0;
-    let server_config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(
-        quinn::crypto::rustls::QuicServerConfig::try_from(server_tls)
-            .map_err(|_| anyhow!("origin quic tls"))?,
-    ));
-    let origin_endpoint =
-        quinn::Endpoint::server(server_config, SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    let origin_addr = origin_endpoint.local_addr()?;
-    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<(String, Option<String>)>();
-    let (upstream_closed_tx, upstream_closed_rx) = tokio::sync::oneshot::channel::<()>();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let origin_task = tokio::spawn(async move {
-        let mut seen_tx = Some(seen_tx);
-        let mut upstream_closed_tx = Some(upstream_closed_tx);
-        let inner: Result<()> = async {
-            // Serve two sequential tunnels: the first proves the relay plus
-            // upstream release, the second proves the proxy still forwards
-            // afterwards. The proxy dials a fresh upstream QUIC connection per
-            // downstream CONNECT, so accept one connection per iteration.
-            for first in [true, false] {
-                let incoming = timeout(deadline, origin_endpoint.accept())
-                    .await
-                    .map_err(|_| anyhow!("origin accept timeout"))?
-                    .ok_or_else(|| anyhow!("origin endpoint closed"))?;
-                let conn = timeout(deadline, incoming)
-                    .await
-                    .map_err(|_| anyhow!("origin handshake timeout"))??;
-                let mut builder = ::h3::server::builder();
-                builder.enable_extended_connect(true);
-                let mut h3_conn = builder
-                    .build::<_, Bytes>(h3_quinn::Connection::new(conn))
-                    .await
-                    .map_err(|e| anyhow!("origin h3 build: {e}"))?;
-                let resolver = timeout(deadline, h3_conn.accept())
-                    .await
-                    .map_err(|_| anyhow!("origin request accept timeout"))?
-                    .map_err(|e| anyhow!("origin accept: {e}"))?
-                    .ok_or_else(|| anyhow!("origin got GOAWAY"))?;
-                let (req, mut stream) = timeout(deadline, resolver.resolve_request())
-                    .await
-                    .map_err(|_| anyhow!("origin resolve timeout"))?
-                    .map_err(|e| anyhow!("origin resolve: {e}"))?;
-                anyhow::ensure!(req.method() == http::Method::CONNECT, "origin method");
-                let protocol = req
-                    .extensions()
-                    .get::<::h3::ext::Protocol>()
-                    .copied()
-                    .map(|p| p.as_str().to_string())
-                    .unwrap_or_default();
-                let handshake = req
-                    .headers()
-                    .get("x-ws-handshake")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
-                if first && let Some(tx) = seen_tx.take() {
-                    let _ = tx.send((protocol, handshake));
-                }
-                stream
-                    .send_response(
-                        http::Response::builder()
-                            .status(http::StatusCode::OK)
-                            .body(())?,
-                    )
-                    .await
-                    .map_err(|e| anyhow!("origin response: {e}"))?;
-                let chunk = timeout(deadline, stream.recv_data())
-                    .await
-                    .map_err(|_| anyhow!("origin recv timeout"))?
-                    .map_err(|e| anyhow!("origin recv: {e}"))?
-                    .ok_or_else(|| anyhow!("origin missing client data"))?;
-                let mut chunk = chunk;
-                let data = chunk.copy_to_bytes(chunk.remaining()).to_vec();
-                stream
-                    .send_data(Bytes::from(data))
-                    .await
-                    .map_err(|e| anyhow!("origin echo: {e}"))?;
-                stream
-                    .send_data(Bytes::from_static(b"origin-to-client"))
-                    .await
-                    .map_err(|e| anyhow!("origin send: {e}"))?;
-                timeout(deadline, async {
-                    while let Some(mut c) = stream
-                        .recv_data()
-                        .await
-                        .map_err(|e| anyhow!("origin drain: {e}"))?
-                    {
-                        let _ = c.copy_to_bytes(c.remaining());
-                    }
-                    Ok::<_, anyhow::Error>(())
-                })
-                .await
-                .map_err(|_| anyhow!("origin drain timeout"))??;
-                stream
-                    .finish()
-                    .await
-                    .map_err(|e| anyhow!("origin finish: {e}"))?;
-                // Hold the H3 connection open on every tunnel: only the
-                // stream is finished. The proxy dropping its last upstream
-                // `SendRequest` closes its side with H3_NO_ERROR, which
-                // resolves this pending accept (with an error or GOAWAY
-                // shutdown). Never resolving means the proxy retained its
-                // sender while awaiting its driver (seq678). Holding also
-                // keeps the origin from racing the proxy's read of the
-                // trailing stream data with a connection close.
-                let _ = timeout(deadline, h3_conn.accept()).await.map_err(|_| {
-                    anyhow!("proxy kept its upstream H3 connection open after the tunnel ended")
-                })?;
-                if first && let Some(tx) = upstream_closed_tx.take() {
-                    let _ = tx.send(());
-                }
-                // `h3_conn` drops here; the endpoint stays alive for the next
-                // upstream connection.
-            }
-            // Keep the endpoint alive until the test ends so "kept open" is
-            // real for the whole run; the test signals shutdown below.
-            let _ = shutdown_rx.await;
-            Ok(())
-        }
-        .await;
-        inner
-    });
-
-    // qpxd forward proxy with the standard (generic h3) backend.
-    let dir = temp_dir("qpxd-forward-standard-extended-connect-e2e")?;
-    let state_dir = dir.join("state");
-    fs::create_dir_all(&state_dir)?;
-    let cfg = dir.join("forward-standard-extended-connect.yaml");
-    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
-        &cfg,
-        dir.join("forward-standard-extended-connect.log"),
-        |tcp_port, udp_port| {
-            let state_dir_yaml = yaml_quote_path(&state_dir);
-            format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-    connect_udp:
-      enabled: true
-state_dir: {state_dir_yaml}
-runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false"#,
-            )
-        },
-    )?;
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
-    let mut client_endpoint = build_quinn_client_endpoint()?;
-    client_endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let connection = timeout(
-        deadline,
-        client_endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await??;
-    let mut builder = ::h3::client::builder();
-    builder.enable_extended_connect(true);
-    let (mut h3_conn, mut sender) = builder
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(connection))
-        .await?;
-    let driver = tokio::spawn(async move {
-        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
-    });
-
-    // Minimal generic headers: no Sec-WebSocket-* proves no validator runs.
-    let mut request = http::Request::builder()
-        .method(http::Method::CONNECT)
-        .uri(format!("https://127.0.0.1:{}/extended", origin_addr.port()))
-        .header("x-ws-handshake", "handshake-through-proxy")
-        .body(())?;
-    request
-        .extensions_mut()
-        .insert(::h3::ext::Protocol::WEBSOCKET);
-    let mut stream = timeout(deadline, sender.send_request(request)).await??;
-    let response = timeout(deadline, stream.recv_response()).await??;
-    assert_eq!(response.status(), http::StatusCode::OK);
-
-    stream
-        .send_data(Bytes::from_static(b"client-to-origin"))
-        .await?;
-    let echo = timeout(deadline, stream.recv_data())
-        .await
-        .map_err(|_| anyhow!("timed out waiting for echo"))??
-        .ok_or_else(|| anyhow!("missing extended CONNECT echo"))?;
-    let mut echo = echo;
-    assert_eq!(
-        echo.copy_to_bytes(echo.remaining()),
-        Bytes::from_static(b"client-to-origin")
-    );
-
-    let from_origin = timeout(deadline, stream.recv_data())
-        .await
-        .map_err(|_| anyhow!("timed out waiting for origin data"))??
-        .ok_or_else(|| anyhow!("missing origin data"))?;
-    let mut from_origin = from_origin;
-    assert_eq!(
-        from_origin.copy_to_bytes(from_origin.remaining()),
-        Bytes::from_static(b"origin-to-client")
-    );
-
-    stream.finish().await?;
-    let tail = timeout(deadline, stream.recv_data()).await??;
-    assert!(tail.is_none(), "expected clean FIN, got trailing data");
-
-    // The proxy must have released its upstream connection even though the
-    // origin kept the H3 connection open: without the fix the handler awaits
-    // its driver forever and this times out.
-    timeout(deadline, upstream_closed_rx)
-        .await
-        .map_err(|_| {
-            anyhow!("proxy did not release its upstream H3 connection after the tunnel ended")
-        })?
-        .map_err(|_| anyhow!("origin ended before reporting upstream release"))?;
-
-    // A second tunnel through the same proxy connection must still work,
-    // proving the first handler released its resources.
-    let mut second = http::Request::builder()
-        .method(http::Method::CONNECT)
-        .uri(format!("https://127.0.0.1:{}/extended", origin_addr.port()))
-        .header("x-ws-handshake", "second-tunnel")
-        .body(())?;
-    second
-        .extensions_mut()
-        .insert(::h3::ext::Protocol::WEBSOCKET);
-    let mut stream = timeout(deadline, sender.send_request(second)).await??;
-    let response = timeout(deadline, stream.recv_response()).await??;
-    assert_eq!(response.status(), http::StatusCode::OK);
-
-    stream
-        .send_data(Bytes::from_static(b"client-to-origin-2"))
-        .await?;
-    let echo = timeout(deadline, stream.recv_data())
-        .await
-        .map_err(|_| anyhow!("timed out waiting for second echo"))??
-        .ok_or_else(|| anyhow!("missing second extended CONNECT echo"))?;
-    let mut echo = echo;
-    assert_eq!(
-        echo.copy_to_bytes(echo.remaining()),
-        Bytes::from_static(b"client-to-origin-2")
-    );
-
-    let from_origin = timeout(deadline, stream.recv_data())
-        .await
-        .map_err(|_| anyhow!("timed out waiting for second origin data"))??
-        .ok_or_else(|| anyhow!("missing second origin data"))?;
-    let mut from_origin = from_origin;
-    assert_eq!(
-        from_origin.copy_to_bytes(from_origin.remaining()),
-        Bytes::from_static(b"origin-to-client")
-    );
-
-    stream.finish().await?;
-    let tail = timeout(deadline, stream.recv_data()).await??;
-    assert!(tail.is_none(), "expected clean FIN, got trailing data");
-
-    let (seen_protocol, seen_handshake) = timeout(deadline, seen_rx)
-        .await
-        .map_err(|_| anyhow!("origin did not record request"))?
-        .map_err(|_| anyhow!("origin sender dropped"))?;
-    assert_eq!(seen_protocol, "websocket");
-    assert_eq!(seen_handshake.as_deref(), Some("handshake-through-proxy"));
-
-    driver.abort();
-    let _ = driver.await;
-    let _ = shutdown_tx.send(());
-    timeout(deadline, origin_task)
-        .await
-        .map_err(|_| anyhow!("origin task timeout"))?
-        .map_err(|e| anyhow!("origin join: {e}"))??;
-    client_endpoint.close(0u32.into(), b"done");
-    Ok(())
-}
 
 // Non-2xx sibling of the smoke above: the origin rejects the extended CONNECT
 // with 403 yet still KEEPS its H3 connection open. The proxy must deliver the
 // error response downstream and still release its upstream driver; before the
 // seq678 fix the non-success teardown path awaited the driver while retaining
 // the sender and hung the same way.
-#[cfg(all(
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx"),
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_standard_extended_connect_error_releases_upstream() -> Result<()> {
-    let deadline = Duration::from_secs(5);
 
-    let certified =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])?;
-    let cert_der = certified.cert.der().clone();
-    let key_der = certified.signing_key.serialize_der();
-    let provider = quinn::rustls::crypto::aws_lc_rs::default_provider();
-    let mut server_tls =
-        quinn::rustls::ServerConfig::builder_with_provider(provider.clone().into())
-            .with_protocol_versions(&[&quinn::rustls::version::TLS13])
-            .map_err(|_| anyhow!("origin tls versions"))?
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert_der],
-                quinn::rustls::pki_types::PrivateKeyDer::Pkcs8(
-                    quinn::rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
-                ),
-            )?;
-    server_tls.alpn_protocols = vec![b"h3".to_vec()];
-    server_tls.max_early_data_size = 0;
-    let server_config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(
-        quinn::crypto::rustls::QuicServerConfig::try_from(server_tls)
-            .map_err(|_| anyhow!("origin quic tls"))?,
-    ));
-    let origin_endpoint =
-        quinn::Endpoint::server(server_config, SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    let origin_addr = origin_endpoint.local_addr()?;
-    let (upstream_closed_tx, upstream_closed_rx) = tokio::sync::oneshot::channel::<()>();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let origin_task = tokio::spawn(async move {
-        let mut upstream_closed_tx = Some(upstream_closed_tx);
-        let serve: Result<()> = async {
-            // Two sequential rejections: the first proves the error path
-            // releases upstream, the second proves the proxy still forwards.
-            for first in [true, false] {
-                let incoming = timeout(deadline, origin_endpoint.accept())
-                    .await
-                    .map_err(|_| anyhow!("origin accept timeout"))?
-                    .ok_or_else(|| anyhow!("origin endpoint closed"))?;
-                let conn = timeout(deadline, incoming)
-                    .await
-                    .map_err(|_| anyhow!("origin handshake timeout"))??;
-                let mut builder = ::h3::server::builder();
-                builder.enable_extended_connect(true);
-                let mut h3_conn = builder
-                    .build::<_, Bytes>(h3_quinn::Connection::new(conn))
-                    .await
-                    .map_err(|e| anyhow!("origin h3 build: {e}"))?;
-                let resolver = timeout(deadline, h3_conn.accept())
-                    .await
-                    .map_err(|_| anyhow!("origin request accept timeout"))?
-                    .map_err(|e| anyhow!("origin accept: {e}"))?
-                    .ok_or_else(|| anyhow!("origin got GOAWAY"))?;
-                let (req, mut stream) = timeout(deadline, resolver.resolve_request())
-                    .await
-                    .map_err(|_| anyhow!("origin resolve timeout"))?
-                    .map_err(|e| anyhow!("origin resolve: {e}"))?;
-                anyhow::ensure!(req.method() == http::Method::CONNECT, "origin method");
-                anyhow::ensure!(
-                    req.extensions()
-                        .get::<::h3::ext::Protocol>()
-                        .copied()
-                        .map(|p| p.as_str().to_string())
-                        .as_deref()
-                        == Some("websocket"),
-                    "origin protocol",
-                );
-                stream
-                    .send_response(
-                        http::Response::builder()
-                            .status(http::StatusCode::FORBIDDEN)
-                            .body(())?,
-                    )
-                    .await
-                    .map_err(|e| anyhow!("origin response: {e}"))?;
-                // End the stream so the proxy's error-body read completes,
-                // but keep the H3 connection itself open.
-                stream
-                    .finish()
-                    .await
-                    .map_err(|e| anyhow!("origin finish: {e}"))?;
-                // Hold the H3 connection open on every rejection: only the
-                // stream is finished. The proxy dropping its last upstream
-                // `SendRequest` closes its side with H3_NO_ERROR, which
-                // resolves this pending accept. Holding also keeps the
-                // origin from racing the proxy's read of the 403 with a
-                // connection close.
-                let _ = timeout(deadline, h3_conn.accept()).await.map_err(|_| {
-                    anyhow!("proxy kept its upstream H3 connection open after the 403")
-                })?;
-                if first && let Some(tx) = upstream_closed_tx.take() {
-                    let _ = tx.send(());
-                }
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(e) = &serve {
-            eprintln!("ORIGIN ERROR: {e:?}");
-            return serve;
-        }
-        let _ = shutdown_rx.await;
-        serve
-    });
-
-    let dir = temp_dir("qpxd-forward-standard-extended-connect-error-e2e")?;
-    let state_dir = dir.join("state");
-    fs::create_dir_all(&state_dir)?;
-    let cfg = dir.join("forward-standard-extended-connect-error.yaml");
-    let (_tcp_port, udp_port, qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
-        &cfg,
-        dir.join("forward-standard-extended-connect-error.log"),
-        |tcp_port, udp_port| {
-            let state_dir_yaml = yaml_quote_path(&state_dir);
-            format!(
-                r#"edges:
-- kind: forward
-  name: forward-h3
-  listen: 127.0.0.1:{tcp_port}
-  default_action:
-    type: direct
-  tls_inspection:
-    enabled: true
-    verify_upstream: false
-  rules: []
-  http3:
-    enabled: true
-    listen: 127.0.0.1:{udp_port}
-    connect_udp:
-      enabled: true
-state_dir: {state_dir_yaml}
-runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false"#,
-            )
-        },
-    )?;
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
-    let mut client_endpoint = build_quinn_client_endpoint()?;
-    client_endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let connection = timeout(
-        deadline,
-        client_endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await??;
-    let mut builder = ::h3::client::builder();
-    builder.enable_extended_connect(true);
-    let (mut h3_conn, mut sender) = builder
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(connection))
-        .await?;
-    let driver = tokio::spawn(async move {
-        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
-    });
-
-    let mut upstream_closed_rx = Some(upstream_closed_rx);
-    for attempt in ["first-403", "second-403"] {
-        let mut request = http::Request::builder()
-            .method(http::Method::CONNECT)
-            .uri(format!(
-                "https://127.0.0.1:{}/forbidden",
-                origin_addr.port()
-            ))
-            .header("x-ws-handshake", attempt)
-            .body(())?;
-        request
-            .extensions_mut()
-            .insert(::h3::ext::Protocol::WEBSOCKET);
-        let mut stream = timeout(deadline, sender.send_request(request)).await??;
-        let response = timeout(deadline, stream.recv_response()).await??;
-        assert_eq!(
-            response.status(),
-            http::StatusCode::FORBIDDEN,
-            "{}",
-            qpxd.log_tail()
-        );
-        // The error body must terminate: the proxy finished its upstream
-        // read and its downstream send.
-        let tail = timeout(deadline, stream.recv_data())
-            .await
-            .map_err(|_| anyhow!("timed out waiting for 403 stream end"))??;
-        assert!(tail.is_none(), "expected clean FIN, got trailing data");
-        if attempt == "first-403" {
-            let rx = upstream_closed_rx
-                .take()
-                .ok_or_else(|| anyhow!("upstream release already awaited"))?;
-            timeout(deadline, rx)
-                .await
-                .map_err(|_| {
-                    anyhow!("proxy did not release its upstream H3 connection after the 403")
-                })?
-                .map_err(|_| anyhow!("origin ended before reporting upstream release"))?;
-        }
-    }
-
-    driver.abort();
-    let _ = driver.await;
-    let _ = shutdown_tx.send(());
-    timeout(deadline, origin_task)
-        .await
-        .map_err(|_| anyhow!("origin task timeout"))?
-        .map_err(|e| anyhow!("origin join: {e}"))??;
-    client_endpoint.close(0u32.into(), b"done");
-    Ok(())
-}
-
-// Opt-in downstream H3 age cap (standard backend): expiry never interrupts an
+// Opt-in downstream H3 age cap: expiry never interrupts an
 // in-flight stream, then closes the connection instead of accepting more.
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_standard_max_connection_duration_drains_gracefully() -> Result<()> {
-    let deadline = Duration::from_secs(10);
-    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin_addr = origin.local_addr()?;
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = origin.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let head = match common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline)
-                    .await
-                {
-                    Ok(head) => head,
-                    Err(_) => return,
-                };
-                let path = String::from_utf8_lossy(&head)
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
-                if path == "/slow" {
-                    tokio::time::sleep(Duration::from_millis(3000)).await;
-                }
-                let _ = stream
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nSLOW",
-                    )
-                    .await;
-            });
-        }
-    });
 
-    let dir = tempfile::tempdir()?;
-    let state_dir = dir.path().join("state");
-    fs::create_dir_all(&state_dir)?;
-    let state_dir_yaml = yaml_quote_path(&state_dir);
-    let (_tcp_port, udp_port, _qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports(
-        &dir.path().join("forward-h3-age.yaml"),
-        dir.path().join("forward-h3-age.log"),
-        |tcp_port, udp_port| {
-            format!(
-                "{}{}",
-                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
-                r#"runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false
-  max_connection_duration_ms: 2000"#,
-            )
-        },
-    )?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
+// Idle H3 connections close at the age cap without a new request.
 
-    let mut endpoint = build_quinn_client_endpoint()?;
-    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let quinn_conn = timeout(
-        deadline,
-        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await
-    .context("connect to the forward HTTP/3 listener")??;
-    let (mut h3_conn, mut sender) = ::h3::client::builder()
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(quinn_conn.clone()))
-        .await?;
-    let driver = tokio::spawn(async move {
-        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
-    });
-
-    // Slow request is in flight when the 200 ms cap passes; it must complete.
-    let mut slow = timeout(
-        deadline,
-        sender.send_request(
-            http::Request::builder()
-                .method(http::Method::GET)
-                .uri(format!("http://{origin_addr}/slow"))
-                .header(http::header::HOST, origin_addr.to_string())
-                .header(http::header::CONTENT_LENGTH, "0")
-                .body(())?,
-        ),
-    )
-    .await??;
-    slow.finish().await?;
-    let response = timeout(deadline, slow.recv_response()).await??;
-    assert_eq!(response.status(), http::StatusCode::OK);
-    let mut body = Vec::new();
-    while let Some(mut chunk) = timeout(deadline, slow.recv_data()).await?? {
-        body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
-    }
-    assert_eq!(body, b"SLOW");
-
-    // The connection outlived the cap while the first stream was in flight;
-    // no new stream may be accepted after expiry.
-    let second = timeout(deadline, async {
-        let mut stream = sender
-            .send_request(
-                http::Request::builder()
-                    .method(http::Method::GET)
-                    .uri(format!("http://{origin_addr}/fast"))
-                    .header(http::header::HOST, origin_addr.to_string())
-                    .header(http::header::CONTENT_LENGTH, "0")
-                    .body(())?,
-            )
-            .await?;
-        stream.finish().await?;
-        let response = stream.recv_response().await?;
-        let mut body = Vec::new();
-        while let Some(mut chunk) = stream.recv_data().await? {
-            use bytes::Buf;
-            body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
-        }
-        anyhow::Ok((response.status(), body))
-    })
-    .await;
-    if let Ok(Ok((status, _))) = second {
-        anyhow::bail!("expired H3 connection accepted a new stream: {status}")
-    }
-    // The expired connection closes once in-flight work finishes.
-    timeout(deadline, async {
-        while quinn_conn.close_reason().is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .context("expired H3 connection did not close")?;
-    driver.abort();
-    let _ = driver.await;
-    Ok(())
-}
-
-// Idle standard-backend H3 connections close at the age cap without a new request.
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_standard_max_connection_duration_closes_idle() -> Result<()> {
-    let deadline = Duration::from_secs(10);
-    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin_addr = origin.local_addr()?;
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = origin.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let head = match common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline)
-                    .await
-                {
-                    Ok(head) => head,
-                    Err(_) => return,
-                };
-                let _ = head;
-                let _ = stream
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nFAST",
-                    )
-                    .await;
-            });
-        }
-    });
-
-    let dir = tempfile::tempdir()?;
-    let state_dir = dir.path().join("state");
-    fs::create_dir_all(&state_dir)?;
-    let state_dir_yaml = yaml_quote_path(&state_dir);
-    let (_tcp_port, udp_port, _qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports(
-        &dir.path().join("forward-h3-age-idle.yaml"),
-        dir.path().join("forward-h3-age-idle.log"),
-        |tcp_port, udp_port| {
-            format!(
-                "{}{}",
-                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
-                r#"runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false
-  max_connection_duration_ms: 2000"#,
-            )
-        },
-    )?;
-    tokio::time::sleep(Duration::from_millis(200)).await; // listener startup grace
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
-
-    let mut endpoint = build_quinn_client_endpoint()?;
-    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let quinn_conn = timeout(
-        deadline,
-        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await
-    .context("connect to the forward HTTP/3 listener")??;
-    let (mut h3_conn, mut sender) = ::h3::client::builder()
-        .build::<_, _, Bytes>(h3_quinn::Connection::new(quinn_conn.clone()))
-        .await?;
-    let driver = tokio::spawn(async move {
-        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
-    });
-    let mut stream = timeout(
-        deadline,
-        sender.send_request(
-            http::Request::builder()
-                .method(http::Method::GET)
-                .uri(format!("http://{origin_addr}/fast"))
-                .header(http::header::HOST, origin_addr.to_string())
-                .header(http::header::CONTENT_LENGTH, "0")
-                .body(())?,
-        ),
-    )
-    .await??;
-    stream.finish().await?;
-    let response = timeout(deadline, stream.recv_response()).await??;
-    assert_eq!(response.status(), http::StatusCode::OK);
-    // Send nothing more: expiry during the idle wait must close the connection.
-    timeout(deadline, async {
-        while quinn_conn.close_reason().is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .context("idle H3 connection did not close at the age cap")?;
-    driver.abort();
-    let _ = driver.await;
-    Ok(())
-}
-
-// Opt-in downstream H3 age cap (standard backend): a client that opens a
+// Opt-in downstream H3 age cap: a client that opens a
 // stream but withholds the request HEADERS stalls `resolve_request`; the age
 // deadline is also raced during resolution, so the connection still closes
 // instead of hanging.
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forward_h3_standard_max_connection_duration_expires_stalled_header() -> Result<()> {
-    let deadline = Duration::from_secs(10);
-    let dir = tempfile::tempdir()?;
-    let state_dir = dir.path().join("state");
-    fs::create_dir_all(&state_dir)?;
-    let state_dir_yaml = yaml_quote_path(&state_dir);
-    let (_tcp_port, udp_port, _qpxd) = spawn_qpxd_on_random_tcp_udp_ports(
-        &dir.path().join("forward-h3-age-stalled.yaml"),
-        dir.path().join("forward-h3-age-stalled.log"),
-        |tcp_port, udp_port| {
-            format!(
-                "{}{}",
-                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
-                r#"runtime:
-  acceptor_tasks_per_listener: 1
-  reuse_port: false
-  max_connection_duration_ms: 2000"#,
-            )
-        },
-    )?;
-    tokio::time::sleep(Duration::from_millis(200)).await; // listener startup grace
-    let ca_cert = state_dir.join("ca.crt");
-    wait_for_file(&ca_cert).await?;
-
-    let mut endpoint = build_quinn_client_endpoint()?;
-    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
-    let quinn_conn = timeout(
-        deadline,
-        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
-    )
-    .await
-    .context("connect to the forward HTTP/3 listener")??;
-
-    // Open a request stream but send only the HEADERS frame-type byte; the
-    // frame length and payload never arrive, so header resolution stalls.
-    // The stream must be accepted (not merely opened) for the test to cover
-    // the resolution race: the arriving STREAM frame makes it visible.
-    let opened = tokio::time::Instant::now();
-    let (mut send, _recv) = quinn_conn.open_bi().await?;
-    send.write_all(&[0x01]).await?;
-
-    // The stalled resolution must not hang the connection: the age cap fires
-    // and the server closes the connection.
-    timeout(deadline, async {
-        while quinn_conn.close_reason().is_none() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .context("stalled H3 header stream did not expire at the age cap")?;
-    // The close must wait for the cap rather than failing instantly: a
-    // generous one-sided lower bound guards against vacuous passes.
-    assert!(
-        opened.elapsed() >= Duration::from_secs(1),
-        "stalled H3 header stream closed before the age cap could fire"
-    );
-    endpoint.close(0u32.into(), b"done");
-    Ok(())
-}

@@ -130,20 +130,6 @@ fn empty_interim_response<R>(response: R) -> (InterimList, R) {
     (Vec::new(), response)
 }
 
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(super) async fn handle_request(
-    req: Request<Body>,
-    reverse: super::ReloadableReverse,
-    conn: ReverseConnInfo,
-) -> Result<OwnerResponse<Body>, Infallible> {
-    let (_, response) = handle_request_with_interim(req, reverse, conn).await?;
-    Ok(response)
-}
-
 #[cfg(any(feature = "http3", test))]
 pub(super) async fn handle_request_with_interim(
     req: Request<Body>,

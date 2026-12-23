@@ -122,7 +122,7 @@ pub(super) fn parse_grpc_web_trailer_block(raw: &[u8]) -> Result<HeaderMap> {
 /// streaming envelope carries `{"error":{"code","message"},"metadata":{...}}`
 /// and omits `error` entirely on success. User metadata keys map to repeated
 /// trailer values; the reserved protocol names never come from metadata.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) fn parse_connect_end_stream_metadata(raw: &[u8]) -> Result<HeaderMap> {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 

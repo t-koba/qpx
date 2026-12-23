@@ -1,9 +1,9 @@
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) mod admission;
 pub(super) mod parse;
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 pub(crate) mod tcp;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) mod udp_direct;
 
 use crate::http::dispatch::{DispatchConnectRuleContextInput, build_dispatch_connect_rule_context};
@@ -70,8 +70,8 @@ pub(super) fn finalize_h3_connect_response(
     )
 }
 
-/// Builds a successful HTTP/3 CONNECT response head for either backend.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+/// Builds a successful HTTP/3 CONNECT response head.
+#[cfg(feature = "http3")]
 pub(super) fn build_h3_connect_success_head(
     proxy_name: &str,
     request_method: &http::Method,
@@ -104,7 +104,7 @@ pub(super) fn build_h3_connect_success_head(
 }
 
 /// Finalizes an owner-backed local response without exporting its head.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) fn finalize_h3_connect_owner_response(
     proxy_name: &str,
     mut response: qpx_core::http_message::Response<qpx_http::body::Body>,
@@ -122,7 +122,7 @@ pub(super) fn finalize_h3_connect_owner_response(
 }
 
 /// Normalizes an upstream extended-CONNECT response head for downstream HTTP/3.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) fn finalize_h3_connect_head_response(
     response: http::Response<()>,
     proxy_name: &str,
@@ -154,10 +154,7 @@ pub(super) fn finalize_h3_connect_head_response(
 }
 
 /// Finalizes a local auth-policy response without applying response-header controls.
-#[cfg(all(
-    feature = "auth-basic",
-    any(feature = "http3-backend-h3", feature = "http3-backend-qpx")
-))]
+#[cfg(all(feature = "auth-basic", feature = "http3"))]
 pub(super) fn finalize_h3_connect_auth_response(
     proxy_name: &str,
     response: qpx_core::http_message::Response<qpx_http::body::Body>,
@@ -203,29 +200,6 @@ pub(super) fn emit_h3_connect_audit(ctx: &H3ConnectAuditContext<'_>, status: u16
         },
         ctx.log_context,
     );
-}
-
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-mod standard;
-
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(in crate::forward::h3) use standard::{handle_h3_connect, handle_h3_extended_connect};
-
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(in crate::forward::h3) mod udp {
-    pub(in crate::forward::h3) use super::standard::udp::handle_h3_connect_udp;
 }
 
 /// Forwards valid UDP datagrams carried in complete CONNECT-UDP capsules.
@@ -444,7 +418,7 @@ requests: { quota: { interval_secs: 60, amount: 1 } }",
     }
 }
 
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 mod head_response_tests {
     use super::{finalize_h3_connect_head_response, finalize_h3_connect_response};
     use crate::http3::codec::{h1_headers_to_http, http_headers_to_h1};
@@ -552,11 +526,7 @@ mod head_response_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "auth-basic",
-    any(feature = "http3-backend-h3", feature = "http3-backend-qpx")
-))]
+#[cfg(all(test, feature = "auth-basic", feature = "http3"))]
 mod auth_response_tests {
     use super::finalize_h3_connect_auth_response;
     use crate::http::protocol::l7::finalize_response_with_headers;

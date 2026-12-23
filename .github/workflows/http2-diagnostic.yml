@@ -40,7 +40,7 @@ jobs:
         run: |
           pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
           test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
-          cargo build -p qpxd --release --locked --features http3-backend-qpx
+          cargo build -p qpxd --release --locked
           # Match ci.yml: the fixed reference is built without deny-warnings
           # so new toolchain lints do not prevent measuring the pinned release.
           (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)

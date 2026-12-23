@@ -32,11 +32,7 @@ pub fn build_h3_test_client_config(ca_cert_pem: &Path) -> Result<quinn::ClientCo
 }
 
 /// Successful response head for an extended CONNECT stream.
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[allow(dead_code, reason = "used only by the extended-CONNECT test binaries")]
 pub fn ok_qpx_response_head(capsule_protocol: bool) -> http::Response<()> {
     let mut response = http::Response::builder()
@@ -53,11 +49,7 @@ pub fn ok_qpx_response_head(capsule_protocol: bool) -> http::Response<()> {
 }
 
 /// Stops the tasks owned by an extended CONNECT stream.
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[allow(dead_code, reason = "used only by the extended-CONNECT test binaries")]
 pub async fn shutdown_qpx_extended_stream(mut stream: qpx_h3::ExtendedConnectStream) -> Result<()> {
     let _ = stream.request_stream.finish().await;

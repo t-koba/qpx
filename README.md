@@ -27,17 +27,12 @@ qpx runs continuous performance regression tests. These CI results are used to d
 
 - **Forward proxy**: HTTP/HTTPS, CONNECT, rules, optional built-in auth,
   upstream proxy chaining, and FTP-over-HTTP. WebSocket uses HTTP/1.1 Upgrade,
-  HTTP/2 extended CONNECT, or HTTP/3 extended CONNECT with either backend.
-  The default `http3-backend-qpx` (clean-room `qpx-h3`) relays any
-  `:protocol` token through generic extended CONNECT, while the opt-in
-  `http3-backend-h3` (upstream `h3` 0.0.9) relays the RFC 9220 `websocket`
-  token and rejects tokens its parser does not recognize. HTTP/3
-  CONNECT-UDP / MASQUE works with either backend; RFC 9484 CONNECT-IP with
-  MTU/CIDR policy and chained relays is available only with `http3-backend-qpx`,
-  which also supports Linux TUN, macOS utun, and Windows Wintun devices. Generic
-  extended-CONNECT relay is provided by both backends. Opt-in
-  CONNECT-TCP is available over HTTP/2 extended CONNECT and, with
-  `http3-backend-qpx`, over HTTP/3; it follows the capsule framing in
+  HTTP/2 extended CONNECT, or HTTP/3 extended CONNECT. HTTP/3 is served by the
+  clean-room `qpx-h3` stack: it relays any `:protocol` token through generic
+  extended CONNECT and supports HTTP/3 CONNECT-UDP / MASQUE, RFC 9484
+  CONNECT-IP with MTU/CIDR policy and chained relays (Linux TUN, macOS utun,
+  and Windows Wintun devices), and opt-in CONNECT-TCP over HTTP/2 extended
+  CONNECT and HTTP/3 following the capsule framing in
   `draft-ietf-httpbis-connect-tcp-18`.
 - **Reverse proxy**: Host/SNI/path/src_ip routing, TLS termination, TLS
   passthrough, retry, health checks, header/path rewrite, canary splitting,
@@ -76,12 +71,11 @@ CONNECT-TCP is disabled by default. Configure it once at the forward-edge
 level with root `connect_tcp`; HTTP/2 extended CONNECT needs no HTTP/3
 section. The optional `http3.connect_tcp_enabled` flag selects only the
 HTTP/3 transport: absent (default) is automatic — HTTP/2 CONNECT-TCP plus
-ordinary HTTP/3 on either backend, with HTTP/3 CONNECT-TCP served on
-`http3-backend-qpx` builds from the shared root policy; `false` disables only
-HTTP/3 CONNECT-TCP while HTTP/2 keeps serving; `true` explicitly requests
-HTTP/3 CONNECT-TCP and requires `http3.enabled`, root `connect_tcp.enabled`,
-and an `http3-backend-qpx` build, failing closed otherwise. The removed
-`http3.connect_tcp` object form stays rejected.
+ordinary HTTP/3, with HTTP/3 CONNECT-TCP served from the shared root policy;
+`false` disables only HTTP/3 CONNECT-TCP while HTTP/2 keeps serving; `true`
+explicitly requests HTTP/3 CONNECT-TCP and requires `http3.enabled`, root
+`connect_tcp.enabled` and an HTTP/3 build, failing closed otherwise. The
+removed `http3.connect_tcp` object form stays rejected.
 
 ```yaml
 connect_tcp:
@@ -144,7 +138,7 @@ profile. The full sample index is [`config/README.md`](config/README.md).
 <details>
 <summary>Build features</summary>
 
-`qpxd` default features are `tls-rustls`, `http3-backend-qpx`, `mitm`, and `acme`.
+`qpxd` default features are `tls-rustls`, `http3`, `mitm`, and `acme`.
 
 - `tls-rustls` is the default TLS backend and is required by HTTP/3, MITM, and
   ACME. Its AWS-LC provider prefers the hybrid X25519+ML-KEM-768 key-exchange
@@ -154,23 +148,13 @@ profile. The full sample index is [`config/README.md`](config/README.md).
   default. qpx does not include Digest or LDAP authentication.
 - `tls-native` uses `native-tls` / `tokio-native-tls`; HTTP/3 and MITM are not
   available with this backend.
-- `http3-backend-h3` is the opt-in upstream-`h3` backend for standard HTTP/3,
-  classic CONNECT, CONNECT-UDP / MASQUE, and upstream HTTP/3 proxying. Its
-  `h3` 0.0.9 parser recognizes registered `:protocol` tokens such as the
-  RFC 9220 `websocket` token, which qpx relays through its generic
-  extended-CONNECT handler without qpx-specific token validation; unrecognized
-  tokens remain rejected. The standard-backend smoke test is repository-local
-  and does not establish external WebSocket interoperability.
-- `http3-backend-qpx` is the default clean-room `qpx-h3` backend for advanced
-  HTTP/3 use cases, including generic extended-CONNECT relay and opt-in
-  CONNECT-TCP draft-18 capsule framing.
-- Reverse HTTP/3 passthrough is backend-neutral because it is raw UDP/QUIC
+- `http3` enables HTTP/3 through the clean-room `qpx-h3` stack and implies
+  `tls-rustls`: standard HTTP/3, generic extended-CONNECT relay, CONNECT-UDP /
+  MASQUE, CONNECT-IP, and opt-in CONNECT-TCP draft-18 capsule framing.
+- Reverse HTTP/3 passthrough needs no HTTP/3 stack because it is raw UDP/QUIC
   session routing inside `qpxd`.
 
 ```bash
-# Opt-in upstream h3 backend.
-cargo build --release -p qpxd --no-default-features --features tls-rustls,http3-backend-h3
-
 # Native TLS backend.
 cargo build --release -p qpxd --no-default-features --features tls-native
 cargo build --release -p qpxr --no-default-features --features tls-native

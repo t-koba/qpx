@@ -1,28 +1,14 @@
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 use qpx_core::config::ConnectTcpConfig;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use qpx_core::config::ConnectUdpConfig;
 
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-mod backend_h3;
 mod connect;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 mod connect_response_body;
-#[cfg(all(
-    feature = "http3",
-    not(any(
-        all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")),
-        feature = "http3-backend-qpx"
-    ))
-))]
-mod invalid;
-#[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 mod qpx;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 mod server_tls;
 mod streaming;
 
@@ -40,24 +26,10 @@ pub(crate) fn h3_response_send_timeout(
     }
 }
 
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(crate) use backend_h3::*;
-#[cfg(all(
-    feature = "http3",
-    not(any(
-        all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")),
-        feature = "http3-backend-qpx"
-    ))
-))]
-pub(crate) use invalid::*;
-#[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use qpx::*;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) fn resolve_connect_udp(config: Option<ConnectUdpConfig>) -> ConnectUdpConfig {
     config.unwrap_or(ConnectUdpConfig {
         enabled: false,
@@ -68,14 +40,14 @@ pub(super) fn resolve_connect_udp(config: Option<ConnectUdpConfig>) -> ConnectUd
     })
 }
 
-/// Effective H3 CONNECT-TCP policy for the qpx backend. Shared policy lives
+/// Effective H3 CONNECT-TCP policy. Shared policy lives
 /// solely in root `connect_tcp`; `h3_flag` (`http3.connect_tcp_enabled`)
 /// only selects the H3 transport: `None` is automatic (follow root),
 /// `Some(false)` disables only H3 CONNECT-TCP while root still serves H2,
 /// and `Some(true)` explicitly requests H3 CONNECT-TCP (prerequisites are
 /// enforced by capability validation; the resolver still fails closed when
 /// the root policy is missing or disabled).
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 pub(super) fn resolve_h3_connect_tcp(
     config: Option<ConnectTcpConfig>,
     h3_flag: Option<bool>,
@@ -113,7 +85,7 @@ pub(crate) fn prepare_http3_listener_socket(
     )
 }
 
-#[cfg(all(test, feature = "http3-backend-qpx"))]
+#[cfg(all(test, feature = "http3"))]
 mod resolve_h3_connect_tcp_tests {
     use super::*;
 
@@ -230,7 +202,7 @@ mod h3_bad_gateway_base_response_tests {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     #[tokio::test]
     async fn connect_bad_gateway_matches_previous_finalized_output() {
         use super::connect::{finalize_h3_connect_owner_response, finalize_h3_connect_response};

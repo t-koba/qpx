@@ -1,8 +1,7 @@
 use anyhow::{Result, anyhow};
-use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use super::{DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_HTTPS, DNS_TYPE_SRV};
+use super::{DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_SRV};
 
 #[derive(Debug, Clone)]
 pub(super) struct DnsARecord {
@@ -16,20 +15,6 @@ pub(super) struct DnsSrvRecord {
     pub(super) weight: u16,
     pub(super) port: u16,
     pub(super) target: String,
-    pub(super) ttl_secs: u32,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct DnsHttpsRecord {
-    pub(super) owner_name: String,
-    pub(super) priority: u16,
-    pub(super) target: Option<String>,
-    pub(super) alpn: Vec<Vec<u8>>,
-    pub(super) port: Option<u16>,
-    pub(super) ipv4_hints: Vec<Ipv4Addr>,
-    pub(super) ipv6_hints: Vec<Ipv6Addr>,
-    pub(super) mandatory: Vec<u16>,
-    pub(super) svc_param_keys: HashSet<u16>,
     pub(super) ttl_secs: u32,
 }
 
@@ -187,146 +172,7 @@ pub(super) fn parse_srv_records(response: &[u8]) -> Result<Vec<DnsSrvRecord>> {
     Ok(records)
 }
 
-pub(super) fn parse_https_records(response: &[u8]) -> Result<Vec<DnsHttpsRecord>> {
-    let answers = parse_answer_records(response)?;
-    let mut records = Vec::new();
-    for answer in answers {
-        if answer.qtype != DNS_TYPE_HTTPS || answer.class != DNS_CLASS_IN {
-            continue;
-        }
-        if answer.rdata.len() < 3 {
-            return Err(anyhow!("HTTPS DNS RDATA too short"));
-        }
-        let (priority, mut offset) = (
-            u16::from_be_bytes([answer.rdata[0], answer.rdata[1]]),
-            2usize,
-        );
-        let (target, next) = parse_dns_name(answer.rdata.as_slice(), offset)?;
-        offset = next;
-        let mut record = DnsHttpsRecord {
-            owner_name: answer.owner_name,
-            priority,
-            target: (!target.is_empty()).then_some(target),
-            alpn: Vec::new(),
-            port: None,
-            ipv4_hints: Vec::new(),
-            ipv6_hints: Vec::new(),
-            mandatory: Vec::new(),
-            svc_param_keys: HashSet::new(),
-            ttl_secs: answer.ttl,
-        };
-        // RFC 9460: AliasMode recipients must ignore any SvcParams present.
-        let alias_mode = record.priority == 0;
-        let mut last_key = None::<u16>;
-        while offset + 4 <= answer.rdata.len() {
-            let key = u16::from_be_bytes([answer.rdata[offset], answer.rdata[offset + 1]]);
-            if last_key.is_some_and(|last| key <= last) {
-                return Err(anyhow!("HTTPS DNS SvcParam keys not strictly increasing"));
-            }
-            last_key = Some(key);
-            let len =
-                u16::from_be_bytes([answer.rdata[offset + 2], answer.rdata[offset + 3]]) as usize;
-            offset += 4;
-            let end = offset + len;
-            if end > answer.rdata.len() {
-                return Err(anyhow!("HTTPS DNS SvcParam truncated"));
-            }
-            if !alias_mode {
-                parse_https_svc_param(key, &answer.rdata[offset..end], &mut record)?;
-            }
-            offset = end;
-        }
-        if offset != answer.rdata.len() {
-            return Err(anyhow!("HTTPS DNS SvcParam truncated"));
-        }
-        if alias_mode {
-            if record.target.is_some() {
-                records.push(record);
-            }
-            continue;
-        }
-        if record.mandatory.iter().any(|key| {
-            *key == 0 || !is_supported_https_svc_param(*key) || !record.svc_param_keys.contains(key)
-        }) {
-            continue;
-        }
-        records.push(record);
-    }
-    Ok(records)
-}
-
-fn parse_https_svc_param(key: u16, value: &[u8], record: &mut DnsHttpsRecord) -> Result<()> {
-    record.svc_param_keys.insert(key);
-    match key {
-        0 => {
-            if value.is_empty() || !value.len().is_multiple_of(2) {
-                return Err(anyhow!("HTTPS DNS mandatory SvcParam malformed"));
-            }
-            let keys = value
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| u16::from_be_bytes(*chunk))
-                .collect::<Vec<_>>();
-            if keys.windows(2).any(|pair| pair[0] >= pair[1]) {
-                return Err(anyhow!("HTTPS DNS mandatory keys not strictly increasing"));
-            }
-            record.mandatory.extend(keys);
-        }
-        1 => {
-            if value.is_empty() {
-                return Err(anyhow!("HTTPS DNS alpn value malformed"));
-            }
-            let mut offset = 0usize;
-            while offset < value.len() {
-                let len = value[offset] as usize;
-                if len == 0 {
-                    return Err(anyhow!("HTTPS DNS alpn id malformed"));
-                }
-                offset += 1;
-                let end = offset + len;
-                if end > value.len() {
-                    return Err(anyhow!("HTTPS DNS alpn value truncated"));
-                }
-                record.alpn.push(value[offset..end].to_vec());
-                offset = end;
-            }
-        }
-        3 => {
-            if value.len() != 2 {
-                return Err(anyhow!("HTTPS DNS port SvcParam malformed"));
-            }
-            record.port = Some(u16::from_be_bytes([value[0], value[1]]));
-        }
-        4 => {
-            if value.is_empty() || !value.len().is_multiple_of(4) {
-                return Err(anyhow!("HTTPS DNS ipv4hints SvcParam malformed"));
-            }
-            for chunk in value.as_chunks::<4>().0 {
-                record
-                    .ipv4_hints
-                    .push(Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]));
-            }
-        }
-        6 => {
-            if value.is_empty() || !value.len().is_multiple_of(16) {
-                return Err(anyhow!("HTTPS DNS ipv6hints SvcParam malformed"));
-            }
-            for chunk in value.as_chunks::<16>().0 {
-                record.ipv6_hints.push(Ipv6Addr::from(*chunk));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn is_supported_https_svc_param(key: u16) -> bool {
-    matches!(key, 0 | 1 | 3 | 4 | 6)
-}
-
 struct AnswerRecord {
-    pub(super) owner_name: String,
     pub(super) qtype: u16,
     pub(super) class: u16,
     pub(super) ttl: u32,
@@ -350,7 +196,7 @@ fn parse_answer_records(response: &[u8]) -> Result<Vec<AnswerRecord>> {
 
     let mut answers = Vec::with_capacity(ancount);
     for _ in 0..ancount {
-        let (owner_name, next) = parse_dns_name(response, offset)?;
+        let (_, next) = parse_dns_name(response, offset)?;
         if next + 10 > response.len() {
             return Err(anyhow!("DNS answer truncated"));
         }
@@ -369,7 +215,6 @@ fn parse_answer_records(response: &[u8]) -> Result<Vec<AnswerRecord>> {
             return Err(anyhow!("DNS answer rdata truncated"));
         }
         answers.push(AnswerRecord {
-            owner_name,
             qtype,
             class,
             ttl,
@@ -441,6 +286,3 @@ pub(in crate::upstream::origin) fn encode_dns_name(name: &str, out: &mut Vec<u8>
     out.push(0);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

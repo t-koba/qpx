@@ -88,10 +88,7 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
     Ok((host, port, uri))
 }
 
-#[cfg(any(
-    test,
-    all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx"))
-))]
+#[cfg(test)]
 pub(in crate::forward) fn parse_connect_udp_upstream(upstream: &str) -> Result<(String, u16)> {
     if upstream.contains('{') || upstream.contains('}') {
         let (scheme, authority, _path) = split_uri_template(upstream)?;

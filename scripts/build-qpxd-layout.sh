@@ -134,7 +134,7 @@ fi
 # Shared LIBRARY_PATH/CGO fallback (keeps an explicit setting; honours CGO_CFLAGS/CGO_LDFLAGS).
 layout_ensure_library_path || exit 2
 
-# --- Fail-closed guards: default features (which include http3-backend-qpx),
+# --- Fail-closed guards: default features (which include HTTP/3),
 # allocator features only; no other features. ---
 [ "$NO_DEFAULT" = "0" ] || fail_guard "must keep default features (QPXD_LAYOUT_NO_DEFAULT_FEATURES must be 0)"
 if [ -n "${RUSTC_LINKER:-}" ]; then

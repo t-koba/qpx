@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use qpx_core::config::{ActionConfig, ActionKind};
 use qpx_core::http_message::Headers;
 use qpx_core::rules::RuleMatchContext;
-#[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_core::tls::UpstreamCertificateInfo;
 use std::net::SocketAddr;
@@ -129,7 +129,7 @@ pub(in crate::forward) async fn decide_connect_action_from_tls_metadata(
     }
 }
 
-#[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(in crate::forward) fn listener_upstream_tls_settings(
     state: &crate::runtime::RuntimeState,
     listener_name: &str,

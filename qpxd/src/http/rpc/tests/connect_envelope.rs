@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_parses_envelopes() {
     let mut body = Vec::new();
@@ -32,7 +32,7 @@ fn connect_streaming_observer_parses_envelopes() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_accepts_compressed_message_envelopes() {
     let mut body = Vec::new();
@@ -48,7 +48,7 @@ fn connect_streaming_observer_accepts_compressed_message_envelopes() {
     assert!(summary.trailers.is_none());
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_treats_compressed_end_stream_as_metadata() {
     let mut body = Vec::new();
@@ -82,7 +82,7 @@ fn connect_streaming_observer_treats_compressed_end_stream_as_metadata() {
     assert_eq!(values, vec!["a", "b"]);
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time() {
     let mut body = Vec::new();
@@ -106,7 +106,7 @@ fn connect_streaming_observer_reassembles_eos_metadata_split_one_byte_at_a_time(
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_rejects_unknown_envelope_bits() {
     let mut observer = ConnectFrameObserver::new(None, None);
@@ -116,7 +116,7 @@ fn connect_streaming_observer_rejects_unknown_envelope_bits() {
     assert!(format!("{err}").contains("unsupported Connect envelope flags"));
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_rejects_envelopes_after_end_stream() {
     fn end_stream(code: &str) -> Vec<u8> {
@@ -153,7 +153,7 @@ fn connect_streaming_observer_rejects_envelopes_after_end_stream() {
     assert!(rejected.is_err(), "expect Err but got Ok");
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_accepts_empty_final_message() {
     let mut observer = ConnectFrameObserver::new(None, None);
@@ -163,7 +163,7 @@ fn connect_streaming_observer_accepts_empty_final_message() {
     assert_eq!(summary.message_bytes, 0);
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_streaming_observer_rejects_empty_end_envelope() {
     // A zero-length end envelope carries no EndStreamResponse JSON; it must
@@ -174,7 +174,7 @@ fn connect_streaming_observer_rejects_empty_end_envelope() {
         .expect_err("empty end envelope must fail");
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn streaming_observer_uses_response_fallback_protocol() {
     let headers = HeaderMap::new();
@@ -183,7 +183,7 @@ fn streaming_observer_uses_response_fallback_protocol() {
     assert_eq!(observer.protocol(), "grpc");
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_deadline_uses_connect_timeout_ms_header() {
     use qpx_core::http_message::{Headers, OrdinaryHeaderName};
@@ -216,7 +216,7 @@ fn connect_deadline_uses_connect_timeout_ms_header() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_fallback_does_not_treat_json_error_as_streaming_envelope() {
     let mut headers = HeaderMap::new();
@@ -233,7 +233,7 @@ fn connect_fallback_does_not_treat_json_error_as_streaming_envelope() {
     assert!(streaming_rpc_observer(&headers, Some("connect"), Some(1024), Some(1024)).is_some());
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn connect_unary_codecs_keep_json_deadline_body() {
     for content_type in [
@@ -255,7 +255,7 @@ async fn connect_unary_codecs_keep_json_deadline_body() {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_end_stream_reports_omitted_error_as_ok() {
     let trailers = parse_connect_end_stream_metadata(br#"{"metadata":{}}"#).expect("envelope");
@@ -266,7 +266,7 @@ fn connect_end_stream_reports_omitted_error_as_ok() {
     assert!(trailers.get("connect-message").is_none());
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_end_stream_metadata_never_overrides_protocol_status() {
     let raw = br#"{"error":{"code":"unavailable","message":"busy"},"metadata":{"connect-code":["ok"],"connect-message":["fake"]}}"#;
@@ -283,7 +283,7 @@ fn connect_end_stream_metadata_never_overrides_protocol_status() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_end_stream_status_feeds_stream_metric_extraction() {
     let raw = br#"{"error":{"code":"unavailable","message":"busy"},"metadata":{"example-trailer":["a"]}}"#;
@@ -299,7 +299,7 @@ fn connect_end_stream_status_feeds_stream_metric_extraction() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_end_stream_multiline_message_observes_status() {
     let envelope =
@@ -324,7 +324,7 @@ fn connect_end_stream_multiline_message_observes_status() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn connect_end_stream_skips_unrepresentable_metadata() {
     let envelope = r#"{"error":{"code":"unavailable","message":"busy"},"metadata":{"bad-trailer":"a\nb","good-trailer":"x"}}"#;
@@ -340,7 +340,7 @@ fn connect_end_stream_skips_unrepresentable_metadata() {
     );
 }
 
-#[cfg(not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(not(feature = "http3"))]
 #[tokio::test]
 async fn connect_enveloped_request_keeps_whole_body_without_backend_features() {
     // Without the Connect backend features the observed-body fallback stays

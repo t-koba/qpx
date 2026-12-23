@@ -9,11 +9,9 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Markers mirroring qpxd's HTTP/3 backend gates so shared `#[cfg(feature = ...)]`
-# code (e.g. h2/h3 header validation) resolves consistently. Forwarded by qpxd.
+# Marker for HTTP/3 support, forwarded by qpxd so shared
+# `#[cfg(feature = ...)]` code (e.g. h2/h3 header validation) resolves.
 http3 = []
-http3-backend-h3 = ["http3"]
-http3-backend-qpx = ["http3"]
 # TLS client backends for the shared connection builder, forwarded by qpxd.
 tls-rustls = ["dep:rustls", "dep:tokio-rustls", "qpx-core/tls-rustls"]
 tls-native = ["dep:native-tls", "dep:tokio-native-tls", "qpx-core/tls-native"]

@@ -196,7 +196,7 @@ edges:
     );
     assert!(
         value
-            .pointer("/build_capabilities/http3_backend_qpx")
+            .pointer("/build_capabilities/http3")
             .and_then(|v| v.as_bool())
             .is_some()
     );

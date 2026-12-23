@@ -1,6 +1,6 @@
 // Extracted from rpc/mod.rs; keep public re-exports in mod.rs.
 use crate::http::local_response::apply_local_response_headers;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use crate::http::media_type::media_type_without_parameters;
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -59,7 +59,7 @@ fn build_grpc_web_local_response(
 /// EndStreamResponse; every other Connect content type keeps the unary JSON
 /// contract. Mirrors the `connect_response_is_enveloped` rule used for
 /// proxied Connect responses.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn connect_streaming_response_codec(
     request_content_type: Option<&str>,
 ) -> Option<&'static str> {
@@ -75,7 +75,7 @@ pub(crate) fn connect_streaming_response_codec(
 /// terminal flag-2 envelope carrying the nested `error` object. The
 /// EndStreamResponse payload is JSON for both codecs; only the content type
 /// echoes the request codec.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn build_connect_streaming_deadline_response(codec: &str) -> Result<Response<Body>> {
     let payload = serde_json::to_vec(&json!({
         "error": {
@@ -210,7 +210,7 @@ pub(super) fn frame_grpc_web_trailers(trailers: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 mod tests {
     use super::connect_streaming_response_codec;
 

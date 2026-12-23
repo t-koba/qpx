@@ -8,8 +8,6 @@ fn caps_all() -> BuildCapabilities {
         tls_rustls: true,
         tls_native: false,
         http3: true,
-        http3_backend_h3: true,
-        http3_backend_qpx: true,
     }
 }
 
@@ -131,7 +129,7 @@ edges:
             "forward edge forward-h3 http3.enabled requires qpxd feature http3",
         ),
         (
-            "h3-connect-tcp-without-qpx-backend",
+            "h3-connect-tcp-without-http3",
             r#"
 edges:
 - kind: forward
@@ -146,8 +144,8 @@ edges:
     listen: 127.0.0.1:8443
     connect_tcp_enabled: true
 "#,
-            |caps| caps.http3_backend_qpx = false,
-            "forward edge forward-h3 HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx",
+            |caps| caps.http3 = false,
+            "forward edge forward-h3 HTTP/3 CONNECT-TCP requires qpxd feature http3",
         ),
         (
             "h3-connect-tcp-without-root-policy",
@@ -245,7 +243,7 @@ edges:
 }
 
 #[test]
-fn response_priority_requires_qpx_on_both_edges() {
+fn response_priority_requires_http3_on_both_edges() {
     let config = serde_yaml::from_str(
         r#"
 edges:
@@ -262,15 +260,15 @@ edges:
     )
     .expect("edge config");
     let mut caps = caps_all();
-    validate_build_capabilities(&config, &caps).expect("qpx");
-    caps.http3_backend_qpx = false;
+    validate_build_capabilities(&config, &caps).expect("HTTP/3");
+    caps.http3 = false;
     let err = validate_build_capabilities(&config, &caps)
         .unwrap_err()
         .to_string();
     for edge in ["forward edge proxy", "reverse edge site"] {
         assert!(
             err.contains(&format!(
-                "{edge} http3.response_priority_enabled requires qpxd feature http3-backend-qpx"
+                "{edge} http3.response_priority_enabled requires qpxd feature http3"
             )),
             "{err}"
         );
@@ -309,11 +307,9 @@ edges:
 }
 
 #[test]
-fn h2_connect_tcp_does_not_require_an_http3_backend() {
+fn h2_connect_tcp_does_not_require_http3_support() {
     let mut caps = caps_all();
     caps.http3 = false;
-    caps.http3_backend_h3 = false;
-    caps.http3_backend_qpx = false;
     let config = load_config(
         r#"
 edges:
@@ -330,12 +326,10 @@ edges:
 }
 
 #[test]
-fn mixed_h2_connect_tcp_with_plain_http3_needs_no_h3_backend() {
-    // Auditor finding: root `connect_tcp` (H2) alongside ordinary HTTP/3
-    // must be accepted on the `http3-backend-h3` build when no
-    // explicit H3 CONNECT-TCP is requested.
-    let mut caps = caps_all();
-    caps.http3_backend_qpx = false;
+fn mixed_h2_connect_tcp_with_plain_http3_is_accepted() {
+    // Root `connect_tcp` (H2) alongside ordinary HTTP/3 must be accepted when
+    // no explicit H3 CONNECT-TCP is requested.
+    let caps = caps_all();
     let config = load_config(
         r#"
 edges:
@@ -357,8 +351,7 @@ edges:
 
 #[test]
 fn explicit_false_disables_only_h3_connect_tcp() {
-    let mut caps = caps_all();
-    caps.http3_backend_qpx = false;
+    let caps = caps_all();
     let config = load_config(
         r#"
 edges:
@@ -399,5 +392,5 @@ edges:
 "#,
     );
     validate_build_capabilities(&config, &caps)
-        .expect("explicit H3 CONNECT-TCP is supported on the qpx backend");
+        .expect("explicit H3 CONNECT-TCP is supported with HTTP/3");
 }

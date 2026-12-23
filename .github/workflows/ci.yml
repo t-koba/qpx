@@ -193,7 +193,7 @@ jobs:
       - name: compile and test Windows Wintun CONNECT-IP path
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo test -p qpxd --features http3-backend-qpx --lib connect_ip --locked -- --test-threads=1
+        run: cargo test -p qpxd --lib connect_ip --locked -- --test-threads=1
 
   provider_neutral_matrix:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
@@ -279,10 +279,6 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo test --workspace --all-features --locked -- --test-threads=1
-      - name: H3-only cache writeback regression
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: cargo test -p qpxd --lib --locked --no-default-features --features http3-backend-h3 http::capture::cache_flow::tests::cache_writeback_excludes_post_head_alt_svc_delay -- --exact
       - name: clippy all targets and features
         env:
           RUSTFLAGS: "-D warnings"
@@ -291,28 +287,20 @@ jobs:
   # downloads the run-scoped binary and checks its source and feature identity.
   external_h3_backend_build:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
-    name: external H3 backend build (${{ matrix.backend }})
+    name: external H3 backend build
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [h3, qpx]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: external-h3-backend-${{ matrix.backend }}
+          shared-key: external-h3-backend
       - name: build and stage qpxd backend
         env:
           RUSTFLAGS: "-D warnings"
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          case "${{ matrix.backend }}" in
-            h3) features=tls-rustls,http3-backend-h3 ;;
-            qpx) features=tls-rustls,http3-backend-qpx ;;
-            *) echo "unknown backend: ${{ matrix.backend }}" >&2; exit 1 ;;
-          esac
+          features=tls-rustls,http3
           cargo build -p qpxd --locked --no-default-features --features "$features"
           mkdir -p target/external-h3-qpxd
           cp target/debug/qpxd target/external-h3-qpxd/qpxd
@@ -321,7 +309,7 @@ jobs:
       - name: upload qpxd backend
         uses: actions/upload-artifact@v7
         with:
-          name: external-h3-qpxd-${{ matrix.backend }}
+          name: external-h3-qpxd
           path: target/external-h3-qpxd/
           if-no-files-found: error
           retention-days: 1
@@ -329,12 +317,11 @@ jobs:
   external_h3_interop:
     needs: external_h3_backend_build
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true) }}
-    name: external H3 (${{ matrix.backend }}, ${{ matrix.client }})
+    name: external H3 (${{ matrix.client }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        backend: [h3, qpx]
         client: [aioquic, curl, ngtcp2, quiche, chromium]
     steps:
       - uses: actions/checkout@v5
@@ -343,23 +330,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: matrix.client == 'quiche'
         with:
-          shared-key: external-h3-${{ matrix.backend }}-${{ matrix.client }}
+          shared-key: external-h3-${{ matrix.client }}
       - name: download qpxd backend
         uses: actions/download-artifact@v8
         with:
-          name: external-h3-qpxd-${{ matrix.backend }}
-          path: ${{ runner.temp }}/external-h3-qpxd-${{ matrix.backend }}
+          name: external-h3-qpxd
+          path: ${{ runner.temp }}/external-h3-qpxd
       - name: verify qpxd backend artifact
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          artifact="$RUNNER_TEMP/external-h3-qpxd-${{ matrix.backend }}"
+          artifact="$RUNNER_TEMP/external-h3-qpxd"
           test "$(cat "$artifact/source.sha")" = "$GITHUB_SHA"
-          case "${{ matrix.backend }}" in
-            h3) features=tls-rustls,http3-backend-h3 ;;
-            qpx) features=tls-rustls,http3-backend-qpx ;;
-            *) echo "unknown backend: ${{ matrix.backend }}" >&2; exit 1 ;;
-          esac
-          test "$(cat "$artifact/features")" = "$features"
+          test "$(cat "$artifact/features")" = "tls-rustls,http3"
           test -f "$artifact/qpxd"
           chmod +x "$artifact/qpxd"
       - name: install common dependencies
@@ -462,14 +444,6 @@ jobs:
           mkdir -p target/perf
           cargo bench -p qpxd --bench streaming_throughput --locked -- --sample-size 10
           scripts/perf-audit-criterion-jsonl.sh target/perf/perf-audit-criterion.jsonl
-      - name: h3 crate protocol perf benchmarks
-        id: h3_crate_protocol_perf_benchmarks
-        continue-on-error: true
-        env:
-          RUSTFLAGS: "-D warnings"
-          QPX_PERF_SMOKE_JSON: ${{ github.workspace }}/target/perf/perf-audit-protocol-h3-crate-perf.jsonl
-        run: |
-          cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-h3 -- --nocapture --test-threads=1
       - name: qpx http3 protocol perf benchmarks
         id: qpx_http3_protocol_perf_benchmarks
         continue-on-error: true
@@ -477,7 +451,7 @@ jobs:
           RUSTFLAGS: "-D warnings"
           QPX_PERF_SMOKE_JSON: ${{ github.workspace }}/target/perf/perf-audit-protocol-qpx-h3-perf.jsonl
         run: |
-          cargo test -p qpxd --release --test perf_smoke --locked --features http3-backend-qpx -- --nocapture --test-threads=1
+          cargo test -p qpxd --release --test perf_smoke --locked -- --nocapture --test-threads=1
       - name: advanced transport perf benchmarks
         id: advanced_transport_perf_benchmarks
         continue-on-error: true
@@ -485,7 +459,7 @@ jobs:
           RUSTFLAGS: "-D warnings"
           QPX_PERF_SMOKE_JSON: ${{ github.workspace }}/target/perf/perf-audit-advanced-transport-perf.jsonl
         run: |
-          cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3-backend-qpx,mitm -- --nocapture --test-threads=1
+          cargo test -p qpxd --release --test advanced_transport_perf --locked -- --nocapture --test-threads=1
       - name: allocation profile
         id: allocation_profile
         continue-on-error: true
@@ -519,7 +493,6 @@ jobs:
         if: always()
         env:
           CRITERION_STREAMING_THROUGHPUT_BENCH: ${{ steps.criterion_streaming_throughput_bench.outcome }}
-          H3_CRATE_PROTOCOL_PERF_BENCHMARKS: ${{ steps.h3_crate_protocol_perf_benchmarks.outcome }}
           QPX_HTTP3_PROTOCOL_PERF_BENCHMARKS: ${{ steps.qpx_http3_protocol_perf_benchmarks.outcome }}
           ADVANCED_TRANSPORT_PERF_BENCHMARKS: ${{ steps.advanced_transport_perf_benchmarks.outcome }}
           ALLOCATION_PROFILE: ${{ steps.allocation_profile.outcome }}
@@ -537,7 +510,6 @@ jobs:
             fi
           }
           check_step "criterion streaming throughput bench" "$CRITERION_STREAMING_THROUGHPUT_BENCH"
-          check_step "h3 crate protocol perf benchmarks" "$H3_CRATE_PROTOCOL_PERF_BENCHMARKS"
           check_step "qpx http3 protocol perf benchmarks" "$QPX_HTTP3_PROTOCOL_PERF_BENCHMARKS"
           check_step "advanced transport perf benchmarks" "$ADVANCED_TRANSPORT_PERF_BENCHMARKS"
           check_step "allocation profile" "$ALLOCATION_PROFILE"
@@ -561,8 +533,8 @@ jobs:
       - name: stage perf smoke compatibility artifact
         if: always()
         run: |
-          if [ -f target/perf/perf-audit-protocol-h3-crate-perf.jsonl ]; then
-            cp target/perf/perf-audit-protocol-h3-crate-perf.jsonl target/perf/perf-smoke.jsonl
+          if [ -f target/perf/perf-audit-protocol-qpx-h3-perf.jsonl ]; then
+            cp target/perf/perf-audit-protocol-qpx-h3-perf.jsonl target/perf/perf-smoke.jsonl
           fi
           if [ -f target/perf/perf-audit-advanced-transport-perf.jsonl ]; then
             cp target/perf/perf-audit-advanced-transport-perf.jsonl target/perf/advanced-transport-perf.jsonl
@@ -1013,21 +985,14 @@ jobs:
             run_clippy qpx-acme "${feats}"
           done
 
-          # qpx-http: TLS backend (none|tls-rustls|tls-native) x HTTP/3 mode
-          # (off|http3|h3 backend|qpx backend); backend features imply http3.
+          # qpx-http: TLS backend (none|tls-rustls|tls-native) x HTTP/3 (off|on)
           for feats in \
             "" \
             "tls-rustls" \
             "tls-native" \
             "http3" \
             "http3,tls-rustls" \
-            "http3,tls-native" \
-            "http3-backend-h3" \
-            "http3-backend-h3,tls-rustls" \
-            "http3-backend-h3,tls-native" \
-            "http3-backend-qpx" \
-            "http3-backend-qpx,tls-rustls" \
-            "http3-backend-qpx,tls-native"; do
+            "http3,tls-native"; do
             run_clippy qpx-http "${feats}"
           done
 
@@ -1038,7 +1003,7 @@ jobs:
 
           # qpxd:
           # - tls backend: none | tls-native | tls-rustls
-          # - HTTP/3 defaults to h3; qpx takes precedence when both backend features are present
+          # - HTTP/3 is the single qpx-h3 stack and implies tls-rustls
           # - mitm/acme require tls-rustls
           # - optional built-in auth is local Basic via auth-basic
           for feats in \
@@ -1050,15 +1015,10 @@ jobs:
             "tls-rustls,mitm" \
             "tls-rustls,acme" \
             "tls-rustls,mitm,acme" \
-            "http3-backend-h3" \
-            "http3-backend-h3,mitm" \
-            "http3-backend-h3,acme" \
-            "http3-backend-h3,mitm,acme" \
-            "http3-backend-qpx" \
-            "http3-backend-qpx,mitm" \
-            "http3-backend-qpx,acme" \
-            "http3-backend-qpx,mitm,acme" \
-            "http3-backend-h3,http3-backend-qpx,mitm,acme"; do
+            "http3" \
+            "http3,mitm" \
+            "http3,acme" \
+            "http3,mitm,acme"; do
             run_clippy qpxd "${feats}"
           done
 

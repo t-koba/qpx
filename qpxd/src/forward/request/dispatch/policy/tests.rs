@@ -65,7 +65,7 @@ async fn auth_policy_challenge_constructor_parity() {
     }
 }
 
-#[cfg(all(feature = "auth-basic", feature = "http3-backend-qpx"))]
+#[cfg(all(feature = "auth-basic", feature = "http3"))]
 #[tokio::test]
 async fn connect_tcp_auth_challenge_uses_401_and_www_authenticate() {
     let response = crate::forward::request::http_auth_required(

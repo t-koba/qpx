@@ -16,7 +16,7 @@ pub(crate) struct TunnelActivity {
 }
 
 impl TunnelActivity {
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub(crate) fn new() -> Self {
         Self {
             base: Arc::new(Instant::now()),
@@ -90,7 +90,7 @@ impl TunnelPolicy {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub(crate) fn with_activity(mut self, activity: TunnelActivity) -> Self {
         self.activity = Some(activity);
         self

@@ -2,7 +2,7 @@ mod metrics;
 mod relay;
 pub(crate) mod stream;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use relay::TunnelActivity;
 pub(crate) use relay::{TunnelPolicy, TunnelStats, relay_tunnel};
 pub(crate) use stream::{TunnelHalf, TunnelHalfWrite};
@@ -29,7 +29,7 @@ impl TunnelPolicy {
         )
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub(crate) fn h3(
         idle_timeout: Option<Duration>,
         transport: &'static str,

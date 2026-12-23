@@ -1,7 +1,7 @@
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use super::*;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn grpc_timeout_parser_and_formatter_round_trip_common_units() {
     assert_eq!(parse_grpc_timeout("500m"), Some(Duration::from_millis(500)));
@@ -12,13 +12,13 @@ fn grpc_timeout_parser_and_formatter_round_trip_common_units() {
     assert_eq!(format_grpc_timeout(Duration::ZERO), "1n");
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn format_grpc_timeout_keeps_exact_sub_millisecond_budget() {
     assert_eq!(format_grpc_timeout(Duration::from_micros(1500)), "1500u");
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn grpc_deadline_prefers_client_timeout_when_shorter() {
     use qpx_core::http_message::{Headers, OrdinaryHeaderName};
@@ -37,7 +37,7 @@ fn grpc_deadline_prefers_client_timeout_when_shorter() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[test]
 fn grpc_deadline_clamps_oversized_client_timeout_before_instant_add() {
     use qpx_core::http_message::{Headers, OrdinaryHeaderName};

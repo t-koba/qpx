@@ -10,7 +10,7 @@ use qpx_http::body::Body;
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RpcDeadlineProtocol {
     Grpc,
@@ -18,7 +18,7 @@ pub(crate) enum RpcDeadlineProtocol {
     Connect,
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 impl RpcDeadlineProtocol {
     fn from_name(protocol: &str) -> Self {
         match protocol {
@@ -29,14 +29,14 @@ impl RpcDeadlineProtocol {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResolvedGrpcDeadline {
     deadline: Instant,
     protocol: RpcDeadlineProtocol,
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 impl ResolvedGrpcDeadline {
     pub(crate) fn instant(self) -> Instant {
         self.deadline
@@ -47,7 +47,7 @@ impl ResolvedGrpcDeadline {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn parse_grpc_timeout(value: &str) -> Option<Duration> {
     let value = value.trim();
     if !(2..=9).contains(&value.len()) {
@@ -69,13 +69,13 @@ pub(crate) fn parse_grpc_timeout(value: &str) -> Option<Duration> {
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn parse_connect_timeout_ms(value: &str) -> Option<Duration> {
     let millis = value.trim().parse::<u64>().ok()?;
     Some(Duration::from_millis(millis))
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn resolve_rpc_deadline(
     request_headers: &qpx_core::http_message::Headers,
     protocol: &str,
@@ -110,7 +110,7 @@ pub(crate) fn resolve_rpc_deadline(
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn format_grpc_timeout(duration: Duration) -> String {
     const MAX_DIGITS: u128 = 99_999_999;
     if duration.is_zero() {
@@ -141,7 +141,7 @@ pub(crate) fn format_grpc_timeout(duration: Duration) -> String {
     format!("{MAX_DIGITS}H")
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn apply_grpc_deadline_header(headers: &mut Headers, deadline: ResolvedGrpcDeadline) {
     let remaining = deadline.instant().saturating_duration_since(Instant::now());
     let grpc_timeout =
@@ -169,11 +169,11 @@ pub(crate) fn apply_grpc_deadline_header(headers: &mut Headers, deadline: Resolv
 /// Marker carried on synthetic deadline replies. The reply is
 /// self-contained: once built, a still-pending request-body relay must not
 /// reset the stream when it fails on the expired budget.
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RpcDeadlineReply;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn build_grpc_deadline_exceeded_response(
     protocol: &str,
     request_content_type: Option<&str>,
@@ -196,7 +196,7 @@ pub(crate) fn build_grpc_deadline_exceeded_response(
         };
         build_rpc_local_response(&config, &[])?
     };
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     let response = {
         let mut response = response;
         response.extensions_mut().insert(RpcDeadlineReply);

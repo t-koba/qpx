@@ -4,7 +4,7 @@ use super::protocol::{
     request_content_type, request_rpc_protocol, response_content_type,
     rpc_protocol_from_content_type,
 };
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use super::streaming::ConnectFrameObserver;
 use anyhow::{Result, anyhow};
 use base64::Engine;
@@ -32,7 +32,7 @@ pub(crate) struct RpcBodySummaryObserver {
 #[derive(Debug)]
 enum RpcSummaryInner {
     Grpc(GrpcFrameObserver),
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     Connect(ConnectFrameObserver),
 }
 
@@ -40,7 +40,7 @@ impl RpcBodySummaryObserver {
     pub(crate) fn feed(&mut self, chunk: &[u8]) -> bool {
         match &mut self.inner {
             RpcSummaryInner::Grpc(inner) => inner.feed(chunk).is_ok(),
-            #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+            #[cfg(feature = "http3")]
             RpcSummaryInner::Connect(inner) => inner.feed(chunk).is_ok(),
         }
     }
@@ -48,7 +48,7 @@ impl RpcBodySummaryObserver {
     pub(crate) fn finish(self) -> Option<PrecomputedRpcBodySummary> {
         let summary = match self.inner {
             RpcSummaryInner::Grpc(inner) => inner.finish().ok(),
-            #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+            #[cfg(feature = "http3")]
             RpcSummaryInner::Connect(inner) => inner.finish().ok(),
         };
         summary.map(PrecomputedRpcBodySummary)
@@ -105,7 +105,7 @@ fn body_summary_observer(
 /// Observes enveloped Connect bodies with the same envelope rule the
 /// streaming observer uses. Unary Connect bodies carry no framing, so they
 /// stay unobserved here and keep the buffered whole-body fallback.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn connect_summary_observer(content_type: Option<&str>) -> Option<RpcBodySummaryObserver> {
     content_type
         .is_some_and(|value| rpc_protocol_from_content_type(value) == Some("connect"))
@@ -114,12 +114,12 @@ fn connect_summary_observer(content_type: Option<&str>) -> Option<RpcBodySummary
         })
 }
 
-#[cfg(not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(not(feature = "http3"))]
 fn connect_summary_observer(_content_type: Option<&str>) -> Option<RpcBodySummaryObserver> {
     None
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 impl FramedBodySummary {
     pub(crate) fn message_count(&self) -> usize {
         self.message_count

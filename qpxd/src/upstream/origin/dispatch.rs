@@ -6,7 +6,6 @@ use super::OriginEndpoint;
 pub(super) enum OriginScheme {
     Http,
     Https,
-    H3,
     Ws,
     Wss,
     Ipc,
@@ -24,7 +23,7 @@ pub(super) fn origin_scheme(origin: &OriginEndpoint) -> Result<OriginScheme> {
     match parsed.scheme.as_deref() {
         Some("http") | Some("h2c") => Ok(OriginScheme::Http),
         Some("https") | Some("h2") => Ok(OriginScheme::Https),
-        Some("h3") => Ok(OriginScheme::H3),
+        Some("h3") => Err(anyhow!("upstream HTTP/3 origins are not supported")),
         Some("ws") => Ok(OriginScheme::Ws),
         Some("wss") => Ok(OriginScheme::Wss),
         Some(other) => Err(anyhow!("unsupported origin scheme: {}", other)),

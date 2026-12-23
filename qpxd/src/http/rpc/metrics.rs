@@ -1,13 +1,13 @@
 // Extracted from rpc/mod.rs; keep public re-exports in mod.rs.
 use super::frame::FramedBodySummary;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use super::protocol::{extract_connect_stream_status_and_message, extract_grpc_status_and_message};
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use http::HeaderMap;
 use metrics::counter;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use metrics::histogram;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use std::time::Duration;
 
 pub(crate) fn emit_rpc_body_metrics(
@@ -55,7 +55,7 @@ pub(crate) fn emit_inspected_status(listener: &str, protocol: &str, status: &str
     emit_status(listener, protocol, status);
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn emit_grpc_deadline_exceeded_metric(listener: &str, protocol: &str) {
     let status = if protocol == "connect" {
         "deadline_exceeded"
@@ -65,7 +65,7 @@ pub(crate) fn emit_grpc_deadline_exceeded_metric(listener: &str, protocol: &str)
     emit_status(listener, protocol, status);
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn emit_grpc_status_metric(
     listener: &str,
     protocol: &str,
@@ -82,7 +82,7 @@ pub(crate) fn emit_grpc_status_metric(
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn emit_grpc_stream_duration_metric(
     listener: &str,
     protocol: &str,
@@ -103,7 +103,7 @@ fn emit_grpc_stream_duration_metric(
     }
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) fn emit_grpc_stream_duration_metric_from_summaries(
     listener: &str,
     protocol: &str,

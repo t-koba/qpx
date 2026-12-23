@@ -301,29 +301,21 @@ fn canonical_perf_bench_label(label: &str) -> &str {
         "reverse_upstream_http1" | "reverse_local_response" => "reverse_http1_plain_small",
         "grpc_unary" => "reverse_http2_plain_small",
         "reverse_http3_terminate" => {
-            #[cfg(feature = "http3-backend-qpx")]
+            #[cfg(feature = "http3")]
             {
                 "h3_qpx_backend_unary_1kb"
             }
-            #[cfg(all(not(feature = "http3-backend-qpx"), feature = "http3-backend-h3"))]
-            {
-                "h3_h3_backend_unary_1kb"
-            }
-            #[cfg(not(any(feature = "http3-backend-qpx", feature = "http3-backend-h3")))]
+            #[cfg(not(feature = "http3"))]
             {
                 "h3_h3_backend_unary_1kb"
             }
         }
         "reverse_h3_bulk" => {
-            #[cfg(feature = "http3-backend-qpx")]
+            #[cfg(feature = "http3")]
             {
                 "h3_qpx_backend_stream_100mb"
             }
-            #[cfg(all(not(feature = "http3-backend-qpx"), feature = "http3-backend-h3"))]
-            {
-                "h3_h3_backend_stream_100mb"
-            }
-            #[cfg(not(any(feature = "http3-backend-qpx", feature = "http3-backend-h3")))]
+            #[cfg(not(feature = "http3"))]
             {
                 "h3_h3_backend_stream_100mb"
             }

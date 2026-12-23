@@ -1,61 +1,5 @@
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-use super::h3_request_to_owned;
 use super::sanitize_interim_response_for_h3;
 use super::{H3_MAX_HEADER_COUNT, prepare_h3_response_head};
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[test]
-fn h3_options_asterisk_uri_preserves_scheme_and_authority() {
-    let uri = ::http::Uri::builder()
-        .scheme("https")
-        .authority("origin.example.test:443")
-        .path_and_query("*")
-        .build()
-        .expect("asterisk URI");
-    let request = ::http::Request::builder()
-        .method(::http::Method::OPTIONS)
-        .uri(uri)
-        .body(())
-        .expect("request");
-
-    let converted = h3_request_to_owned(request).expect("convert H3 request");
-    assert_eq!(converted.method(), ::http::Method::OPTIONS);
-    assert_eq!(converted.uri().scheme_str(), Some("https"));
-    assert_eq!(
-        converted
-            .uri()
-            .authority()
-            .map(|authority| authority.as_str()),
-        Some("origin.example.test:443")
-    );
-    assert_eq!(converted.uri().path_and_query().unwrap().as_str(), "*");
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[test]
-fn h3_cookie_fields_remain_separate_for_policy() {
-    use qpx_core::http_message::OrdinaryHeaderName;
-    let mut request = ::http::Request::builder()
-        .uri("https://example.test/")
-        .body(())
-        .unwrap();
-    request
-        .headers_mut()
-        .append("cookie", ::http::HeaderValue::from_static("a=1"));
-    let mut second = ::http::HeaderValue::from_static("b=2");
-    second.set_sensitive(true);
-    request.headers_mut().append("cookie", second);
-    request.extensions_mut().insert(42_u32);
-    let converted = h3_request_to_owned(request).expect("decoded request");
-    let cookie = OrdinaryHeaderName::try_from("cookie").unwrap();
-    let values: Vec<_> = converted.headers().get_all(&cookie).collect();
-    assert_eq!(
-        values.iter().map(|v| v.as_bytes()).collect::<Vec<_>>(),
-        vec![b"a=1".as_slice(), b"b=2".as_slice()]
-    );
-    assert!(values[1].is_sensitive());
-    assert_eq!(converted.extensions().get::<u32>(), Some(&42));
-}
 
 #[test]
 fn h3_header_export_preserves_duplicate_bytes_and_sensitivity() {
@@ -361,42 +305,6 @@ fn h3_header_count_cap_matches_edge_caps() {
         H3_MAX_HEADER_COUNT,
         crate::http::codec::h2::H2_MAX_HEADER_COUNT,
         "H3 decoded-field cap must stay aligned with the H2 transport cap",
-    );
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[test]
-fn h3_request_with_many_tiny_headers_is_refused_at_count_ceiling() {
-    // 200 distinct tiny headers total ~2 KiB: far under the 128 KiB byte
-    // cap, over the 128-field edge cap, so acceptance would prove the
-    // count gap is open.
-    let mut builder = ::http::Request::builder()
-        .method("GET")
-        .uri("https://reverse_edges.test/many-tiny");
-    for i in 0..200 {
-        builder = builder.header(format!("x-tiny-{i:04}"), "b");
-    }
-    let request = builder.body(()).expect("request");
-    let result = h3_request_to_owned(request);
-    assert!(
-        result.is_err(),
-        "many-tiny-header H3 request must be refused at the count ceiling",
-    );
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[test]
-fn h3_connect_with_many_tiny_headers_is_refused_at_count_ceiling() {
-    let mut builder = ::http::Request::builder()
-        .method(::http::Method::CONNECT)
-        .uri("proxy.example:443");
-    for i in 0..200 {
-        builder = builder.header(format!("x-tiny-{i:04}"), "b");
-    }
-    let request = builder.body(()).expect("request");
-    assert!(
-        h3_request_to_owned(request).is_err(),
-        "many-tiny-header H3 CONNECT must be refused at the count ceiling",
     );
 }
 

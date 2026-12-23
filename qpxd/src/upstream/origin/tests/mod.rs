@@ -25,24 +25,6 @@ enum TestDnsRecord {
         target: String,
         ttl_secs: u32,
     },
-    Https {
-        target: Option<String>,
-        alpn: Vec<&'static str>,
-        port: Option<u16>,
-        ipv4_hints: Vec<Ipv4Addr>,
-        mandatory: Vec<u16>,
-        ttl_secs: u32,
-    },
-    HttpsAlias {
-        target: String,
-        ttl_secs: u32,
-    },
-    HttpsRaw {
-        priority: u16,
-        target: Option<String>,
-        params: Vec<(u16, Vec<u8>)>,
-        ttl_secs: u32,
-    },
 }
 
 async fn spawn_fake_dns_server(
@@ -318,86 +300,10 @@ fn build_test_dns_response(
                 response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
                 response.extend_from_slice(rdata.as_slice());
             }
-            TestDnsRecord::Https {
-                target,
-                alpn,
-                port,
-                ipv4_hints,
-                mandatory,
-                ttl_secs,
-            } => {
-                let mut rdata = Vec::with_capacity(96);
-                rdata.extend_from_slice(&1u16.to_be_bytes());
-                if let Some(target) = target {
-                    encode_dns_name(target.as_str(), &mut rdata)?;
-                } else {
-                    rdata.push(0);
-                }
-                if !mandatory.is_empty() {
-                    let mut value = Vec::with_capacity(mandatory.len() * 2);
-                    for key in mandatory {
-                        value.extend_from_slice(&key.to_be_bytes());
-                    }
-                    push_svc_param(&mut rdata, 0, value.as_slice());
-                }
-                let mut alpn_value = Vec::new();
-                for id in alpn {
-                    alpn_value.push(id.len() as u8);
-                    alpn_value.extend_from_slice(id.as_bytes());
-                }
-                push_svc_param(&mut rdata, 1, alpn_value.as_slice());
-                if let Some(port) = port {
-                    push_svc_param(&mut rdata, 3, &port.to_be_bytes());
-                }
-                if !ipv4_hints.is_empty() {
-                    let mut value = Vec::with_capacity(ipv4_hints.len() * 4);
-                    for addr in ipv4_hints {
-                        value.extend_from_slice(&addr.octets());
-                    }
-                    push_svc_param(&mut rdata, 4, value.as_slice());
-                }
-                response.extend_from_slice(&ttl_secs.to_be_bytes());
-                response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-                response.extend_from_slice(rdata.as_slice());
-            }
-            TestDnsRecord::HttpsAlias { target, ttl_secs } => {
-                let mut rdata = Vec::with_capacity(64);
-                rdata.extend_from_slice(&0u16.to_be_bytes());
-                encode_dns_name(target.as_str(), &mut rdata)?;
-                response.extend_from_slice(&ttl_secs.to_be_bytes());
-                response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-                response.extend_from_slice(rdata.as_slice());
-            }
-            TestDnsRecord::HttpsRaw {
-                priority,
-                target,
-                params,
-                ttl_secs,
-            } => {
-                let mut rdata = Vec::with_capacity(96);
-                rdata.extend_from_slice(&priority.to_be_bytes());
-                if let Some(target) = target {
-                    encode_dns_name(target.as_str(), &mut rdata)?;
-                } else {
-                    rdata.push(0);
-                }
-                for (key, value) in params {
-                    push_svc_param(&mut rdata, key, value.as_slice());
-                }
-                response.extend_from_slice(&ttl_secs.to_be_bytes());
-                response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-                response.extend_from_slice(rdata.as_slice());
-            }
         }
     }
 
     Ok(response)
-}
-
-fn push_svc_param(out: &mut Vec<u8>, key: u16, value: &[u8]) {
-    out.extend_from_slice(&key.to_be_bytes());
-    out.extend_from_slice(&(value.len() as u16).to_be_bytes());
-    out.extend_from_slice(value);
 }
 
 fn build_test_dns_query(id: u16, name: &str, qtype: u16) -> Result<Vec<u8>> {
@@ -434,6 +340,5 @@ fn discovery_config(kind: UpstreamDiscoveryKind) -> UpstreamDiscoveryConfig {
 }
 
 mod dns;
-mod https;
 mod srv;
 mod validation;

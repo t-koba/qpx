@@ -1,5 +1,5 @@
 //! External coverage: `RpcStreamSummary` exposes only the opaque `Trailers` facade.
-#![cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#![cfg(feature = "http3")]
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use qpxd::module_api::RpcStreamObserver;

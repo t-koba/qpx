@@ -4,14 +4,14 @@ mod inspect;
 mod local_response;
 mod protocol;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 mod deadline;
 mod metrics;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) mod streaming;
 
 pub(crate) use context::RpcMatchContext;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use frame::FramedBodySummary;
 pub(crate) use frame::{
     PrecomputedRpcBodySummary, RpcBodySummaryObserver, request_body_summary_observer,
@@ -24,21 +24,21 @@ pub(crate) use protocol::{
     grpc_status_details_from_trailers, grpc_status_from_trailers, is_reserved_rpc_trailer_name,
 };
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 pub(crate) use deadline::RpcDeadlineReply;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use deadline::{
     ResolvedGrpcDeadline, apply_grpc_deadline_header, build_grpc_deadline_exceeded_response,
     resolve_rpc_deadline,
 };
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use metrics::{
     emit_grpc_deadline_exceeded_metric, emit_grpc_status_metric,
     emit_grpc_stream_duration_metric_from_summaries, emit_rpc_body_metrics,
 };
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use streaming::streaming_rpc_observer;
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(crate) use streaming::{request_streaming_rpc_observer, request_streaming_rpc_protocol};
 
 #[cfg(test)]
@@ -47,7 +47,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 #[cfg(test)]
 use bytes::Bytes;
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use deadline::{RpcDeadlineProtocol, format_grpc_timeout, parse_grpc_timeout};
 #[cfg(test)]
 use frame::{DEFAULT_MAX_GRPC_WEB_TRAILER_BYTES, GrpcFrameError, GrpcFrameObserver};
@@ -55,11 +55,11 @@ use frame::{DEFAULT_MAX_GRPC_WEB_TRAILER_BYTES, GrpcFrameError, GrpcFrameObserve
 use http::{HeaderMap, Request, StatusCode};
 #[cfg(test)]
 use local_response::{frame_grpc_message, frame_grpc_web_trailers};
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use protocol::extract_connect_stream_status_and_message;
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use protocol::extract_rpc_status_and_message;
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use protocol::parse_connect_end_stream_metadata;
 #[cfg(test)]
 use protocol::{
@@ -68,9 +68,9 @@ use protocol::{
 };
 #[cfg(test)]
 use qpx_http::body::Body;
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use streaming::ConnectFrameObserver;
-#[cfg(all(test, any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(all(test, feature = "http3"))]
 use tokio::time::Instant;
 
 #[cfg(test)]

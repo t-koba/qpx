@@ -8,21 +8,11 @@ mod http_backend;
 mod ipc_backend;
 mod ws_backend;
 
-#[cfg(all(
-    feature = "http3",
-    any(
-        all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")),
-        feature = "http3-backend-qpx"
-    )
-))]
+#[cfg(feature = "http3")]
 pub(crate) use dns::resolve_upstream_socket_addr;
 pub(crate) use dns::{
     discover_origin_endpoints, dns_query_timeout, dns_ttl_fallback, nameserver_cache_ttl,
 };
-#[cfg(feature = "http3-backend-h3")]
-pub(crate) use http_backend::H3OriginPool;
-#[cfg(all(test, feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-pub(crate) use http_backend::complete_http_response;
 pub(crate) use http_backend::{
     DirectOriginPools, HttpOriginOptions, PreparedPlainHttp1ConnectionAffinity,
     PreparedPlainHttp1Origin, PreparedPlainHttp1Session, prepare_plain_http1_origin,
@@ -36,7 +26,7 @@ pub(crate) use ws_backend::proxy_websocket;
 
 #[cfg(test)]
 use dns::{
-    DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_HTTPS, DNS_TYPE_SRV, DnsSocketBinder,
+    DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_SRV, DnsSocketBinder,
     discover_origin_endpoints_with_nameservers, dns_response_matches_query, encode_dns_name,
     parse_dns_name, query_raw_dns_with_binder,
 };

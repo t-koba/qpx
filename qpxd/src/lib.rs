@@ -21,12 +21,6 @@ macro_rules! instrument_request_span {
 #[cfg(all(feature = "http3", not(feature = "tls-rustls")))]
 compile_error!("qpxd: feature http3 requires tls-rustls");
 
-#[cfg(all(
-    feature = "http3",
-    not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))
-))]
-compile_error!("qpxd: feature http3 requires at least one HTTP/3 backend feature");
-
 #[cfg(all(feature = "mitm", not(feature = "tls-rustls")))]
 compile_error!("qpxd: feature mitm requires tls-rustls");
 
@@ -36,7 +30,7 @@ compile_error!("qpxd: feature acme requires tls-rustls");
 mod cli;
 mod cli_render;
 mod config_reload;
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 mod connect_ip;
 mod daemon;
 mod destination;
@@ -83,7 +77,7 @@ pub mod module_api {
     };
 
     /// Incremental observer for an RPC response stream selected from its HTTP fields.
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub struct RpcStreamObserver {
         inner: crate::http::rpc::streaming::StreamingRpcObserver,
     }
@@ -100,14 +94,14 @@ pub mod module_api {
     ///     &summary.trailers
     /// }
     /// ```
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub struct RpcStreamSummary {
         pub message_count: usize,
         pub message_bytes: u64,
         trailers: Option<Trailers>,
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     impl RpcStreamSummary {
         /// Returns the opaque RPC trailers when the stream carried a
         /// trailer or end-stream envelope.
@@ -116,7 +110,7 @@ pub mod module_api {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     impl RpcStreamObserver {
         /// Selects the gRPC, gRPC-Web, or Connect observer for the response.
         pub fn from_headers(
@@ -214,7 +208,7 @@ pub mod module_api {
             assert_eq!(summary.last_event_id.as_deref(), Some("7"));
         }
 
-        #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+        #[cfg(feature = "http3")]
         #[test]
         fn public_rpc_observer_validates_and_summarizes_grpc_frames() {
             let mut headers = http::HeaderMap::new();
@@ -248,7 +242,7 @@ pub use runtime::{Runtime, RuntimeState};
 
 #[doc(hidden)]
 pub mod fuzz_support {
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     fn rpc_headers(content_type: &'static str) -> http::HeaderMap {
         let mut headers = http::HeaderMap::new();
         headers.insert(
@@ -390,7 +384,7 @@ pub mod fuzz_support {
         let _ = observer.summary();
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub fn observe_grpc_frames(bytes: &[u8]) {
         let headers = rpc_headers("application/grpc");
         if let Some(mut observer) =
@@ -401,7 +395,7 @@ pub mod fuzz_support {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub fn observe_grpc_web_binary_frames(bytes: &[u8]) {
         let headers = rpc_headers("application/grpc-web+proto");
         if let Some(mut observer) =
@@ -412,7 +406,7 @@ pub mod fuzz_support {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub fn observe_grpc_web_text_frames(bytes: &[u8]) {
         let headers = rpc_headers("application/grpc-web-text+proto");
         if let Some(mut observer) =
@@ -423,7 +417,7 @@ pub mod fuzz_support {
         }
     }
 
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     pub fn observe_connect_frames(bytes: &[u8]) {
         let headers = rpc_headers("application/connect+proto");
         if let Some(mut observer) = crate::http::rpc::streaming_rpc_observer(

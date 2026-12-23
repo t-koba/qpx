@@ -22,36 +22,6 @@ pub(crate) trait TunnelHalfWrite: Send {
     async fn shutdown(&mut self) -> io::Result<()>;
 }
 
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-pub(crate) struct PrefixedTunnelHalf<R> {
-    prefix: Option<Bytes>,
-    inner: R,
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-impl<R> PrefixedTunnelHalf<R> {
-    pub(crate) fn new(inner: R, prefix: Bytes) -> Self {
-        Self {
-            prefix: (!prefix.is_empty()).then_some(prefix),
-            inner,
-        }
-    }
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[async_trait]
-impl<R> TunnelHalf for PrefixedTunnelHalf<R>
-where
-    R: TunnelHalf + Send,
-{
-    async fn recv(&mut self) -> io::Result<Option<Bytes>> {
-        if let Some(prefix) = self.prefix.take() {
-            return Ok(Some(prefix));
-        }
-        self.inner.recv().await
-    }
-}
-
 #[async_trait]
 impl<T> TunnelHalf for tokio::io::ReadHalf<T>
 where
@@ -82,51 +52,7 @@ where
     }
 }
 
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[async_trait]
-impl TunnelHalf for ::h3::server::RequestStream<crate::http3::quinn_adapter::RecvStream, Bytes> {
-    async fn recv(&mut self) -> io::Result<Option<Bytes>> {
-        h3_recv_data(self.recv_data().await)
-    }
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[async_trait]
-impl TunnelHalfWrite
-    for ::h3::server::RequestStream<crate::http3::quinn_adapter::SendStream<Bytes>, Bytes>
-{
-    async fn send(&mut self, data: Bytes) -> io::Result<()> {
-        h3_result(self.send_data(data).await)
-    }
-
-    async fn shutdown(&mut self) -> io::Result<()> {
-        h3_result(self.finish().await)
-    }
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[async_trait]
-impl TunnelHalf for ::h3::client::RequestStream<crate::http3::quinn_adapter::RecvStream, Bytes> {
-    async fn recv(&mut self) -> io::Result<Option<Bytes>> {
-        h3_recv_data(self.recv_data().await)
-    }
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-#[async_trait]
-impl TunnelHalfWrite
-    for ::h3::client::RequestStream<crate::http3::quinn_adapter::SendStream<Bytes>, Bytes>
-{
-    async fn send(&mut self, data: Bytes) -> io::Result<()> {
-        h3_result(self.send_data(data).await)
-    }
-
-    async fn shutdown(&mut self) -> io::Result<()> {
-        h3_result(self.finish().await)
-    }
-}
-
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[async_trait]
 impl TunnelHalf for qpx_h3::RequestRecvStream {
     async fn recv(&mut self) -> io::Result<Option<Bytes>> {
@@ -134,7 +60,7 @@ impl TunnelHalf for qpx_h3::RequestRecvStream {
     }
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[async_trait]
 impl TunnelHalfWrite for qpx_h3::RequestSendStream {
     async fn send(&mut self, data: Bytes) -> io::Result<()> {
@@ -146,29 +72,12 @@ impl TunnelHalfWrite for qpx_h3::RequestSendStream {
     }
 }
 
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-fn h3_recv_data<B>(
-    result: std::result::Result<Option<B>, ::h3::error::StreamError>,
-) -> io::Result<Option<Bytes>>
-where
-    B: bytes::Buf,
-{
-    result
-        .map(|chunk| chunk.map(crate::http3::h3_buf_to_bytes))
-        .map_err(io_other)
-}
-
-#[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-fn h3_result<T>(result: std::result::Result<T, ::h3::error::StreamError>) -> io::Result<T> {
-    result.map_err(io_other)
-}
-
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 fn qpx_result<T>(result: qpx_h3::H3Result<T>) -> io::Result<T> {
     result.map_err(io_other)
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn io_other(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(err.to_string())
 }

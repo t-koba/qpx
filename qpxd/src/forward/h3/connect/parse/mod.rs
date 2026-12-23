@@ -16,37 +16,6 @@ pub(in crate::forward) enum H3ConnectProtocol {
     Extended,
 }
 
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(super) fn validate_h3_connect_head(
-    req_head: &qpx_core::http_message::Request<()>,
-    headers: &qpx_core::http_message::Headers,
-    authority_host: &str,
-    authority_port: u16,
-    allow_extended_connect: bool,
-) -> Result<()> {
-    qpx_http::protocol::semantics::validate_h2_h3_connect_headers(headers)
-        .map_err(|err| anyhow!("invalid CONNECT request headers: {}", err))?;
-    qpx_http::protocol::semantics::validate_expect_header(headers)
-        .map_err(|err| anyhow!("invalid CONNECT request headers: {}", err))?;
-    let protocol = if allow_extended_connect {
-        match req_head.extensions().get::<::h3::ext::Protocol>().copied() {
-            Some(::h3::ext::Protocol::CONNECT_UDP) => H3ConnectProtocol::ConnectUdp,
-            Some(other) if other.as_str().eq_ignore_ascii_case("connect-tcp") => {
-                H3ConnectProtocol::ConnectTcp
-            }
-            Some(_) => H3ConnectProtocol::Extended,
-            None => return Err(anyhow!("extended CONNECT protocol required")),
-        }
-    } else {
-        H3ConnectProtocol::Plain
-    };
-    validate_h3_connect_pseudo_headers(req_head, headers, authority_host, authority_port, protocol)
-}
-
 #[cfg(feature = "http3")]
 pub(in crate::forward) fn validate_connect_tcp_capsule_protocol(
     headers: &qpx_core::http_message::Headers,
@@ -353,19 +322,6 @@ pub(super) fn default_port_for_scheme(scheme: &str) -> u16 {
         80
     } else {
         443
-    }
-}
-
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(super) fn format_authority(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{}]:{}", host, port)
-    } else {
-        format!("{}:{}", host, port)
     }
 }
 

@@ -131,15 +131,14 @@ fn listener_http3_signature(listener: &IngressEdgeConfig) -> ListenerHttp3Signat
         return ListenerHttp3Signature::default();
     };
 
-    let effective_connect_tcp_enabled =
-        (cfg.enabled && cfg!(feature = "http3-backend-qpx")).then(|| {
-            cfg.connect_tcp_enabled.unwrap_or_else(|| {
-                listener
-                    .connect_tcp
-                    .as_ref()
-                    .is_some_and(|connect_tcp| connect_tcp.enabled)
-            })
-        });
+    let effective_connect_tcp_enabled = (cfg.enabled && cfg!(feature = "http3")).then(|| {
+        cfg.connect_tcp_enabled.unwrap_or_else(|| {
+            listener
+                .connect_tcp
+                .as_ref()
+                .is_some_and(|connect_tcp| connect_tcp.enabled)
+        })
+    });
     let connect_tcp = effective_connect_tcp_enabled
         .filter(|enabled| *enabled)
         .and_then(|_| listener.connect_tcp.clone());

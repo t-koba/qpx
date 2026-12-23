@@ -91,7 +91,7 @@ fn hot_reload_requires_server_restart_for_listener_topology_change() {
     assert!(requires_server_restart(&old, &new));
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 fn h3_connect_tcp_config() -> Config {
     qpx_core::config::load_config_value(
         serde_yaml::from_str(
@@ -115,7 +115,7 @@ edges:
     .expect("config")
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[test]
 fn hot_reload_restarts_when_h3_connect_tcp_transport_switch_changes() {
     let automatic = h3_connect_tcp_config();
@@ -141,7 +141,7 @@ fn hot_reload_restarts_when_h3_connect_tcp_transport_switch_changes() {
     assert!(!requires_server_restart(&automatic, &explicitly_enabled));
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[test]
 fn hot_reload_tracks_only_effective_h3_connect_tcp_policy() {
     let original = h3_connect_tcp_config();

@@ -1,8 +1,4 @@
-#![cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#![cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 
 use anyhow::{Result, anyhow};
 use bytes::Bytes;

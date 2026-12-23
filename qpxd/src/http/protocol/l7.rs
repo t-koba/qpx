@@ -402,7 +402,7 @@ fn prepare_request_headers_in_place(
         );
     }
     qpx_observability::inject_trace_context(request.headers_mut());
-    #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+    #[cfg(feature = "http3")]
     if let Some(deadline) = request
         .extensions()
         .get::<crate::http::rpc::ResolvedGrpcDeadline>()

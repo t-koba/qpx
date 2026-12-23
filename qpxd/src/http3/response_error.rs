@@ -45,11 +45,6 @@ impl H3ResponseSendError {
         self.stage
     }
 
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    pub(crate) fn can_send_error_response(&self) -> bool {
-        self.stage == ResponseSendStage::BeforeResponseHead
-    }
-
     pub(crate) fn into_inner(self) -> anyhow::Error {
         self.source
     }

@@ -24,7 +24,7 @@ FORBIDDEN_SCENARIOS = ("CONNECT and WebTransport", "H3 streaming", "reverse H3")
 
 
 class RunMatrixTests(unittest.TestCase):
-    def run_reporter(self, backends="h3 qpx_h3", arg="all", qlog_dir=None,
+    def run_reporter(self, arg="all", qlog_dir=None,
                      stub_qlog_mode=None, stub_fail_on=None, stub_fail_status=23,
                      qlog_all=False, seed_old_matrix=False, expected_returncode=0):
         temp = tempfile.TemporaryDirectory()
@@ -53,12 +53,10 @@ class RunMatrixTests(unittest.TestCase):
                 'fi\n'
                 'case "$*" in\n'
                 '  *h3_streaming_e2e*)\n'
-                '    case "$*" in *http3-backend-h3*)\n'
-                '      if [ -n "$QPX_QLOG_DIR" ] && [ "$STUB_QLOG_ALL" != "1" ]; then\n'
-                f'        {qlog_writer}'
-                '        : >"$QPX_QLOG_DIR/empty.sqlog"\n'
-                '      fi;;\n'
-                '    esac;;\n'
+                '    if [ -n "$QPX_QLOG_DIR" ] && [ "$STUB_QLOG_ALL" != "1" ]; then\n'
+                f'      {qlog_writer}'
+                '      : >"$QPX_QLOG_DIR/empty.sqlog"\n'
+                '    fi;;\n'
                 'esac\n'
                 'if [ -n "$STUB_FAIL_ON" ]; then\n'
                 '  case "$*" in *"$STUB_FAIL_ON"*) exit "$STUB_FAIL_STATUS";; esac\n'
@@ -81,7 +79,6 @@ class RunMatrixTests(unittest.TestCase):
         env = dict(os.environ)
         env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
         env["CARGO_TRACE"] = str(trace)
-        env["QPX_H3_INTEROP_BACKENDS"] = backends
         env["QPX_H3_INTEROP_JSON"] = str(out_json)
         env["QPX_H3_INTEROP_OUT_DIR"] = str(root / "out")
         env["STUB_FAIL_ON"] = stub_fail_on or ""
@@ -116,16 +113,14 @@ class RunMatrixTests(unittest.TestCase):
 
     def test_all_rows_use_only_suite_labels(self):
         rows, _ = self.run_reporter()
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 3)
         scenarios = [r["scenario"] for r in rows]
         self.assertEqual(set(scenarios), EXPECTED_SCENARIOS)
         for scenario in scenarios:
             for forbidden in FORBIDDEN_SCENARIOS:
                 self.assertNotIn(forbidden, scenario)
-        # Each suite appears once per backend.
-        for backend in ("h3", "qpx_h3"):
-            got = sorted(r["scenario"] for r in rows if r["backend"] == backend)
-            self.assertEqual(got, sorted(EXPECTED_SCENARIOS))
+        for row in rows:
+            self.assertEqual(row["backend"], "qpx_h3")
 
     def test_all_rows_report_aggregate_limitation(self):
         rows, _ = self.run_reporter()
@@ -135,31 +130,19 @@ class RunMatrixTests(unittest.TestCase):
             lowered = limitation.lower()
             self.assertIn("aggregate", lowered)
             self.assertIn("repository suite pass", lowered)
-            self.assertIn("feature-gated", lowered)
-            self.assertIn("vary by backend", lowered)
             self.assertIn("not protocol-specific", lowered)
             self.assertIn("external-interop", lowered)
             self.assertEqual(row.get("pass_fail"), "pass")
 
-    def test_backends_keep_feature_sets_separated(self):
+    def test_suites_use_the_single_h3_feature_set(self):
         rows, calls = self.run_reporter()
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 3)
         for row in rows:
             command = row.get("command_or_test", "")
             expected_test = SUITE_TO_TEST[row["scenario"]]
             self.assertIn(expected_test, command)
-            if row["backend"] == "h3":
-                self.assertIn("http3-backend-h3,tls-rustls,mitm", command)
-                self.assertNotIn("http3-backend-qpx", command)
-            elif row["backend"] == "qpx_h3":
-                self.assertIn("http3-backend-qpx,tls-rustls,mitm", command)
-                self.assertNotIn("http3-backend-h3", command)
-            else:
-                self.fail(f"unexpected backend {row['backend']}")
-        h3_calls = [c for c in calls if "http3-backend-h3" in c]
-        qpx_calls = [c for c in calls if "http3-backend-qpx" in c]
-        self.assertEqual(len(h3_calls), 3)
-        self.assertEqual(len(qpx_calls), 3)
+            self.assertIn("--features http3,mitm", command)
+            self.assertNotIn("http3-backend", command)
 
     def test_qlog_opt_out_reports_nothing_and_no_feature(self):
         temp = tempfile.TemporaryDirectory()
@@ -168,7 +151,7 @@ class RunMatrixTests(unittest.TestCase):
         other_base.mkdir()
         (other_base / "stale.sqlog").write_text("stale", encoding="utf-8")
         rows, calls = self.run_reporter()
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 3)
         for row in rows:
             self.assertEqual(row.get("qlog_available"), "no", row)
             self.assertEqual(row.get("qlog_paths"), [], row)
@@ -195,10 +178,8 @@ class RunMatrixTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         base = Path(temp.name) / "qlog-base"
         base.mkdir()
-        rows, calls = self.run_reporter(
-            qlog_dir=base, stub_qlog_mode="header"
-        )
-        self.assertEqual(len(rows), 6)
+        rows, calls = self.run_reporter(qlog_dir=base, stub_qlog_mode="header")
+        self.assertEqual(len(rows), 3)
         for row in rows:
             self.assertEqual(row.get("qlog_available"), "no", row)
             self.assertEqual(row.get("qlog_paths"), [], row)
@@ -220,7 +201,6 @@ class RunMatrixTests(unittest.TestCase):
         base.mkdir()
 
         rows, calls = self.run_reporter(
-            backends="h3",
             arg="all",
             qlog_dir=base,
             stub_qlog_mode="event",
@@ -265,14 +245,14 @@ class RunMatrixTests(unittest.TestCase):
         legacy.mkdir()
         (legacy / "victim.sqlog").write_text("victim", encoding="utf-8")
         rows, calls = self.run_reporter(qlog_dir=base, stub_qlog_mode="event")
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 3)
         # qlog feature is enabled only in opt-in mode.
         for call in calls:
             self.assertIn("http3-qlog", call)
         # Each cargo invocation gets its own fresh unique subdirectory.
         run_dirs = [self._qlog_env(c) for c in calls]
         self.assertTrue(all(d for d in run_dirs), run_dirs)
-        self.assertEqual(len(set(run_dirs)), 6)
+        self.assertEqual(len(set(run_dirs)), 3)
         for d in run_dirs:
             self.assertTrue(
                 d == str(base) or d.startswith(str(base) + "/"),
@@ -301,7 +281,7 @@ class RunMatrixTests(unittest.TestCase):
         yes_rows = [r for r in rows if r.get("qlog_available") == "yes"]
         self.assertEqual(len(yes_rows), 1, rows)
         row = yes_rows[0]
-        self.assertEqual(row["backend"], "h3")
+        self.assertEqual(row["backend"], "qpx_h3")
         self.assertEqual(row["scenario"], "h3_streaming_e2e suite")
         paths = row.get("qlog_paths")
         self.assertIsInstance(paths, list)

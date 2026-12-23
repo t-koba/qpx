@@ -398,26 +398,6 @@ fn common_h2_head_shape_is_sufficient_with_opaque_ordinary_fields() {
     validate_incoming_request(&req).expect("fast shape must pass full validation");
 }
 
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-#[test]
-fn h3_connect_header_validation_keeps_content_length_error_precedence() {
-    let req = OwnerRequest::from_http(
-        http::Request::builder()
-            .header(CONTENT_LENGTH, "0, 1")
-            .header(CONNECTION, "close")
-            .body(())
-            .expect("request"),
-    );
-    assert_eq!(
-        validate_h2_h3_connect_headers(req.headers()),
-        Err(RequestValidationError::InvalidContentLength)
-    );
-}
-
 #[test]
 fn date_header_normalization_preserves_valid_values_and_replaces_unusable_ones() {
     use std::time::{Duration, SystemTime};

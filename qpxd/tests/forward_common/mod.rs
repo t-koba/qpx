@@ -18,11 +18,7 @@ mod h3_client_support;
 mod http1_support;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 pub use h3_client_support::{build_h3_test_client_config, build_quinn_client_endpoint};
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 pub use h3_client_support::{ok_qpx_response_head, shutdown_qpx_extended_stream};
 pub use http1_support::read_until;
 #[cfg(feature = "auth-basic")]

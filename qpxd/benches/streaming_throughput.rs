@@ -89,7 +89,7 @@ fn bench_sse_event_observer_overhead(c: &mut Criterion) {
     });
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn feed_grpc_frame_observer(payload: &[u8], iterations: usize) -> anyhow::Result<usize> {
     let mut headers = http::HeaderMap::new();
     headers.insert(
@@ -112,12 +112,12 @@ fn feed_grpc_frame_observer(payload: &[u8], iterations: usize) -> anyhow::Result
     Ok(observed)
 }
 
-#[cfg(not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(not(feature = "http3"))]
 fn feed_grpc_frame_observer(_payload: &[u8], _iterations: usize) -> anyhow::Result<usize> {
     Ok(0)
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn feed_sse_event_observer(payload: &[u8], iterations: usize) -> u64 {
     let mut events = 0u64;
     for _ in 0..iterations {
@@ -128,7 +128,7 @@ fn feed_sse_event_observer(payload: &[u8], iterations: usize) -> u64 {
     events
 }
 
-#[cfg(not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(not(feature = "http3"))]
 fn feed_sse_event_observer(_payload: &[u8], _iterations: usize) -> u64 {
     0
 }

@@ -55,7 +55,7 @@ def check_fail_closed_guards():
         ({"QPXD_LAYOUT_TARGET": "aarch64-unknown-linux-gnu"}, 2),
         ({"QPXD_LAYOUT_FEATURES": "http3-qlog"}, 2),
         ({"QPXD_LAYOUT_FEATURES": "tls-native"}, 2),
-        ({"QPXD_LAYOUT_FEATURES": "http3-backend-qpx"}, 2),
+        ({"QPXD_LAYOUT_FEATURES": "http3"}, 2),
         ({"QPXD_LAYOUT_FEATURES": "mimalloc-allocator,system-allocator"}, 2),
         ({"QPXD_LAYOUT_NO_DEFAULT_FEATURES": "1"}, 2),
         ({"QPXD_NO_RELR": "1"}, 2),

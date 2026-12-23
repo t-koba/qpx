@@ -35,9 +35,7 @@ Top-level shape:
     "auth_basic": true,
     "tls_rustls": true,
     "tls_native": false,
-    "http3": true,
-    "http3_backend_h3": true,
-    "http3_backend_qpx": true
+    "http3": true
   },
   "edges": [
     {

@@ -13,9 +13,7 @@ pub(crate) trait ResponseCarrier: Send + Sized {
     fn body_mut(&mut self) -> &mut Body;
     fn preview_fields(&self, out: &mut String, include: fn(&str) -> bool);
     fn drop_length_over(&mut self, max: usize);
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    fn into_owner(self) -> OwnerResponse<Body>;
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     fn into_qpx_codec_response(
         self,
     ) -> Result<http::Response<Body>, qpx_core::http_content_length::ContentLengthError>;
@@ -61,11 +59,7 @@ impl ResponseCarrier for OwnerResponse<Body> {
             self.headers_mut().remove_content_length();
         }
     }
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    fn into_owner(self) -> OwnerResponse<Body> {
-        self
-    }
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     fn into_qpx_codec_response(
         mut self,
     ) -> Result<http::Response<Body>, qpx_core::http_content_length::ContentLengthError> {
@@ -100,11 +94,7 @@ impl ResponseCarrier for http::Response<Body> {
             self.headers_mut().remove(http::header::CONTENT_LENGTH);
         }
     }
-    #[cfg(all(feature = "http3-backend-h3", not(feature = "http3-backend-qpx")))]
-    fn into_owner(self) -> OwnerResponse<Body> {
-        OwnerResponse::from_http(self)
-    }
-    #[cfg(feature = "http3-backend-qpx")]
+    #[cfg(feature = "http3")]
     fn into_qpx_codec_response(
         self,
     ) -> Result<http::Response<Body>, qpx_core::http_content_length::ContentLengthError> {
@@ -112,7 +102,7 @@ impl ResponseCarrier for http::Response<Body> {
     }
 }
 
-#[cfg(all(test, feature = "http3-backend-qpx"))]
+#[cfg(all(test, feature = "http3"))]
 mod qpx_codec_tests {
     use super::*;
     use http::Method;

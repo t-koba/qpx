@@ -115,15 +115,9 @@ gap. The general `runtime.idle_timeout_ms` also caps idle waits between response
 body frames while trailers are sanitized; raise it above its 30-second default
 when an SSE heartbeat gap can exceed that limit.
 
-HTTP/3 upstream relay is enabled with `h3://` upstream URLs when the
-`http3-backend-h3` feature is active. HTTPS upstream discovery also records
-same-host `Alt-Svc: h3=":port"` alternatives and DNS HTTPS records with
-`alpn=h3`; safe empty-body requests may use the discovered H3 endpoint while
-retaining HTTPS fallback. Cross-host Alt-Svc alternatives are intentionally not
-used. `h3_origin_pool_max_connections_per_origin` and
-`h3_origin_pool_max_inflight_streams_per_connection` tune H3 origin pools; with
-the qpx HTTP/3 backend they also tune upstream qpx-h3 session pooling for
-CONNECT.
+`h3_origin_pool_max_connections_per_origin` and
+`h3_origin_pool_max_inflight_streams_per_connection` tune upstream qpx-h3
+session pooling for CONNECT.
 
 The default hot path is streaming-first: routes do not buffer bodies unless a
 feature explicitly requires exact body inspection or retry templating.

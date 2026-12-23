@@ -602,7 +602,7 @@ come from `scripts/qpxd-symbol-size.py` as
 `target/perf/qpxd-text-symbols.jsonl`: the 128 largest nonzero text
 symbols from `nm -S --size-sort --radix=d -C` (names only, never paths).
 The script saves `target/release/qpxd`, relinks with
-`cargo rustc --release --locked -p qpxd --features http3-backend-qpx
+`cargo rustc --release --locked -p qpxd
 --bin qpxd -- -C strip=none` under `RUSTFLAGS=-D warnings`, then
 restores the saved binary in `finally` and verifies its SHA.
 `SIGINT`/`SIGTERM` handlers raise so `finally` always runs.

@@ -13,8 +13,6 @@ pub(crate) struct BuildCapabilities {
     pub(crate) tls_rustls: bool,
     pub(crate) tls_native: bool,
     pub(crate) http3: bool,
-    pub(crate) http3_backend_h3: bool,
-    pub(crate) http3_backend_qpx: bool,
 }
 
 impl BuildCapabilities {
@@ -26,12 +24,10 @@ impl BuildCapabilities {
             tls_rustls: cfg!(feature = "tls-rustls"),
             tls_native: cfg!(feature = "tls-native"),
             http3: cfg!(feature = "http3"),
-            http3_backend_h3: cfg!(feature = "http3-backend-h3"),
-            http3_backend_qpx: cfg!(feature = "http3-backend-qpx"),
         }
     }
 
-    pub(crate) fn text_lines(self) -> [(&'static str, bool); 8] {
+    pub(crate) fn text_lines(self) -> [(&'static str, bool); 6] {
         [
             ("mitm", self.mitm),
             ("acme", self.acme),
@@ -39,8 +35,6 @@ impl BuildCapabilities {
             ("tls_rustls", self.tls_rustls),
             ("tls_native", self.tls_native),
             ("http3", self.http3),
-            ("http3_backend_h3", self.http3_backend_h3),
-            ("http3_backend_qpx", self.http3_backend_qpx),
         ]
     }
 }
@@ -140,19 +134,18 @@ fn validate_ingress_edge_capabilities(
             .as_ref()
             .and_then(|http3| http3.connect_ip.as_ref())
             .is_some_and(|connect_ip| connect_ip.enabled)
-            && !caps.http3_backend_qpx
+            && !caps.http3
         {
             violations.push(format!(
-                "{edge_context} http3.connect_ip.enabled requires qpxd feature http3-backend-qpx"
+                "{edge_context} http3.connect_ip.enabled requires qpxd feature http3"
             ));
         }
         // Shared policy lives solely in root `connect_tcp`: an absent
         // `http3.connect_tcp_enabled` is automatic (H2 CONNECT-TCP plus
-        // ordinary HTTP/3 on either backend; H3 CONNECT-TCP only on the qpx
-        // backend), `Some(false)` disables only H3 CONNECT-TCP, and
-        // `Some(true)` explicitly requests H3 CONNECT-TCP and fails closed
-        // unless `http3.enabled`, root `connect_tcp.enabled`, and the qpx
-        // backend are all present.
+        // ordinary HTTP/3, with H3 CONNECT-TCP following the root policy),
+        // `Some(false)` disables only H3 CONNECT-TCP, and `Some(true)`
+        // explicitly requests H3 CONNECT-TCP and fails closed unless
+        // `http3.enabled` and root `connect_tcp.enabled` are both present.
         let h3_connect_tcp_flag = edge
             .http3
             .as_ref()
@@ -167,9 +160,9 @@ fn validate_ingress_edge_capabilities(
                     "{edge_context} http3.connect_tcp_enabled requires connect_tcp.enabled"
                 ));
             }
-            if !caps.http3_backend_qpx {
+            if !caps.http3 {
                 violations.push(format!(
-                    "{edge_context} HTTP/3 CONNECT-TCP requires qpxd feature http3-backend-qpx"
+                    "{edge_context} HTTP/3 CONNECT-TCP requires qpxd feature http3"
                 ));
             }
         }
@@ -296,9 +289,9 @@ fn validate_response_priority(
 ) {
     if !terminates {
         violations.push(format!("{context} http3.response_priority_enabled requires http3.enabled on a forward or terminating reverse edge"));
-    } else if !caps.http3_backend_qpx {
+    } else if !caps.http3 {
         violations.push(format!(
-            "{context} http3.response_priority_enabled requires qpxd feature http3-backend-qpx"
+            "{context} http3.response_priority_enabled requires qpxd feature http3"
         ));
     }
 }

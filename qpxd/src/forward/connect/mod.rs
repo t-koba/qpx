@@ -44,18 +44,12 @@ use self::admission::{
 };
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;
-#[cfg(all(feature = "http3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 pub(super) use self::inspect::listener_upstream_tls_settings;
 pub(super) use self::inspect::{
     ConnectPolicyInput, decide_connect_action_from_client_hello,
     decide_connect_action_from_tls_metadata,
 };
-#[cfg(all(
-    feature = "http3",
-    feature = "http3-backend-h3",
-    not(feature = "http3-backend-qpx")
-))]
-pub(in crate::forward) use self::tunnel::connect_tls_fingerprints_required;
 use self::tunnel::{TunnelConnectClient, TunnelConnectContext, tunnel_connect};
 
 /// Initial Connect-only plan limits (scope `Connect`, cost 1); the context feeds profile merging.

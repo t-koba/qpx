@@ -89,7 +89,7 @@ jobs:
           cargo +1.99.1 -V >> target/scheduler-trace/identity.txt
           uname -a >> target/scheduler-trace/identity.txt
           cat /proc/sys/kernel/random/boot_id >> target/scheduler-trace/identity.txt
-          (cd .trace-current && CARGO_TARGET_DIR="$RUNNER_TEMP/trace-current" RUSTFLAGS="-D warnings" cargo +1.99.1 build -p qpxd --release --locked --features http3-backend-qpx)
+          (cd .trace-current && CARGO_TARGET_DIR="$RUNNER_TEMP/trace-current" RUSTFLAGS="-D warnings" cargo +1.99.1 build -p qpxd --release --locked)
           sha256sum "$RUNNER_TEMP/trace-current/release/qpxd" >> target/scheduler-trace/identity.txt
           # Match the CI reference build policy: same toolchain, but do not make
           # current-toolchain warnings in the pinned release a trace prerequisite.

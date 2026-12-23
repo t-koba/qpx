@@ -69,8 +69,12 @@ class WorkflowRegistrationTest(unittest.TestCase):
             (ROOT / "perf/proxy-performance-objectives.json").read_text()
         )["ci_policy"]["previous_release"]["sha"]
         self.assertRegex(previous_sha, r"^[0-9a-f]{40}$")
-        build = "cargo +1.99.1 build -p qpxd --release --locked --features http3-backend-qpx"
+        build = "cargo +1.99.1 build -p qpxd --release --locked"
         self.assertEqual(workflow.count(build), 2)
+        # The pinned previous release keeps its own feature set.
+        self.assertEqual(
+            workflow.count(build + " --features http3-backend-qpx"), 1
+        )
         self.assertIn('CARGO_TARGET_DIR="$RUNNER_TEMP/trace-current"', workflow)
         self.assertIn('CARGO_TARGET_DIR="$RUNNER_TEMP/trace-previous"', workflow)
         self.assertNotIn("EXPERIMENT_DIR", workflow)

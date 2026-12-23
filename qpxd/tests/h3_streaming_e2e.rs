@@ -479,7 +479,7 @@ async fn connect_streaming_deadline_replies_framed() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn connect_streaming_deadline_survives_pending_relay() -> Result<()> {
     let (backend_port, backend_task) = streaming_backend::spawn_delayed_headers_backend(
@@ -541,7 +541,7 @@ async fn connect_streaming_deadline_survives_pending_relay() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "http3-backend-qpx")]
+#[cfg(feature = "http3")]
 async fn request_h3_post_trickled(
     port: u16,
     ca_cert: &Path,

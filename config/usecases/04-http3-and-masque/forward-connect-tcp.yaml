@@ -2,15 +2,14 @@
 #
 # The single root `connect_tcp` setting below holds the shared CONNECT-TCP
 # policy for both ingress transports: HTTP/2 extended CONNECT
-# (`:protocol=connect-tcp`) on the TCP listener and, on `http3-backend-qpx`
-# builds, HTTP/3 extended CONNECT on the QUIC listener. The optional
-# `http3.connect_tcp_enabled` flag selects only the HTTP/3 transport:
-# absent (default) is automatic — H2 CONNECT-TCP plus ordinary HTTP/3 on
-# either backend, with H3 CONNECT-TCP served on the qpx backend from the
-# root policy; `false` disables only H3 CONNECT-TCP while H2 keeps serving;
-# `true` explicitly requests H3 CONNECT-TCP and requires `http3.enabled`,
-# root `connect_tcp.enabled`, and a `http3-backend-qpx` build. The removed
-# `http3.connect_tcp` object form stays rejected.
+# (`:protocol=connect-tcp`) on the TCP listener and HTTP/3 extended CONNECT
+# on the QUIC listener. The optional `http3.connect_tcp_enabled` flag selects
+# only the HTTP/3 transport: absent (default) is automatic — H2 CONNECT-TCP
+# plus ordinary HTTP/3, with H3 CONNECT-TCP served from the root policy;
+# `false` disables only H3 CONNECT-TCP while H2 keeps serving; `true`
+# explicitly requests H3 CONNECT-TCP and requires `http3.enabled` and root
+# `connect_tcp.enabled`. The removed `http3.connect_tcp` object form stays
+# rejected.
 #
 # For CONNECT-TCP, `:authority` names this proxy; the destination comes from
 # the URI-template path and `:scheme` (the default target is the draft
@@ -58,7 +57,7 @@ edges:
     listen: "${QPX_FORWARD_H3_LISTEN:-127.0.0.1:8443}"
     # Optional H3 CONNECT-TCP transport switch; absent is automatic (default).
     # Set `false` to serve H2 CONNECT-TCP only, or `true` to explicitly
-    # require H3 CONNECT-TCP (needs an `http3-backend-qpx` build).
+    # require H3 CONNECT-TCP (needs an HTTP/3 build).
     # connect_tcp_enabled: false
 runtime:
   acceptor_tasks_per_listener: 1

@@ -7,13 +7,14 @@
   and Bearer JWKS fetches. The shared client cannot go below hyper's 8 KiB
   buffer, so smaller configured values apply exactly on direct handshakes and
   as 8 KiB there (default unchanged at 128 KiB per block).
-- `http3-backend-qpx` is now the default HTTP/3 backend; `http3-backend-h3` remains as an opt-in
-  interop backend that relays WebSocket extended CONNECT (RFC 9220) and rejects unknown
-  `:protocol` tokens. CONNECT-UDP works with either backend; RFC 9484 CONNECT-IP requires
-  `http3-backend-qpx`. Opt-in CONNECT-TCP works over HTTP/2 with either backend and over HTTP/3
-  only with `http3-backend-qpx`. CONNECT-TCP uses the shared root `connect_tcp`
-  policy and local Authorization authentication (`401` challenge); `http3.connect_tcp_enabled`
-  selects only its HTTP/3 transport (automatic by default).
+- HTTP/3 now has a single implementation, the clean-room `qpx-h3` stack behind the `http3`
+  feature (on by default). The opt-in upstream `h3` backend, the `http3-backend-h3` /
+  `http3-backend-qpx` selection features, and upstream HTTP/3 origin support (`h3://` URLs and
+  Alt-Svc discovery) are removed. CONNECT-UDP, CONNECT-IP, generic extended CONNECT
+  (including WebSocket, RFC 9220) and opt-in CONNECT-TCP run on the single stack. CONNECT-TCP
+  uses the shared root `connect_tcp` policy and local Authorization authentication (`401`
+  challenge); `http3.connect_tcp_enabled` selects only its HTTP/3 transport (automatic by
+  default).
 - CONNECT-TCP requests must use the draft `/.well-known/masque/tcp/{target_host}/{target_port}/`
   template or a configured `uri_template`; the legacy `?target_host=...&target_port=...` query
   target form is no longer accepted.

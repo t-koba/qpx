@@ -11,7 +11,7 @@ workspace = true
 [features]
 default = [
   "tls-rustls",
-  "http3-backend-qpx",
+  "http3",
   "mitm",
   "acme",
 ]
@@ -37,10 +37,8 @@ tls-native = [
   "qpxd-cache/tls-native",
 ]
 
-# QUIC/HTTP/3 requires rustls (via quinn).
-http3 = ["dep:quinn", "qpx-http/http3"]
-http3-backend-h3 = ["http3", "tls-rustls", "dep:quinn", "dep:h3", "dep:h3-quinn", "dep:h3-datagram", "qpx-http/http3-backend-h3"]
-http3-backend-qpx = ["http3", "tls-rustls", "dep:quinn", "dep:qpx-h3", "qpx-http/http3-backend-qpx"]
+# QUIC/HTTP/3 requires rustls (via quinn) and the QPX HTTP/3 implementation.
+http3 = ["dep:quinn", "dep:qpx-h3", "tls-rustls", "qpx-http/http3"]
 # Opt-in proxy-side QUIC qlog capture. Enables quinn/qlog and implies the
 # HTTP/3 dependency; never enabled by default and never required for traffic.
 http3-qlog = ["http3", "quinn/qlog"]
@@ -108,9 +106,6 @@ httparse.workspace = true
 memchr.workspace = true
 libc.workspace = true
 quinn = { workspace = true, optional = true }
-h3 = { workspace = true, optional = true }
-h3-quinn = { workspace = true, optional = true }
-h3-datagram = { workspace = true, optional = true }
 
 # Async runtime
 tokio.workspace = true
@@ -147,15 +142,17 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 qpx-dev-deps.workspace = true
-# HTTP/3 client for integration tests of either listener.
+# HTTP/3 client for integration tests.
 qpx-h3 = { path = "../qpx-h3" }
+# Test peer only: the reference h3 client exercises qpx-h3's server and
+# stream handling against an independent implementation. Never a backend.
+h3.workspace = true
+h3-quinn.workspace = true
 h3-datagram.workspace = true
 tokio = { workspace = true, features = ["test-util", "process"] }
 rcgen.workspace = true
 qpxf = { path = "../qpxf", default-features = false }
 tracing-subscriber.workspace = true
-h3.workspace = true
-h3-quinn.workspace = true
 criterion.workspace = true
 tempfile.workspace = true
 

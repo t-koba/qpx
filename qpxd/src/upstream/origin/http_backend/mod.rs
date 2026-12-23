@@ -3,15 +3,13 @@ use arc_swap::ArcSwapOption;
 use hyper::Request;
 use hyper::header::{HOST, HeaderValue};
 use qpx_core::http_message::{
-    Headers, OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
+    OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_http::body::Body;
 use std::cell::RefCell;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant};
-#[cfg(feature = "http3-backend-h3")]
-use tracing::warn;
 
 use crate::http::capture::cache_flow::CacheResponseReceipt;
 use crate::http::dispatcher::attach_interim_response_heads;
@@ -35,8 +33,6 @@ use super::ipc_backend::proxy_ipc_with_interim;
 
 mod backend_h2;
 mod direct_plain_http1;
-#[cfg(feature = "http3-backend-h3")]
-mod h3_pool;
 mod metrics;
 mod plain_http1;
 mod plain_http1_raw;
@@ -61,8 +57,6 @@ thread_local! {
 use self::backend_h2::{
     prepare_proxy_h2_request, send_h2_request_with_sender_with_response_body_timeout,
 };
-#[cfg(feature = "http3-backend-h3")]
-pub(crate) use self::h3_pool::H3OriginPool;
 pub(crate) use self::pool::DirectOriginPools;
 use self::pool::{HttpsConnectionAcquisition, acquire_https_connection, https_origin_pool_key};
 pub(crate) use self::shared::shared_reverse_https_request_with_trust;
@@ -187,82 +181,22 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             )
             .await
         }
-        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options.timeout).await,
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
     }?;
-    Ok(complete_http_response(
-        proxied,
-        origin,
-        trust,
-        options.cache_started,
-        qpx_http::now_millis,
-        async |headers| {
-            #[cfg(feature = "http3-backend-h3")]
-            h3_pool::record_h3_alt_svc(origin, headers).await;
-            #[cfg(not(feature = "http3-backend-h3"))]
-            let _ = headers;
-        },
-    )
-    .await)
+    Ok(complete_http_response(proxied, options.cache_started, qpx_http::now_millis).await)
 }
 
 pub(crate) async fn complete_http_response(
     proxied: Http1ResponseWithInterim,
-    origin: &OriginEndpoint,
-    trust: Option<&CompiledUpstreamTlsTrust>,
     cache_started: Option<Instant>,
     now_millis: impl FnOnce() -> u64,
-    record_h3_alt_svc: impl AsyncFnOnce(&Headers),
 ) -> (Http1ResponseWithInterim, Option<CacheResponseReceipt>) {
-    // Sample both clocks at the response head, before local work such as Alt-Svc recording.
+    // Sample both clocks at the response head, before local work such as caching.
     let receipt =
         cache_started.map(|started| CacheResponseReceipt::capture_at(started, now_millis()));
-    #[cfg(not(feature = "http3-backend-h3"))]
-    {
-        let _ = origin;
-        let _ = trust;
-        let _ = &record_h3_alt_svc;
-    }
-    #[cfg(feature = "http3-backend-h3")]
-    if origin_scheme(origin)
-        .is_ok_and(|scheme| matches!(scheme, OriginScheme::Https | OriginScheme::Wss))
-        && trust.is_none()
-    {
-        // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
-        record_h3_alt_svc(proxied.response.headers()).await;
-    }
     (proxied, receipt)
-}
-
-async fn proxy_h3(
-    pools: &crate::pool::PoolRegistry,
-    req: OwnerRequest<Body>,
-    origin: &OriginEndpoint,
-    proxy_name: &str,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-    timeout_dur: std::time::Duration,
-) -> Result<Http1ResponseWithInterim> {
-    #[cfg(feature = "http3-backend-h3")]
-    {
-        h3_pool::proxy_h3_origin(
-            &pools.h3_origin,
-            req,
-            origin,
-            proxy_name,
-            trust,
-            timeout_dur,
-        )
-        .await
-    }
-    #[cfg(not(feature = "http3-backend-h3"))]
-    {
-        let _ = (pools, req, origin, proxy_name, trust, timeout_dur);
-        Err(anyhow::anyhow!(
-            "h3 upstream origins require the http3-backend-h3 feature"
-        ))
-    }
 }
 
 async fn open_plain_http_origin_stream(
@@ -311,32 +245,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
     verify_upstream_cert: bool,
     options: HttpOriginOptions<'_>,
 ) -> Result<Http1ResponseWithInterim> {
-    #[cfg(not(feature = "http3-backend-h3"))]
     let _ = options.timeout;
-    #[cfg(feature = "http3-backend-h3")]
-    if verify_upstream_cert
-        && trust.is_none()
-        && h3_pool::request_can_use_alt_svc_h3(&req)
-        && let Some(h3_origin) = h3_pool::cached_alt_svc_h3_endpoint(origin).await?
-    {
-        let h3_req = h3_pool::clone_empty_body_request(&req)?;
-        match h3_pool::proxy_h3_origin(
-            &pools.h3_origin,
-            h3_req,
-            &h3_origin,
-            proxy_name,
-            None,
-            options.timeout,
-        )
-        .await
-        {
-            Ok(proxied) => return Ok(proxied),
-            Err(err) => {
-                h3_pool::forget_alt_svc_h3_endpoint(origin).await;
-                warn!(error = ?err, "Alt-Svc HTTP/3 upstream attempt failed; falling back to HTTPS");
-            }
-        }
-    }
 
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority(default_port)?;

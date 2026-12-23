@@ -22,11 +22,7 @@ use common::spawn_qpxd_on_random_tcp_udp_ports;
 use common::yaml_quote_path;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use common::{build_h3_test_client_config, build_quinn_client_endpoint};
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use common::{ok_qpx_response_head, shutdown_qpx_extended_stream};
 use common::{read_http1_head, serve_tcp_echo_once, spawn_qpxd_on_random_port, temp_dir};
 #[cfg(feature = "auth-basic")]
@@ -36,46 +32,26 @@ use common::{send_http1_and_read_head, serve_http1_capture_once};
     all(feature = "http3", feature = "tls-rustls", feature = "mitm")
 ))]
 use std::fs;
-// Used by the auth, MITM-origin, H3 and qpx-backend helpers in this module
+// Used by the auth, MITM-origin and H3 helpers in this module
 // tree, all of which require `mitm` or `auth-basic`.
 #[cfg(any(feature = "mitm", feature = "auth-basic"))]
 use std::net::SocketAddr;
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use std::path::Path;
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use quinn::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 use rcgen::generate_simple_self_signed;
 
 #[cfg(feature = "auth-basic")]
@@ -174,22 +150,14 @@ async fn wait_for_file(path: &Path) -> Result<()> {
     Err(anyhow!("timed out waiting for {}", path.display()))
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[derive(Clone)]
 struct QpxH3NonWebSocketTunnelEchoHandler {
     expected_authority: Option<String>,
     expected_path: String,
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 impl QpxH3NonWebSocketTunnelEchoHandler {
     fn for_direct() -> Self {
         Self {
@@ -207,19 +175,11 @@ impl QpxH3NonWebSocketTunnelEchoHandler {
     }
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[derive(Clone, Default)]
 struct QpxH3ExtendedEchoHandler;
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
     fn settings(&self) -> qpx_h3::Settings {
         qpx_h3::Settings {
@@ -280,11 +240,7 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
     }
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 impl qpx_h3::RequestHandler for QpxH3NonWebSocketTunnelEchoHandler {
     fn settings(&self) -> qpx_h3::Settings {
         qpx_h3::Settings {
@@ -361,11 +317,7 @@ impl qpx_h3::RequestHandler for QpxH3NonWebSocketTunnelEchoHandler {
     }
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 async fn start_qpx_h3_server<H: qpx_h3::RequestHandler>(
     handler: H,
 ) -> Result<(
@@ -386,11 +338,7 @@ async fn start_qpx_h3_server<H: qpx_h3::RequestHandler>(
     Ok((addr, client_config, task))
 }
 
-#[cfg(all(
-    feature = "http3-backend-qpx",
-    feature = "tls-rustls",
-    feature = "mitm"
-))]
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 fn build_qpx_h3_tls_configs() -> Result<(quinn::ServerConfig, quinn::ClientConfig)> {
     let certified =
         generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])?;

@@ -25,17 +25,12 @@ QPX product lanes:
 
 - reverse HTTP/3 terminate
 - reverse HTTP/3 passthrough
-- generic HTTP/3 extended CONNECT (both backends)
+- generic HTTP/3 extended CONNECT
 - CONNECT-UDP / MASQUE relay
 - forward / reverse / transparent / MITM HTTP response-stage policy
 
-Generic extended-CONNECT relay is provided by both
-backends. The opt-in `http3-backend-h3` uses upstream `h3` 0.0.9, whose
-parser recognizes registered tokens such as RFC 9220 `websocket` (relayed
-generically, without qpx-specific token validation) and still rejects
-unrecognized `:protocol` tokens before the generic relay; which tokens a
-backend recognizes is a property of its parser version, not of the
-configuration.
+Generic extended-CONNECT relay forwards any `:protocol` token through the
+`qpx-h3` stack, including RFC 9220 `websocket`.
 
 RPC lanes:
 
@@ -48,13 +43,13 @@ RPC lanes:
 
 The opt-in CONNECT-TCP relay is an implementation of the capsule-based path
 described by `draft-ietf-httpbis-connect-tcp-18`. One root `connect_tcp`
-setting holds the shared policy for HTTP/2 extended CONNECT and, on
-`http3-backend-qpx` builds, HTTP/3 extended CONNECT. The optional
-`http3.connect_tcp_enabled` flag selects only the HTTP/3 transport: absent
-(default) is automatic — HTTP/2 CONNECT-TCP plus ordinary HTTP/3 on either
-backend, with HTTP/3 CONNECT-TCP served on the qpx backend; `false` disables
+setting holds the shared policy for HTTP/2 extended CONNECT and HTTP/3
+extended CONNECT. The optional `http3.connect_tcp_enabled` flag selects only
+the HTTP/3 transport: absent (default) is automatic — HTTP/2 CONNECT-TCP plus
+ordinary HTTP/3, with HTTP/3 CONNECT-TCP served from the shared policy;
+`false` disables
 only HTTP/3 CONNECT-TCP; `true` explicitly requests it and requires
-`http3.enabled`, root `connect_tcp.enabled`, and the qpx backend. The
+`http3.enabled` and root `connect_tcp.enabled`. The
 implementation uses `DATA` (`0x08`) and `FINAL_DATA` (`0x09`) capsules and is
 disabled by default under `connect_tcp.enabled`; built-in local
 authentication uses `Authorization` with `401` and `WWW-Authenticate`, not
@@ -63,7 +58,7 @@ config example and URI target forms.
 
 Repository end-to-end tests verify a TCP echo over HTTP/2 (request
 DATA/FINAL_DATA, response capsules, both TCP half-closes, malformed-capsule
-`CONNECT_ERROR` resets) and over the HTTP/3 qpx backend (request
+`CONNECT_ERROR` resets) and over HTTP/3 (request
 DATA/FINAL_DATA, response capsules, both TCP half-closes).
 
 ## CI performance audit lanes
@@ -76,7 +71,7 @@ The current throughput / p95 lanes include:
 - reverse HTTP/3 terminate
 - reverse HTTP/3 passthrough
 - CONNECT-UDP
-- generic HTTP/3 extended CONNECT (qpx backend only)
+- generic HTTP/3 extended CONNECT
 - gRPC unary
 - gRPC streaming
 

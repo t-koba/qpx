@@ -135,7 +135,7 @@ async fn grpc_web_local_response_canonicalizes_numeric_status() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn grpc_web_deadline_response_uses_body_trailer_frame() {
     let response =
@@ -163,7 +163,7 @@ async fn grpc_web_deadline_response_uses_body_trailer_frame() {
     );
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn connect_deadline_response_uses_json_error_body() {
     let response =
@@ -183,13 +183,13 @@ async fn connect_deadline_response_uses_json_error_body() {
     assert!(text.contains("\"code\":\"deadline_exceeded\""));
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 #[tokio::test]
 async fn connect_streaming_deadline_response_uses_end_stream_envelope() {
     for codec in ["application/connect+proto", "application/connect+json"] {
         let response = build_grpc_deadline_exceeded_response("connect", Some(codec))
             .expect("deadline response");
-        #[cfg(feature = "http3-backend-qpx")]
+        #[cfg(feature = "http3")]
         assert!(response.extensions().get::<RpcDeadlineReply>().is_some());
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(

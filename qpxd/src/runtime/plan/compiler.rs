@@ -195,7 +195,7 @@ impl<'a> PlanCompiler<'a> {
             match listener.mode {
                 IngressEdgeMode::Forward => {
                     edges.push(CompiledEdge::Forward(CompiledForwardEdge {
-                        #[cfg(feature = "http3-backend-qpx")]
+                        #[cfg(feature = "http3")]
                         response_priority_enabled: listener
                             .http3
                             .as_ref()
@@ -334,7 +334,7 @@ fn compile_reverse_edge(
         None,
     );
     Ok(CompiledReverseEdge {
-        #[cfg(feature = "http3-backend-qpx")]
+        #[cfg(feature = "http3")]
         response_priority_enabled: reverse_edges
             .http3
             .as_ref()

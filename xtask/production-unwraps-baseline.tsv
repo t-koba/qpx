@@ -80,9 +80,6 @@ qpxd/src/http/rpc/deadline.rs	apply_grpc_deadline_header	expect	2
 qpxd/src/http/rpc/deadline.rs	resolve_rpc_deadline	expect	2
 qpxd/src/http/rpc/protocol.rs	request_content_type	expect	1
 qpxd/src/http/rpc/protocol.rs	request_rpc_protocol	expect	1
-qpxd/src/http3/listener.rs	handle_stream	expect	1
-qpxd/src/http3/listener.rs	parse_expect_continue	expect	1
-qpxd/src/http3/listener/scheduler.rs	run_priority_scheduler	expect	1
 qpxd/src/rate_limit/plan.rs	apply_rate_limit_fields	expect	3
 qpxd/src/reverse/h3/terminate_qpx.rs	handle_request_inner	expect	1
 qpxd/src/reverse/tls/security/mod.rs	request_host	expect	1
@@ -105,7 +102,6 @@ qpxd/src/upstream/connect.rs	build_upstream_connect_request	expect	3
 qpxd/src/upstream/http1/mod.rs	ensure_host_header	expect	1
 qpxd/src/upstream/origin/dns/query.rs	query_raw_dns_with	expect	1
 qpxd/src/upstream/origin/http_backend/backend_h2/mod.rs	send_h2_request_with_sender_with_response_body_timeout	expect	1
-qpxd/src/upstream/origin/http_backend/h3_pool/alt_svc.rs	request_can_use_alt_svc_h3	expect	1
 qpxd/src/upstream/origin/http_backend/mod.rs	prepare_origin_request_head	expect	1
 qpxd/src/upstream/origin/http_backend/mod.rs	prepare_proxy_http1_request	expect	1
 qpxd/src/upstream/origin/http_backend/shared.rs	shared_reverse_https_request_with_trust	expect	1

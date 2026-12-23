@@ -1,14 +1,14 @@
 // Extracted from rpc/mod.rs; keep public re-exports in mod.rs.
 use super::context::RpcMatchContext;
 use super::frame::{FramedBodySummary, GrpcFrameObserver, PrecomputedRpcBodySummary};
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use super::protocol::rpc_protocol_from_content_type;
 use super::protocol::{
     detect_rpc_protocol, extract_rpc_status_and_message, extract_service_and_method,
     infer_request_streaming, infer_response_streaming, is_grpc_web_text_content_type,
     request_content_type, request_rpc_protocol, response_content_type,
 };
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 use super::streaming::ConnectFrameObserver;
 use crate::http::body::size::{
     ObservedBodyReader, observed_request_body_reader, observed_request_size,
@@ -252,7 +252,7 @@ async fn summarize_observed_response_body(
     Ok(Some(summary))
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 fn connect_observed_body_is_enveloped(content_type: Option<&str>) -> bool {
     content_type.is_some_and(|value| rpc_protocol_from_content_type(value) == Some("connect"))
 }
@@ -261,7 +261,7 @@ fn connect_observed_body_is_enveloped(content_type: Option<&str>) -> bool {
 /// the streaming observer uses: enveloped streaming bodies parse frames for
 /// message counts and end-stream trailers, while unary JSON keeps the
 /// whole-body fallback.
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 async fn connect_observed_body_summary(
     body: &ObservedBodyReader,
     content_type: Option<&str>,
@@ -278,7 +278,7 @@ async fn connect_observed_body_summary(
     observer.finish().map_err(Into::into)
 }
 
-#[cfg(not(any(feature = "http3-backend-h3", feature = "http3-backend-qpx")))]
+#[cfg(not(feature = "http3"))]
 async fn connect_observed_body_summary(
     body: &ObservedBodyReader,
     content_type: Option<&str>,
@@ -291,7 +291,7 @@ async fn connect_observed_body_summary(
     })
 }
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 async fn observe_connect_observed_body(
     body: &ObservedBodyReader,
     observer: &mut ConnectFrameObserver,

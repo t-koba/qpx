@@ -42,7 +42,7 @@ enum DeviceFraming {
 #[cfg(unix)]
 impl SystemIpDevice {
     // A socket pair exercises the local-device relay without a privileged TUN.
-    #[cfg(all(test, feature = "http3-backend-qpx"))]
+    #[cfg(all(test, feature = "http3"))]
     pub(crate) fn test_pair() -> Result<(Self, std::os::unix::net::UnixStream)> {
         use std::os::fd::OwnedFd;
         let (socket, peer) = std::os::unix::net::UnixStream::pair()?;

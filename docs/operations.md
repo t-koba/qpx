@@ -195,7 +195,7 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   cap, it finishes its in-flight request and then closes instead of serving
   another request on HTTP/1 keep-alive connections, drains with a graceful
   GOAWAY on terminating HTTP/2 connections, and stops accepting new HTTP/3
-  streams on either backend before closing once in-flight streams finish.
+  streams before closing once in-flight streams finish.
   It applies on forward, transparent and reverse listeners (TCP and HTTP/3),
   including the decrypted inner chain of forward MITM inspections, never
   interrupts opaque CONNECT tunnels, upgrades or in-flight requests, and is
@@ -244,8 +244,8 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   `runtime.h3_stream_receive_window_bytes` (default 1048576 / 1 MiB),
   `runtime.h3_connection_receive_window_bytes` (default 4194304 / 4 MiB), and
   `runtime.h3_send_window_bytes` (default 4194304 / 4 MiB). These apply to forward
-  and reverse terminating H3 listeners with either backend, not upstream/client
-  transports or QUIC passthrough. Receive windows must be in `1..=2^62-1`
+  and reverse terminating H3 listeners, not upstream/client transports or QUIC
+  passthrough. Receive windows must be in `1..=2^62-1`
   (QUIC's variable-length integer range); the local send window accepts
   `1..=2^64-1`. Larger windows can allow more data in flight on high-bandwidth,
   high-latency links but increase potential per-connection buffering; smaller
@@ -253,10 +253,9 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   memory measurements. Changes restart listeners during configuration reload.
 - Downstream HTTP/3 unidirectional streams are capped by
   `runtime.h3_max_uni_streams` (default 1024) on every forward and reverse
-  terminating H3 listener and either backend. On the QPX backend it also sizes
-  the accepted-unidirectional-stream semaphore, so raising it above
-  `runtime.max_h3_streams_per_connection` takes effect; on the standard backend
-  it is the transport-advertised cap. Lower it, never below 3, to bound
+  terminating H3 listener. It also sizes the accepted-unidirectional-stream
+  semaphore, so raising it above `runtime.max_h3_streams_per_connection` takes
+  effect. Lower it, never below 3, to bound
   per-connection stream memory.
   Values below 3 are rejected because HTTP/3 requires the control, QPACK
   encoder and QPACK decoder unidirectional streams. It does not apply to
@@ -267,8 +266,8 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   `runtime.h3_allow_connection_migration: true` accepts QUIC path changes (keeps
   connections alive across NAT rebinding or network changes but lets the peer
   address change mid-connection); applies to forward and reverse terminating H3
-  listeners with either backend, not upstream/client transports or QUIC
-  passthrough; changes restart listeners during configuration reload because the
+  listeners, not upstream/client transports or QUIC passthrough; changes
+  restart listeners during configuration reload because the
   QUIC transport is built once per listener.
 - FTP gateway concurrency is bounded by the listener/reverse worker topology and
   by FTP request/download limits. Tune `runtime.worker_threads`,

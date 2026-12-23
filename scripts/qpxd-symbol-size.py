@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compact qpxd text-symbol size diagnostic (stdlib only).
 
-Save -> cargo rustc --release --locked -p qpxd --features http3-backend-qpx
+Save -> cargo rustc --release --locked -p qpxd
 --bin qpxd -- -C strip=none.
 RUSTFLAGS carries -D warnings only.
 -> nm -S --size-sort --radix=d -C report -> restore in finally, verifying SHA.
@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 SCHEMA = "qpxd-text-symbol-size-v1"
-FEATURES = "default,http3-backend-qpx"
+FEATURES = "default"
 LIMIT = 128
 TEXT = frozenset("TtWw")
 
@@ -60,7 +60,7 @@ def build_report(
         raise ValueError("invalid metadata")
     if any(c not in hx for c in symbol_binary_sha + runtime_binary_sha):
         raise ValueError("invalid metadata")
-    if not features or "," not in features or len(features) > 256:
+    if not features or len(features) > 256:
         raise ValueError("invalid metadata")
     entries = []
     for line in text.splitlines():
@@ -100,7 +100,7 @@ def unavailable(out, reason):
     except OSError:
         pass
 
-# CI command: cargo rustc --release --locked -p qpxd --features http3-backend-qpx --bin qpxd -- -C strip=none
+# CI command: cargo rustc --release --locked -p qpxd --bin qpxd -- -C strip=none
 # CI env: RUSTFLAGS=-D warnings
 def diagnose(
     binary="target/release/qpxd",
@@ -150,7 +150,7 @@ def diagnose(
         run(
             [
                 "cargo", "rustc", "--release", "--locked", "-p", "qpxd",
-                "--features", "http3-backend-qpx", "--bin", "qpxd", "--",
+                "--bin", "qpxd", "--",
                 "-C", "strip=none",
             ],
             env=env,

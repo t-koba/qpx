@@ -21,7 +21,7 @@ mod protocol;
 #[cfg(test)]
 mod rpc_summary;
 
-#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
+#[cfg(feature = "http3")]
 mod connect_inspection_tests {
     use super::*;
     use crate::http::body::size::{

@@ -45,7 +45,7 @@ qpx-http          shared HTTP runtime primitives lifted out of qpxd (body channe
 qpx-auth          optional runtime library: local Basic proxy auth,
                   constant-time password verification
 qpx-acme          runtime library: ACME HTTP-01 issuance/renewal and cert stores
-qpx-h3            clean-room HTTP/3 backend crate (`http3-backend-qpx`)
+qpx-h3            clean-room HTTP/3 stack (`http3` feature)
 qpx-wasm          WASI/wasmtime executor used by qpxf's `wasm` feature
 qpx-observability logging init, metrics endpoint, trace context, access log
 qpxd-cache        RFC 9111 proxy cache: entries, freshness, Vary, invalidation,
@@ -66,10 +66,9 @@ host with owner-only SHM file permissions, and falls back to a plain TCP/Unix
 stream otherwise. `qpxr` and `qpxc` are post-capture tooling and never
 participate in the proxy data path.
 
-HTTP/3 is split by build-time backend selection inside `qpxd`:
-`http3-backend-qpx` (default, clean-room `qpx-h3`) and `http3-backend-h3`
-(upstream `h3` crate). Reverse HTTP/3 passthrough is backend-neutral raw UDP/QUIC session routing
-inside `qpxd`.
+HTTP/3 inside `qpxd` is served by the clean-room `qpx-h3` stack. Reverse HTTP/3
+passthrough is raw UDP/QUIC session routing inside `qpxd` and needs no HTTP/3
+stack.
 
 The YAML schema is canonical and edge-oriented: `qpx-core` deserializes
 canonical input (`telemetry`, `security`, `http`, `traffic`, `caches`,
@@ -129,8 +128,8 @@ internal compatibility re-exports.
 | Directory | Responsibility |
 |---|---|
 | `server/` | listener startup, accept loops, server-set lifecycle, connection_filter |
-| `forward/` | explicit proxy: `request/` dispatch, `connect/` CONNECT + H2 extended CONNECT, `policy/` auth + rule evaluation, `h3/` forward HTTP/3 (`backend_h3.rs` and clean-room `qpx/` with `connect/`, relay) |
-| `reverse/` | reverse proxy: `listener/` TCP/TLS accept, `router/` route compile + match, `transport/` request handling with `dispatch/` stages and response rules, `health/` active probes, `tls/` termination glue, `h3/` terminate + backend-neutral passthrough |
+| `forward/` | explicit proxy: `request/` dispatch, `connect/` CONNECT + H2 extended CONNECT, `policy/` auth + rule evaluation, `h3/` forward HTTP/3 (clean-room `qpx/` with `connect/`, relay) |
+| `reverse/` | reverse proxy: `listener/` TCP/TLS accept, `router/` route compile + match, `transport/` request handling with `dispatch/` stages and response rules, `health/` active probes, `tls/` termination glue, `h3/` terminate + passthrough |
 | `transparent/` | intercepted traffic: `http/` plain-HTTP path with `dispatch/`, `tls_path/` tunnel/block/MITM decisions, `udp/` UDP/QUIC session routing |
 | `http/` | shared HTTP mechanics: `protocol/` (HTTP semantics, l7 finalize, header control, addresses), `codec/` HTTP/1 codecs, `body/` body channels + observation/spooling, `dispatch/` shared dispatch stages (audit, access, guard, rate limit, decision_service deny, cache flow, response policy, websocket), `modules/` public in-process module API + built-ins, `mitm/` decrypted-path dispatch, `policy/` shared policy evaluation, `rpc/` gRPC / gRPC-Web / Connect observation + local responses, `capture/`, `pipeline/`, `local_response.rs` |
 | `http3/` | QUIC/HTTP/3 support: `listener/`, `server/`, `qpx_stream/` clean-room adapters, `quinn_socket/` upgrade broker, capsules/datagrams, drain limits |
