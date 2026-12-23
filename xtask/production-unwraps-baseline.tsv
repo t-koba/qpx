@@ -11,12 +11,12 @@ qpx-http/src/client_cert/mod.rs	client_cert_name	expect	1
 qpx-http/src/connect_ip/mod.rs	decode_address	expect	1
 qpx-http/src/protocol/method/mod.rs	has_valid_if_match	expect	1
 qpx-http/src/protocol/method/mod.rs	has_valid_if_unmodified_since	expect	1
-qpx-http/src/protocol/semantics.rs	append_via_for_version	expect	1
-qpx-http/src/protocol/semantics.rs	connection_nominated_header_names	expect	1
+qpx-http/src/protocol/semantics/hop_by_hop.rs	append_via_for_version	expect	1
+qpx-http/src/protocol/semantics/hop_by_hop.rs	connection_nominated_header_names	expect	1
 qpx-http/src/protocol/semantics.rs	parse_host_header	expect	1
 qpx-http/src/protocol/semantics.rs	request_capsule_protocol_enabled	expect	1
-qpx-http/src/protocol/semantics.rs	sanitize_hop_by_hop_headers	expect	5
-qpx-http/src/protocol/semantics.rs	sanitize_request_hop_by_hop_headers	expect	3
+qpx-http/src/protocol/semantics/hop_by_hop.rs	sanitize_hop_by_hop_headers	expect	5
+qpx-http/src/protocol/semantics/hop_by_hop.rs	sanitize_request_hop_by_hop_headers	expect	3
 qpx-http/src/protocol/semantics.rs	strip_message_body_framing_headers	expect	2
 qpx-http/src/protocol/semantics.rs	validate_expect_header	expect	1
 qpx-http/src/protocol/semantics.rs	validate_h2_h3_request_headers	expect	1
