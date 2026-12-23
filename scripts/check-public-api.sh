@@ -120,7 +120,9 @@ check_crate() {
 # priority type and its dictionary parser have one owner in qpx-http.
 # `secure_dir::reject_symlink` is the shared no-follow symlink guard for path writers in
 # qpx-core, qpx-observability and the disk cache.
-check_crate qpx-core 40207bab0f182b4b0e205941b87e38f8add7e29f7d84a74748b5743f3cf147b4
+# qpx-core exposes the Connect RPC status code vocabulary (`connect::STATUS_CODE_NAMES`),
+# the one list that proxy action and decision-service validation both check.
+check_crate qpx-core c69c1f362a3a3a188d10693172810a55d317f1c9c016d05d4d5884ed40710e02
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
