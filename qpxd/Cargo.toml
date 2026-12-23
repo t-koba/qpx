@@ -146,6 +146,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+qpx-dev-deps.workspace = true
 # HTTP/3 client for integration tests of either listener.
 qpx-h3 = { path = "../qpx-h3" }
 h3-datagram.workspace = true

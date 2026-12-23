@@ -49,5 +49,6 @@ native-tls = { workspace = true, optional = true }
 tokio-native-tls = { workspace = true, optional = true }
 
 [dev-dependencies]
+qpx-dev-deps.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "net", "io-util"] }
 rcgen = { workspace = true }

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "qpx-core",
+  "qpx-dev-deps",
   "qpx-http",
   "qpx-auth",
   "qpx-h3",
@@ -77,6 +78,9 @@ futures-util = "0.3"
 time = { version = "0.3", default-features = false, features = ["std"] }
 dirs-next = "2"
 zeroize = "1"
+
+# Dev-only feature unification; never a normal dependency of a shipped crate.
+qpx-dev-deps = { path = "qpx-dev-deps", features = ["unify"] }
 
 # TLS
 # Keep the workspace and fuzz lock on rustls 0.23.49 for its TLS 1.3

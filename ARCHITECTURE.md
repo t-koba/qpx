@@ -18,6 +18,7 @@
 - `qpxr`: capture stream receiver.
 - `qpxc`: capture/control CLI.
 - `xtask`: repository structure gates.
+- `qpx-dev-deps`: dev-only feature unification for the shared third-party crates; it carries no code and is never a dependency of a shipped binary.
 
 ## Owned HTTP Message Boundary
 

@@ -33,3 +33,6 @@ tempfile.workspace = true
 
 qpx-wasm = { path = "../qpx-wasm", optional = true }
 qpx-core = { path = "../qpx-core", default-features = false, features = ["ipc-support"] }
+
+[dev-dependencies]
+qpx-dev-deps.workspace = true

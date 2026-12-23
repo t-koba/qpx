@@ -32,3 +32,6 @@ native-tls = { workspace = true, optional = true }
 tokio-native-tls = { workspace = true, optional = true }
 byteorder_slice.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+qpx-dev-deps.workspace = true

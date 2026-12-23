@@ -1,0 +1,30 @@
+[package]
+name = "qpx-dev-deps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Enabled from the members' dev-dependencies. The shared crates stay optional
+# so a plain `cargo build --workspace` (release included) never activates them;
+# only dev/test builds do.
+unify = [
+  "dep:futures-util",
+  "dep:smallvec",
+  "dep:syn",
+  "dep:tokio",
+]
+
+# The union of the dev-only features the workspace requests for these crates,
+# so cargo compiles each of them once per build instead of once per variant.
+[dependencies]
+futures-util = { workspace = true, optional = true, features = ["io"] }
+smallvec = { workspace = true, optional = true, features = ["serde", "union"] }
+# `quote` is not a syn 2 feature: the workspace syn's default `printing`
+# feature already enables its quote dependency.
+syn = { workspace = true, optional = true, features = ["full", "visit", "visit-mut", "extra-traits", "fold"] }
+tokio = { workspace = true, optional = true, features = ["full", "test-util"] }

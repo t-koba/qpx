@@ -28,3 +28,6 @@ tracing-appender.workspace = true
 parking_lot.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+qpx-dev-deps.workspace = true

@@ -22,3 +22,6 @@ pcap-file.workspace = true
 rustls = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 http.workspace = true
+
+[dev-dependencies]
+qpx-dev-deps.workspace = true

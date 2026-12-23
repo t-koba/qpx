@@ -41,4 +41,5 @@ uuid.workspace = true
 sha2 = { version = "0.10", features = ["asm"] }
 
 [dev-dependencies]
+qpx-dev-deps.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
