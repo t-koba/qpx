@@ -22,8 +22,8 @@ unify = [
 # The union of the dev-only features the workspace requests for these crates,
 # so cargo compiles each of them once per build instead of once per variant.
 [dependencies]
-futures-util = { workspace = true, optional = true, features = ["io"] }
-smallvec = { workspace = true, optional = true, features = ["serde", "union"] }
+futures-util = { workspace = true, optional = true, features = ["io", "sink"] }
+smallvec = { workspace = true, optional = true, features = ["serde", "union", "const_generics", "const_new"] }
 # `quote` is not a syn 2 feature: the workspace syn's default `printing`
 # feature already enables its quote dependency.
 syn = { workspace = true, optional = true, features = ["full", "visit", "visit-mut", "extra-traits", "fold"] }
