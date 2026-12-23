@@ -67,6 +67,7 @@ struct OriginKey {
     connect_authority: String,
     server_name: String,
     trust_key: Option<String>,
+    verify_upstream_cert: bool,
 }
 
 struct H3PooledConnection {
@@ -191,6 +192,7 @@ pub(super) async fn proxy_h3_origin(
     origin: &OriginEndpoint,
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    verify_upstream_cert: bool,
     timeout_dur: Duration,
 ) -> Result<crate::upstream::raw_http1::Http1ResponseWithInterim> {
     let request_method = req.method().clone();
@@ -202,6 +204,7 @@ pub(super) async fn proxy_h3_origin(
         connect_authority,
         server_name,
         trust_key: trust.map(CompiledUpstreamTlsTrust::pool_key),
+        verify_upstream_cert,
     };
     let pooled = pool.acquire(key, trust, timeout_dur).await?;
     let inflight_guard = InflightStreamGuard::new(pooled.clone());
@@ -300,7 +303,7 @@ async fn connect_h3_origin(
     .ok_or_else(|| anyhow!("HTTP/3 upstream resolved no addresses"))?;
     let bind_addr = upstream_client_bind_addr(upstream_addr);
     let mut endpoint = quinn::Endpoint::client(bind_addr)?;
-    endpoint.set_default_client_config(build_h3_client_config(true, trust)?);
+    endpoint.set_default_client_config(build_h3_client_config(key.verify_upstream_cert, trust)?);
     let connection = h3_dial_phase(
         deadline,
         "HTTP/3 upstream connect timed out",

@@ -254,6 +254,7 @@ async fn proxy_h3(
             origin,
             proxy_name,
             trust,
+            true,
             timeout_dur,
         )
         .await
@@ -326,6 +327,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
             &h3_origin,
             proxy_name,
             None,
+            true,
             options.timeout,
         )
         .await

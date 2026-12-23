@@ -81,11 +81,13 @@ fn h3_upstream_origin_key_keeps_authority_and_tls_name_distinct() {
         connect_authority: "127.0.0.1:443".to_string(),
         server_name: "a.example".to_string(),
         trust_key: None,
+        verify_upstream_cert: true,
     };
     let b = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
         server_name: "b.example".to_string(),
         trust_key: None,
+        verify_upstream_cert: true,
     };
     assert_ne!(a, b);
 }
@@ -96,11 +98,13 @@ fn h3_upstream_origin_key_keeps_trust_policy_distinct() {
         connect_authority: "127.0.0.1:443".to_string(),
         server_name: "a.example".to_string(),
         trust_key: Some("pin=a".to_string()),
+        verify_upstream_cert: true,
     };
     let b = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
         server_name: "a.example".to_string(),
         trust_key: Some("pin=b".to_string()),
+        verify_upstream_cert: true,
     };
     assert_ne!(a, b);
 }
@@ -664,4 +668,130 @@ async fn wait_until_notified_observes_release_before_wait_is_installed() {
         completed,
         "capacity release before the wait must be observed"
     );
+}
+
+mod e2e {
+    use super::super::*;
+    use crate::upstream::origin::OriginEndpoint;
+    use bytes::Bytes;
+    use qpx_core::config::UpstreamTlsTrustConfig;
+    use qpx_core::tls::{
+        CompiledUpstreamTlsTrust, extract_upstream_certificate_info, init_rustls_crypto_provider,
+    };
+    use qpx_h3::{
+        ConnectionInfo, H3Result, Request as H3Request, RequestHandler, RequestStream, Settings,
+    };
+    use qpx_http::body::to_bytes;
+    use quinn::crypto::rustls::QuicServerConfig;
+    use quinn::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rcgen::generate_simple_self_signed;
+    use std::sync::Arc;
+    use tokio::task::JoinHandle;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[derive(Clone)]
+    struct EchoHandler;
+
+    impl RequestHandler for EchoHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                read_timeout: TEST_TIMEOUT,
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _request: H3Request,
+            _conn: ConnectionInfo,
+            mut stream: RequestStream,
+        ) -> H3Result<()> {
+            let mut received = 0usize;
+            while let Some(chunk) = stream.recv_data().await? {
+                received += chunk.len();
+            }
+            let response = http::Response::builder()
+                .status(http::StatusCode::OK)
+                .body(())?;
+            stream.send_response_head(&response).await?;
+            stream
+                .send_data(Bytes::from(format!("received:{received}")))
+                .await?;
+            stream.finish().await
+        }
+    }
+
+    async fn start_h3_origin() -> Result<(
+        OriginEndpoint,
+        Arc<CompiledUpstreamTlsTrust>,
+        JoinHandle<H3Result<()>>,
+    )> {
+        init_rustls_crypto_provider()?;
+        let certified = generate_simple_self_signed(vec!["localhost".to_string()])?;
+        let cert_der = certified.cert.der().clone();
+        let fingerprint = extract_upstream_certificate_info(Some(cert_der.as_ref()))
+            .fingerprint_sha256
+            .expect("fingerprint");
+        let trust = CompiledUpstreamTlsTrust::from_config(Some(&UpstreamTlsTrustConfig {
+            pin_sha256: vec![fingerprint],
+            issuer: Vec::new(),
+            san_dns: Vec::new(),
+            san_uri: Vec::new(),
+            client_cert: None,
+            client_key: None,
+        }))?
+        .expect("trust");
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let mut tls = qpx_core::tls::server_config_builder()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key)?;
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        tls.max_early_data_size = 0;
+        let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+            QuicServerConfig::try_from(tls).map_err(|_| anyhow!("test QUIC server config"))?,
+        ));
+        let endpoint = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse()?)?;
+        let addr = endpoint.local_addr()?;
+        let task = tokio::spawn(async move {
+            let connecting = endpoint
+                .accept()
+                .await
+                .ok_or_else(|| anyhow!("test endpoint closed before accept"))?;
+            qpx_h3::serve_connection(connecting, addr.port(), EchoHandler).await
+        });
+        Ok((
+            OriginEndpoint::direct(format!("h3://localhost:{}", addr.port())),
+            trust,
+            task,
+        ))
+    }
+
+    #[tokio::test]
+    async fn h3_origin_relays_request_and_response_bodies() -> Result<()> {
+        let (origin, trust, server) = start_h3_origin().await?;
+        let pool = H3OriginPool::new();
+        let mut request = OwnerRequest::new(Body::from(Bytes::from_static(b"hello")));
+        *request.method_mut() = hyper::Method::POST;
+        *request.uri_mut() = "/echo?x=1".parse()?;
+        let proxied = proxy_h3_origin(
+            &pool,
+            request,
+            &origin,
+            "qpx",
+            Some(&trust),
+            false,
+            TEST_TIMEOUT,
+        )
+        .await?;
+        assert_eq!(proxied.response.status(), hyper::StatusCode::OK);
+        let (_head, body) = proxied.response.into_head_and_body();
+        let body = to_bytes(body).await?;
+        assert_eq!(body.as_ref(), b"received:5");
+        drop(pool);
+        server.await??;
+        Ok(())
+    }
 }
