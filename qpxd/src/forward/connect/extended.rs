@@ -12,7 +12,7 @@ use qpx_http::protocol::address::parse_authority_host_port;
 use qpx_http::tls::builder::{BoxTlsStream, connect_client_h2_h1};
 use std::{future::poll_fn, pin::Pin, task::Poll};
 use tokio::net::{TcpStream, lookup_host};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 use tracing::warn;
 
 mod relay;
@@ -102,32 +102,19 @@ async fn connect_extended_upstream_addrs_with(
         return Err(anyhow!("failed to resolve extended CONNECT upstream"));
     }
     // One address must not consume the whole fallback window when it stalls
-    // (for example a SYN blackhole). Each address gets an equal share of the
-    // overall budget; fast failures leave the rest of the budget unused.
-    let per_attempt = timeout_dur
-        .checked_div(u32::try_from(addrs.len()).unwrap_or(u32::MAX))
-        .filter(|share| !share.is_zero())
-        .unwrap_or(Duration::from_millis(1));
-    timeout(timeout_dur, async {
-        let mut last_error = None;
-        for addr in addrs {
-            match timeout(per_attempt, connect(addr)).await {
-                Ok(Ok(tcp)) => return Ok(tcp),
-                Ok(Err(err)) => last_error = Some(anyhow::Error::new(err)),
-                Err(_) => {
-                    last_error = Some(anyhow!(
-                        "extended CONNECT upstream {addr} connect timed out"
-                    ))
-                }
-            }
-        }
-        match last_error {
-            Some(err) => Err(err),
-            None => Err(anyhow!("failed to resolve extended CONNECT upstream")),
-        }
-    })
+    // (for example a SYN blackhole): the next attempt starts after a short
+    // delay while earlier ones keep running, and all of them are bounded by
+    // the overall budget.
+    crate::upstream::dial::connect_first_staggered(
+        addrs,
+        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        Instant::now() + timeout_dur,
+        |addr| {
+            let attempt = connect(addr);
+            async move { attempt.await.map_err(anyhow::Error::from) }
+        },
+    )
     .await
-    .map_err(|_| anyhow!("extended CONNECT upstream connect timed out"))?
 }
 
 pub(super) async fn open_upstream_h2_extended_connect_stream(

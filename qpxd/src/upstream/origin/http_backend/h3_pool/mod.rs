@@ -306,19 +306,13 @@ async fn connect_h3_origin(
         lookup_host(key.connect_authority.as_str()),
     )
     .await?;
-    let mut last_error = None;
-    for upstream_addr in addresses {
-        match connect_h3_origin_at(key, trust, upstream_addr, deadline).await {
-            Ok(connection) => return Ok(connection),
-            Err(err) => {
-                if h3_dial_remaining(deadline, Instant::now()).is_zero() {
-                    return Err(err);
-                }
-                last_error = Some(err);
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| anyhow!("HTTP/3 upstream resolved no addresses")))
+    crate::upstream::dial::connect_first_staggered(
+        addresses,
+        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        deadline,
+        |upstream_addr| connect_h3_origin_at(key, trust, upstream_addr, deadline),
+    )
+    .await
 }
 
 async fn connect_h3_origin_at(

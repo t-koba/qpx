@@ -9,8 +9,8 @@ use qpx_http::protocol::semantics::via_header_value;
 use qpx_http::tls::builder::connect_client_http1;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::time::{Duration, timeout};
+use tokio::net::{TcpStream, lookup_host};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 pub type TunnelIo = qpx_http::tls::builder::BoxTlsStream;
 
@@ -68,13 +68,9 @@ pub(crate) async fn connect_via_upstream(
 ) -> Result<ConnectedTunnel> {
     let endpoint = upstream.endpoint().clone();
     let started = std::time::Instant::now();
-    let tcp = match timeout(
-        handshake_timeout,
-        TcpStream::connect(endpoint.authority.as_str()),
-    )
-    .await
-    {
-        Ok(Ok(tcp)) => tcp,
+    let deadline = Instant::now() + handshake_timeout;
+    let addresses = match timeout_at(deadline, lookup_host(endpoint.authority.as_str())).await {
+        Ok(Ok(addresses)) => addresses,
         Ok(Err(err)) => {
             upstream.mark_connect_error();
             return Err(err.into());
@@ -82,6 +78,28 @@ pub(crate) async fn connect_via_upstream(
         Err(_) => {
             upstream.mark_timeout();
             return Err(anyhow!("upstream proxy connect timed out"));
+        }
+    };
+    let tcp = match crate::upstream::dial::connect_first_staggered(
+        addresses,
+        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        deadline,
+        |address| async move {
+            TcpStream::connect(address)
+                .await
+                .map_err(anyhow::Error::from)
+        },
+    )
+    .await
+    {
+        Ok(tcp) => tcp,
+        Err(_) if Instant::now() >= deadline => {
+            upstream.mark_timeout();
+            return Err(anyhow!("upstream proxy connect timed out"));
+        }
+        Err(err) => {
+            upstream.mark_connect_error();
+            return Err(err);
         }
     };
     let _ = tcp.set_nodelay(true);
