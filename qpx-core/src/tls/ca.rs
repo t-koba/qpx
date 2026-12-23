@@ -131,6 +131,7 @@ fn write_text_file(path: &Path, contents: &str, mode: u32) -> Result<()> {
 
 #[cfg(windows)]
 fn write_text_file(path: &Path, contents: &str, owner_only_acl: bool) -> Result<()> {
+    use anyhow::Context as _;
     use std::io::Write;
 
     ensure_path_not_symlink(path, "MITM CA material")?;
