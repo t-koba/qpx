@@ -25,6 +25,15 @@ enum TestDnsRecord {
         target: String,
         ttl_secs: u32,
     },
+    Https {
+        priority: u16,
+        target: String,
+        alpn: Vec<String>,
+        port: Option<u16>,
+        ipv4_hints: Vec<Ipv4Addr>,
+        ipv6_hints: Vec<Ipv6Addr>,
+        ttl_secs: u32,
+    },
 }
 
 async fn spawn_fake_dns_server(
@@ -296,6 +305,54 @@ fn build_test_dns_response(
                 rdata.extend_from_slice(&weight.to_be_bytes());
                 rdata.extend_from_slice(&port.to_be_bytes());
                 encode_dns_name(target.as_str(), &mut rdata)?;
+                response.extend_from_slice(&ttl_secs.to_be_bytes());
+                response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+                response.extend_from_slice(rdata.as_slice());
+            }
+            TestDnsRecord::Https {
+                priority,
+                target,
+                alpn,
+                port,
+                ipv4_hints,
+                ipv6_hints,
+                ttl_secs,
+            } => {
+                let mut rdata = Vec::with_capacity(64);
+                rdata.extend_from_slice(&priority.to_be_bytes());
+                encode_dns_name(target.as_str(), &mut rdata)?;
+                let mut params = Vec::<(u16, Vec<u8>)>::new();
+                if !alpn.is_empty() {
+                    let mut value = Vec::new();
+                    for id in &alpn {
+                        value.push(u8::try_from(id.len())?);
+                        value.extend_from_slice(id.as_bytes());
+                    }
+                    params.push((1, value));
+                }
+                if let Some(port) = port {
+                    params.push((3, port.to_be_bytes().to_vec()));
+                }
+                if !ipv4_hints.is_empty() {
+                    let mut value = Vec::new();
+                    for addr in &ipv4_hints {
+                        value.extend_from_slice(&addr.octets());
+                    }
+                    params.push((4, value));
+                }
+                if !ipv6_hints.is_empty() {
+                    let mut value = Vec::new();
+                    for addr in &ipv6_hints {
+                        value.extend_from_slice(&addr.octets());
+                    }
+                    params.push((6, value));
+                }
+                params.sort_by_key(|(key, _)| *key);
+                for (key, value) in params {
+                    rdata.extend_from_slice(&key.to_be_bytes());
+                    rdata.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                    rdata.extend_from_slice(value.as_slice());
+                }
                 response.extend_from_slice(&ttl_secs.to_be_bytes());
                 response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
                 response.extend_from_slice(rdata.as_slice());

@@ -288,6 +288,7 @@ impl UpstreamEndpointSet {
                             nameserver_ttl,
                             query_timeout,
                             ttl_fallback,
+                            cfg!(feature = "http3"),
                         )
                         .await
                     }

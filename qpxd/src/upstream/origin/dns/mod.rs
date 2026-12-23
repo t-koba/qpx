@@ -86,6 +86,7 @@ pub(crate) async fn discover_origin_endpoints(
     nameserver_ttl: Duration,
     query_timeout: Duration,
     ttl_fallback: Duration,
+    include_h3_alternatives: bool,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
     let nameservers = system_nameservers(nameserver_ttl).await?;
     discover_origin_endpoints_with_nameservers(
@@ -94,6 +95,7 @@ pub(crate) async fn discover_origin_endpoints(
         nameservers.as_slice(),
         query_timeout,
         ttl_fallback,
+        include_h3_alternatives,
     )
     .await
 }
@@ -104,6 +106,7 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
     nameservers: &[SocketAddr],
     query_timeout: Duration,
     ttl_fallback: Duration,
+    include_h3_alternatives: bool,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
     let base = parse_origin_target(base_upstream)?;
     let logical_host = base.host.clone();
@@ -138,7 +141,8 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                 })
                 .collect::<Vec<_>>();
             let mut next_delay = delay;
-            if matches!(base.scheme.as_deref(), Some("https" | "h3"))
+            if include_h3_alternatives
+                && matches!(base.scheme.as_deref(), Some("https" | "h3"))
                 && let Ok((mut h3_endpoints, h3_delay)) = resolve_https_h3_endpoints(
                     logical_host.as_str(),
                     logical_port,
@@ -150,7 +154,9 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                 .await
             {
                 endpoints.append(&mut h3_endpoints);
-                next_delay = next_delay.min(h3_delay);
+                if let Some(h3_delay) = h3_delay {
+                    next_delay = next_delay.min(h3_delay);
+                }
             }
             Ok((endpoints, clamp_refresh_delay(next_delay, config)))
         }
@@ -364,7 +370,7 @@ async fn resolve_https_h3_endpoints(
     nameservers: &[SocketAddr],
     query_timeout: Duration,
     ttl_fallback: Duration,
-) -> Result<(Vec<OriginEndpoint>, Duration)> {
+) -> Result<(Vec<OriginEndpoint>, Option<Duration>)> {
     let mut records = query_dns_https_records(logical_host, nameservers, query_timeout).await?;
     let mut alias_ttl = records
         .iter()
@@ -398,6 +404,7 @@ async fn resolve_https_h3_endpoints(
         }
     }
     let mut endpoints = Vec::new();
+    let mut saw_h3 = false;
     let mut ttl = alias_ttl;
     let mut service_records = records
         .into_iter()
@@ -412,6 +419,7 @@ async fn resolve_https_h3_endpoints(
         {
             continue;
         }
+        saw_h3 = true;
         let connect_port = configured_port.or(record.port).unwrap_or(logical_port);
         let target = record
             .target
@@ -462,7 +470,7 @@ async fn resolve_https_h3_endpoints(
             }));
         }
     }
-    Ok((endpoints, ttl.unwrap_or(ttl_fallback)))
+    Ok((endpoints, ttl.filter(|_| saw_h3)))
 }
 
 async fn query_dns_https_records(

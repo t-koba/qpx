@@ -112,6 +112,7 @@ pub(super) async fn refresh_dynamic_endpoints(
         discovery.nameserver_ttl,
         discovery.query_timeout,
         discovery.ttl_fallback,
+        false,
     )
     .await?;
     let endpoints = origins

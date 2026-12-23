@@ -8,7 +8,9 @@
 - HTTP/3 now has a single implementation, the clean-room `qpx-h3` stack behind the `http3`
   feature (on by default). The opt-in upstream `h3` backend and the `http3-backend-h3` /
   `http3-backend-qpx` selection features are removed; upstream HTTP/3 origins (`h3://` URLs,
-  Alt-Svc upgrades and HTTPS/SVCB DNS discovery) run on the same stack, and a pooled
+  Alt-Svc upgrades and HTTPS/SVCB DNS discovery) run on the same stack; HTTPS/SVCB discovery
+  adds h3 endpoints only where HTTP/3 can serve them and keeps the address-record refresh
+  interval when no h3 records are published, and a pooled
   HTTP/3 connection whose origin sent GOAWAY is replaced instead of being reused. CONNECT-UDP, CONNECT-IP, generic extended CONNECT
   (including WebSocket, RFC 9220) and opt-in CONNECT-TCP run on the single stack. CONNECT-TCP
   uses the shared root `connect_tcp` policy and local Authorization authentication (`401`

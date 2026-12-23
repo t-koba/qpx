@@ -25,6 +25,7 @@ async fn dns_discovery_resolves_connect_authority_and_refresh_delay() -> Result<
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -70,6 +71,7 @@ async fn dns_discovery_queries_ipv6_nameserver() -> Result<()> {
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -104,6 +106,7 @@ async fn dns_discovery_retries_truncated_udp_response_over_tcp() -> Result<()> {
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -147,6 +150,7 @@ async fn dns_discovery_retries_truncated_ipv6_response_over_tcp() -> Result<()> 
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -183,6 +187,7 @@ async fn dns_discovery_falls_back_after_resolver_error_rcode() -> Result<()> {
         &[bad_nameserver, good_nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -217,6 +222,7 @@ async fn dns_discovery_retains_usable_a_when_aaaa_fails() -> Result<()> {
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -250,6 +256,7 @@ async fn dns_discovery_retains_usable_aaaa_when_a_fails() -> Result<()> {
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -278,6 +285,7 @@ async fn dns_discovery_errors_when_both_families_fail() -> Result<()> {
         &[nameserver],
         test_dns_tuning().0,
         test_dns_tuning().1,
+        false,
     )
     .await;
 
@@ -373,6 +381,7 @@ async fn dns_discovery_query_timeout_aborts_stalled_tcp_fallback() -> Result<()>
         &[nameserver],
         Duration::from_millis(100),
         Duration::from_secs(30),
+        false,
     )
     .await;
     let elapsed = start.elapsed();
@@ -404,6 +413,7 @@ async fn dns_discovery_uses_configured_ttl_fallback_without_records() -> Result<
         &[nameserver],
         Duration::from_secs(2),
         ttl_fallback,
+        false,
     )
     .await?;
 
@@ -412,5 +422,100 @@ async fn dns_discovery_uses_configured_ttl_fallback_without_records() -> Result<
 
     assert!(endpoints.is_empty());
     assert_eq!(delay, ttl_fallback);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_keeps_address_ttl_when_https_records_carry_no_h3() -> Result<()> {
+    let mut answers = HashMap::new();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::new(127, 0, 0, 10),
+            ttl_secs: 300,
+        }],
+    );
+    answers.insert(("service.example".to_string(), DNS_TYPE_AAAA), Vec::new());
+    answers.insert(("service.example".to_string(), DNS_TYPE_HTTPS), Vec::new());
+    let (nameserver, server) = spawn_fake_dns_server(answers).await?;
+    let mut config = discovery_config(UpstreamDiscoveryKind::Dns);
+    config.max_ttl_ms = 600_000;
+
+    let (endpoints, delay) = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
+        true,
+    )
+    .await?;
+
+    server.abort();
+    let _ = server.await;
+
+    assert_eq!(endpoints.len(), 1);
+    assert_eq!(delay, Duration::from_secs(300));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_serves_h3_alternatives_only_when_requested() -> Result<()> {
+    let mut answers = HashMap::new();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::new(127, 0, 0, 10),
+            ttl_secs: 300,
+        }],
+    );
+    answers.insert(("service.example".to_string(), DNS_TYPE_AAAA), Vec::new());
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 1,
+            target: String::new(),
+            alpn: vec!["h3".to_string()],
+            port: None,
+            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 20)],
+            ipv6_hints: Vec::new(),
+            ttl_secs: 45,
+        }],
+    );
+    let (nameserver, server) = spawn_fake_dns_server(answers).await?;
+    let mut config = discovery_config(UpstreamDiscoveryKind::Dns);
+    config.max_ttl_ms = 600_000;
+
+    let (with_h3, h3_delay) = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
+        true,
+    )
+    .await?;
+    let (without_h3, plain_delay) = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
+        false,
+    )
+    .await?;
+
+    server.abort();
+    let _ = server.await;
+
+    assert_eq!(with_h3.len(), 2);
+    let h3_endpoint = with_h3
+        .iter()
+        .find(|endpoint| endpoint.upstream.starts_with("h3://"))
+        .expect("h3 alternative endpoint");
+    assert_eq!(h3_endpoint.connect_authority(443)?, "127.0.0.20:443");
+    assert_eq!(h3_delay, Duration::from_secs(45));
+    assert_eq!(without_h3.len(), 1);
+    assert_eq!(plain_delay, Duration::from_secs(300));
     Ok(())
 }
