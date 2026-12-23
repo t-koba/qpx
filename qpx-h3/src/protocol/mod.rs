@@ -6,6 +6,7 @@ use tokio::time::timeout;
 
 mod control;
 mod settings;
+mod uni_stream;
 
 pub(crate) use control::{
     ActivePriorityGuard, ConnectionClose, PeerControlState, close_quic_connection,
@@ -21,6 +22,7 @@ pub use control::{PriorityUpdates, StreamPriority};
 #[cfg(test)]
 pub(crate) use settings::decode_settings_frame;
 pub(crate) use settings::{PeerSettings, decode_settings_frame_from_reader};
+pub(crate) use uni_stream::{UniStreamLimits, consume_peer_uni_stream, stop_recv_with_code};
 
 /// Opens the three HTTP/3 critical unidirectional streams and sends SETTINGS.
 pub(crate) async fn open_critical_streams(

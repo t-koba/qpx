@@ -5,20 +5,16 @@ use super::helpers::{
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, ConnectionClose, ControlFrameHeaderError, FRAME_HEADERS, FRAME_SETTINGS,
-    H3_CLOSED_CRITICAL_STREAM, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
+    ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
     H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
     SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
-    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, STREAM_CONTROL,
-    STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER, StreamPriority,
-    decode_settings_frame_from_reader, discard_frame_payload, parse_priority_fields,
-    read_frame_header, read_frame_header_after_idle, read_varint,
+    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
+    discard_frame_payload, parse_priority_fields, read_varint,
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{DatagramDispatch, RequestStream, ServerResponseParams};
 use anyhow::anyhow;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tracing::warn;
@@ -44,160 +40,6 @@ pub(crate) fn encode_settings(settings: &Settings) -> Vec<u8> {
     crate::protocol::push_varint(&mut payload, SETTING_H3_DATAGRAM);
     crate::protocol::push_varint(&mut payload, settings.enable_datagram as u64);
     payload
-}
-
-pub(super) async fn consume_uni_stream(
-    mut recv: quinn::RecvStream,
-    qpack: QpackConnection,
-    control_state: PeerControlState,
-    max_control_frame_payload_bytes: usize,
-    read_timeout: Duration,
-) -> std::result::Result<(), ConnectionClose> {
-    let Some(stream_type) = timeout(read_timeout, read_varint(&mut recv))
-        .await
-        .map_err(|_| {
-            ConnectionClose::new(H3_MESSAGE_ERROR, "unidirectional stream type timed out")
-        })?
-        .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string()))?
-    else {
-        return Ok(());
-    };
-    match stream_type {
-        STREAM_CONTROL => {
-            control_state.register_control_stream().await?;
-            let mut saw_settings = false;
-            loop {
-                let frame_header = if saw_settings {
-                    read_frame_header_after_idle(&mut recv, read_timeout)
-                        .await
-                        .map_err(ControlFrameHeaderError::into_connection_close)?
-                } else {
-                    timeout(read_timeout, read_frame_header(&mut recv))
-                        .await
-                        .map_err(|_| {
-                            ConnectionClose::new(
-                                H3_CLOSED_CRITICAL_STREAM,
-                                "control stream timed out",
-                            )
-                        })??
-                };
-                let Some((frame_ty, frame_len)) = frame_header else {
-                    return Err(ConnectionClose::new(
-                        if saw_settings {
-                            H3_CLOSED_CRITICAL_STREAM
-                        } else {
-                            H3_MISSING_SETTINGS
-                        },
-                        "HTTP/3 control stream closed before graceful shutdown",
-                    ));
-                };
-                if !saw_settings {
-                    if frame_ty != FRAME_SETTINGS {
-                        return Err(ConnectionClose::new(
-                            H3_MISSING_SETTINGS,
-                            "HTTP/3 control stream did not begin with SETTINGS",
-                        ));
-                    }
-                    let peer_settings = timeout(
-                        read_timeout,
-                        decode_settings_frame_from_reader(
-                            &mut recv,
-                            frame_len,
-                            max_control_frame_payload_bytes,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
-                    })?
-                    .map_err(|err| ConnectionClose::new(H3_SETTINGS_ERROR, err.to_string()))?;
-                    control_state.register_settings(peer_settings).await?;
-                    saw_settings = true;
-                    continue;
-                }
-                if crate::protocol::control_frame_payload_is_known(frame_ty) {
-                    timeout(
-                        read_timeout,
-                        control_state.handle_control_frame_from_reader(
-                            &mut recv,
-                            frame_ty,
-                            frame_len,
-                            max_control_frame_payload_bytes,
-                            false,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
-                    })??;
-                } else {
-                    control_state
-                        .handle_control_frame(frame_ty, &[], false)
-                        .await?;
-                    timeout(
-                        read_timeout,
-                        discard_frame_payload(
-                            &mut recv,
-                            frame_len,
-                            max_control_frame_payload_bytes,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
-                    })?
-                    .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string()))?;
-                }
-            }
-        }
-        STREAM_QPACK_ENCODER | STREAM_QPACK_DECODER => {
-            qpack
-                .consume_peer_uni_stream(stream_type, recv, &control_state)
-                .await?;
-        }
-        STREAM_PUSH => {
-            return Err(ConnectionClose::new(
-                crate::protocol::H3_STREAM_CREATION_ERROR,
-                "HTTP/3 push streams are not permitted from clients",
-            ));
-        }
-        _ => {
-            ignore_unknown_uni_stream(
-                &mut recv,
-                max_control_frame_payload_bytes,
-                read_timeout,
-                "unknown client-initiated unidirectional stream",
-            )
-            .await;
-        }
-    }
-    Ok(())
-}
-
-async fn ignore_unknown_uni_stream(
-    recv: &mut quinn::RecvStream,
-    max_bytes: usize,
-    read_timeout: Duration,
-    label: &'static str,
-) {
-    if let Err(err) = crate::protocol::discard_uni_stream(
-        recv,
-        max_bytes,
-        read_timeout,
-        crate::protocol::H3_STREAM_CREATION_ERROR,
-        label,
-    )
-    .await
-    {
-        tracing::debug!(error = %err.message, code = err.code, "{label} discarded with local stop");
-        stop_recv_with_code(recv, crate::protocol::H3_STREAM_CREATION_ERROR);
-    }
-}
-
-fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
-    if let Ok(code) = quinn::VarInt::from_u64(code) {
-        let _ = recv.stop(code);
-    }
 }
 
 #[derive(Clone)]

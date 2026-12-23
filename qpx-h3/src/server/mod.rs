@@ -7,13 +7,15 @@ mod tests;
 
 pub(crate) use connection::encode_settings;
 use connection::{
-    AdmittedRequest, DecodeOutcome, PrefetchedFrame, RequestStreamContext, consume_uni_stream,
+    AdmittedRequest, DecodeOutcome, PrefetchedFrame, RequestStreamContext,
     decode_request_for_admission, dispatch_admitted_request, open_critical_streams,
 };
 use scheduler::AdmissionQueue;
 
 use crate::H3Result as Result;
-use crate::protocol::{PeerControlState, PriorityUpdates};
+use crate::protocol::{
+    PeerControlState, PriorityUpdates, UniStreamLimits, consume_peer_uni_stream,
+};
 use crate::qpack::{
     DEFAULT_DYNAMIC_TABLE_CAPACITY, DEFAULT_ENCODER_STREAM_BUFFER_BYTES,
     DEFAULT_MAX_BLOCKED_STREAMS, QpackConnection,
@@ -264,14 +266,12 @@ pub async fn serve_connection<H: RequestHandler>(
             let control_state = uni_control_state.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                if let Err(err) = consume_uni_stream(
-                    recv,
-                    qpack,
-                    control_state,
+                let limits = UniStreamLimits {
                     max_control_frame_payload_bytes,
-                    uni_read_timeout,
-                )
-                .await
+                    read_timeout: uni_read_timeout,
+                };
+                if let Err(err) =
+                    consume_peer_uni_stream(recv, qpack, control_state, limits, false).await
                 {
                     close_connection(&conn, err);
                 }
