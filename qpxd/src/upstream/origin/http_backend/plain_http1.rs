@@ -7,7 +7,7 @@ pub(crate) struct PreparedPlainHttp1ConnectionAffinity {
     pub(super) target: Arc<ArcSwapOption<PreparedPlainHttp1ConnectionAffinityTarget>>,
 }
 
-pub(super) struct PreparedPlainHttp1ConnectionAffinityTarget {
+pub(crate) struct PreparedPlainHttp1ConnectionAffinityTarget {
     pub(super) slot: Arc<pool::PlainHttpOriginSlot>,
     pub(super) idle_affinity: u64,
 }
