@@ -182,6 +182,7 @@ mod platform {
     use super::*;
     use arc_swap::ArcSwap;
     use notify::Watcher;
+    use std::sync::Arc;
 
     pub(in crate::startup) struct ConfigWatcher {
         rx: tokio::sync::mpsc::Receiver<()>,
