@@ -11,6 +11,7 @@ use super::tcp::{
     is_connect_tcp_protocol_token, open_direct_connect_tcp_stream, parse_connect_tcp_target,
     validate_connect_tcp_capsule_protocol, validate_connect_tcp_scheme,
 };
+use super::{ConnectIdentity, ConnectRequestParts, resolve_connect_identity};
 use crate::destination::DestinationInputs;
 use crate::forward::request::{resolve_upstream, resolve_upstream_url};
 #[cfg(test)]
@@ -25,10 +26,6 @@ use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::l7::{
     finalize_extended_connect_response_with_headers, finalize_response_for_request,
     finalize_response_with_headers_in_place,
-};
-use crate::policy_context::{
-    IdentityRequestContext, identity_response_for_error, resolve_identity,
-    sanitize_headers_for_policy,
 };
 use crate::rate_limit::RateLimitContext;
 use crate::runtime::Runtime;
@@ -92,38 +89,20 @@ pub(super) async fn handle_h2_extended_connect(
         parse_authority_host_port(authority.as_str(), default_port_for_scheme(&scheme))
             .ok_or_else(|| anyhow!("invalid extended CONNECT authority"))?;
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
+    let (sanitized_headers, mut identity) = match resolve_connect_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
+        ConnectRequestParts::of(&req),
         &scheme,
-    );
-    let mut identity = match resolve_identity(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
     )
-    .await
+    .await?
     {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                identity_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
+        ConnectIdentity::Resolved {
+            sanitized_headers,
+            identity,
+        } => (sanitized_headers, identity),
+        ConnectIdentity::Response(response) => return response,
     };
     let destination = state.classify_destination(
         &DestinationInputs {
@@ -441,43 +420,20 @@ async fn handle_h2_connect_tcp(
     let effective_policy = base_plan.policy_context.clone();
 
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
+    let (sanitized_headers, mut identity) = match resolve_connect_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    // Basic authentication remains handled by the proxy's configured authenticator.
-    #[cfg(feature = "auth-basic")]
-    let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
-    #[cfg(not(feature = "auth-basic"))]
-    let auth_headers = sanitized_headers.clone();
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
+        ConnectRequestParts::of(&req),
         &scheme,
-    );
-    let mut identity = match resolve_identity(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
     )
-    .await
+    .await?
     {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                identity_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
+        ConnectIdentity::Resolved {
+            sanitized_headers,
+            identity,
+        } => (sanitized_headers, identity),
+        ConnectIdentity::Response(response) => return response,
     };
     let destination = state.classify_destination(
         &DestinationInputs {
@@ -491,6 +447,11 @@ async fn handle_h2_connect_tcp(
         },
         base_plan.destination_resolution.as_ref(),
     );
+    // Basic authentication remains handled by the proxy's configured authenticator.
+    #[cfg(feature = "auth-basic")]
+    let auth_headers = super::tcp::connect_tcp_auth_headers(&sanitized_headers)?;
+    #[cfg(not(feature = "auth-basic"))]
+    let auth_headers = sanitized_headers.clone();
     let auth_uri = format!("{scheme}://{authority}{path}");
     let request_query_owned = req
         .uri()

@@ -66,6 +66,86 @@ pub(super) fn acquire_initial_connect_rate_limit(
     Ok((ctx, acquired.limits, acquired.retry_after))
 }
 
+/// The request pieces the CONNECT identity decision reads.
+struct ConnectRequestParts<'a> {
+    method: &'a Method,
+    version: http::Version,
+    uri: &'a http::Uri,
+    headers: &'a qpx_core::http_message::Headers,
+}
+
+impl<'a> ConnectRequestParts<'a> {
+    fn of(req: &'a OwnerRequest<Body>) -> Self {
+        Self {
+            method: req.method(),
+            version: req.version(),
+            uri: req.uri(),
+            headers: req.headers(),
+        }
+    }
+}
+
+/// The identity decision every CONNECT path makes: sanitize the headers once,
+/// resolve the request's identity, and turn an identity error into a response
+/// where the protocol allows one.
+enum ConnectIdentity {
+    Resolved {
+        sanitized_headers: qpx_core::http_message::Headers,
+        identity: crate::policy_context::ResolvedIdentity,
+    },
+    Response(Result<OwnerResponse<Body>>),
+}
+
+async fn resolve_connect_identity(
+    state: &crate::runtime::RuntimeState,
+    effective_policy: &crate::policy_context::EffectivePolicyContext,
+    direct_ip: std::net::IpAddr,
+    parts: ConnectRequestParts<'_>,
+    scheme: &str,
+) -> Result<ConnectIdentity> {
+    let ConnectRequestParts {
+        method,
+        version,
+        uri,
+        headers,
+    } = parts;
+    let mut sanitized_headers = headers.clone();
+    sanitize_headers_for_policy(state, effective_policy, direct_ip, &mut sanitized_headers)?;
+    let request_context = IdentityRequestContext::from_request_parts(
+        method.as_str(),
+        uri,
+        &sanitized_headers,
+        scheme,
+    );
+    let identity = match resolve_identity(
+        state,
+        effective_policy,
+        direct_ip,
+        Some(&sanitized_headers),
+        None,
+        request_context.as_ref(),
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Some(response) = identity_response_for_error(
+                method,
+                version,
+                state.plan.identity.proxy_name.as_ref(),
+                &error,
+            ) {
+                return Ok(ConnectIdentity::Response(response));
+            }
+            return Err(error);
+        }
+    };
+    Ok(ConnectIdentity::Resolved {
+        sanitized_headers,
+        identity,
+    })
+}
+
 pub(super) async fn handle_connect(
     req: OwnerRequest<Body>,
     runtime: Runtime,
@@ -96,38 +176,20 @@ pub(super) async fn handle_connect(
         .ok_or_else(|| anyhow!("invalid connect authority"))?;
     let audit_host = host.clone();
     let original_incremental = incremental_enabled(req.headers());
-    let mut sanitized_headers = req.headers().clone();
-    sanitize_headers_for_policy(
+    let (sanitized_headers, mut identity) = match resolve_connect_identity(
         &state,
         &effective_policy,
         direct_addr.ip(),
-        &mut sanitized_headers,
-    )?;
-    let request_context = IdentityRequestContext::from_request_parts(
-        req.method().as_str(),
-        req.uri(),
-        &sanitized_headers,
+        ConnectRequestParts::of(&req),
         "https",
-    );
-    let mut identity = match resolve_identity(
-        &state,
-        &effective_policy,
-        direct_addr.ip(),
-        Some(&sanitized_headers),
-        None,
-        request_context.as_ref(),
     )
-    .await
+    .await?
     {
-        Ok(identity) => identity,
-        Err(error) => {
-            if let Some(response) =
-                identity_response_for_error(req.method(), req_version, proxy_name, &error)
-            {
-                return response;
-            }
-            return Err(error);
-        }
+        ConnectIdentity::Resolved {
+            sanitized_headers,
+            identity,
+        } => (sanitized_headers, identity),
+        ConnectIdentity::Response(response) => return response,
     };
     let destination = state.classify_destination(
         &DestinationInputs {
