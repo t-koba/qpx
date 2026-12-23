@@ -183,3 +183,93 @@ pub(crate) fn emit_direct_combined_access_log(
         line.push(b'\n');
     })
 }
+
+#[derive(Debug)]
+pub(crate) struct CombinedRequestTemplate {
+    pub(crate) remote_prefix: Arc<[u8]>,
+    pub(crate) method: http::Method,
+    // Retain only the sanitized URI in the cross-request template cache.
+    // Userinfo-bearing requests miss the cache rather than persisting credentials.
+    pub(crate) uri: Option<http::Uri>,
+    pub(crate) version: http::Version,
+    pub(crate) referer: Option<http::HeaderValue>,
+    pub(crate) user_agent: Option<http::HeaderValue>,
+    pub(crate) request_suffix: Arc<[u8]>,
+    pub(crate) metadata_suffix: Arc<[u8]>,
+}
+
+impl CombinedRequestTemplate {
+    pub(crate) fn matches<ReqBody>(
+        &self,
+        request: &Request<ReqBody>,
+        referer: Option<&http::HeaderValue>,
+        user_agent: Option<&http::HeaderValue>,
+    ) -> bool {
+        self.method == *request.method()
+            && self.uri.as_ref().is_some_and(|uri| uri == request.uri())
+            && self.version == request.version()
+            && self.referer.as_ref() == referer
+            && self.user_agent.as_ref() == user_agent
+    }
+
+    pub(crate) fn build<ReqBody>(
+        request: &Request<ReqBody>,
+        referer: Option<&http::HeaderValue>,
+        user_agent: Option<&http::HeaderValue>,
+        remote_prefix: Arc<[u8]>,
+        redact_query_keys: &[String],
+    ) -> Self {
+        let mut request_suffix = Vec::with_capacity(96);
+        request_suffix.extend_from_slice(b"] \"");
+        request_suffix.extend_from_slice(request.method().as_str().as_bytes());
+        request_suffix.push(b' ');
+        let raw_uri = request.uri().to_string();
+        let redacted =
+            redact_request_target(request.method().as_str(), &raw_uri, redact_query_keys);
+        append_escaped(&mut request_suffix, redacted.as_bytes());
+        let uri = (redact_request_target(request.method().as_str(), &raw_uri, &[]) == raw_uri)
+            .then(|| request.uri().clone());
+        request_suffix.push(b' ');
+        request_suffix.extend_from_slice(http_version_label(request.version()).as_bytes());
+        request_suffix.extend_from_slice(b"\" ");
+
+        let mut metadata_suffix = Vec::with_capacity(64);
+        metadata_suffix.push(b' ');
+        let referer_bytes = referer
+            .and_then(|value| value.to_str().ok())
+            .map(|value| redact_uri_query_keys(value, redact_query_keys))
+            .unwrap_or_default();
+        append_quoted(
+            &mut metadata_suffix,
+            if referer_bytes.is_empty() {
+                b"-"
+            } else {
+                referer_bytes.as_bytes()
+            },
+        );
+        metadata_suffix.push(b' ');
+        let user_agent_bytes = user_agent
+            .map(http::HeaderValue::as_bytes)
+            .unwrap_or_default();
+        append_quoted(
+            &mut metadata_suffix,
+            if user_agent_bytes.is_empty() {
+                b"-"
+            } else {
+                user_agent_bytes
+            },
+        );
+        metadata_suffix.extend_from_slice(b" latency_ms=");
+
+        Self {
+            remote_prefix,
+            method: request.method().clone(),
+            uri,
+            version: request.version(),
+            referer: referer.cloned(),
+            user_agent: user_agent.cloned(),
+            request_suffix: request_suffix.into(),
+            metadata_suffix: metadata_suffix.into(),
+        }
+    }
+}
