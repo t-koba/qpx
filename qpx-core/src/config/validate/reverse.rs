@@ -1,7 +1,9 @@
 use anyhow::{Result, anyhow};
 use std::collections::{HashMap, HashSet};
 
-use super::super::types::{Config, MatchConfig, ReverseRouteTargetConfig, StreamingRequirement};
+use super::super::types::{
+    Config, MatchConfig, ReverseEdgeConfig, ReverseRouteTargetConfig, StreamingRequirement,
+};
 use super::observability::validate_capture_policy;
 use super::rules::{
     has_cache_purge_module, validate_affinity_config, validate_cache_policy,
@@ -117,132 +119,7 @@ pub(super) fn validate_reverse_edge_configs(
             })?;
         }
 
-        if let Some(tls) = reverse_edge.tls.as_ref() {
-            if tls.certificates.is_empty() {
-                return Err(anyhow!(
-                    "reverse_edge {} tls.certificates must contain at least one entry",
-                    reverse_edge.name
-                ));
-            }
-            #[cfg(not(any(feature = "tls-rustls", feature = "tls-native")))]
-            {
-                return Err(anyhow!(
-                    "reverse_edge {} configures tls certificates, but this build has no TLS backend enabled",
-                    reverse_edge.name
-                ));
-            }
-
-            #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
-            {
-                let mut seen: HashSet<String> = HashSet::new();
-                for cert in &tls.certificates {
-                    if cert.sni.trim().is_empty() {
-                        return Err(anyhow!(
-                            "reverse_edge {} tls.certificates[].sni must not be empty",
-                            reverse_edge.name
-                        ));
-                    }
-                    #[cfg(feature = "tls-rustls")]
-                    {
-                        let cert_path = cert.cert.as_deref().unwrap_or("").trim();
-                        let key_path = cert.key.as_deref().unwrap_or("").trim();
-                        let acme_enabled = config.acme.as_ref().map(|a| a.enabled).unwrap_or(false);
-                        let acme_managed = cert_path.is_empty() && key_path.is_empty();
-                        if acme_managed {
-                            if !acme_enabled {
-                                return Err(anyhow!(
-                                    "reverse_edge {} tls.certificates[] must set cert+key (PEM) on rustls builds (or leave both empty with acme.enabled=true)",
-                                    reverse_edge.name
-                                ));
-                            }
-                            let acme_challenge = config
-                                .acme
-                                .as_ref()
-                                .map(|acme| acme.challenge.trim())
-                                .unwrap_or("http-01");
-                            if cert.sni.contains('*') && acme_challenge != "dns-01" {
-                                return Err(anyhow!(
-                                    "reverse_edge {} tls.certificates[] uses wildcard sni ({}), but ACME challenge {} does not support wildcard certificates",
-                                    reverse_edge.name,
-                                    cert.sni,
-                                    acme_challenge
-                                ));
-                            }
-                        } else if cert_path.is_empty() || key_path.is_empty() {
-                            return Err(anyhow!(
-                                "reverse_edge {} tls.certificates[] must set both cert+key (PEM) on rustls builds",
-                                reverse_edge.name
-                            ));
-                        }
-                        if !cert.pkcs12.as_deref().unwrap_or("").trim().is_empty()
-                            || !cert
-                                .pkcs12_password_env
-                                .as_deref()
-                                .unwrap_or("")
-                                .trim()
-                                .is_empty()
-                        {
-                            return Err(anyhow!(
-                                "reverse_edge {} tls.certificates[] must not set pkcs12 fields on rustls builds",
-                                reverse_edge.name
-                            ));
-                        }
-                    }
-                    #[cfg(all(not(feature = "tls-rustls"), feature = "tls-native"))]
-                    {
-                        let pkcs12_path = cert.pkcs12.as_deref().unwrap_or("").trim();
-                        if pkcs12_path.is_empty() {
-                            return Err(anyhow!(
-                                "reverse_edge {} tls.certificates[] must set pkcs12 on tls-native builds",
-                                reverse_edge.name
-                            ));
-                        }
-                        if !cert.cert.as_deref().unwrap_or("").trim().is_empty()
-                            || !cert.key.as_deref().unwrap_or("").trim().is_empty()
-                        {
-                            return Err(anyhow!(
-                                "reverse_edge {} tls.certificates[] must not set cert/key on tls-native builds",
-                                reverse_edge.name
-                            ));
-                        }
-                        if let Some(env) = cert.pkcs12_password_env.as_deref()
-                            && env.trim().is_empty()
-                        {
-                            return Err(anyhow!(
-                                "reverse_edge {} tls.certificates[].pkcs12_password_env must not be empty when set",
-                                reverse_edge.name
-                            ));
-                        }
-                    }
-                    let sni = cert.sni.to_ascii_lowercase();
-                    if !seen.insert(sni.clone()) {
-                        return Err(anyhow!(
-                            "reverse_edge {} has duplicate tls certificate sni: {}",
-                            reverse_edge.name,
-                            sni
-                        ));
-                    }
-                }
-            }
-
-            #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
-            if let Some(ca) = tls.client_ca.as_deref() {
-                let ca = ca.trim();
-                if ca.is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} tls.client_ca must not be empty when set",
-                        reverse_edge.name
-                    ));
-                }
-                #[cfg(all(not(feature = "tls-rustls"), feature = "tls-native"))]
-                {
-                    return Err(anyhow!(
-                        "reverse_edge {} tls.client_ca is not supported on tls-native builds",
-                        reverse_edge.name
-                    ));
-                }
-            }
-        }
+        validate_reverse_edge_tls(config, reverse_edge)?;
 
         let h3_enabled = reverse_edge
             .http3
@@ -254,76 +131,7 @@ pub(super) fn validate_reverse_edge_configs(
             .as_ref()
             .map(|h| !h.passthrough_upstreams.is_empty())
             .unwrap_or(false);
-        if let Some(h3) = reverse_edge.http3.as_ref()
-            && h3.enabled
-        {
-            if let Some(listen) = h3.listen.as_deref() {
-                let listen = listen.trim();
-                if listen.is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} http3.listen must not be empty when set",
-                        reverse_edge.name
-                    ));
-                }
-                listen.parse::<std::net::SocketAddr>().map_err(|e| {
-                    anyhow!(
-                        "reverse_edge {} http3.listen is invalid: {}",
-                        reverse_edge.name,
-                        e
-                    )
-                })?;
-            }
-            if h3.passthrough_max_sessions == 0 {
-                return Err(anyhow!(
-                    "reverse_edge {} http3.passthrough_max_sessions must be >= 1",
-                    reverse_edge.name
-                ));
-            }
-            if h3.passthrough_idle_timeout_secs == 0 {
-                return Err(anyhow!(
-                    "reverse_edge {} http3.passthrough_idle_timeout_secs must be >= 1",
-                    reverse_edge.name
-                ));
-            }
-            if h3.passthrough_max_new_sessions_per_sec == 0 {
-                return Err(anyhow!(
-                    "reverse_edge {} http3.passthrough_max_new_sessions_per_sec must be >= 1",
-                    reverse_edge.name
-                ));
-            }
-            if h3.passthrough_min_client_bytes == 0 {
-                return Err(anyhow!(
-                    "reverse_edge {} http3.passthrough_min_client_bytes must be >= 1",
-                    reverse_edge.name
-                ));
-            }
-            if h3.passthrough_max_amplification == 0 {
-                return Err(anyhow!(
-                    "reverse_edge {} http3.passthrough_max_amplification must be >= 1",
-                    reverse_edge.name
-                ));
-            }
-        }
-        if h3_passthrough {
-            let targets = reverse_edge
-                .http3
-                .as_ref()
-                .map(|h| h.passthrough_upstreams.as_slice())
-                .unwrap_or_default();
-            for upstream_ref in targets {
-                validate_named_upstream_ref(
-                    upstream_ref,
-                    upstreams,
-                    &format!(
-                        "reverse_edge {} http3.passthrough_upstreams",
-                        reverse_edge.name
-                    ),
-                    REVERSE_PASSTHROUGH_UPSTREAM_URL_SCHEMES,
-                    false,
-                    true,
-                )?;
-            }
-        }
+        validate_reverse_edge_http3(reverse_edge, h3_passthrough, upstreams)?;
 
         if reverse_edge.routes.is_empty()
             && reverse_edge.tls_passthrough_routes.is_empty()
@@ -824,6 +632,216 @@ pub(super) fn validate_reverse_edge_configs(
                 &reverse_edge.name,
                 route.health_check.as_ref(),
                 "reverse_edge tls_passthrough route",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_reverse_edge_tls(config: &Config, reverse_edge: &ReverseEdgeConfig) -> Result<()> {
+    #[cfg(not(feature = "tls-rustls"))]
+    let _ = config;
+    if let Some(tls) = reverse_edge.tls.as_ref() {
+        if tls.certificates.is_empty() {
+            return Err(anyhow!(
+                "reverse_edge {} tls.certificates must contain at least one entry",
+                reverse_edge.name
+            ));
+        }
+        #[cfg(not(any(feature = "tls-rustls", feature = "tls-native")))]
+        {
+            return Err(anyhow!(
+                "reverse_edge {} configures tls certificates, but this build has no TLS backend enabled",
+                reverse_edge.name
+            ));
+        }
+
+        #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+        {
+            let mut seen: HashSet<String> = HashSet::new();
+            for cert in &tls.certificates {
+                if cert.sni.trim().is_empty() {
+                    return Err(anyhow!(
+                        "reverse_edge {} tls.certificates[].sni must not be empty",
+                        reverse_edge.name
+                    ));
+                }
+                #[cfg(feature = "tls-rustls")]
+                {
+                    let cert_path = cert.cert.as_deref().unwrap_or("").trim();
+                    let key_path = cert.key.as_deref().unwrap_or("").trim();
+                    let acme_enabled = config.acme.as_ref().map(|a| a.enabled).unwrap_or(false);
+                    let acme_managed = cert_path.is_empty() && key_path.is_empty();
+                    if acme_managed {
+                        if !acme_enabled {
+                            return Err(anyhow!(
+                                "reverse_edge {} tls.certificates[] must set cert+key (PEM) on rustls builds (or leave both empty with acme.enabled=true)",
+                                reverse_edge.name
+                            ));
+                        }
+                        let acme_challenge = config
+                            .acme
+                            .as_ref()
+                            .map(|acme| acme.challenge.trim())
+                            .unwrap_or("http-01");
+                        if cert.sni.contains('*') && acme_challenge != "dns-01" {
+                            return Err(anyhow!(
+                                "reverse_edge {} tls.certificates[] uses wildcard sni ({}), but ACME challenge {} does not support wildcard certificates",
+                                reverse_edge.name,
+                                cert.sni,
+                                acme_challenge
+                            ));
+                        }
+                    } else if cert_path.is_empty() || key_path.is_empty() {
+                        return Err(anyhow!(
+                            "reverse_edge {} tls.certificates[] must set both cert+key (PEM) on rustls builds",
+                            reverse_edge.name
+                        ));
+                    }
+                    if !cert.pkcs12.as_deref().unwrap_or("").trim().is_empty()
+                        || !cert
+                            .pkcs12_password_env
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                    {
+                        return Err(anyhow!(
+                            "reverse_edge {} tls.certificates[] must not set pkcs12 fields on rustls builds",
+                            reverse_edge.name
+                        ));
+                    }
+                }
+                #[cfg(all(not(feature = "tls-rustls"), feature = "tls-native"))]
+                {
+                    let pkcs12_path = cert.pkcs12.as_deref().unwrap_or("").trim();
+                    if pkcs12_path.is_empty() {
+                        return Err(anyhow!(
+                            "reverse_edge {} tls.certificates[] must set pkcs12 on tls-native builds",
+                            reverse_edge.name
+                        ));
+                    }
+                    if !cert.cert.as_deref().unwrap_or("").trim().is_empty()
+                        || !cert.key.as_deref().unwrap_or("").trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "reverse_edge {} tls.certificates[] must not set cert/key on tls-native builds",
+                            reverse_edge.name
+                        ));
+                    }
+                    if let Some(env) = cert.pkcs12_password_env.as_deref()
+                        && env.trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "reverse_edge {} tls.certificates[].pkcs12_password_env must not be empty when set",
+                            reverse_edge.name
+                        ));
+                    }
+                }
+                let sni = cert.sni.to_ascii_lowercase();
+                if !seen.insert(sni.clone()) {
+                    return Err(anyhow!(
+                        "reverse_edge {} has duplicate tls certificate sni: {}",
+                        reverse_edge.name,
+                        sni
+                    ));
+                }
+            }
+        }
+
+        #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+        if let Some(ca) = tls.client_ca.as_deref() {
+            let ca = ca.trim();
+            if ca.is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} tls.client_ca must not be empty when set",
+                    reverse_edge.name
+                ));
+            }
+            #[cfg(all(not(feature = "tls-rustls"), feature = "tls-native"))]
+            {
+                return Err(anyhow!(
+                    "reverse_edge {} tls.client_ca is not supported on tls-native builds",
+                    reverse_edge.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_reverse_edge_http3(
+    reverse_edge: &ReverseEdgeConfig,
+    h3_passthrough: bool,
+    upstreams: &HashMap<String, url::Url>,
+) -> Result<()> {
+    if let Some(h3) = reverse_edge.http3.as_ref()
+        && h3.enabled
+    {
+        if let Some(listen) = h3.listen.as_deref() {
+            let listen = listen.trim();
+            if listen.is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} http3.listen must not be empty when set",
+                    reverse_edge.name
+                ));
+            }
+            listen.parse::<std::net::SocketAddr>().map_err(|e| {
+                anyhow!(
+                    "reverse_edge {} http3.listen is invalid: {}",
+                    reverse_edge.name,
+                    e
+                )
+            })?;
+        }
+        if h3.passthrough_max_sessions == 0 {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_max_sessions must be >= 1",
+                reverse_edge.name
+            ));
+        }
+        if h3.passthrough_idle_timeout_secs == 0 {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_idle_timeout_secs must be >= 1",
+                reverse_edge.name
+            ));
+        }
+        if h3.passthrough_max_new_sessions_per_sec == 0 {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_max_new_sessions_per_sec must be >= 1",
+                reverse_edge.name
+            ));
+        }
+        if h3.passthrough_min_client_bytes == 0 {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_min_client_bytes must be >= 1",
+                reverse_edge.name
+            ));
+        }
+        if h3.passthrough_max_amplification == 0 {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_max_amplification must be >= 1",
+                reverse_edge.name
+            ));
+        }
+    }
+    if h3_passthrough {
+        let targets = reverse_edge
+            .http3
+            .as_ref()
+            .map(|h| h.passthrough_upstreams.as_slice())
+            .unwrap_or_default();
+        for upstream_ref in targets {
+            validate_named_upstream_ref(
+                upstream_ref,
+                upstreams,
+                &format!(
+                    "reverse_edge {} http3.passthrough_upstreams",
+                    reverse_edge.name
+                ),
+                REVERSE_PASSTHROUGH_UPSTREAM_URL_SCHEMES,
+                false,
+                true,
             )?;
         }
     }
