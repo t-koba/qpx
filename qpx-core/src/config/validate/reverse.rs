@@ -147,459 +147,479 @@ pub(super) fn validate_reverse_edge_configs(
             ));
         }
 
-        let mut seen_route_names = HashSet::new();
-        for route in &reverse_edge.routes {
-            if let Some(name) = route.name.as_deref() {
-                if name.trim().is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} route name must not be empty when set",
-                        reverse_edge.name
-                    ));
-                }
-                if !seen_route_names.insert(name.to_string()) {
-                    return Err(anyhow!(
-                        "reverse_edge {} has duplicate route name: {}",
-                        reverse_edge.name,
-                        name
-                    ));
-                }
-            }
-            validate_match_config(
-                Some(&route.r#match),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            if let Some(cors) = route.http.as_ref().and_then(|http| http.cors.as_ref()) {
-                crate::cors::CorsPolicy::compile(cors).map_err(|error| {
-                    anyhow!(
-                        "reverse_edge {} route has invalid http.cors: {}",
-                        reverse_edge.name,
-                        error
-                    )
-                })?;
-                validate_cors_route_match(&route.r#match, reverse_edge.name.as_str())?;
-            }
-            if let Some(client_certificate) = route
-                .http
-                .as_ref()
-                .and_then(|http| http.client_certificate.as_ref())
-            {
-                if !reverse_has_mtls_identity {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.client_certificate requires tls.client_ca",
-                        reverse_edge.name
-                    ));
-                }
-                if client_certificate.max_certificate_bytes == 0
-                    || client_certificate.max_chain_certificates == 0
-                    || client_certificate.max_field_bytes == 0
-                    || client_certificate.max_total_field_bytes == 0
-                {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.client_certificate limits must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            if let Some(cookies) = route.http.as_ref().and_then(|http| http.cookies.as_ref()) {
-                if cookies.max_field_bytes == 0 {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.cookies.max_field_bytes must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-                if cookies.require_partitioned && !cookies.require_secure {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.cookies.require_partitioned requires require_secure",
-                        reverse_edge.name
-                    ));
-                }
-                if matches!(
-                    cookies.same_site,
-                    Some(crate::config::CookieSameSiteConfig::None)
-                ) && !cookies.require_secure
-                {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.cookies.same_site none requires require_secure",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            if let Some(fetch_metadata) = route
-                .http
-                .as_ref()
-                .and_then(|http| http.fetch_metadata.as_ref())
-            {
-                crate::browser_policy::FetchMetadataPolicy::compile(fetch_metadata).map_err(
-                    |error| {
-                        anyhow!(
-                            "reverse_edge {} route has invalid http.fetch_metadata: {}",
-                            reverse_edge.name,
-                            error
-                        )
-                    },
-                )?;
-            }
-            if let Some(browser_security) = route
-                .http
-                .as_ref()
-                .and_then(|http| http.browser_security.as_ref())
-            {
-                crate::browser_policy::BrowserResponsePolicy::compile(browser_security).map_err(
-                    |error| {
-                        anyhow!(
-                            "reverse_edge {} route has invalid http.browser_security: {}",
-                            reverse_edge.name,
-                            error
-                        )
-                    },
-                )?;
-            }
-            if let Some(collector) = route
-                .http
-                .as_ref()
-                .and_then(|http| http.reporting_collector.as_ref())
-            {
-                if collector.max_body_bytes == 0 || collector.max_reports == 0 {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.reporting_collector limits must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-                if !route.target.is_local_response() {
-                    return Err(anyhow!(
-                        "reverse_edge {} route http.reporting_collector requires a local_response target",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            validate_policy_context_refs(
-                route.policy_context.as_ref(),
-                &config.security.identity_sources,
-                &config.security.decisions.services,
-                &format!("reverse_edge {} route", reverse_edge.name),
-                reverse_has_mtls_identity,
-            )?;
-            let has_local = route.target.is_local_response();
-            if let ReverseRouteTargetConfig::LocalResponse { response } = &route.target {
-                validate_local_response_config_with_capport(
-                    Some(response),
-                    &format!("reverse_edge {} route local_response", reverse_edge.name),
-                    route.http.as_ref().is_some_and(|http| http.capport),
-                )?;
-            } else if route.http.as_ref().is_some_and(|http| http.capport) {
-                return Err(anyhow!(
-                    "reverse_edge {} CAPPORT route must use a local_response target",
-                    reverse_edge.name
-                ));
-            }
-            if let ReverseRouteTargetConfig::Ipc { config: ipc } = &route.target {
-                if ipc.address.trim().is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} route ipc.address must not be empty",
-                        reverse_edge.name
-                    ));
-                }
-                if ipc.timeout_ms == 0 {
-                    return Err(anyhow!(
-                        "reverse_edge {} route ipc.timeout_ms must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-                if matches!(ipc.body.max_request_bytes, Some(0)) {
-                    return Err(anyhow!(
-                        "reverse_edge {} route ipc.body.max_request_bytes must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-                if matches!(ipc.body.max_response_bytes, Some(0)) {
-                    return Err(anyhow!(
-                        "reverse_edge {} route ipc.body.max_response_bytes must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            if let ReverseRouteTargetConfig::Webdav { origin } = &route.target
-                && !config
-                    .http
-                    .origins
-                    .webdav
-                    .iter()
-                    .any(|candidate| candidate.name == *origin)
-            {
-                return Err(anyhow!(
-                    "reverse_edge {} route references unknown WebDAV origin: {}",
-                    reverse_edge.name,
-                    origin
-                ));
-            }
-            if let Some(lb) = route.target.lb() {
-                validate_lb_config(lb, &format!("reverse_edge {} route", reverse_edge.name))?;
-            }
-            validate_resilience_config(
-                route.resilience.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            if let Some(retry) = route.resilience.as_ref().and_then(|r| r.retry.as_ref())
-                && retry.retry_body_threshold_bytes
-                    > config.runtime.max_reverse_retry_template_body_bytes
-            {
-                return Err(anyhow!(
-                    "reverse_edge {} route resilience.retry.retry_body_threshold_bytes must be <= runtime.max_reverse_retry_template_body_bytes",
-                    reverse_edge.name
-                ));
-            }
-            validate_endpoint_lifecycle_config(
-                route.lifecycle.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_affinity_config(
-                route.affinity.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_destination_resolution_override(
-                route.destination_resolution.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_http_modules(
-                route.http_modules.as_slice(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_streaming_config(
-                route.streaming.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_streaming_requirement(
-                route.streaming_requirement.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_grpc_config(
-                route.grpc.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_sse_policy(
-                route.sse.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_capture_policy(
-                route.capture.as_ref(),
-                format!("reverse_edge {} route capture", reverse_edge.name).as_str(),
-            )?;
-            validate_http_guard_profile_ref(
-                route.http_guard_profile.as_deref(),
-                http_guard_profiles,
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            if let Some(http) = route.http.as_ref() {
-                let mut seen_http_response_rule_names = HashSet::new();
-                for response_rule in &http.response_rules {
-                    if response_rule.name.trim().is_empty() {
-                        return Err(anyhow!(
-                            "reverse_edge {} route http.response_rules name must not be empty",
-                            reverse_edge.name
-                        ));
-                    }
-                    if !seen_http_response_rule_names.insert(response_rule.name.clone()) {
-                        return Err(anyhow!(
-                            "reverse_edge {} route duplicate http.response_rules name: {}",
-                            reverse_edge.name,
-                            response_rule.name
-                        ));
-                    }
-                    validate_match_config(
-                        response_rule.r#match.as_ref(),
-                        &format!(
-                            "reverse_edge {} route http.response_rules {}",
-                            reverse_edge.name, response_rule.name
-                        ),
-                    )?;
-                    validate_http_response_effects(
-                        &response_rule.effects,
-                        &format!(
-                            "reverse_edge {} route http.response_rules {} effects",
-                            reverse_edge.name, response_rule.name
-                        ),
-                    )?;
-                }
-            }
-            match &route.target {
-                ReverseRouteTargetConfig::Upstream {
-                    upstreams: refs, ..
-                } => {
-                    if refs.is_empty() {
-                        return Err(anyhow!(
-                            "reverse_edge {} route upstream target must set upstreams",
-                            reverse_edge.name
-                        ));
-                    }
-                    for upstream_ref in refs {
-                        validate_named_upstream_ref(
-                            upstream_ref,
-                            upstreams,
-                            &format!("reverse_edge {} route target.upstreams", reverse_edge.name),
-                            REVERSE_UPSTREAM_URL_SCHEMES,
-                            false,
-                            false,
-                        )?;
-                    }
-                }
-                ReverseRouteTargetConfig::Weighted { backends, .. } => {
-                    if backends.is_empty() {
-                        return Err(anyhow!(
-                            "reverse_edge {} route weighted target must set backends",
-                            reverse_edge.name
-                        ));
-                    }
-                    for backend in backends {
-                        if backend.weight == 0 {
-                            return Err(anyhow!(
-                                "reverse_edge {} route backend weight must be >= 1",
-                                reverse_edge.name
-                            ));
-                        }
-                        if backend.upstreams.is_empty() {
-                            return Err(anyhow!(
-                                "reverse_edge {} route backend must set upstreams",
-                                reverse_edge.name
-                            ));
-                        }
-                        for upstream_ref in &backend.upstreams {
-                            validate_named_upstream_ref(
-                                upstream_ref,
-                                upstreams,
-                                &format!("reverse_edge {} route backends", reverse_edge.name),
-                                REVERSE_UPSTREAM_URL_SCHEMES,
-                                false,
-                                false,
-                            )?;
-                        }
-                        if let Some(name) = backend.name.as_deref()
-                            && name.trim().is_empty()
-                        {
-                            return Err(anyhow!(
-                                "reverse_edge {} route backend name must not be empty when set",
-                                reverse_edge.name
-                            ));
-                        }
-                    }
-                }
-                ReverseRouteTargetConfig::Ipc { .. }
-                | ReverseRouteTargetConfig::LocalResponse { .. }
-                | ReverseRouteTargetConfig::Webdav { .. } => {}
-            }
-            for mirror in &route.mirrors {
-                if mirror.percent == 0 || mirror.percent > 100 {
-                    return Err(anyhow!(
-                        "reverse_edge {} route mirror percent must be 1..=100",
-                        reverse_edge.name
-                    ));
-                }
-                if mirror.upstreams.is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} route mirror must set upstreams",
-                        reverse_edge.name
-                    ));
-                }
-                if mirror.max_mirror_body_bytes == Some(0) {
-                    return Err(anyhow!(
-                        "reverse_edge {} route mirror max_mirror_body_bytes must be >= 1",
-                        reverse_edge.name
-                    ));
-                }
-                for upstream_ref in &mirror.upstreams {
-                    validate_named_upstream_ref(
-                        upstream_ref,
-                        upstreams,
-                        &format!("reverse_edge {} route mirrors", reverse_edge.name),
-                        REVERSE_UPSTREAM_URL_SCHEMES,
-                        false,
-                        false,
-                    )?;
-                }
-                if let Some(name) = mirror.name.as_deref()
-                    && name.trim().is_empty()
-                {
-                    return Err(anyhow!(
-                        "reverse_edge {} route mirror name must not be empty when set",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            if has_local && !route.mirrors.is_empty() {
-                return Err(anyhow!(
-                    "reverse_edge {} route with local_response cannot configure mirrors",
-                    reverse_edge.name
-                ));
-            }
-            if let Some(headers) = route.headers.as_ref() {
-                crate::rules::CompiledHeaderControl::compile(headers).map_err(|e| {
-                    anyhow!(
-                        "reverse_edge {} route header control is invalid: {}",
-                        reverse_edge.name,
-                        e
-                    )
-                })?;
-            }
-            if let Some(regex) = route.path_rewrite.as_ref().and_then(|rw| rw.regex.as_ref()) {
-                let pattern = regex.pattern.trim();
-                if pattern.is_empty() {
-                    return Err(anyhow!(
-                        "reverse_edge {} route path_rewrite.regex.pattern must not be empty",
-                        reverse_edge.name
-                    ));
-                }
-                regex::Regex::new(pattern).map_err(|e| {
-                    anyhow!(
-                        "reverse_edge {} route path_rewrite.regex.pattern is invalid: {}",
-                        reverse_edge.name,
-                        e
-                    )
-                })?;
-                if regex.replace.contains('?') || regex.replace.contains('#') {
-                    return Err(anyhow!(
-                        "reverse_edge {} route path_rewrite.regex.replace must not contain '?' or '#'",
-                        reverse_edge.name
-                    ));
-                }
-            }
-            if let Some(cache) = route.cache.as_ref().filter(|cache| cache.enabled) {
-                if has_local {
-                    return Err(anyhow!(
-                        "reverse_edge {} route with local_response cannot enable cache",
-                        reverse_edge.name
-                    ));
-                }
-                validate_cache_policy(
-                    cache,
-                    cache_backends,
-                    &format!("reverse_edge {} route", reverse_edge.name),
-                )?;
-            } else if has_cache_purge_module(route.http_modules.as_slice()) {
-                return Err(anyhow!(
-                    "reverse_edge {} route uses cache_purge http_modules but cache.enabled is not true",
-                    reverse_edge.name
-                ));
-            }
-            validate_health_check_config(
-                &reverse_edge.name,
-                route.health_check.as_ref(),
-                "reverse_edge route",
-            )?;
-            validate_upstream_trust_profile_ref(
-                route.upstream_trust_profile.as_deref(),
-                upstream_trust_profiles,
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-            validate_upstream_tls_trust_config(
-                route.upstream_trust.as_ref(),
-                &format!("reverse_edge {} route", reverse_edge.name),
-            )?;
-        }
-
+        validate_reverse_routes(
+            config,
+            reverse_edge,
+            reverse_has_mtls_identity,
+            cache_backends,
+            http_guard_profiles,
+            upstream_trust_profiles,
+            upstreams,
+        )?;
         validate_tls_passthrough_routes(reverse_edge, upstreams)?;
     }
     Ok(())
 }
 
+fn validate_reverse_routes(
+    config: &Config,
+    reverse_edge: &ReverseEdgeConfig,
+    reverse_has_mtls_identity: bool,
+    cache_backends: &HashSet<String>,
+    http_guard_profiles: &HashSet<String>,
+    upstream_trust_profiles: &HashSet<String>,
+    upstreams: &HashMap<String, url::Url>,
+) -> Result<()> {
+    let mut seen_route_names = HashSet::new();
+    for route in &reverse_edge.routes {
+        if let Some(name) = route.name.as_deref() {
+            if name.trim().is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} route name must not be empty when set",
+                    reverse_edge.name
+                ));
+            }
+            if !seen_route_names.insert(name.to_string()) {
+                return Err(anyhow!(
+                    "reverse_edge {} has duplicate route name: {}",
+                    reverse_edge.name,
+                    name
+                ));
+            }
+        }
+        validate_match_config(
+            Some(&route.r#match),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        if let Some(cors) = route.http.as_ref().and_then(|http| http.cors.as_ref()) {
+            crate::cors::CorsPolicy::compile(cors).map_err(|error| {
+                anyhow!(
+                    "reverse_edge {} route has invalid http.cors: {}",
+                    reverse_edge.name,
+                    error
+                )
+            })?;
+            validate_cors_route_match(&route.r#match, reverse_edge.name.as_str())?;
+        }
+        if let Some(client_certificate) = route
+            .http
+            .as_ref()
+            .and_then(|http| http.client_certificate.as_ref())
+        {
+            if !reverse_has_mtls_identity {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.client_certificate requires tls.client_ca",
+                    reverse_edge.name
+                ));
+            }
+            if client_certificate.max_certificate_bytes == 0
+                || client_certificate.max_chain_certificates == 0
+                || client_certificate.max_field_bytes == 0
+                || client_certificate.max_total_field_bytes == 0
+            {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.client_certificate limits must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+        }
+        if let Some(cookies) = route.http.as_ref().and_then(|http| http.cookies.as_ref()) {
+            if cookies.max_field_bytes == 0 {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.cookies.max_field_bytes must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+            if cookies.require_partitioned && !cookies.require_secure {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.cookies.require_partitioned requires require_secure",
+                    reverse_edge.name
+                ));
+            }
+            if matches!(
+                cookies.same_site,
+                Some(crate::config::CookieSameSiteConfig::None)
+            ) && !cookies.require_secure
+            {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.cookies.same_site none requires require_secure",
+                    reverse_edge.name
+                ));
+            }
+        }
+        if let Some(fetch_metadata) = route
+            .http
+            .as_ref()
+            .and_then(|http| http.fetch_metadata.as_ref())
+        {
+            crate::browser_policy::FetchMetadataPolicy::compile(fetch_metadata).map_err(
+                |error| {
+                    anyhow!(
+                        "reverse_edge {} route has invalid http.fetch_metadata: {}",
+                        reverse_edge.name,
+                        error
+                    )
+                },
+            )?;
+        }
+        if let Some(browser_security) = route
+            .http
+            .as_ref()
+            .and_then(|http| http.browser_security.as_ref())
+        {
+            crate::browser_policy::BrowserResponsePolicy::compile(browser_security).map_err(
+                |error| {
+                    anyhow!(
+                        "reverse_edge {} route has invalid http.browser_security: {}",
+                        reverse_edge.name,
+                        error
+                    )
+                },
+            )?;
+        }
+        if let Some(collector) = route
+            .http
+            .as_ref()
+            .and_then(|http| http.reporting_collector.as_ref())
+        {
+            if collector.max_body_bytes == 0 || collector.max_reports == 0 {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.reporting_collector limits must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+            if !route.target.is_local_response() {
+                return Err(anyhow!(
+                    "reverse_edge {} route http.reporting_collector requires a local_response target",
+                    reverse_edge.name
+                ));
+            }
+        }
+        validate_policy_context_refs(
+            route.policy_context.as_ref(),
+            &config.security.identity_sources,
+            &config.security.decisions.services,
+            &format!("reverse_edge {} route", reverse_edge.name),
+            reverse_has_mtls_identity,
+        )?;
+        let has_local = route.target.is_local_response();
+        if let ReverseRouteTargetConfig::LocalResponse { response } = &route.target {
+            validate_local_response_config_with_capport(
+                Some(response),
+                &format!("reverse_edge {} route local_response", reverse_edge.name),
+                route.http.as_ref().is_some_and(|http| http.capport),
+            )?;
+        } else if route.http.as_ref().is_some_and(|http| http.capport) {
+            return Err(anyhow!(
+                "reverse_edge {} CAPPORT route must use a local_response target",
+                reverse_edge.name
+            ));
+        }
+        if let ReverseRouteTargetConfig::Ipc { config: ipc } = &route.target {
+            if ipc.address.trim().is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} route ipc.address must not be empty",
+                    reverse_edge.name
+                ));
+            }
+            if ipc.timeout_ms == 0 {
+                return Err(anyhow!(
+                    "reverse_edge {} route ipc.timeout_ms must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+            if matches!(ipc.body.max_request_bytes, Some(0)) {
+                return Err(anyhow!(
+                    "reverse_edge {} route ipc.body.max_request_bytes must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+            if matches!(ipc.body.max_response_bytes, Some(0)) {
+                return Err(anyhow!(
+                    "reverse_edge {} route ipc.body.max_response_bytes must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+        }
+        if let ReverseRouteTargetConfig::Webdav { origin } = &route.target
+            && !config
+                .http
+                .origins
+                .webdav
+                .iter()
+                .any(|candidate| candidate.name == *origin)
+        {
+            return Err(anyhow!(
+                "reverse_edge {} route references unknown WebDAV origin: {}",
+                reverse_edge.name,
+                origin
+            ));
+        }
+        if let Some(lb) = route.target.lb() {
+            validate_lb_config(lb, &format!("reverse_edge {} route", reverse_edge.name))?;
+        }
+        validate_resilience_config(
+            route.resilience.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        if let Some(retry) = route.resilience.as_ref().and_then(|r| r.retry.as_ref())
+            && retry.retry_body_threshold_bytes
+                > config.runtime.max_reverse_retry_template_body_bytes
+        {
+            return Err(anyhow!(
+                "reverse_edge {} route resilience.retry.retry_body_threshold_bytes must be <= runtime.max_reverse_retry_template_body_bytes",
+                reverse_edge.name
+            ));
+        }
+        validate_endpoint_lifecycle_config(
+            route.lifecycle.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_affinity_config(
+            route.affinity.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_destination_resolution_override(
+            route.destination_resolution.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_http_modules(
+            route.http_modules.as_slice(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_streaming_config(
+            route.streaming.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_streaming_requirement(
+            route.streaming_requirement.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_grpc_config(
+            route.grpc.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_sse_policy(
+            route.sse.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_capture_policy(
+            route.capture.as_ref(),
+            format!("reverse_edge {} route capture", reverse_edge.name).as_str(),
+        )?;
+        validate_http_guard_profile_ref(
+            route.http_guard_profile.as_deref(),
+            http_guard_profiles,
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        if let Some(http) = route.http.as_ref() {
+            let mut seen_http_response_rule_names = HashSet::new();
+            for response_rule in &http.response_rules {
+                if response_rule.name.trim().is_empty() {
+                    return Err(anyhow!(
+                        "reverse_edge {} route http.response_rules name must not be empty",
+                        reverse_edge.name
+                    ));
+                }
+                if !seen_http_response_rule_names.insert(response_rule.name.clone()) {
+                    return Err(anyhow!(
+                        "reverse_edge {} route duplicate http.response_rules name: {}",
+                        reverse_edge.name,
+                        response_rule.name
+                    ));
+                }
+                validate_match_config(
+                    response_rule.r#match.as_ref(),
+                    &format!(
+                        "reverse_edge {} route http.response_rules {}",
+                        reverse_edge.name, response_rule.name
+                    ),
+                )?;
+                validate_http_response_effects(
+                    &response_rule.effects,
+                    &format!(
+                        "reverse_edge {} route http.response_rules {} effects",
+                        reverse_edge.name, response_rule.name
+                    ),
+                )?;
+            }
+        }
+        match &route.target {
+            ReverseRouteTargetConfig::Upstream {
+                upstreams: refs, ..
+            } => {
+                if refs.is_empty() {
+                    return Err(anyhow!(
+                        "reverse_edge {} route upstream target must set upstreams",
+                        reverse_edge.name
+                    ));
+                }
+                for upstream_ref in refs {
+                    validate_named_upstream_ref(
+                        upstream_ref,
+                        upstreams,
+                        &format!("reverse_edge {} route target.upstreams", reverse_edge.name),
+                        REVERSE_UPSTREAM_URL_SCHEMES,
+                        false,
+                        false,
+                    )?;
+                }
+            }
+            ReverseRouteTargetConfig::Weighted { backends, .. } => {
+                if backends.is_empty() {
+                    return Err(anyhow!(
+                        "reverse_edge {} route weighted target must set backends",
+                        reverse_edge.name
+                    ));
+                }
+                for backend in backends {
+                    if backend.weight == 0 {
+                        return Err(anyhow!(
+                            "reverse_edge {} route backend weight must be >= 1",
+                            reverse_edge.name
+                        ));
+                    }
+                    if backend.upstreams.is_empty() {
+                        return Err(anyhow!(
+                            "reverse_edge {} route backend must set upstreams",
+                            reverse_edge.name
+                        ));
+                    }
+                    for upstream_ref in &backend.upstreams {
+                        validate_named_upstream_ref(
+                            upstream_ref,
+                            upstreams,
+                            &format!("reverse_edge {} route backends", reverse_edge.name),
+                            REVERSE_UPSTREAM_URL_SCHEMES,
+                            false,
+                            false,
+                        )?;
+                    }
+                    if let Some(name) = backend.name.as_deref()
+                        && name.trim().is_empty()
+                    {
+                        return Err(anyhow!(
+                            "reverse_edge {} route backend name must not be empty when set",
+                            reverse_edge.name
+                        ));
+                    }
+                }
+            }
+            ReverseRouteTargetConfig::Ipc { .. }
+            | ReverseRouteTargetConfig::LocalResponse { .. }
+            | ReverseRouteTargetConfig::Webdav { .. } => {}
+        }
+        for mirror in &route.mirrors {
+            if mirror.percent == 0 || mirror.percent > 100 {
+                return Err(anyhow!(
+                    "reverse_edge {} route mirror percent must be 1..=100",
+                    reverse_edge.name
+                ));
+            }
+            if mirror.upstreams.is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} route mirror must set upstreams",
+                    reverse_edge.name
+                ));
+            }
+            if mirror.max_mirror_body_bytes == Some(0) {
+                return Err(anyhow!(
+                    "reverse_edge {} route mirror max_mirror_body_bytes must be >= 1",
+                    reverse_edge.name
+                ));
+            }
+            for upstream_ref in &mirror.upstreams {
+                validate_named_upstream_ref(
+                    upstream_ref,
+                    upstreams,
+                    &format!("reverse_edge {} route mirrors", reverse_edge.name),
+                    REVERSE_UPSTREAM_URL_SCHEMES,
+                    false,
+                    false,
+                )?;
+            }
+            if let Some(name) = mirror.name.as_deref()
+                && name.trim().is_empty()
+            {
+                return Err(anyhow!(
+                    "reverse_edge {} route mirror name must not be empty when set",
+                    reverse_edge.name
+                ));
+            }
+        }
+        if has_local && !route.mirrors.is_empty() {
+            return Err(anyhow!(
+                "reverse_edge {} route with local_response cannot configure mirrors",
+                reverse_edge.name
+            ));
+        }
+        if let Some(headers) = route.headers.as_ref() {
+            crate::rules::CompiledHeaderControl::compile(headers).map_err(|e| {
+                anyhow!(
+                    "reverse_edge {} route header control is invalid: {}",
+                    reverse_edge.name,
+                    e
+                )
+            })?;
+        }
+        if let Some(regex) = route.path_rewrite.as_ref().and_then(|rw| rw.regex.as_ref()) {
+            let pattern = regex.pattern.trim();
+            if pattern.is_empty() {
+                return Err(anyhow!(
+                    "reverse_edge {} route path_rewrite.regex.pattern must not be empty",
+                    reverse_edge.name
+                ));
+            }
+            regex::Regex::new(pattern).map_err(|e| {
+                anyhow!(
+                    "reverse_edge {} route path_rewrite.regex.pattern is invalid: {}",
+                    reverse_edge.name,
+                    e
+                )
+            })?;
+            if regex.replace.contains('?') || regex.replace.contains('#') {
+                return Err(anyhow!(
+                    "reverse_edge {} route path_rewrite.regex.replace must not contain '?' or '#'",
+                    reverse_edge.name
+                ));
+            }
+        }
+        if let Some(cache) = route.cache.as_ref().filter(|cache| cache.enabled) {
+            if has_local {
+                return Err(anyhow!(
+                    "reverse_edge {} route with local_response cannot enable cache",
+                    reverse_edge.name
+                ));
+            }
+            validate_cache_policy(
+                cache,
+                cache_backends,
+                &format!("reverse_edge {} route", reverse_edge.name),
+            )?;
+        } else if has_cache_purge_module(route.http_modules.as_slice()) {
+            return Err(anyhow!(
+                "reverse_edge {} route uses cache_purge http_modules but cache.enabled is not true",
+                reverse_edge.name
+            ));
+        }
+        validate_health_check_config(
+            &reverse_edge.name,
+            route.health_check.as_ref(),
+            "reverse_edge route",
+        )?;
+        validate_upstream_trust_profile_ref(
+            route.upstream_trust_profile.as_deref(),
+            upstream_trust_profiles,
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+        validate_upstream_tls_trust_config(
+            route.upstream_trust.as_ref(),
+            &format!("reverse_edge {} route", reverse_edge.name),
+        )?;
+    }
+
+    Ok(())
+}
 fn validate_tls_passthrough_routes(
     reverse_edge: &ReverseEdgeConfig,
     upstreams: &HashMap<String, url::Url>,
