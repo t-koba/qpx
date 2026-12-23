@@ -15,4 +15,7 @@ mod terminate_qpx;
 #[cfg(feature = "http3")]
 pub(crate) mod terminate {
     pub(crate) use super::terminate_qpx::*;
+
+    #[cfg(test)]
+    mod tests;
 }
