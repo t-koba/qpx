@@ -1,6 +1,8 @@
 //! Compilation of resilience configuration into runtime policy.
 
 use super::*;
+use crate::reverse::health::PassiveHealthRuntime;
+use crate::upstream::health::SuccessRatePolicy;
 
 pub(super) struct RoutePolicyParts<'a> {
     pub(super) lb: &'a str,

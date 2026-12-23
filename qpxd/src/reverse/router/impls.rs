@@ -14,10 +14,9 @@ use super::{
     UpstreamEndpointSet,
 };
 use crate::reverse::health::{
-    EndpointLifecycleRuntime, HealthCheckRuntime, PassiveHealthRuntime, UpstreamEndpoint,
-    now_millis,
+    EndpointLifecycleRuntime, HealthCheckRuntime, UpstreamEndpoint, now_millis,
 };
-use crate::upstream::health::{SuccessRateCohort, SuccessRatePolicy, monotonic_now_ms};
+use crate::upstream::health::{SuccessRateCohort, monotonic_now_ms};
 use crate::upstream::origin::{OriginEndpoint, discover_origin_endpoints};
 use anyhow::Result;
 use arc_swap::ArcSwap;
