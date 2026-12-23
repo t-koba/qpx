@@ -100,6 +100,17 @@ fn cgi_header_terminator_detects_boundary_and_chunk_local_sequences() {
 }
 
 #[cfg(unix)]
+fn unique_shm_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "test_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+#[cfg(unix)]
 fn unique_shm_drain_path(tag: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -160,9 +171,7 @@ impl Drop for TestIpcRings {
 #[tokio::test]
 async fn shm_rejection_overload_and_startup_error_bound_request_drain() {
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let root = tempfile::tempdir().expect("CGI root");
     let startup_error_script = root.path().join("startup_error.sh");
     // A missing interpreter fails spawn on both direct-exec and shebang-based platforms.
@@ -203,8 +212,7 @@ async fn shm_rejection_overload_and_startup_error_bound_request_drain() {
         };
         let router = Arc::new(crate::router::Router::new(config).expect("router"));
         let semaphore = Arc::new(Semaphore::new(permits));
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let suffix = format!("test_{}_{}", std::process::id(), id);
+        let suffix = unique_shm_suffix();
         let req_token = format!("ipc_req_{suffix}.shm");
         let res_token = format!("ipc_res_{suffix}.shm");
         let (req_path, req_ring) =
@@ -289,9 +297,7 @@ async fn shm_rejection_overload_and_startup_error_bound_request_drain() {
 #[tokio::test]
 async fn shm_response_push_failure_releases_rings_and_aborts_executor() {
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let root = tempfile::tempdir().expect("CGI root");
     let script = root.path().join("long-response.sh");
     std::fs::write(
@@ -317,11 +323,7 @@ async fn shm_response_push_failure_releases_rings_and_aborts_executor() {
     let router = Arc::new(crate::router::Router::new(&config).expect("router"));
     let semaphore = Arc::new(Semaphore::new(1));
     let ring_size = 64 * 1024;
-    let suffix = format!(
-        "test_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
+    let suffix = unique_shm_suffix();
     let req_token = format!("ipc_req_{suffix}.shm");
     let res_token = format!("ipc_res_{suffix}.shm");
     let (req_path, req_ring) =
