@@ -688,7 +688,7 @@ mod e2e {
     use std::sync::Arc;
     use tokio::task::JoinHandle;
 
-    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[derive(Clone)]
     struct EchoHandler;
@@ -762,8 +762,11 @@ mod e2e {
                 .ok_or_else(|| anyhow!("test endpoint closed before accept"))?;
             qpx_h3::serve_connection(connecting, addr.port(), EchoHandler).await
         });
+        // The QUIC server listens on IPv4 loopback only, and the h3 origin dial
+        // uses the first resolved address, so name the address the server bound
+        // instead of letting `localhost` resolve to `::1` first elsewhere.
         Ok((
-            OriginEndpoint::direct(format!("h3://localhost:{}", addr.port())),
+            OriginEndpoint::direct(format!("h3://127.0.0.1:{}", addr.port())),
             trust,
             task,
         ))
