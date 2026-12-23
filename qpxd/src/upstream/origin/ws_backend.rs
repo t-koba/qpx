@@ -31,6 +31,7 @@ pub(crate) async fn proxy_websocket(
     let scheme = match origin_scheme(origin)? {
         OriginScheme::Ws | OriginScheme::Http => OriginScheme::Ws,
         OriginScheme::Wss | OriginScheme::Https => OriginScheme::Wss,
+        OriginScheme::H3 => anyhow::bail!("websocket upstreams do not support h3"),
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
             anyhow::bail!("websocket upstreams do not support ipc schemes")
         }

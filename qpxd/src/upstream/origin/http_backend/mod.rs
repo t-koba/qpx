@@ -38,6 +38,8 @@ mod plain_http1;
 mod plain_http1_raw;
 pub(crate) use direct_plain_http1::*;
 pub(crate) use plain_http1_raw::*;
+#[cfg(feature = "http3")]
+mod h3_pool;
 mod pool;
 mod shared;
 pub(crate) use plain_http1::*;
@@ -57,6 +59,8 @@ thread_local! {
 use self::backend_h2::{
     prepare_proxy_h2_request, send_h2_request_with_sender_with_response_body_timeout,
 };
+#[cfg(feature = "http3")]
+pub(crate) use self::h3_pool::H3OriginPool;
 pub(crate) use self::pool::DirectOriginPools;
 use self::pool::{HttpsConnectionAcquisition, acquire_https_connection, https_origin_pool_key};
 pub(crate) use self::shared::{
@@ -183,6 +187,7 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             )
             .await
         }
+        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options.timeout).await,
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
@@ -199,6 +204,35 @@ pub(crate) async fn complete_http_response(
     let receipt =
         cache_started.map(|started| CacheResponseReceipt::capture_at(started, now_millis()));
     (proxied, receipt)
+}
+
+async fn proxy_h3(
+    pools: &crate::pool::PoolRegistry,
+    req: OwnerRequest<Body>,
+    origin: &OriginEndpoint,
+    proxy_name: &str,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    timeout_dur: Duration,
+) -> Result<Http1ResponseWithInterim> {
+    #[cfg(feature = "http3")]
+    {
+        h3_pool::proxy_h3_origin(
+            &pools.h3_origin,
+            req,
+            origin,
+            proxy_name,
+            trust,
+            timeout_dur,
+        )
+        .await
+    }
+    #[cfg(not(feature = "http3"))]
+    {
+        let _ = (pools, req, origin, proxy_name, trust, timeout_dur);
+        Err(anyhow::anyhow!(
+            "h3 upstream origins require the http3 feature"
+        ))
+    }
 }
 
 async fn open_plain_http_origin_stream(
