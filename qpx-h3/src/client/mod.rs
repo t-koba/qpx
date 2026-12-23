@@ -51,7 +51,8 @@ pub struct ExtendedConnectStream {
 ///
 /// The request head is sent; the caller writes the request body and reads
 /// the response with
-/// [`RequestStream::recv_response_with_interim`](crate::RequestStream::recv_response_with_interim).
+/// [`RequestRecvStream::recv_response_with_interim`](crate::RequestRecvStream::recv_response_with_interim)
+/// after splitting it with [`RequestStream::split`](crate::RequestStream::split).
 pub struct ClientRequestStream {
     /// Request stream.
     pub request_stream: RequestStream,
