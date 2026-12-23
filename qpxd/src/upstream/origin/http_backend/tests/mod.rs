@@ -1,6 +1,24 @@
 use super::*;
 
 #[cfg(feature = "tls-rustls")]
+async fn proxy_https_get(
+    pools: &crate::pool::PoolRegistry,
+    origin: &OriginEndpoint,
+    trust: &CompiledUpstreamTlsTrust,
+    uri: &str,
+) -> Result<Http1ResponseWithInterim> {
+    proxy_https_with_options(
+        pools,
+        OwnerRequest::from_http(Request::builder().uri(uri).body(Body::empty())?),
+        origin,
+        "qpx-test",
+        Some(trust),
+        false,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+}
+
 async fn proxy_https_with_options(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,

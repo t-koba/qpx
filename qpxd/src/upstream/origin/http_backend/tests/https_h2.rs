@@ -7,18 +7,11 @@ async fn proxy_https_h2_reuses_direct_origin_connection() -> Result<()> {
 
     let pools = crate::pool::PoolRegistry::new();
 
-    let first = proxy_https_with_options(
+    let first = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/one")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/one",
     )
     .await?;
     assert!(
@@ -30,18 +23,11 @@ async fn proxy_https_h2_reuses_direct_origin_connection() -> Result<()> {
     );
     assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
 
-    let second = proxy_https_with_options(
+    let second = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/two")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/two",
     )
     .await?;
     assert!(
@@ -70,18 +56,11 @@ async fn proxy_https_h2_reuses_connection_below_age_cap() -> Result<()> {
         .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
 
     for path in ["/one", "/two"] {
-        let proxied = proxy_https_with_options(
+        let proxied = proxy_https_get(
             &pools,
-            OwnerRequest::from_http(
-                Request::builder()
-                    .uri(format!("https://reverse_edges.test{path}"))
-                    .body(Body::empty())?,
-            ),
             &origin,
-            "qpx-test",
-            Some(trust.as_ref()),
-            false,
-            std::time::Duration::from_secs(30),
+            trust.as_ref(),
+            &format!("https://reverse_edges.test{path}"),
         )
         .await?;
         assert_eq!(
@@ -103,35 +82,21 @@ async fn proxy_https_h2_rotates_connection_beyond_age_cap() -> Result<()> {
         .direct_origin
         .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
 
-    let first = proxy_https_with_options(
+    let first = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/one")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/one",
     )
     .await?;
     assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    let second = proxy_https_with_options(
+    let second = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/two")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/two",
     )
     .await?;
     assert_eq!(
@@ -151,18 +116,11 @@ async fn proxy_https_h2_opens_additional_direct_origin_connections_under_stream_
 
     let pools = crate::pool::PoolRegistry::new();
 
-    let first = proxy_https_with_options(
+    let first = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/one")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/one",
     )
     .await?;
     assert!(
@@ -173,18 +131,11 @@ async fn proxy_https_h2_opens_additional_direct_origin_connections_under_stream_
             .unwrap_or(false)
     );
 
-    let second = proxy_https_with_options(
+    let second = proxy_https_get(
         &pools,
-        OwnerRequest::from_http(
-            Request::builder()
-                .uri("https://reverse_edges.test/two")
-                .body(Body::empty())?,
-        ),
         &origin,
-        "qpx-test",
-        Some(trust.as_ref()),
-        false,
-        std::time::Duration::from_secs(30),
+        trust.as_ref(),
+        "https://reverse_edges.test/two",
     )
     .await?;
     assert!(
