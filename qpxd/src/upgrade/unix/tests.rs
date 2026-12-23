@@ -39,7 +39,9 @@ async fn child_writing_readiness_byte_succeeds() {
             printf 1 > "$writer"
         "#,
     ]);
-    spawn_ready_process(command, std::time::Duration::from_millis(500), |_| Ok(()))
+    // The byte is written immediately; the bound only catches a hang, so it must not
+    // race a loaded CI runner starting `sh`.
+    spawn_ready_process(command, std::time::Duration::from_secs(10), |_| Ok(()))
         .await
         .expect("readiness byte should be observed");
 }
