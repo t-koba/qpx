@@ -19,6 +19,7 @@ async fn proxy_https_get(
     .await
 }
 
+#[cfg(feature = "tls-rustls")]
 async fn proxy_https_with_options(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,
