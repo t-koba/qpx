@@ -5,11 +5,9 @@ use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Duration, timeout};
 
+use super::lease::{release_redis_lease, renew_redis_lease};
 use super::protocol::{read_bulk_string, read_integer};
-use super::{
-    RedisCacheBackend, RedisCommitLease, RedisConnection, RedisTransport, release_redis_lease,
-    renew_redis_lease,
-};
+use super::{RedisCacheBackend, RedisCommitLease, RedisConnection, RedisTransport};
 
 fn cfg(endpoint: &str) -> CacheBackendConfig {
     cfg_with_ttl(endpoint, 5_000)
