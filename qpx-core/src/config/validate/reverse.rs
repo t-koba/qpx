@@ -595,49 +595,56 @@ pub(super) fn validate_reverse_edge_configs(
             )?;
         }
 
-        for route in &reverse_edge.tls_passthrough_routes {
-            if route.upstreams.is_empty() {
-                return Err(anyhow!(
-                    "reverse_edge {} tls_passthrough_routes entry must set upstreams",
-                    reverse_edge.name
-                ));
-            }
-            validate_lb_config(
-                route.lb.as_str(),
-                &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
-            )?;
-            validate_resilience_config(
-                route.resilience.as_ref(),
-                &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
-            )?;
-            validate_endpoint_lifecycle_config(
-                route.lifecycle.as_ref(),
-                &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
-            )?;
-            validate_affinity_config(
-                route.affinity.as_ref(),
-                &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
-            )?;
-            for upstream_ref in &route.upstreams {
-                validate_named_upstream_ref(
-                    upstream_ref,
-                    upstreams,
-                    &format!("reverse_edge {} tls_passthrough_routes", reverse_edge.name),
-                    REVERSE_PASSTHROUGH_UPSTREAM_URL_SCHEMES,
-                    false,
-                    true,
-                )?;
-            }
-            validate_health_check_config(
-                &reverse_edge.name,
-                route.health_check.as_ref(),
-                "reverse_edge tls_passthrough route",
-            )?;
-        }
+        validate_tls_passthrough_routes(reverse_edge, upstreams)?;
     }
     Ok(())
 }
 
+fn validate_tls_passthrough_routes(
+    reverse_edge: &ReverseEdgeConfig,
+    upstreams: &HashMap<String, url::Url>,
+) -> Result<()> {
+    for route in &reverse_edge.tls_passthrough_routes {
+        if route.upstreams.is_empty() {
+            return Err(anyhow!(
+                "reverse_edge {} tls_passthrough_routes entry must set upstreams",
+                reverse_edge.name
+            ));
+        }
+        validate_lb_config(
+            route.lb.as_str(),
+            &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
+        )?;
+        validate_resilience_config(
+            route.resilience.as_ref(),
+            &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
+        )?;
+        validate_endpoint_lifecycle_config(
+            route.lifecycle.as_ref(),
+            &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
+        )?;
+        validate_affinity_config(
+            route.affinity.as_ref(),
+            &format!("reverse_edge {} tls_passthrough route", reverse_edge.name),
+        )?;
+        for upstream_ref in &route.upstreams {
+            validate_named_upstream_ref(
+                upstream_ref,
+                upstreams,
+                &format!("reverse_edge {} tls_passthrough_routes", reverse_edge.name),
+                REVERSE_PASSTHROUGH_UPSTREAM_URL_SCHEMES,
+                false,
+                true,
+            )?;
+        }
+        validate_health_check_config(
+            &reverse_edge.name,
+            route.health_check.as_ref(),
+            "reverse_edge tls_passthrough route",
+        )?;
+    }
+    Ok(())
+}
 fn validate_reverse_edge_tls(config: &Config, reverse_edge: &ReverseEdgeConfig) -> Result<()> {
     #[cfg(not(feature = "tls-rustls"))]
     let _ = config;
