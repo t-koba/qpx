@@ -220,25 +220,7 @@ fn validate_grpc_status_code(status: &str, context: &str) -> Result<()> {
 }
 
 fn validate_connect_status_code(status: &str, context: &str) -> Result<()> {
-    const CONNECT_CODES: &[&str] = &[
-        "canceled",
-        "unknown",
-        "invalid_argument",
-        "deadline_exceeded",
-        "not_found",
-        "already_exists",
-        "permission_denied",
-        "resource_exhausted",
-        "failed_precondition",
-        "aborted",
-        "out_of_range",
-        "unimplemented",
-        "internal",
-        "unavailable",
-        "data_loss",
-        "unauthenticated",
-    ];
-    if status == "ok" || CONNECT_CODES.contains(&status) {
+    if crate::connect::STATUS_CODE_NAMES.contains(&status) {
         return Ok(());
     }
     Err(anyhow!("{context}.status must be a Connect code name"))

@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow};
 use http::header::HeaderName;
 use http::{HeaderValue, StatusCode};
 use qpx_core::config::{LocalResponseConfig, RpcLocalResponseConfig};
+use qpx_core::connect::STATUS_CODE_NAMES;
 use url::Url;
 
 use super::{DecisionServiceAllow, DecisionServiceMode};
@@ -132,26 +133,7 @@ fn validate_decision_service_rpc_local_response(rpc: &RpcLocalResponseConfig) ->
 }
 
 fn validate_connect_code_name(status: &str) -> Result<()> {
-    const CONNECT_CODES: &[&str] = &[
-        "ok",
-        "canceled",
-        "unknown",
-        "invalid_argument",
-        "deadline_exceeded",
-        "not_found",
-        "already_exists",
-        "permission_denied",
-        "resource_exhausted",
-        "failed_precondition",
-        "aborted",
-        "out_of_range",
-        "unimplemented",
-        "internal",
-        "unavailable",
-        "data_loss",
-        "unauthenticated",
-    ];
-    if CONNECT_CODES.contains(&status) {
+    if STATUS_CODE_NAMES.contains(&status) {
         return Ok(());
     }
     Err(anyhow!(

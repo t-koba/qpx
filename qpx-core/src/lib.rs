@@ -14,6 +14,8 @@
 pub mod browser_policy;
 /// Canonical configuration types, defaults, merge logic, and validation.
 pub mod config;
+/// The Connect RPC status code vocabulary.
+pub mod connect;
 /// Length-hiding constant-time byte equality.
 pub mod constant_time;
 /// Cross-Origin Resource Sharing policy compilation and request semantics.
