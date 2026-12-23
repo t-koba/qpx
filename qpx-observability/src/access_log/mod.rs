@@ -87,43 +87,13 @@ impl<S> AccessLogService<S> {
             )
         });
 
-        let span = if should_trace {
-            use tracing_opentelemetry::OpenTelemetrySpanExt;
-
-            let path = redact_request_target(
-                req.method().as_str(),
-                req.uri().path(),
-                &self.redact_query_keys,
-            );
-            let span_name = format!("{} {} {}", self.context.kind, req.method().as_str(), path);
-            let span = tracing::info_span!(
-                target: "otel",
-                "http",
-                "otel.name" = span_name,
-                "otel.kind" = "server",
-                "http.request.method" = %req.method(),
-                "url.full" = redacted_uri.as_deref().unwrap_or(""),
-                "url.path" = %path,
-                "client.address" = %self.remote_addr.ip(),
-                "client.port" = self.remote_addr.port(),
-                "proxy.kind" = self.context.kind,
-                "proxy.name" = %self.context.name,
-                "http.request.header.host" = host.as_ref().and_then(|value| value.to_str().ok()).unwrap_or(""),
-                "user_agent.original" = header_utf8_or_empty(user_agent.as_ref()),
-                "enduser.id" = tracing::field::Empty,
-                "qpx.device_id" = tracing::field::Empty,
-                "qpx.matched_rule" = tracing::field::Empty,
-                "qpx.matched_route" = tracing::field::Empty,
-                "qpx.policy_tags" = tracing::field::Empty,
-                "qpx.decision_service_policy_id" = tracing::field::Empty,
-                "http.response.status_code" = tracing::field::Empty,
-            );
-            let parent = crate::extract_trace_context(req.headers());
-            let _ = span.set_parent(parent);
-            Some(span)
-        } else {
-            None
-        };
+        let span = self.request_span(
+            should_trace,
+            &req,
+            redacted_uri.as_deref(),
+            host.as_ref(),
+            user_agent.as_ref(),
+        );
 
         let start = should_log.then(Instant::now);
         let direct_snapshot =
@@ -170,6 +140,53 @@ impl<S> AccessLogService<S> {
             combined: self.combined,
             direct_combined,
         }
+    }
+
+    fn request_span<B>(
+        &self,
+        should_trace: bool,
+        req: &Request<B>,
+        redacted_uri: Option<&str>,
+        host: Option<&http::HeaderValue>,
+        user_agent: Option<&http::HeaderValue>,
+    ) -> Option<tracing::Span> {
+        if !should_trace {
+            return None;
+        }
+
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+        let path = redact_request_target(
+            req.method().as_str(),
+            req.uri().path(),
+            &self.redact_query_keys,
+        );
+        let span_name = format!("{} {} {}", self.context.kind, req.method().as_str(), path);
+        let span = tracing::info_span!(
+            target: "otel",
+            "http",
+            "otel.name" = span_name,
+            "otel.kind" = "server",
+            "http.request.method" = %req.method(),
+            "url.full" = redacted_uri.unwrap_or(""),
+            "url.path" = %path,
+            "client.address" = %self.remote_addr.ip(),
+            "client.port" = self.remote_addr.port(),
+            "proxy.kind" = self.context.kind,
+            "proxy.name" = %self.context.name,
+            "http.request.header.host" = host.and_then(|value| value.to_str().ok()).unwrap_or(""),
+            "user_agent.original" = header_utf8_or_empty(user_agent),
+            "enduser.id" = tracing::field::Empty,
+            "qpx.device_id" = tracing::field::Empty,
+            "qpx.matched_rule" = tracing::field::Empty,
+            "qpx.matched_route" = tracing::field::Empty,
+            "qpx.policy_tags" = tracing::field::Empty,
+            "qpx.decision_service_policy_id" = tracing::field::Empty,
+            "http.response.status_code" = tracing::field::Empty,
+        );
+        let parent = crate::extract_trace_context(req.headers());
+        let _ = span.set_parent(parent);
+        Some(span)
     }
 
     /// Creates an access-log wrapper around an inner handler.
