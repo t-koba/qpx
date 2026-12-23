@@ -1,5 +1,6 @@
 //! JWKS sources: key documents, caching decisions and key selection.
 
+use super::sources::authority_request;
 use super::*;
 
 #[derive(Debug)]
