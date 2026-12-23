@@ -277,14 +277,18 @@ async fn prepare_reverse_tls_connection(
     }))
 }
 
-#[cfg(feature = "tls-rustls")]
-async fn handle_tls_connection(
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+async fn prepare_reverse_tls_handshake(
     stream: PrefixedIo<TcpStream>,
     remote_addr: std::net::SocketAddr,
-    direct_remote: std::net::SocketAddr,
     local_port: u16,
     ctx: ReverseTlsContext,
-) -> Result<()> {
+) -> Result<
+    Option<(
+        PreparedReverseTlsConnection,
+        Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
+    )>,
+> {
     let age_limit = ctx
         .reverse
         .runtime
@@ -293,7 +297,94 @@ async fn handle_tls_connection(
         .limits
         .timeouts
         .max_connection_age_limit(ctx.connection_started);
-    let Some(PreparedReverseTlsConnection {
+    Ok(
+        prepare_reverse_tls_connection(stream, remote_addr, local_port, ctx)
+            .await?
+            .map(|prepared| (prepared, age_limit)),
+    )
+}
+
+/// A TLS-terminated stream together with what the handshake negotiated on it.
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+struct TerminatedTls<I> {
+    stream: I,
+    negotiated_h2: bool,
+    peer_certificates: Option<Arc<Vec<Vec<u8>>>>,
+}
+
+/// What a terminated TLS connection serves once its handshake is done.
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+struct ReverseTlsServeContext {
+    reverse: ReloadableReverse,
+    remote_addr: std::net::SocketAddr,
+    direct_remote: std::net::SocketAddr,
+    local_port: u16,
+    sni: Option<Arc<str>>,
+    age_limit: Option<crate::http::codec::conn_age::ConnectionAgeLimit>,
+}
+
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+async fn serve_terminated_tls<I>(
+    terminated: TerminatedTls<I>,
+    ctx: ReverseTlsServeContext,
+) -> Result<()>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let TerminatedTls {
+        stream,
+        negotiated_h2,
+        peer_certificates,
+    } = terminated;
+    let ReverseTlsServeContext {
+        reverse,
+        remote_addr,
+        direct_remote,
+        local_port,
+        sni,
+        age_limit,
+    } = ctx;
+    let conn = ReverseConnInfo::terminated(remote_addr, local_port, sni, peer_certificates)
+        .with_direct_remote(direct_remote);
+    let access_cfg = reverse.runtime.state().resources.access_log.clone();
+    let reverse_name = reverse.name.clone();
+    let service = ReverseInterimService::new(reverse.clone(), conn);
+    if access_log_service_required(&access_cfg) {
+        serve_terminated_http(
+            stream,
+            AccessLogService::new(
+                service,
+                remote_addr,
+                AccessLogContext {
+                    kind: crate::http::dispatch::ProxyKind::Reverse.as_str(),
+                    name: reverse_name,
+                },
+                &access_cfg,
+            ),
+            negotiated_h2,
+            &reverse,
+            age_limit,
+        )
+        .await
+    } else {
+        serve_terminated_http(stream, service, negotiated_h2, &reverse, age_limit).await
+    }
+}
+
+#[cfg(feature = "tls-rustls")]
+async fn handle_tls_connection(
+    stream: PrefixedIo<TcpStream>,
+    remote_addr: std::net::SocketAddr,
+    direct_remote: std::net::SocketAddr,
+    local_port: u16,
+    ctx: ReverseTlsContext,
+) -> Result<()> {
+    let Some((prepared, age_limit)) =
+        prepare_reverse_tls_handshake(stream, remote_addr, local_port, ctx).await?
+    else {
+        return Ok(());
+    };
+    let PreparedReverseTlsConnection {
         reverse,
         stream,
         remote_addr,
@@ -301,10 +392,7 @@ async fn handle_tls_connection(
         sni,
         acceptor,
         tls_accept_timeout,
-    }) = prepare_reverse_tls_connection(stream, remote_addr, local_port, ctx).await?
-    else {
-        return Ok(());
-    };
+    } = prepared;
     let tls_stream = timeout(tls_accept_timeout, acceptor.accept(stream)).await??;
     let negotiated_h2 = tls_stream
         .get_ref()
@@ -325,32 +413,22 @@ async fn handle_tls_connection(
     // below rustls would only combine already-encrypted records and would not
     // avoid their per-record encryption and allocation costs.
     let tls_stream = crate::reverse::tls::AdaptiveWriteCoalescer::new(tls_stream);
-    let conn = ReverseConnInfo::terminated(remote_addr, local_port, sni.clone(), peer_certificates)
-        .with_direct_remote(direct_remote);
-    let access_cfg = reverse.runtime.state().resources.access_log.clone();
-    let reverse_name = reverse.name.clone();
-    let service = ReverseInterimService::new(reverse.clone(), conn);
-    if access_log_service_required(&access_cfg) {
-        serve_terminated_http(
-            tls_stream,
-            AccessLogService::new(
-                service,
-                remote_addr,
-                AccessLogContext {
-                    kind: crate::http::dispatch::ProxyKind::Reverse.as_str(),
-                    name: reverse_name,
-                },
-                &access_cfg,
-            ),
+    serve_terminated_tls(
+        TerminatedTls {
+            stream: tls_stream,
             negotiated_h2,
-            &reverse,
+            peer_certificates,
+        },
+        ReverseTlsServeContext {
+            reverse,
+            remote_addr,
+            direct_remote,
+            local_port,
+            sni,
             age_limit,
-        )
-        .await?;
-    } else {
-        serve_terminated_http(tls_stream, service, negotiated_h2, &reverse, age_limit).await?;
-    }
-    Ok(())
+        },
+    )
+    .await
 }
 
 #[cfg(all(not(feature = "tls-rustls"), feature = "tls-native"))]
@@ -361,15 +439,12 @@ async fn handle_tls_connection(
     local_port: u16,
     ctx: ReverseTlsContext,
 ) -> Result<()> {
-    let age_limit = ctx
-        .reverse
-        .runtime
-        .state()
-        .plan
-        .limits
-        .timeouts
-        .max_connection_age_limit(ctx.connection_started);
-    let Some(PreparedReverseTlsConnection {
+    let Some((prepared, age_limit)) =
+        prepare_reverse_tls_handshake(stream, remote_addr, local_port, ctx).await?
+    else {
+        return Ok(());
+    };
+    let PreparedReverseTlsConnection {
         reverse,
         stream,
         remote_addr,
@@ -377,10 +452,7 @@ async fn handle_tls_connection(
         sni,
         acceptor,
         tls_accept_timeout,
-    }) = prepare_reverse_tls_connection(stream, remote_addr, local_port, ctx).await?
-    else {
-        return Ok(());
-    };
+    } = prepared;
     let tls_stream = timeout(tls_accept_timeout, acceptor.accept(stream, sni.as_deref())).await??;
     let negotiated_alpn = tls_stream
         .get_ref()
@@ -392,30 +464,20 @@ async fn handle_tls_connection(
         return Ok(());
     }
     let negotiated_h2 = negotiated_alpn.as_deref() == Some(b"h2".as_slice());
-    let conn = ReverseConnInfo::terminated(remote_addr, local_port, sni.clone(), None)
-        .with_direct_remote(direct_remote);
-    let access_cfg = reverse.runtime.state().resources.access_log.clone();
-    let reverse_name = reverse.name.clone();
-    let service = ReverseInterimService::new(reverse.clone(), conn);
-    if access_log_service_required(&access_cfg) {
-        serve_terminated_http(
-            tls_stream,
-            AccessLogService::new(
-                service,
-                remote_addr,
-                AccessLogContext {
-                    kind: crate::http::dispatch::ProxyKind::Reverse.as_str(),
-                    name: reverse_name,
-                },
-                &access_cfg,
-            ),
+    serve_terminated_tls(
+        TerminatedTls {
+            stream: tls_stream,
             negotiated_h2,
-            &reverse,
+            peer_certificates: None,
+        },
+        ReverseTlsServeContext {
+            reverse,
+            remote_addr,
+            direct_remote,
+            local_port,
+            sni,
             age_limit,
-        )
-        .await?;
-    } else {
-        serve_terminated_http(tls_stream, service, negotiated_h2, &reverse, age_limit).await?;
-    }
-    Ok(())
+        },
+    )
+    .await
 }
