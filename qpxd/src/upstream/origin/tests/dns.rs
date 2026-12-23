@@ -479,6 +479,7 @@ async fn dns_discovery_serves_h3_alternatives_only_when_requested() -> Result<()
             port: None,
             ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 20)],
             ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
             ttl_secs: 45,
         }],
     );
@@ -517,5 +518,272 @@ async fn dns_discovery_serves_h3_alternatives_only_when_requested() -> Result<()
     assert_eq!(h3_delay, Duration::from_secs(45));
     assert_eq!(without_h3.len(), 1);
     assert_eq!(plain_delay, Duration::from_secs(300));
+    Ok(())
+}
+
+/// Runs one discovery against the fake DNS server with HTTP/3 alternatives
+/// requested, returning the endpoints and the clamped refresh delay.
+async fn discover_with_h3(
+    answers: HashMap<(String, u16), Vec<TestDnsRecord>>,
+) -> Result<(Vec<OriginEndpoint>, Duration)> {
+    let (nameserver, server) = spawn_fake_dns_server(answers).await?;
+    let config = discovery_config(UpstreamDiscoveryKind::Dns);
+    let result = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
+        true,
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+    result
+}
+
+fn service_a_answers() -> HashMap<(String, u16), Vec<TestDnsRecord>> {
+    let mut answers = HashMap::new();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::new(127, 0, 0, 10),
+            ttl_secs: 30,
+        }],
+    );
+    answers.insert(("service.example".to_string(), DNS_TYPE_AAAA), Vec::new());
+    answers
+}
+
+#[tokio::test]
+async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 1,
+            target: String::new(),
+            alpn: vec!["h3".to_string(), "h2".to_string()],
+            port: Some(9443),
+            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 5,
+        }],
+    );
+
+    let (endpoints, delay) = discover_with_h3(answers).await?;
+
+    assert_eq!(delay, Duration::from_secs(5));
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[0].connect_authority(443)?, "127.0.0.10:443");
+    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.12:9443");
+    assert_eq!(
+        endpoints[1].host_header_authority(443)?,
+        "service.example:443"
+    );
+    assert_eq!(endpoints[1].tls_server_name()?, "service.example");
+    assert!(endpoints[1].label().starts_with("h3://service.example:443"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_follows_https_alias_mode_for_h3_endpoints() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 0,
+            target: "alias.example".to_string(),
+            alpn: Vec::new(),
+            port: None,
+            ipv4_hints: Vec::new(),
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 2,
+        }],
+    );
+    answers.insert(
+        ("alias.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 1,
+            target: String::new(),
+            alpn: vec!["h3".to_string()],
+            port: Some(9443),
+            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 20,
+        }],
+    );
+
+    let (endpoints, delay) = discover_with_h3(answers).await?;
+
+    assert_eq!(delay, Duration::from_secs(2));
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.12:9443");
+    assert_eq!(endpoints[1].tls_server_name()?, "service.example");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_resolves_alias_service_mode_dot_owner_without_hints() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 0,
+            target: "alias.example".to_string(),
+            alpn: Vec::new(),
+            port: None,
+            ipv4_hints: Vec::new(),
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 2,
+        }],
+    );
+    answers.insert(
+        ("alias.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 1,
+            target: String::new(),
+            alpn: vec!["h3".to_string()],
+            port: Some(9443),
+            ipv4_hints: Vec::new(),
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 4,
+        }],
+    );
+    answers.insert(
+        ("alias.example".to_string(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::new(127, 0, 0, 13),
+            ttl_secs: 30,
+        }],
+    );
+    answers.insert(("alias.example".to_string(), DNS_TYPE_AAAA), Vec::new());
+
+    let (endpoints, delay) = discover_with_h3(answers).await?;
+
+    assert_eq!(delay, Duration::from_secs(2));
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.13:9443");
+    assert_eq!(endpoints[1].tls_server_name()?, "service.example");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_orders_https_service_mode_by_priority() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![
+            TestDnsRecord::Https {
+                priority: 20,
+                target: String::new(),
+                alpn: vec!["h3".to_string()],
+                port: None,
+                ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 20)],
+                ipv6_hints: Vec::new(),
+                mandatory: Vec::new(),
+                ttl_secs: 5,
+            },
+            TestDnsRecord::Https {
+                priority: 1,
+                target: String::new(),
+                alpn: vec!["h3".to_string()],
+                port: None,
+                ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 11)],
+                ipv6_hints: Vec::new(),
+                mandatory: Vec::new(),
+                ttl_secs: 5,
+            },
+        ],
+    );
+
+    let (endpoints, _delay) = discover_with_h3(answers).await?;
+
+    assert_eq!(endpoints.len(), 3);
+    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.11:443");
+    assert_eq!(endpoints[2].connect_authority(443)?, "127.0.0.20:443");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_skips_https_rrs_with_unusable_mandatory_params() -> Result<()> {
+    let mut answers = service_a_answers();
+    // Unsupported key 65000, a mandatorily-required key that is absent (3),
+    // and a self-reference (0) must each cause their record to be skipped;
+    // the record mandating only the supported, present alpn key survives.
+    let hint = |last: u8, port: Option<u16>, mandatory: Vec<u16>| TestDnsRecord::Https {
+        priority: 1,
+        target: String::new(),
+        alpn: vec!["h3".to_string()],
+        port,
+        ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, last)],
+        ipv6_hints: Vec::new(),
+        mandatory,
+        ttl_secs: 5,
+    };
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![
+            hint(12, Some(9443), vec![65000]),
+            hint(13, None, vec![3]),
+            hint(14, Some(9443), vec![0]),
+            hint(15, Some(9443), vec![1]),
+        ],
+    );
+
+    let (endpoints, _delay) = discover_with_h3(answers).await?;
+
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[0].connect_authority(443)?, "127.0.0.10:443");
+    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.15:9443");
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns_discovery_falls_back_to_a_and_aaaa_when_https_rrset_is_malformed() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_AAAA),
+        vec![TestDnsRecord::Aaaa {
+            addr: Ipv6Addr::LOCALHOST,
+            ttl_secs: 30,
+        }],
+    );
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![
+            TestDnsRecord::HttpsRaw {
+                priority: 1,
+                target: String::new(),
+                params: vec![
+                    (1, vec![2, b'h', b'3']),
+                    (4, Ipv4Addr::new(127, 0, 0, 12).octets().to_vec()),
+                ],
+                ttl_secs: 5,
+            },
+            // One-byte port value: the whole RRset is malformed.
+            TestDnsRecord::HttpsRaw {
+                priority: 1,
+                target: String::new(),
+                params: vec![(1, vec![2, b'h', b'3']), (3, vec![0x12])],
+                ttl_secs: 5,
+            },
+        ],
+    );
+
+    let (endpoints, delay) = discover_with_h3(answers).await?;
+
+    // One malformed HTTPS record invalidates its whole RRset, preserving
+    // only ordinary A/AAAA discovery and preventing the otherwise valid
+    // h3 record.
+    assert_eq!(delay, Duration::from_secs(30));
+    assert_eq!(endpoints.len(), 2);
+    assert_eq!(endpoints[0].connect_authority(443)?, "127.0.0.10:443");
+    assert_eq!(endpoints[1].connect_authority(443)?, "[::1]:443");
     Ok(())
 }

@@ -32,6 +32,15 @@ enum TestDnsRecord {
         port: Option<u16>,
         ipv4_hints: Vec<Ipv4Addr>,
         ipv6_hints: Vec<Ipv6Addr>,
+        mandatory: Vec<u16>,
+        ttl_secs: u32,
+    },
+    /// HTTPS record with caller-supplied SvcParams, encoded verbatim in the
+    /// given order (no sorting) so malformed records can be built.
+    HttpsRaw {
+        priority: u16,
+        target: String,
+        params: Vec<(u16, Vec<u8>)>,
         ttl_secs: u32,
     },
 }
@@ -316,12 +325,20 @@ fn build_test_dns_response(
                 port,
                 ipv4_hints,
                 ipv6_hints,
+                mandatory,
                 ttl_secs,
             } => {
                 let mut rdata = Vec::with_capacity(64);
                 rdata.extend_from_slice(&priority.to_be_bytes());
                 encode_dns_name(target.as_str(), &mut rdata)?;
                 let mut params = Vec::<(u16, Vec<u8>)>::new();
+                if !mandatory.is_empty() {
+                    let mut value = Vec::new();
+                    for key in mandatory {
+                        value.extend_from_slice(&key.to_be_bytes());
+                    }
+                    params.push((0, value));
+                }
                 if !alpn.is_empty() {
                     let mut value = Vec::new();
                     for id in &alpn {
@@ -348,6 +365,24 @@ fn build_test_dns_response(
                     params.push((6, value));
                 }
                 params.sort_by_key(|(key, _)| *key);
+                for (key, value) in params {
+                    rdata.extend_from_slice(&key.to_be_bytes());
+                    rdata.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                    rdata.extend_from_slice(value.as_slice());
+                }
+                response.extend_from_slice(&ttl_secs.to_be_bytes());
+                response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+                response.extend_from_slice(rdata.as_slice());
+            }
+            TestDnsRecord::HttpsRaw {
+                priority,
+                target,
+                params,
+                ttl_secs,
+            } => {
+                let mut rdata = Vec::with_capacity(64);
+                rdata.extend_from_slice(&priority.to_be_bytes());
+                encode_dns_name(target.as_str(), &mut rdata)?;
                 for (key, value) in params {
                     rdata.extend_from_slice(&key.to_be_bytes());
                     rdata.extend_from_slice(&(value.len() as u16).to_be_bytes());

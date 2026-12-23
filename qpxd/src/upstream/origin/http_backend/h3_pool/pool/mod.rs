@@ -275,3 +275,6 @@ fn evict_h3_origin_pool_if_full(
         super::metrics::eviction(&oldest_key, "capacity");
     }
 }
+
+#[cfg(test)]
+mod tests;
