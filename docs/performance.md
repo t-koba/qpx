@@ -196,8 +196,8 @@ accounting covers its complete process tree. Unknown `QPX_PROXY_COMPARE_*`
 environment variables are rejected so a misspelled benchmark control cannot
 silently run a different matrix.
 
-The qpx binary used by this harness enables the default production feature set
-plus both HTTP/3 backends. Profiling-only `system-allocator` and the alternative
+The qpx binary used by this harness enables the default production feature set,
+including HTTP/3. Profiling-only `system-allocator` and the alternative
 native-TLS build are intentionally excluded: enabling an instrumentation
 allocator or two mutually exclusive TLS execution choices does not represent a
 production request path. Runtime features are measured by the feature-rich
@@ -836,9 +836,7 @@ Tracked lanes:
 
 - `reverse_http1_plain_small`
 - `reverse_http2_plain_small`
-- `h3_h3_backend_unary_1kb`
 - `h3_qpx_backend_unary_1kb`
-- `h3_h3_backend_stream_100mb`
 - `h3_qpx_backend_stream_100mb`
 - `h3_sse_100_events`
 - `grpc_server_stream_10000_messages`

@@ -36,10 +36,8 @@ pub(crate) async fn run_http3_terminate(
     };
     let connection_semaphore = handler.reverse.runtime.state().connection_semaphore.clone();
 
-    // The h3 backend logs this same line when its listener starts, with the
-    // same field, so a reader can compare the two backends: a Chromium
-    // timeout in either one can be told apart from a listener that never
-    // came up. The reverse edge's own name and address are in the sibling
+    // A Chromium timeout can be told apart from a listener that never came
+    // up. The reverse edge's own name and address are in the sibling
     // "reverse TLS listener starting" line.
     info!(label = "reverse-terminate", "HTTP/3 listener starting");
 
@@ -415,7 +413,7 @@ fn reverse_qpx_response_summary(
     >,
 ) -> Result<Option<crate::http::rpc::FramedBodySummary>> {
     result.map_err(|err| {
-        crate::http3::response_error::emit_h3_response_send_error("qpx_h3", &err);
+        crate::http3::response_error::emit_h3_response_send_error(&err);
         err.into_inner()
     })
 }

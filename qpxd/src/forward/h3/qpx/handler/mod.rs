@@ -364,7 +364,7 @@ impl ForwardQpxHandler {
             match response_fut.await {
                 Ok(summary) => summary,
                 Err(err) => {
-                    crate::http3::response_error::emit_h3_response_send_error("qpx_h3", &err);
+                    crate::http3::response_error::emit_h3_response_send_error(&err);
                     return Err(err.into_inner());
                 }
             }
@@ -390,7 +390,7 @@ impl ForwardQpxHandler {
             match response_result {
                 Ok(summary) => summary,
                 Err(err) => {
-                    crate::http3::response_error::emit_h3_response_send_error("qpx_h3", &err);
+                    crate::http3::response_error::emit_h3_response_send_error(&err);
                     return Err(err.into_inner());
                 }
             }

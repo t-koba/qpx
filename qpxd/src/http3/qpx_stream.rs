@@ -120,7 +120,7 @@ pub(crate) async fn send_qpx_response_stream_with_timeouts<R: ResponseCarrier>(
     .await
     .map(|_summary| ())
     .map_err(|err| {
-        crate::http3::response_error::emit_h3_response_send_error("qpx_h3", &err);
+        crate::http3::response_error::emit_h3_response_send_error(&err);
         err.into_inner()
     })
 }

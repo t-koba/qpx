@@ -1,9 +1,9 @@
 //! The transport-neutral HTTP/3 CONNECT decision sequence.
 //!
-//! Both HTTP/3 backends evaluate the same forward policy, acquire the same
-//! per-rule rate limits, enforce the same decision service and shape the same
-//! local responses. Only sending a response and converting the H3 codec belong
-//! to a backend, so the ordered sequence lives here once.
+//! It evaluates the forward policy, acquires the per-rule rate limits,
+//! enforces the decision service and shapes the local responses. Only sending
+//! a response and converting the H3 codec belong to the transport, so the
+//! ordered sequence lives here once.
 
 #[cfg(feature = "auth-basic")]
 use super::finalize_h3_connect_auth_response;
@@ -36,8 +36,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::time::Duration;
 
-/// Everything both HTTP/3 CONNECT backends know before the shared decision
-/// sequence runs. Each backend fills the parts only it can know (its headers,
+/// Everything an HTTP/3 CONNECT admission knows before the shared decision
+/// sequence runs. The caller fills the parts only it can know (its headers,
 /// plan label and auth mapping) and keeps the sending afterwards.
 pub(crate) struct H3ConnectAdmissionInput<'a> {
     pub(crate) state: &'a RuntimeState,
@@ -71,7 +71,7 @@ pub(crate) struct H3ConnectAllow {
     pub(crate) rate_limit_context: RateLimitContext,
 }
 
-/// A response the decision sequence produced. The backend sends it and keeps
+/// A response the decision sequence produced. The transport sends it and keeps
 /// its own transport and codec conversion.
 pub(crate) struct H3ConnectResponse {
     pub(crate) response: OwnerResponse<Body>,
@@ -84,7 +84,7 @@ pub(crate) struct H3ConnectResponse {
 pub(crate) enum H3ConnectAdmission {
     Allow(Box<H3ConnectAllow>),
     Respond(Box<H3ConnectResponse>),
-    /// Forward policy evaluation failed; the backend sends its static error.
+    /// Forward policy evaluation failed; the transport sends its static error.
     PolicyError(anyhow::Error),
 }
 

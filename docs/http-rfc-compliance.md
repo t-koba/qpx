@@ -76,8 +76,8 @@ program. Detailed contracts and evidence follow in the corresponding sections.
 | Decision-service client security | 6749, 7519, 8705 | external-authority | qpx client credentials, optional signed client assertions, and TLS client authentication for configured external services |
 | HTTP API design | 9205, 9457 | complete | API design validation and Problem Details |
 | QUIC and HTTP/3 | 9000, 9001, 9002, 9204, 9218, 9221 | native / transport-library-with-contract / complete | QUIC transport, TLS, recovery, QPACK; HTTP/3 admission uses initial Priority urgency, ignoring `i`, making a waiting urgency eligible after 8 bypasses and serving it within 15 admissions including up to 7 competing urgency buckets. Opt-in active response scheduling is available (see RFC 9218 below); DATAGRAM (QUIC v1 and reserved-version negotiation via quinn) |
-| MASQUE and tunnels | 9297, 9298, 9484 | complete / backend-scoped | HTTP Datagrams and Capsule fallback plus CONNECT-UDP and CONNECT-IP over HTTP/3 |
-| WebSocket | 6455, 8441, 9220 | complete / backend-specific | HTTP/1.1 Upgrade and HTTP/2/HTTP/3 extended CONNECT. WebSocket-specific handshake validation runs on H1, H2, and HTTP/3 (qpx-h3), which relays `:protocol` tokens through its generic extended-CONNECT handler. The HTTP/3 smoke test is repository-local and does not establish external interoperability. |
+| MASQUE and tunnels | 9297, 9298, 9484 | complete | HTTP Datagrams and Capsule fallback plus CONNECT-UDP and CONNECT-IP over HTTP/3 |
+| WebSocket | 6455, 8441, 9220 | complete | HTTP/1.1 Upgrade and HTTP/2/HTTP/3 extended CONNECT. WebSocket-specific handshake validation runs on H1, H2 and HTTP/3, which relays `:protocol` tokens through its generic extended-CONNECT handler. The HTTP/3 smoke test is repository-local and does not establish external interoperability. |
 | WebDAV and CalDAV | 3253, 3744, 4791, 4918, 5323, 5689, 5842 | complete | versioning, ACL, calendars, core DAV, search, MKCOL, bindings |
 | Shared foundations | 3986, 6838, 7301, 8446, 8879 | complete / transport-library-with-contract | URI, media types, ALPN, TLS 1.3, certificate compression |
 

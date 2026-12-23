@@ -22,10 +22,10 @@ pub(super) struct H3ConnectRuleContextInput<'a> {
 
 /// The rule context for an HTTP/3 CONNECT request.
 ///
-/// Both HTTP/3 backends judge a CONNECT request against the same context:
-/// the same method, the same HTTP/3 version label and the same "h3" ALPN.
-/// The parts that differ - where the request came from and what it carries -
-/// are the caller's to pass in.
+/// Every CONNECT request is judged against the same context: the same
+/// method, the same HTTP/3 version label and the same "h3" ALPN. The parts
+/// that differ - where the request came from and what it carries - are the
+/// caller's to pass in.
 pub(super) fn build_h3_connect_rule_context<'a>(
     input: H3ConnectRuleContextInput<'a>,
 ) -> RuleMatchContext<'a> {

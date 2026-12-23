@@ -1,4 +1,4 @@
-//! CONNECT-UDP stream relaying for the qpx HTTP/3 backend.
+//! CONNECT-UDP stream relaying for qpx-h3.
 
 use super::*;
 

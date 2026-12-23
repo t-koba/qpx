@@ -300,26 +300,8 @@ fn canonical_perf_bench_label(label: &str) -> &str {
     match label {
         "reverse_upstream_http1" | "reverse_local_response" => "reverse_http1_plain_small",
         "grpc_unary" => "reverse_http2_plain_small",
-        "reverse_http3_terminate" => {
-            #[cfg(feature = "http3")]
-            {
-                "h3_qpx_backend_unary_1kb"
-            }
-            #[cfg(not(feature = "http3"))]
-            {
-                "h3_h3_backend_unary_1kb"
-            }
-        }
-        "reverse_h3_bulk" => {
-            #[cfg(feature = "http3")]
-            {
-                "h3_qpx_backend_stream_100mb"
-            }
-            #[cfg(not(feature = "http3"))]
-            {
-                "h3_h3_backend_stream_100mb"
-            }
-        }
+        "reverse_http3_terminate" => "h3_qpx_backend_unary_1kb",
+        "reverse_h3_bulk" => "h3_qpx_backend_stream_100mb",
         "grpc_streaming" => "grpc_server_stream_10000_messages",
         "forward_connect" | "forward_h3_connect_udp" | "forward_h3_extended_connect" => {
             "connect_streaming_messages"

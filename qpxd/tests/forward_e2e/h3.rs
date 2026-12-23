@@ -245,8 +245,8 @@ runtime:
 }
 
 // CONNECT-UDP exercises the dedicated UDP handlers (standard/udp.rs and
-// qpx/connect/udp.rs), not the classic CONNECT path above. Both backends must
-// signal an Incremental concurrency rejection on the wire.
+// qpx/connect/udp.rs), not the classic CONNECT path above. The HTTP/3 edge
+// must signal an Incremental concurrency rejection on the wire.
 
 #[cfg(feature = "http3")]
 #[tokio::test]
@@ -1243,8 +1243,8 @@ runtime:
             }
             stream.finish().await?;
             if residue.is_empty() {
-                // Both backends must keep the response half open after a clean
-                // client FIN and deliver UDP responses arriving afterwards.
+                // The HTTP/3 edge must keep the response half open after a
+                // clean client FIN and deliver UDP responses arriving afterwards.
                 target
                     .send_to(b"post-fin", relay_peer.expect("relay UDP address"))
                     .await?;

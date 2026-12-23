@@ -1,4 +1,4 @@
-//! HTTP/3 CONNECT-TCP relay for the `qpx-h3` backend.
+//! HTTP/3 CONNECT-TCP relay for the `qpx-h3` stack.
 //!
 //! Draft: `draft-ietf-httpbis-connect-tcp-18` (this relay is the HTTP/3 path;
 //! HTTP/2 ingress relays through `crate::forward::connect`). DATA (0x08)
