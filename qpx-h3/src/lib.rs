@@ -12,7 +12,9 @@ mod response;
 mod server;
 mod transport;
 
-pub use client::{ClientSession, ExtendedConnectStream, open_extended_connect_stream};
+pub use client::{
+    ClientRequestStream, ClientSession, ExtendedConnectStream, open_extended_connect_stream,
+};
 pub use protocol::{PriorityUpdates, StreamPriority};
 pub use server::{ConnectionInfo, Protocol, Request, RequestHandler, Settings, serve_connection};
 pub use transport::{RequestRecvStream, RequestSendStream, RequestStream, StreamDatagrams};

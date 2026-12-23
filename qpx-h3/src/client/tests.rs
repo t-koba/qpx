@@ -562,3 +562,50 @@ async fn response_priority_orders_pending_data_under_constraint() -> anyhow::Res
     })
     .await?
 }
+
+#[tokio::test]
+async fn session_opens_an_ordinary_request_stream() -> anyhow::Result<()> {
+    #[derive(Clone)]
+    struct HelloHandler;
+
+    impl crate::RequestHandler for HelloHandler {
+        fn settings(&self) -> Settings {
+            Settings::default()
+        }
+
+        async fn handle_request(
+            &self,
+            _request: crate::Request,
+            _: crate::ConnectionInfo,
+            mut stream: crate::RequestStream,
+        ) -> crate::H3Result<()> {
+            let response = http::Response::builder().status(200).body(())?;
+            stream.send_response_head(&response).await?;
+            stream
+                .send_data(bytes::Bytes::from_static(b"hello"))
+                .await?;
+            stream.finish().await
+        }
+    }
+
+    let (client, server) = endpoints()?;
+    let addr = server.local_addr()?;
+    let connecting = client.connect(addr, "localhost")?;
+    let incoming = server.accept().await.unwrap();
+    let task = tokio::spawn(crate::serve_connection(incoming, addr.port(), HelloHandler));
+    let connection = connecting.await?;
+    let session = ClientSession::new(client, connection, Settings::default(), TEST_TIMEOUT).await?;
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("https://localhost/hello")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    assert_eq!(exchange.response.status(), http::StatusCode::OK);
+    let mut body = Vec::new();
+    while let Some(chunk) = timeout(TEST_TIMEOUT, exchange.request_stream.recv_data()).await?? {
+        body.extend_from_slice(&chunk);
+    }
+    assert_eq!(body, b"hello");
+    task.abort();
+    Ok(())
+}

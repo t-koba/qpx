@@ -47,6 +47,18 @@ pub struct ExtendedConnectStream {
     _session_stream_use: Option<ClientSessionStreamUse>,
 }
 
+/// Opened ordinary HTTP/3 request stream on a reusable session.
+pub struct ClientRequestStream {
+    /// Interim responses received before the final response.
+    pub interim: Vec<http::Response<()>>,
+    /// Final response head.
+    pub response: http::Response<()>,
+    /// Request stream.
+    pub request_stream: RequestStream,
+    _session: ClientSession,
+    _session_stream_use: ClientSessionStreamUse,
+}
+
 static ACTIVE_CLIENT_CONNECTIONS: OnceLock<StdMutex<HashSet<usize>>> = OnceLock::new();
 
 /// Reusable HTTP/3 client session.
@@ -254,6 +266,29 @@ impl ClientSession {
         .is_ok()
     }
 
+    /// Opens an ordinary HTTP/3 request stream on this session.
+    pub async fn open_request_stream(
+        &self,
+        request: http::Request<()>,
+        timeout_dur: Duration,
+    ) -> Result<ClientRequestStream> {
+        let inner = self.inner.clone();
+        let SessionRequestSetup {
+            request_stream,
+            interim,
+            response,
+            session_stream_use,
+            ..
+        } = open_session_request_stream(&inner, &request, None, timeout_dur).await?;
+        Ok(ClientRequestStream {
+            interim,
+            response,
+            request_stream,
+            _session: self.clone(),
+            _session_stream_use: session_stream_use,
+        })
+    }
+
     /// Opens an extended CONNECT stream on this session.
     pub async fn open_extended_connect_stream(
         &self,
@@ -389,19 +424,25 @@ pub async fn open_extended_connect_stream(
     })
 }
 
-async fn open_extended_connect_on_session(
-    session: ClientSession,
-    request: http::Request<()>,
+struct SessionRequestSetup {
+    request_stream: RequestStream,
+    interim: Vec<http::Response<()>>,
+    response: http::Response<()>,
+    stream_id: u64,
+    session_stream_use: ClientSessionStreamUse,
+}
+
+/// Opens one request stream on `inner` and reads the response head.
+///
+/// Ordinary requests and extended CONNECT differ only in the `:protocol`
+/// field and in what the caller does with the stream afterwards, so the
+/// stream setup lives here once.
+async fn open_session_request_stream(
+    inner: &ClientSessionInner,
+    request: &http::Request<()>,
     protocol: Option<Protocol>,
     timeout_dur: Duration,
-) -> Result<ExtendedConnectStream> {
-    let inner = session.inner.clone();
-    validate_peer_settings_for_protocol(
-        &inner.connection,
-        &inner.peer_settings,
-        protocol.as_ref(),
-        false,
-    )?;
+) -> Result<SessionRequestSetup> {
     inner.inflight_streams.fetch_add(1, Ordering::Relaxed);
     let session_stream_use = ClientSessionStreamUse {
         inflight_streams: inner.inflight_streams.clone(),
@@ -415,7 +456,7 @@ async fn open_extended_connect_on_session(
         }
         Err(_) => {
             drop(session_stream_use);
-            return Err(anyhow!("extended CONNECT open_bi timed out").into());
+            return Err(anyhow!("HTTP/3 request open_bi timed out").into());
         }
     };
     let stream_id: u64 = bidi_send.id().into();
@@ -429,7 +470,7 @@ async fn open_extended_connect_on_session(
         .into());
     }
     let protocol_name = protocol.as_ref().map(Protocol::as_str);
-    let payload = match encode_request_head(&request, protocol_name) {
+    let payload = match encode_request_head(request, protocol_name) {
         Ok(payload) => payload,
         Err(err) => {
             drop(session_stream_use);
@@ -447,12 +488,36 @@ async fn open_extended_connect_on_session(
         drop(session_stream_use);
         return Err(err);
     }
+    let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
+    Ok(SessionRequestSetup {
+        request_stream,
+        interim,
+        response,
+        stream_id,
+        session_stream_use,
+    })
+}
 
-    let (interim, response) =
-        match recv_response_with_interim(&mut request_stream, timeout_dur).await {
-            Ok(response) => response,
-            Err(err) => return Err(err),
-        };
+async fn open_extended_connect_on_session(
+    session: ClientSession,
+    request: http::Request<()>,
+    protocol: Option<Protocol>,
+    timeout_dur: Duration,
+) -> Result<ExtendedConnectStream> {
+    let inner = session.inner.clone();
+    validate_peer_settings_for_protocol(
+        &inner.connection,
+        &inner.peer_settings,
+        protocol.as_ref(),
+        false,
+    )?;
+    let SessionRequestSetup {
+        request_stream,
+        interim,
+        response,
+        stream_id,
+        session_stream_use,
+    } = open_session_request_stream(&inner, &request, protocol, timeout_dur).await?;
     let datagrams = if inner.settings.enable_datagram
         && inner.peer_settings.enable_datagram
         && response.status().is_success()
