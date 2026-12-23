@@ -127,9 +127,11 @@ check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8c
 # qpx-h3 Settings exposes `max_connection_duration` (default None = unlimited)
 # for the opt-in downstream H3 connection age cap. BACKEND_NAME is gone: the
 # backend name is internal, with no public caller.
+# qpx-core re-exports `Request` from `http_message::message`, so qpx-h3's listing shows
+# that canonical path; no qpx-h3 item was added or removed.
 # The same retirement removed Protocol::WebTransport, WebTransportSession, its bidi/uni
 # stream wrappers, the OpenStreams webtransport openers, the Settings webtransport
 # fields and RequestHandler::handle_webtransport_connect.
-check_crate qpx-h3 9735a18e3af58c81a919b0a2aeddbf07606bf5e37a7440043260bcdbdf5f4d07
+check_crate qpx-h3 fc3b05ced024d039b4bc2d2f58d00a89d5d8966f1bb0f36988d3be1d4992a050
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 check_crate qpx-observability e4acb837145dec488212f673db1dd9907e69228e9af0fe34230476ac17f46b97
