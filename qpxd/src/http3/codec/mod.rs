@@ -105,12 +105,19 @@ pub(crate) fn prepare_h3_response_head(
     let mut headers = parts.headers.clone();
     let no_body =
         *request_method == http::Method::HEAD || response_status_has_no_body(parts.status, false);
+    // RFC 9110 section 9.3.6: a 2xx CONNECT response has no HTTP content; the
+    // stream carries tunnel data, so a declared length must neither bound the
+    // tunnel nor be forwarded. HTTP/1 and HTTP/2 egress apply the same rule.
+    let successful_connect = *request_method == http::Method::CONNECT && status.is_success();
     // RFC 9110 section 8.6 gives the field the grammar `1*DIGIT`, so the
     // value a sender writes is one decimal, and the declaration the
     // response carried is replaced with a single instance of the resolved
     // decimal: the field leaves as one field whose value is that decimal,
     // never as two fields and never as a value the grammar does not have.
-    let content_length = if no_body {
+    let content_length = if successful_connect {
+        qpx_http::protocol::semantics::strip_message_body_headers(&mut headers);
+        None
+    } else if no_body {
         if response_status_forbids_content_length(status)
             || (*request_method != http::Method::HEAD && status != http::StatusCode::NOT_MODIFIED)
         {

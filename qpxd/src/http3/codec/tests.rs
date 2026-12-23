@@ -279,6 +279,50 @@ fn h3_no_body_content_length_matches_http1_rules() {
 }
 
 #[test]
+fn h3_successful_connect_response_drops_content_length_and_allows_tunnel_data() {
+    // RFC 9110 section 9.3.6: a 2xx CONNECT response has no HTTP content and
+    // its Content-Length must be ignored; the stream carries tunnel data, so
+    // the body stays allowed but is never bounded by a declared length.
+    for status in [::http::StatusCode::OK, ::http::StatusCode::RESET_CONTENT] {
+        let response = ::http::Response::builder()
+            .status(status)
+            .header(::http::header::CONTENT_LENGTH, "7")
+            .header(::http::header::TRAILER, "x-end")
+            .body(())
+            .expect("response");
+        let (parts, _) = response.into_parts();
+        let prepared =
+            prepare_h3_response_head(&parts, &::http::Method::CONNECT).expect("prepare head");
+
+        assert_eq!(prepared.body_allowed, status == ::http::StatusCode::OK);
+        assert_eq!(prepared.content_length, None);
+        assert!(content_length_fields(prepared.head.headers()).is_empty());
+        assert!(
+            !prepared
+                .head
+                .headers()
+                .contains_key(::http::header::TRAILER)
+        );
+    }
+}
+
+#[test]
+fn h3_rejected_connect_response_keeps_content_length() {
+    let response = ::http::Response::builder()
+        .status(::http::StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        .header(::http::header::CONTENT_LENGTH, "7")
+        .body(())
+        .expect("response");
+    let (parts, _) = response.into_parts();
+    let prepared =
+        prepare_h3_response_head(&parts, &::http::Method::CONNECT).expect("prepare head");
+
+    assert!(prepared.body_allowed);
+    assert_eq!(prepared.content_length, Some(7));
+    assert_eq!(content_length_fields(prepared.head.headers()), ["7"]);
+}
+
+#[test]
 fn h3_interim_response_sanitizer_strips_body_framing_headers() {
     let interim = ::http::Response::builder()
         .status(::http::StatusCode::EARLY_HINTS)
