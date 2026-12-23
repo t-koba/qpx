@@ -4,6 +4,12 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+/// Namespace-wide writer lease implemented with HTTP conditional requests:
+/// `PUT ... If-None-Match: *` creates the lease only when absent, and
+/// `DELETE ... If-Match: "<token>"` releases only the holder's own lease.
+/// The create carries `X-Qpx-Writer-Lease-Ttl-Ms`; a compliant gateway expires
+/// the lease after that bound. A gateway that does not implement the endpoint
+/// falls back to process-local coordination only, with a warning.
 pub(super) struct HttpCommitLease {
     pub(super) backend: HttpCacheBackend,
     pub(super) uri: Uri,

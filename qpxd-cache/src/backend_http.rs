@@ -354,12 +354,6 @@ impl HttpCacheBackend {
     }
 }
 
-/// Namespace-wide writer lease implemented with HTTP conditional requests:
-/// `PUT ... If-None-Match: *` creates the lease only when absent, and
-/// `DELETE ... If-Match: "<token>"` releases only the holder's own lease.
-/// The create carries `X-Qpx-Writer-Lease-Ttl-Ms`; a compliant gateway expires
-/// the lease after that bound. A gateway that does not implement the endpoint
-/// falls back to process-local coordination only, with a warning.
 #[derive(Serialize)]
 struct BatchGetRequest<'a> {
     keys: &'a [String],
