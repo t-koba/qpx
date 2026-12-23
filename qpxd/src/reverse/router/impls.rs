@@ -42,6 +42,8 @@ use tokio::sync::watch;
 use tokio::time::Duration;
 
 mod http_route;
+mod resilience;
+use resilience::*;
 
 impl RetryBudgetRuntime {
     pub(in crate::reverse) fn new(retry_attempts: usize) -> Arc<Self> {
@@ -655,85 +657,6 @@ impl RoutePolicy {
             health,
         })
     }
-}
-
-struct RoutePolicyParts<'a> {
-    lb: &'a str,
-    retry_attempts: usize,
-    retry_backoff_ms: u64,
-    retry_body_replay: bool,
-    retry_body_threshold_bytes: usize,
-    retry_budget: Option<&'a RetryBudgetConfig>,
-    timeout_ms: Option<u64>,
-    health_check: Option<&'a qpx_core::config::HealthCheckConfig>,
-    passive_health: Option<PassiveHealthRuntime>,
-    half_open: Option<&'a qpx_core::config::HalfOpenConfig>,
-    lifecycle: Option<&'a qpx_core::config::EndpointLifecycleConfig>,
-    max_upstream_concurrency: Option<usize>,
-}
-
-fn resilience_to_passive_health(
-    resilience: &qpx_core::config::ResilienceConfig,
-) -> PassiveHealthRuntime {
-    let consecutive = resilience
-        .outlier_detection
-        .as_ref()
-        .and_then(|cfg| cfg.consecutive_failures.as_ref());
-    let latency = resilience
-        .outlier_detection
-        .as_ref()
-        .and_then(|cfg| cfg.latency.as_ref());
-    let success_rate = resilience
-        .outlier_detection
-        .as_ref()
-        .and_then(|cfg| cfg.success_rate.as_ref());
-    let ejection = resilience.ejection.as_ref();
-    PassiveHealthRuntime {
-        consecutive_5xx: consecutive.and_then(|cfg| cfg.http_5xx).unwrap_or_default(),
-        consecutive_timeouts: consecutive.and_then(|cfg| cfg.timeouts).unwrap_or_default(),
-        consecutive_connect_errors: consecutive
-            .and_then(|cfg| cfg.connect_errors)
-            .unwrap_or_default(),
-        consecutive_resets: consecutive.and_then(|cfg| cfg.resets).unwrap_or_default(),
-        ejection_base: Duration::from_millis(
-            ejection
-                .and_then(|cfg| cfg.base_ms.or(cfg.max_ms))
-                .unwrap_or(30_000)
-                .max(1),
-        ),
-        ejection_max: Duration::from_millis(
-            ejection
-                .and_then(|cfg| cfg.max_ms.or(cfg.base_ms))
-                .unwrap_or(30_000)
-                .max(1),
-        ),
-        latency_threshold: latency
-            .and_then(|cfg| cfg.p95_ms)
-            .map(|threshold| Duration::from_millis(threshold.max(1))),
-        latency_min_samples: latency
-            .and_then(|cfg| cfg.min_requests)
-            .map(u64::from)
-            .unwrap_or(crate::upstream::health::LATENCY_P95_DEFAULT_MIN_SAMPLES)
-            .max(1),
-        success_rate: SuccessRatePolicy::from_config(success_rate),
-    }
-}
-
-fn resilience_retry_runtime(
-    resilience: &qpx_core::config::ResilienceConfig,
-) -> (usize, u64, bool, usize) {
-    resilience
-        .retry
-        .as_ref()
-        .map(|retry| {
-            (
-                retry.attempts,
-                retry.backoff_ms,
-                retry.retry_body_replay,
-                retry.retry_body_threshold_bytes,
-            )
-        })
-        .unwrap_or((1, 0, false, 64 * 1024))
 }
 
 pub(in crate::reverse) fn normalize_host_for_match(raw: &str) -> String {
