@@ -1,6 +1,12 @@
 use super::*;
-use qpx_core::tls::UpstreamCertificateInfo;
+use anyhow::Result;
+use bytes::{Bytes, BytesMut};
+use parking_lot::Mutex;
+use qpx_core::tls::{CompiledUpstreamTlsTrust, UpstreamCertificateInfo};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::io::duplex;
+use tokio::sync::Notify;
 
 fn test_https_origin_slot() -> HttpsOriginSlot {
     HttpsOriginSlot {
