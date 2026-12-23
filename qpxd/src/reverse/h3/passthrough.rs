@@ -425,9 +425,10 @@ async fn drain_passthrough_sessions(
                 last_seen_ms: session.last_seen_ms(),
                 bytes_in: session.bytes_in(),
                 bytes_out: session.bytes_out(),
-                client_cid_len: session.client_cid_len(),
-                server_cid_len: session.server_cid_len(),
+                client_cid_len: session.cid_state.client_cid_len(),
+                server_cid_len: session.cid_state.server_cid_len(),
                 cids: session
+                    .cid_state
                     .snapshot_cids()
                     .into_iter()
                     .map(|cid| ExportedQuicConnectionId {
@@ -481,8 +482,12 @@ async fn restore_passthrough_sessions(
             restored.bytes_in,
             restored.bytes_out,
         ));
-        session.set_client_cid_len_if_some(restored.client_cid_len);
-        session.set_server_cid_len_if_some(restored.server_cid_len);
+        session
+            .cid_state
+            .set_client_cid_len_if_some(restored.client_cid_len);
+        session
+            .cid_state
+            .set_server_cid_len_if_some(restored.server_cid_len);
         let cids = restored
             .cids
             .into_iter()

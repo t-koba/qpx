@@ -264,9 +264,10 @@ async fn drain_transparent_udp_sessions(
                 client_addr: session.current_client_addr(),
                 target_key: session.target_key.clone(),
                 last_seen_ms: session.last_seen_ms(),
-                client_cid_len: session.client_cid_len(),
-                server_cid_len: session.server_cid_len(),
+                client_cid_len: session.cid_state.client_cid_len(),
+                server_cid_len: session.cid_state.server_cid_len(),
                 cids: session
+                    .cid_state
                     .snapshot_cids()
                     .into_iter()
                     .map(|cid| ExportedQuicConnectionId {
@@ -339,8 +340,12 @@ async fn restore_transparent_udp_sessions(
             rate_limit_ctx: restored.rate_limit_ctx,
             concurrency_permits,
         }));
-        session.set_client_cid_len_if_some(restored.client_cid_len);
-        session.set_server_cid_len_if_some(restored.server_cid_len);
+        session
+            .cid_state
+            .set_client_cid_len_if_some(restored.client_cid_len);
+        session
+            .cid_state
+            .set_server_cid_len_if_some(restored.server_cid_len);
         let cids = restored
             .cids
             .into_iter()

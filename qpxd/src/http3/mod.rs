@@ -1,4 +1,5 @@
 pub(crate) mod capsule;
+pub(crate) mod cid_index;
 #[cfg(feature = "http3")]
 pub(crate) mod codec;
 #[cfg(feature = "http3")]

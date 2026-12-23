@@ -1,31 +1,24 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tokio::sync::mpsc;
 
 use super::session::{PassthroughSession, SessionTouch};
-use crate::http3::quic_packet::{
-    QuicConnectionId, client_packet_needs_cid_index_update, find_by_known_connection_id_len,
-    observe_client_quic_packet, observe_upstream_quic_packet, parse_quic_long_header,
-    record_known_connection_id_len,
-};
-
-const MAX_CIDS_PER_SESSION: usize = 32;
+use crate::http3::cid_index::CidIndex;
+use crate::http3::quic_packet::{QuicConnectionId, parse_quic_long_header};
 
 const PASSTHROUGH_SESSION_INDEX_SHARDS: usize = 64;
 
 struct SharedSessionIndexShard {
     sessions: RwLock<HashMap<u64, Arc<PassthroughSession>>>,
     by_addr: RwLock<HashMap<SocketAddr, u64>>,
-    by_cid: RwLock<HashMap<QuicConnectionId, u64>>,
 }
 
 pub(in crate::reverse::h3::passthrough) struct SharedSessionIndex {
     shards: Vec<SharedSessionIndexShard>,
-    known_server_cid_len_bits: AtomicU32,
+    cid_index: CidIndex,
     touches: Mutex<BinaryHeap<Reverse<SessionTouch>>>,
 }
 
@@ -36,10 +29,9 @@ impl SharedSessionIndex {
                 .map(|_| SharedSessionIndexShard {
                     sessions: RwLock::new(HashMap::new()),
                     by_addr: RwLock::new(HashMap::new()),
-                    by_cid: RwLock::new(HashMap::new()),
                 })
                 .collect(),
-            known_server_cid_len_bits: AtomicU32::new(0),
+            cid_index: CidIndex::new(),
             touches: Mutex::new(BinaryHeap::new()),
         }
     }
@@ -50,10 +42,6 @@ impl SharedSessionIndex {
 
     fn addr_shard(&self, addr: SocketAddr) -> &SharedSessionIndexShard {
         &self.shards[qpx_http::sharding::modulo(&addr, self.shards.len())]
-    }
-
-    fn cid_shard(&self, cid: QuicConnectionId) -> &SharedSessionIndexShard {
-        &self.shards[qpx_http::sharding::modulo(&cid, self.shards.len())]
     }
 
     pub(in crate::reverse::h3::passthrough) fn session(
@@ -91,17 +79,8 @@ impl SharedSessionIndex {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&session.current_client_addr());
-        let cids = session.snapshot_cids();
-        for cid in cids {
-            let mut by_cid = self
-                .cid_shard(cid)
-                .by_cid
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if by_cid.get(&cid).copied() == Some(session_id) {
-                by_cid.remove(&cid);
-            }
-        }
+        self.cid_index
+            .forget_session(session_id, &session.cid_state.snapshot_cids());
         Some(session)
     }
 
@@ -139,44 +118,21 @@ impl SharedSessionIndex {
         session: Arc<PassthroughSession>,
         cids: Vec<QuicConnectionId>,
     ) {
-        if let Some(server_cid_len) = session.server_cid_len() {
-            record_known_connection_id_len(&self.known_server_cid_len_bits, server_cid_len);
-        }
+        self.cid_index
+            .record_server_cid_len(session.cid_state.server_cid_len());
         self.insert_new(session_id, session);
         self.register_cids(session_id, cids);
     }
 
-    pub(in crate::reverse::h3::passthrough) fn register_cids<I>(&self, session_id: u64, cids: I)
+    fn register_cids<I>(&self, session_id: u64, cids: I)
     where
         I: IntoIterator<Item = QuicConnectionId>,
     {
         let Some(session) = self.session(session_id) else {
             return;
         };
-        let mut session_cids = session
-            .cids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for cid in cids {
-            if session_cids.contains(&cid) {
-                continue;
-            }
-            if session_cids.len() >= MAX_CIDS_PER_SESSION {
-                break;
-            }
-            let mut by_cid = self
-                .cid_shard(cid)
-                .by_cid
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(existing) = by_cid.get(&cid).copied()
-                && existing != session_id
-            {
-                continue;
-            }
-            session_cids.insert(cid);
-            by_cid.insert(cid, session_id);
-        }
+        self.cid_index
+            .register(session_id, &session.cid_state, cids);
     }
 
     pub(in crate::reverse::h3::passthrough) fn observe_client_packet(
@@ -187,9 +143,8 @@ impl SharedSessionIndex {
         let Some(session) = self.session(session_id) else {
             return;
         };
-        let observation = observe_client_quic_packet(packet, session.server_cid_len());
-        self.register_cids(session_id, observation.connection_ids.into_iter().flatten());
-        session.set_client_cid_len_if_some(observation.client_cid_len);
+        self.cid_index
+            .observe_client_packet(session_id, &session.cid_state, packet);
     }
 
     pub(in crate::reverse::h3::passthrough) fn observe_upstream_packet(
@@ -200,17 +155,8 @@ impl SharedSessionIndex {
         let Some(session) = self.session(session_id) else {
             return;
         };
-        let observation = observe_upstream_quic_packet(packet, session.client_cid_len());
-        self.register_cids(session_id, observation.connection_ids.into_iter().flatten());
-        if let Some(len) = observation.server_cid_len {
-            session.set_server_cid_len(len);
-            record_known_connection_id_len(&self.known_server_cid_len_bits, len);
-        }
-        if let Some(len) = observation.client_cid_len
-            && session.client_cid_len().is_none()
-        {
-            session.set_client_cid_len(len);
-        }
+        self.cid_index
+            .observe_upstream_packet(session_id, &session.cid_state, packet);
     }
 
     pub(in crate::reverse::h3::passthrough) fn find_session_for_client_packet(
@@ -241,26 +187,17 @@ impl SharedSessionIndex {
         }
 
         let first = *packet.first()?;
-        if (first & 0x80) == 0
-            && let Some(found) = find_by_known_connection_id_len(
-                self.known_server_cid_len_bits.load(Ordering::Relaxed),
-                packet,
-                |cid| {
-                    let (id, session) = self.session_by_cid(cid)?;
-                    (session.current_client_addr() == client_addr).then_some((id, session))
-                },
-            )
-        {
-            return Some(found);
+        if (first & 0x80) == 0 {
+            return self.cid_index.find_by_known_server_cid_len(packet, |cid| {
+                let (id, session) = self.session_by_cid(cid)?;
+                (session.current_client_addr() == client_addr).then_some((id, session))
+            });
         }
         None
     }
 
-    pub(in crate::reverse::h3::passthrough) fn session_by_cid(
-        &self,
-        cid: QuicConnectionId,
-    ) -> Option<(u64, Arc<PassthroughSession>)> {
-        let id = crate::index_read::read_cloned(&self.cid_shard(cid).by_cid, &cid)?;
+    fn session_by_cid(&self, cid: QuicConnectionId) -> Option<(u64, Arc<PassthroughSession>)> {
+        let id = self.cid_index.owner(cid)?;
         self.session(id).map(|session| (id, session))
     }
 
@@ -292,13 +229,8 @@ impl SharedSessionIndex {
         session: &PassthroughSession,
         packet: &[u8],
     ) -> bool {
-        client_packet_needs_cid_index_update(
-            packet,
-            session_id,
-            || session.client_cid_len(),
-            || session.server_cid_len(),
-            |cid| self.cid_owner(cid),
-        )
+        self.cid_index
+            .client_packet_needs_index_update(session_id, &session.cid_state, packet)
     }
 
     pub(in crate::reverse::h3::passthrough) fn upstream_packet_needs_index_update(
@@ -307,20 +239,8 @@ impl SharedSessionIndex {
         session: &PassthroughSession,
         packet: &[u8],
     ) -> bool {
-        crate::http3::quic_packet::upstream_packet_needs_cid_index_update(
-            packet,
-            session_id,
-            || session.server_cid_len(),
-            || session.client_cid_len(),
-            |cid| self.cid_owner(cid),
-        )
-    }
-
-    pub(in crate::reverse::h3::passthrough) fn cid_owner(
-        &self,
-        cid: QuicConnectionId,
-    ) -> Option<u64> {
-        crate::index_read::read_cloned(&self.cid_shard(cid).by_cid, &cid)
+        self.cid_index
+            .upstream_packet_needs_index_update(session_id, &session.cid_state, packet)
     }
 
     pub(in crate::reverse::h3::passthrough) fn drain_session_touches(
@@ -416,13 +336,8 @@ impl SharedSessionIndex {
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clear();
-            shard
-                .by_cid
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clear();
         }
-        self.known_server_cid_len_bits.store(0, Ordering::Relaxed);
+        self.cid_index.clear();
         self.touches
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -1,13 +1,12 @@
 #[cfg(test)]
-use crate::http3::quic_packet::parse_quic_short_dcid;
-use crate::http3::quic_packet::{decode_cid_len, encode_cid_len};
+use crate::http3::cid_index::CidIndex;
+use crate::http3::cid_index::CidState;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
 use crate::relay_task::RelayTask;
 #[cfg(test)]
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
@@ -16,12 +15,9 @@ mod index;
 
 pub(super) use self::index::SharedSessionIndex;
 
-const MAX_CIDS_PER_SESSION: usize = 32;
-
-pub(super) use crate::http3::quic_packet::{
-    QuicConnectionId, client_packet_needs_cid_index_update, find_by_known_connection_id_len,
-    observe_client_quic_packet, observe_upstream_quic_packet, parse_quic_long_header,
-};
+pub(super) use crate::http3::quic_packet::QuicConnectionId;
+#[cfg(test)]
+pub(super) use crate::http3::quic_packet::parse_quic_long_header;
 
 pub(super) struct TransparentUdpSession {
     pub(super) socket: Arc<UdpSocket>,
@@ -31,9 +27,7 @@ pub(super) struct TransparentUdpSession {
     pub(super) matched_rule: Option<String>,
     pub(super) rate_limit_profile: Option<String>,
     last_seen_ms: AtomicU64,
-    client_cid_len: AtomicU8,
-    server_cid_len: AtomicU8,
-    cids: StdMutex<HashSet<QuicConnectionId>>,
+    pub(super) cid_state: CidState,
     pub(super) relay_task: RelayTask,
     pub(super) limits: AppliedRateLimits,
     pub(super) rate_limit_ctx: RateLimitContext,
@@ -75,9 +69,7 @@ impl TransparentUdpSession {
             matched_rule,
             rate_limit_profile,
             last_seen_ms: AtomicU64::new(seen_ms),
-            client_cid_len: AtomicU8::new(0),
-            server_cid_len: AtomicU8::new(0),
-            cids: StdMutex::new(HashSet::new()),
+            cid_state: CidState::new(),
             relay_task: RelayTask::default(),
             limits,
             rate_limit_ctx,
@@ -116,53 +108,13 @@ impl TransparentUdpSession {
     pub(super) fn last_seen_ms(&self) -> u64 {
         self.last_seen_ms.load(Ordering::Relaxed)
     }
-
-    pub(super) fn client_cid_len(&self) -> Option<u8> {
-        decode_cid_len(self.client_cid_len.load(Ordering::Relaxed))
-    }
-
-    pub(super) fn server_cid_len(&self) -> Option<u8> {
-        decode_cid_len(self.server_cid_len.load(Ordering::Relaxed))
-    }
-
-    fn set_client_cid_len(&self, len: u8) {
-        self.client_cid_len
-            .store(encode_cid_len(Some(len)), Ordering::Relaxed);
-    }
-
-    fn set_server_cid_len(&self, len: u8) {
-        self.server_cid_len
-            .store(encode_cid_len(Some(len)), Ordering::Relaxed);
-    }
-
-    pub(super) fn set_client_cid_len_if_some(&self, len: Option<u8>) {
-        if let Some(len) = len {
-            self.set_client_cid_len(len);
-        }
-    }
-
-    pub(super) fn set_server_cid_len_if_some(&self, len: Option<u8>) {
-        if let Some(len) = len {
-            self.set_server_cid_len(len);
-        }
-    }
-
-    pub(super) fn snapshot_cids(&self) -> Vec<QuicConnectionId> {
-        self.cids
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .copied()
-            .collect()
-    }
 }
 
 #[cfg(test)]
 pub(super) struct SessionIndex {
     pub(super) sessions: HashMap<u64, Arc<TransparentUdpSession>>,
     pub(super) by_target: HashMap<(SocketAddr, String), u64>,
-    pub(super) by_cid: HashMap<QuicConnectionId, u64>,
-    known_server_cid_lens: HashSet<u8>,
+    cid_index: CidIndex,
 }
 
 #[cfg(test)]
@@ -171,8 +123,7 @@ impl SessionIndex {
         Self {
             sessions: HashMap::new(),
             by_target: HashMap::new(),
-            by_cid: HashMap::new(),
-            known_server_cid_lens: HashSet::new(),
+            cid_index: CidIndex::new(),
         }
     }
 
@@ -194,96 +145,39 @@ impl SessionIndex {
         session: Arc<TransparentUdpSession>,
         cids: Vec<QuicConnectionId>,
     ) {
-        if let Some(server_cid_len) = session.server_cid_len() {
-            self.known_server_cid_lens.insert(server_cid_len);
-        }
-        self.by_target.insert(
-            (session.current_client_addr(), session.target_key.clone()),
-            session_id,
-        );
-        self.sessions.insert(session_id, session.clone());
-        self.register_cids(session_id, cids);
+        self.cid_index
+            .record_server_cid_len(session.cid_state.server_cid_len());
+        self.insert(session_id, session);
+        let Some(session) = self.sessions.get(&session_id) else {
+            return;
+        };
+        self.cid_index
+            .register(session_id, &session.cid_state, cids);
     }
 
     pub(super) fn remove_session(&mut self, session_id: u64) -> Option<Arc<TransparentUdpSession>> {
         let session = self.sessions.remove(&session_id)?;
         self.by_target
             .remove(&(session.current_client_addr(), session.target_key.clone()));
-        let cids = session
-            .cids
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .copied()
-            .collect::<Vec<_>>();
-        for cid in cids {
-            if self.by_cid.get(&cid).copied() == Some(session_id) {
-                self.by_cid.remove(&cid);
-            }
-        }
+        self.cid_index
+            .forget_session(session_id, &session.cid_state.snapshot_cids());
         Some(session)
     }
 
-    fn register_cids<I>(&mut self, session_id: u64, cids: I)
-    where
-        I: IntoIterator<Item = QuicConnectionId>,
-    {
+    pub(super) fn observe_client_packet(&mut self, session_id: u64, packet: &[u8]) {
         let Some(session) = self.sessions.get(&session_id) else {
             return;
         };
-        let mut session_cids = session
-            .cids
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for cid in cids {
-            if session_cids.contains(&cid) {
-                continue;
-            }
-            if session_cids.len() >= MAX_CIDS_PER_SESSION {
-                break;
-            }
-            if let Some(existing) = self.by_cid.get(&cid).copied()
-                && existing != session_id
-            {
-                continue;
-            }
-            session_cids.insert(cid);
-            self.by_cid.insert(cid, session_id);
-        }
-    }
-
-    pub(super) fn observe_client_packet(&mut self, session_id: u64, packet: &[u8]) {
-        let server_cid_len = self
-            .sessions
-            .get(&session_id)
-            .and_then(|session| session.server_cid_len());
-        let observation = observe_client_quic_packet(packet, server_cid_len);
-        self.register_cids(session_id, observation.connection_ids.into_iter().flatten());
-        if let Some(len) = observation.client_cid_len
-            && let Some(session) = self.sessions.get(&session_id)
-        {
-            session.set_client_cid_len(len);
-        }
+        self.cid_index
+            .observe_client_packet(session_id, &session.cid_state, packet);
     }
 
     pub(super) fn observe_upstream_packet(&mut self, session_id: u64, packet: &[u8]) {
-        let client_cid_len = self
-            .sessions
-            .get(&session_id)
-            .and_then(|session| session.client_cid_len());
-        let observation = observe_upstream_quic_packet(packet, client_cid_len);
-        self.register_cids(session_id, observation.connection_ids.into_iter().flatten());
-        if let Some(session) = self.sessions.get(&session_id) {
-            if let Some(len) = observation.server_cid_len {
-                session.set_server_cid_len(len);
-                self.known_server_cid_lens.insert(len);
-            }
-            if let Some(len) = observation.client_cid_len
-                && session.client_cid_len().is_none()
-            {
-                session.set_client_cid_len(len);
-            }
-        }
+        let Some(session) = self.sessions.get(&session_id) else {
+            return;
+        };
+        self.cid_index
+            .observe_upstream_packet(session_id, &session.cid_state, packet);
     }
 
     pub(super) fn find_session_for_client_packet(
@@ -303,7 +197,7 @@ impl SessionIndex {
 
         if let Some(long) = parse_quic_long_header(packet) {
             for cid in [long.dcid, long.scid].into_iter().flatten() {
-                if let Some(id) = self.by_cid.get(&cid).copied()
+                if let Some(id) = self.cid_index.owner(cid)
                     && self
                         .sessions
                         .get(&id)
@@ -316,17 +210,13 @@ impl SessionIndex {
 
         let first = *packet.first()?;
         if (first & 0x80) == 0 {
-            for len in &self.known_server_cid_lens {
-                if let Some(cid) = parse_quic_short_dcid(packet, *len)
-                    && let Some(id) = self.by_cid.get(&cid).copied()
-                    && self
-                        .sessions
-                        .get(&id)
-                        .is_some_and(|session| session.current_client_addr() == client_addr)
-                {
-                    return Some(id);
-                }
-            }
+            return self.cid_index.find_by_known_server_cid_len(packet, |cid| {
+                let id = self.cid_index.owner(cid)?;
+                self.sessions
+                    .get(&id)
+                    .is_some_and(|session| session.current_client_addr() == client_addr)
+                    .then_some(id)
+            });
         }
         None
     }
@@ -365,8 +255,7 @@ impl SessionIndex {
     pub(super) fn drain_all(&mut self) -> Vec<(u64, Arc<TransparentUdpSession>)> {
         let drained = self.sessions.drain().collect::<Vec<_>>();
         self.by_target.clear();
-        self.by_cid.clear();
-        self.known_server_cid_lens.clear();
+        self.cid_index.clear();
         drained
     }
 }
