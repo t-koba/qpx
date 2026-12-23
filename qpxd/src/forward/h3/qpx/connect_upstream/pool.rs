@@ -257,7 +257,7 @@ fn prune_qpx_h3_upstream_sessions(
     sessions: &mut HashMap<QpxH3UpstreamSessionKey, Vec<PooledQpxH3Session>>,
 ) {
     sessions.retain(|_, entries| {
-        entries.retain(|entry| !entry.session.is_closed());
+        entries.retain(|entry| !entry.session.is_closed() && !entry.session.is_draining());
         !entries.is_empty()
     });
 }
@@ -310,7 +310,7 @@ pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
             .await
         {
             Ok(stream) => return Ok(stream),
-            Err(err) if attempt == 0 && session.is_closed() => {
+            Err(err) if attempt == 0 && (session.is_closed() || session.is_draining()) => {
                 pool.forget(&key).await;
                 last_err = Some(err);
             }

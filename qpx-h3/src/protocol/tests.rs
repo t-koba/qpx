@@ -149,15 +149,18 @@ async fn control_state_rejects_duplicate_qpack_streams() {
 #[tokio::test]
 async fn control_state_enforces_goaway_monotonicity() {
     let state = PeerControlState::default();
+    assert_eq!(state.goaway_id_snapshot(), None);
     state
         .handle_control_frame(FRAME_GOAWAY, &[0x00], true)
         .await
         .unwrap();
+    assert_eq!(state.goaway_id_snapshot(), Some(0));
     let err = state
         .handle_control_frame(FRAME_GOAWAY, &[0x04], true)
         .await
         .unwrap_err();
     assert_eq!(err.code, H3_ID_ERROR);
+    assert_eq!(state.goaway_id_snapshot(), Some(0));
 }
 
 #[tokio::test]

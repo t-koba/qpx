@@ -229,7 +229,9 @@ fn h3_connection_effective_load(conn: &H3PooledConnection) -> usize {
 
 fn prune_h3_origin_pool(connections: &mut HashMap<OriginKey, H3OriginEntry>) {
     connections.retain(|_, entry| {
-        entry.connections.retain(|conn| !conn.session.is_closed());
+        entry
+            .connections
+            .retain(|conn| !conn.session.is_closed() && !conn.session.is_draining());
         if entry.cursor >= entry.connections.len() {
             entry.cursor = 0;
         }

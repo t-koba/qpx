@@ -243,6 +243,13 @@ impl ClientSession {
         self.inner.driver.is_finished() || self.inner.connection.close_reason().is_some()
     }
 
+    /// Returns true once the peer has sent GOAWAY. The connection stays open
+    /// for streams already started, but it is on its way out and a pool
+    /// should dial a fresh one instead of reusing it.
+    pub fn is_draining(&self) -> bool {
+        self.inner.control_state.goaway_id_snapshot().is_some()
+    }
+
     /// Returns the current number of in-flight request streams.
     pub fn inflight_streams(&self) -> usize {
         self.inner.inflight_streams.load(Ordering::Relaxed)
@@ -364,7 +371,7 @@ pub async fn open_extended_connect_stream(
         }
     };
     let stream_id: u64 = bidi_send.id().into();
-    if let Some(goaway_id) = control_state.goaway_id().await
+    if let Some(goaway_id) = control_state.goaway_id_snapshot()
         && stream_id >= goaway_id
     {
         return fail_client_setup(
@@ -454,7 +461,7 @@ async fn open_session_request_stream(
         }
     };
     let stream_id: u64 = bidi_send.id().into();
-    if let Some(goaway_id) = inner.control_state.goaway_id().await
+    if let Some(goaway_id) = inner.control_state.goaway_id_snapshot()
         && stream_id >= goaway_id
     {
         drop(session_stream_use);

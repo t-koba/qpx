@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Mutex, Notify};
@@ -170,11 +171,29 @@ struct PeerControlInner {
     settings: Option<PeerSettings>,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Sentinel for "the peer has not sent GOAWAY": a GOAWAY id is a QUIC
+/// varint, so it can never reach `u64::MAX`.
+const NO_GOAWAY: u64 = u64::MAX;
+
+#[derive(Debug, Clone)]
 pub(crate) struct PeerControlState {
     inner: Arc<Mutex<PeerControlInner>>,
     priorities: std::sync::Arc<std::sync::Mutex<PriorityState>>,
     notify: Arc<Notify>,
+    /// Mirrors the GOAWAY id held in `inner` so callers that only ask
+    /// whether the peer is draining never wait for the state lock.
+    goaway_id: Arc<AtomicU64>,
+}
+
+impl Default for PeerControlState {
+    fn default() -> Self {
+        Self {
+            inner: Arc::default(),
+            priorities: Arc::default(),
+            notify: Arc::default(),
+            goaway_id: Arc::new(AtomicU64::new(NO_GOAWAY)),
+        }
+    }
 }
 
 impl PeerControlState {
@@ -245,8 +264,9 @@ impl PeerControlState {
         }
     }
 
-    pub(crate) async fn goaway_id(&self) -> Option<u64> {
-        self.inner.lock().await.goaway_id
+    pub(crate) fn goaway_id_snapshot(&self) -> Option<u64> {
+        let goaway_id = self.goaway_id.load(Ordering::Relaxed);
+        (goaway_id != NO_GOAWAY).then_some(goaway_id)
     }
 
     /// Registers a server request stream and pins its priority history atomically.
@@ -432,6 +452,7 @@ impl PeerControlState {
             ));
         }
         inner.goaway_id = Some(goaway_id);
+        self.goaway_id.store(goaway_id, Ordering::Relaxed);
         Ok(())
     }
 
