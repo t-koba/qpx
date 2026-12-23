@@ -1,3 +1,4 @@
+#[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]
 use super::*;
 
 #[cfg(any(feature = "http3-backend-h3", feature = "http3-backend-qpx"))]

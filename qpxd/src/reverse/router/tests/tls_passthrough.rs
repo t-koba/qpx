@@ -1,3 +1,4 @@
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
 use super::*;
 
 #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
