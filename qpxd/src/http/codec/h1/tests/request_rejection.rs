@@ -179,3 +179,62 @@ async fn http11_chunked_and_http10_plain_controls_reach_service() {
         );
     }
 }
+
+async fn read_http1_response_head(stream: &mut TcpStream) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut chunk = [0; 1024];
+    loop {
+        let read = stream.read(&mut chunk).await.expect("read response head");
+        assert_ne!(read, 0, "connection ended before response head");
+        raw.extend_from_slice(&chunk[..read]);
+        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+    }
+    raw
+}
+
+/// Serve one raw head followed by a valid pipelined request and assert the
+/// head is rejected with `expected_status`, the connection closes, and the
+/// service is never reached.
+async fn assert_served_head_rejected(head: &str, expected_status: &str) {
+    let (service, calls) = CountingService::new();
+    let (listener, addr) = bind_loopback().await;
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        let _ = serve_http1_with_interim(socket, service, Duration::from_secs(5)).await;
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let pipelined =
+        format!("{head}GET /second HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(pipelined.as_bytes())
+        .await
+        .expect("write pipelined requests");
+
+    let text = String::from_utf8(read_http1_response_head(&mut stream).await)
+        .expect("response head is ASCII");
+    assert!(
+        text.starts_with(expected_status),
+        "expected {expected_status} for {head:?}, got {text:?}"
+    );
+    assert!(text.contains("Connection: close"), "{head:?}: {text:?}");
+
+    // The server closes after the rejected head; the pipelined request must not
+    // receive a second response. Closing with unread request bytes queued can
+    // surface as an abrupt close instead of a clean EOF.
+    let rest = tokio::time::timeout(Duration::from_secs(2), read_to_close(&mut stream))
+        .await
+        .expect("connection remained open after rejected head");
+    assert!(
+        !rest.windows(12).any(|window| window == b"HTTP/1.1 200"),
+        "pipelined request must not receive a second response for {head:?}"
+    );
+    server.await.expect("server task");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "rejected head {head:?} must not reach the service"
+    );
+}

@@ -715,3 +715,216 @@ async fn h1_chunked_response_drops_conflicting_content_length() {
     );
     assert!(text.ends_with("5\r\nhello\r\n0\r\n\r\n"), "{text:?}");
 }
+
+async fn send_owned_h1_response(
+    method: Method,
+    response: Response<Body>,
+    interim: &[InterimResponseHead],
+) -> Vec<u8> {
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    send_http1_response_with_interim(
+        &mut server,
+        Version::HTTP_11,
+        &method,
+        OwnerResponse::from_http(response),
+        interim,
+        true,
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+        &mut BytesMut::new(),
+    )
+    .await
+    .expect("send owned response");
+    drop(server);
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).await.expect("read response");
+    wire
+}
+
+async fn assert_owner_raw_head_wire(placeholder_lengths: &[&'static str]) {
+    let (mut client, server) = tokio::io::duplex(8192);
+    let (read_half, mut write_half) = tokio::io::split(server);
+    let parsed = [
+        httparse::Header {
+            name: "Content-Length",
+            value: b"4",
+        },
+        httparse::Header {
+            name: "Connection",
+            value: b"X-Hop",
+        },
+        httparse::Header {
+            name: "X-Hop",
+            value: b"discard",
+        },
+        httparse::Header {
+            name: "Content-Type",
+            value: b"text/plain",
+        },
+    ];
+    let mut raw_head = crate::upstream::raw_http1::RawHttp1ResponseHead::from_parsed(
+        &parsed,
+        &Method::GET,
+        StatusCode::OK,
+        Version::HTTP_11,
+    )
+    .expect("raw response head");
+    raw_head.finalize("qpx");
+    let mut expected_final = b"HTTP/1.1 200 OK\r\n".to_vec();
+    expected_final.extend_from_slice(raw_head.header_lines());
+    expected_final.extend_from_slice(b"\r\nbody");
+    let mut response = Response::new(Body::from("body"));
+    for value in placeholder_lengths {
+        response
+            .headers_mut()
+            .append(CONTENT_LENGTH, HeaderValue::from_static(value));
+    }
+    response.extensions_mut().insert(Arc::new(raw_head));
+    let keep_alive = send_http1_response_with_interim(
+        &mut write_half,
+        Version::HTTP_11,
+        &Method::GET,
+        OwnerResponse::from_http(response),
+        &ordered_interim_heads(),
+        true,
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+        &mut BytesMut::new(),
+    )
+    .await
+    .expect("send owned raw-head response");
+    assert!(keep_alive);
+    drop(write_half);
+    drop(read_half);
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).await.unwrap();
+    assert_ordered_interim_wire(&wire);
+    let final_start = wire
+        .windows(b"HTTP/1.1 200 OK\r\n".len())
+        .position(|window| window == b"HTTP/1.1 200 OK\r\n")
+        .expect("final response after interim heads");
+    assert_eq!(&wire[final_start..], expected_final);
+    let text = String::from_utf8_lossy(&wire);
+    assert!(text.contains("Content-Length: 4\r\n"));
+    assert!(text.contains("Content-Type: text/plain\r\n"));
+    assert!(text.contains("Proxy-Status: qpx\r\n"));
+    assert!(text.contains("Via: 1.1 qpx\r\n"));
+    assert!(!text.contains("X-Hop:"));
+    assert!(text.ends_with("\r\n\r\nbody"));
+}
+
+/// Cases shared by the codec-direct and relay paths: a nominated
+/// Content-Length framing decides keep-alive.
+fn connection_nominated_length_cases() -> Vec<(Method, StatusCode, &'static str, &'static str, bool)>
+{
+    vec![
+        (Method::GET, StatusCode::OK, "4", "body", false),
+        (Method::GET, StatusCode::OK, "0", "", false),
+        (Method::HEAD, StatusCode::OK, "7", "", true),
+        (Method::GET, StatusCode::NOT_MODIFIED, "7", "", true),
+    ]
+}
+
+fn assert_connection_nominated_egress(text: &str, body: &str, keep_alive: bool) {
+    assert!(!text.contains("Content-Length:"), "{text}");
+    assert!(!text.contains("Transfer-Encoding:"), "{text}");
+    assert_eq!(
+        text.contains("Connection: close\r\n"),
+        !keep_alive,
+        "{text}"
+    );
+    assert!(text.ends_with(&format!("\r\n\r\n{body}")), "{text}");
+}
+
+#[tokio::test]
+async fn direct_raw_http1_connection_nominated_content_length_closes_downstream() {
+    for (method, status, length, body, expected_keep_alive) in connection_nominated_length_cases() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let upstream_addr = upstream_listener.local_addr().expect("upstream address");
+        let upstream_body = body.to_owned();
+        let upstream_server = tokio::spawn(async move {
+            let (mut stream, _) = upstream_listener.accept().await.expect("accept upstream");
+            stream
+                .write_all(upstream_body.as_bytes())
+                .await
+                .expect("write upstream body");
+        });
+        let upstream = TcpStream::connect(upstream_addr)
+            .await
+            .expect("connect upstream");
+        let parsed = [
+            httparse::Header {
+                name: "Content-Length",
+                value: length.as_bytes(),
+            },
+            httparse::Header {
+                name: "Connection",
+                value: b"Content-Length",
+            },
+        ];
+        let mut raw_head = crate::upstream::raw_http1::RawHttp1ResponseHead::from_parsed(
+            &parsed,
+            &method,
+            status,
+            Version::HTTP_11,
+        )
+        .expect("raw response head");
+        raw_head.finalize("qpx");
+        let relay = crate::upstream::raw_http1::RawHttp1ResponseRelay {
+            interim: Vec::new(),
+            raw: Arc::new(raw_head),
+            max_header_bytes: MAX_HEADER_BYTES,
+            response_body_read_timeout: RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            stream: Some(upstream),
+            read_buf: BytesMut::new(),
+            write_buf: BytesMut::new(),
+            recycler: None,
+            active_permit: None,
+        };
+
+        let downstream_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind downstream");
+        let downstream_addr = downstream_listener
+            .local_addr()
+            .expect("downstream address");
+        let downstream_server = tokio::spawn(async move {
+            let (mut stream, _) = downstream_listener
+                .accept()
+                .await
+                .expect("accept downstream");
+            let mut head_buf = BytesMut::new();
+            let (keep_alive, reusable) = send_raw_http1_response_relay_with_interim(
+                &mut stream,
+                Version::HTTP_11,
+                &method,
+                relay,
+                true,
+                Duration::from_secs(30),
+                &mut head_buf,
+            )
+            .await
+            .expect("relay response");
+            assert_eq!(
+                keep_alive, expected_keep_alive,
+                "{method} {status}, Content-Length: {length}"
+            );
+            assert!(reusable.is_some());
+        });
+
+        let mut downstream = TcpStream::connect(downstream_addr)
+            .await
+            .expect("connect downstream");
+        let mut encoded = Vec::new();
+        downstream
+            .read_to_end(&mut encoded)
+            .await
+            .expect("read response");
+        downstream_server.await.expect("downstream task");
+        upstream_server.await.expect("upstream task");
+        let text = String::from_utf8(encoded).expect("UTF-8 response");
+        assert_connection_nominated_egress(&text, body, expected_keep_alive);
+    }
+}
