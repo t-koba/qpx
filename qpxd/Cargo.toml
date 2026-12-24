@@ -50,7 +50,7 @@ acme = ["dep:qpx-acme", "tls-rustls", "qpx-acme/http3"]
 auth-basic = ["dep:qpx-auth", "qpx-auth/basic-auth"]
 
 [dependencies]
-qpx-core = { path = "../qpx-core", default-features = false, features = ["ipc-support"] }
+qpx-core = { path = "../qpx-core", default-features = false, features = ["ipc-support", "dial"] }
 qpx-http = { path = "../qpx-http" }
 qpxd-cache = { path = "../qpxd-cache" }
 qpx-webdav = { path = "../qpx-webdav" }

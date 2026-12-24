@@ -30,7 +30,10 @@ tls-cert-info = [
   "dep:x509-parser",
 ]
 
-ipc-support = ["dep:tokio", "dep:futures-util", "dep:memmap2", "dep:dirs-next"]
+ipc-support = ["dep:tokio", "dep:memmap2", "dep:dirs-next"]
+
+# RFC 8305 staggered dialer (tokio-based).
+dial = ["dep:tokio", "dep:futures-util"]
 
 [dependencies]
 anyhow.workspace = true

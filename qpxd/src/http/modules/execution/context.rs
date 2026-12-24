@@ -198,7 +198,7 @@ impl HttpModuleContext {
     ) -> Result<HttpModuleResponse> {
         let mut req = req.map_body(ModuleBody::into_transport);
         crate::http::protocol::l7::mark_module_request_body_replaced(&mut req);
-        self.send_absolute_request_to_addr_inner(req, connect_addr)
+        self.send_absolute_request_to_addr_inner(req, vec![connect_addr])
             .await
             .map(HttpModuleResponse::from_owner)
     }
@@ -206,8 +206,18 @@ impl HttpModuleContext {
     pub(crate) async fn send_absolute_request_to_addr_inner(
         &self,
         req: OwnerRequest<Body>,
-        connect_addr: SocketAddr,
+        connect_addrs: Vec<SocketAddr>,
     ) -> Result<OwnerResponse<Body>> {
+        // Policy already validated every candidate; race the TCP connects so
+        // one blackholed family cannot hide a working one, then pin the live
+        // address for the request itself (no re-resolution).
+        let probe = crate::upstream::dial::connect_tcp_staggered(
+            connect_addrs.iter().copied(),
+            Some(tokio::time::Instant::now() + self.upstream_options().timeout),
+        )
+        .await?;
+        let connect_addr = probe.peer_addr()?;
+        drop(probe);
         let uri = req.uri();
         let scheme = uri
             .scheme_str()

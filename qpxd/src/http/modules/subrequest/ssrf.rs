@@ -39,13 +39,13 @@ pub(super) async fn resolve_public_subrequest_addr(
     uri: &http::Uri,
     host: &str,
     timeout_dur: Duration,
-) -> Result<Option<SocketAddr>> {
+) -> Result<Vec<SocketAddr>> {
     let port = default_port(uri);
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         if ip_is_non_global_for_subrequest(ip) {
             return Err(anyhow!("target points to a private IP"));
         }
-        return Ok(Some(SocketAddr::new(ip, port)));
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
     let addrs = timeout(timeout_dur, tokio::net::lookup_host((host, port)))
         .await
@@ -61,7 +61,7 @@ pub(super) async fn resolve_public_subrequest_addr(
     {
         return Err(anyhow!("target resolves to a private IP"));
     }
-    Ok(addrs.into_iter().next())
+    Ok(addrs)
 }
 
 fn default_port(uri: &http::Uri) -> u16 {

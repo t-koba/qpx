@@ -167,7 +167,11 @@ async fn query_raw_dns_tcp(
     nameserver: SocketAddr,
     query_timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let mut stream = timeout(query_timeout, TcpStream::connect(nameserver)).await??;
+    let mut stream = crate::upstream::dial::connect_tcp_staggered(
+        [nameserver],
+        Some(tokio::time::Instant::now() + query_timeout),
+    )
+    .await?;
     let len = u16::try_from(request.len()).map_err(|_| anyhow!("DNS request too large"))?;
     let mut framed = Vec::with_capacity(request.len() + 2);
     framed.extend_from_slice(&len.to_be_bytes());

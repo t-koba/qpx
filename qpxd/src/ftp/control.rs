@@ -67,10 +67,7 @@ impl FtpDeadline {
     }
 
     pub(super) async fn connect(self, addr: SocketAddr) -> Result<TcpStream> {
-        timeout(self.remaining()?, TcpStream::connect(addr))
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))?
-            .map_err(Into::into)
+        self.connect_staggered(std::slice::from_ref(&addr)).await
     }
 
     pub(super) async fn connect_staggered(self, addrs: &[SocketAddr]) -> Result<TcpStream> {

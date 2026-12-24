@@ -3,7 +3,6 @@ use super::shm::IpcShmPair;
 use anyhow::{Result, anyhow};
 use qpx_http::sharding::AsyncShardMap;
 use std::sync::Arc;
-use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -70,9 +69,16 @@ async fn connect_backend(
     match backend {
         IpcBackend::Tcp { host, port } => {
             let addr = format!("{}:{}", host, port);
-            let stream = timeout(timeout_dur, TcpStream::connect(&addr))
-                .await
-                .map_err(|_| anyhow!("IPC connect timeout: {}", addr))??;
+            let stream =
+                crate::upstream::dial::connect_authority_staggered(&addr, Some(timeout_dur))
+                    .await
+                    .map_err(|err| {
+                        if err.to_string().contains("timed out") {
+                            anyhow!("IPC connect timeout: {}", addr)
+                        } else {
+                            err
+                        }
+                    })?;
             let _ = stream.set_nodelay(true);
             Ok(PooledIpcConnection {
                 stream: IpcStream::Tcp(stream),

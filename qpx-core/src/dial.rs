@@ -121,6 +121,15 @@ where
 /// Staggered TCP connect over already-resolved addresses. With no finite
 /// budget the deadline is a day out, so attempts are bounded only by the
 /// OS per-address connect timeout, matching an unbounded sequential dial.
+/// One TCP connect attempt to an already-resolved address. This is the
+/// attempt passed to [`connect_first_staggered`]; callers needing a plain
+/// connect to one address use [`connect_tcp_staggered`] with a one-element
+/// list instead of dialing directly.
+pub async fn connect_tcp_at(address: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
+    tokio::net::TcpStream::connect(address).await
+}
+
+/// Staggered connect over resolved addresses under one deadline.
 pub async fn connect_tcp_staggered(
     addresses: impl IntoIterator<Item = SocketAddr>,
     deadline: Option<Instant>,

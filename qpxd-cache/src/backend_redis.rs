@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(unix)]
 use std::{path::PathBuf, str::FromStr};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
@@ -125,7 +124,8 @@ impl RedisClient {
     async fn open(&self) -> Result<RedisConnection> {
         let stream: DynStream = match &self.transport {
             RedisTransport::Tcp { addr } => {
-                let tcp = timeout(self.timeout, TcpStream::connect(addr)).await??;
+                let tcp =
+                    qpx_core::dial::connect_authority_staggered(addr, Some(self.timeout)).await?;
                 if let Some(domain) = self.tls_domain.as_deref() {
                     timeout(self.timeout, connect_client_http1(domain, tcp, true, None))
                         .await??

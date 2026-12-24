@@ -9,7 +9,7 @@ use qpx_http::protocol::semantics::via_header_value;
 use qpx_http::tls::builder::connect_client_http1;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::lookup_host;
 use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 pub type TunnelIo = qpx_http::tls::builder::BoxTlsStream;
@@ -85,7 +85,7 @@ pub(crate) async fn connect_via_upstream(
         crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |address| async move {
-            TcpStream::connect(address)
+            crate::upstream::dial::connect_tcp_at(address)
                 .await
                 .map_err(anyhow::Error::from)
         },

@@ -122,7 +122,7 @@ check_crate() {
 # qpx-core, qpx-observability and the disk cache.
 # qpx-core exposes the Connect RPC status code vocabulary (`connect::STATUS_CODE_NAMES`),
 # the one list that proxy action and decision-service validation both check.
-check_crate qpx-core ad80ee405cd0292308033655091316019e310086c5d3d61a60fcbfead547971a
+check_crate qpx-core 47536d82719ed466682998ff8bf8fa0180e2f62bd55d1066b628487baeb52e89
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR.
@@ -144,3 +144,6 @@ check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da3
 # so the same qpx-core canonical path change moved its fingerprint; no qpx-observability
 # item was added or removed.
 check_crate qpx-observability ee1c13e02e67413fc72ea9710ab80ae1490a3bc0a900c7ecb26c3fd40527f6bc
+# Structural guard: no direct TcpStream::connect in production code outside
+# the staggered dialer (qpx_core::dial).
+bash "$ROOT_DIR/scripts/check-dial-sites.sh"

@@ -13,7 +13,7 @@ tls-rustls = ["qpx-http/tls-rustls", "qpx-core/tls-rustls"]
 tls-native = ["qpx-http/tls-native", "qpx-core/tls-native"]
 
 [dependencies]
-qpx-core = { path = "../qpx-core", default-features = false }
+qpx-core = { path = "../qpx-core", default-features = false, features = ["dial"] }
 qpx-http = { path = "../qpx-http" }
 anyhow.workspace = true
 async-trait.workspace = true

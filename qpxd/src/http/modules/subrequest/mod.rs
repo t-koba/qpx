@@ -235,7 +235,7 @@ impl SubrequestModule {
         };
         let future = async {
             match pinned_addr {
-                Some(addr) => ctx.send_absolute_request_to_addr_inner(req, addr).await,
+                Some(addrs) => ctx.send_absolute_request_to_addr_inner(req, addrs).await,
                 None => ctx.send_absolute_request_inner(req).await,
             }
         };
@@ -310,7 +310,7 @@ impl SubrequestModule {
         &self,
         uri: &http::Uri,
         timeout_dur: Duration,
-    ) -> Result<Option<SocketAddr>> {
+    ) -> Result<Option<Vec<SocketAddr>>> {
         let Some(host) = uri.host() else {
             return Ok(None);
         };
@@ -329,6 +329,7 @@ impl SubrequestModule {
                     self.name
                 )
             })
+            .map(Some)
     }
 
     fn should_return_response(&self, response: &Response<Body>) -> bool {

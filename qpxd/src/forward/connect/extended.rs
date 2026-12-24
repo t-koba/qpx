@@ -87,7 +87,7 @@ async fn connect_extended_upstream_addrs(
     timeout_dur: Duration,
 ) -> Result<TcpStream> {
     connect_extended_upstream_addrs_with(addrs, timeout_dur, |addr| {
-        Box::pin(TcpStream::connect(addr))
+        Box::pin(crate::upstream::dial::connect_tcp_at(addr))
     })
     .await
 }
@@ -478,7 +478,7 @@ mod tests {
                     if addr == stalled_addr {
                         Box::pin(std::future::pending::<std::io::Result<TcpStream>>())
                     } else {
-                        Box::pin(TcpStream::connect(addr))
+                        Box::pin(crate::upstream::dial::connect_tcp_at(addr))
                     }
                 },
             ),

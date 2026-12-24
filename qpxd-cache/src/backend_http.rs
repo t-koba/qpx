@@ -126,7 +126,7 @@ impl HttpCacheBackend {
     }
 
     async fn open_sender(&self, scheme: &str, host: &str, port: u16) -> Result<Http1SendRequest> {
-        let tcp = timeout(self.timeout, tokio::net::TcpStream::connect((host, port))).await??;
+        let tcp = qpx_core::dial::connect_host_staggered(host, port, Some(self.timeout)).await?;
         match scheme {
             "http" => {
                 let (sender, conn) = timeout(
