@@ -651,4 +651,7 @@ fn parse_system_nameservers() -> Result<Vec<SocketAddr>> {
 mod dns_tuning_tests;
 
 #[cfg(test)]
+mod https_resolution_tests;
+
+#[cfg(test)]
 mod system_nameserver_tests;
