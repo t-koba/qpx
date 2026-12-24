@@ -139,6 +139,79 @@ async fn forward_h3_qpx_admits_a_request_while_the_only_handler_slot_is_busy() -
     Ok(())
 }
 
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_h3_qpx_preserves_early_response_when_abort_mode_stops_request_body() -> Result<()>
+{
+    let deadline = Duration::from_secs(10);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin_addr = origin.local_addr()?;
+    let origin_task = tokio::spawn(async move {
+        let (mut stream, _) = timeout(deadline, origin.accept()).await??;
+        let head = common::read_until(&mut stream, b"\r\n\r\n", 128 * 1024, deadline).await?;
+        assert!(String::from_utf8_lossy(&head).starts_with("POST /early HTTP/1.1"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await?;
+        anyhow::Ok(())
+    });
+
+    let dir = tempfile::tempdir()?;
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir)?;
+    let state_dir_yaml = yaml_quote_path(&state_dir);
+    let (_tcp_port, udp_port, _qpxd) = common::spawn_qpxd_on_random_tcp_udp_ports(
+        &dir.path().join("forward-h3-early-response.yaml"),
+        dir.path().join("forward-h3-early-response.log"),
+        |tcp_port, udp_port| {
+            format!(
+                "{}{}",
+                forward_h3_edge_config(tcp_port, udp_port, &state_dir_yaml),
+                "\nruntime:\n  h3_request_body_drain:\n    mode: abort\n",
+            )
+        },
+    )?;
+    let ca_cert = state_dir.join("ca.crt");
+    wait_for_file(&ca_cert).await?;
+    let mut endpoint = build_quinn_client_endpoint()?;
+    endpoint.set_default_client_config(build_h3_test_client_config(&ca_cert)?);
+    let connection = timeout(
+        deadline,
+        endpoint.connect(SocketAddr::from(([127, 0, 0, 1], udp_port)), "localhost")?,
+    )
+    .await??;
+    let (mut h3_conn, mut sender) = ::h3::client::builder()
+        .build::<_, _, Bytes>(h3_quinn::Connection::new(connection))
+        .await?;
+    let driver = tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| h3_conn.poll_close(cx)).await;
+    });
+
+    // Leave the request body open: the HTTP/1 origin responds as soon as it
+    // sees the head. The qpx-h3 handler must retain that complete response
+    // while its configured abort policy stops the unread request body.
+    let request = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(format!("http://{origin_addr}/early"))
+        .header(http::header::HOST, origin_addr.to_string())
+        .header(http::header::CONTENT_LENGTH, "100")
+        .body(())?;
+    let mut stream = timeout(deadline, sender.send_request(request)).await??;
+    let response = timeout(deadline, stream.recv_response()).await??;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let mut body = Vec::new();
+    while let Some(mut data) = timeout(deadline, stream.recv_data()).await?? {
+        let len = data.remaining();
+        body.extend_from_slice(&data.copy_to_bytes(len));
+    }
+    assert_eq!(body, b"ok");
+    timeout(deadline, origin_task).await???;
+
+    driver.abort();
+    let _ = driver.await;
+    Ok(())
+}
+
 // When both features are enabled, qpxd selects the qpx-h3 listener.
 
 #[cfg(feature = "http3")]

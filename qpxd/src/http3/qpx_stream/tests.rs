@@ -607,7 +607,7 @@ async fn request_body_drain_abort_mode_stops_sending() -> Result<()> {
         assert!(summary.is_none());
         assert_eq!(
             primed.remote.stopped().await?.map(u64::from),
-            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+            Some(::h3::error::Code::H3_NO_ERROR.value())
         );
         Ok::<_, anyhow::Error>(())
     })
@@ -638,8 +638,31 @@ async fn request_body_drain_bounded_limited_by_semaphore() -> Result<()> {
         assert!(summary.is_none());
         assert_eq!(
             primed.remote.stopped().await?.map(u64::from),
-            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+            Some(::h3::error::Code::H3_NO_ERROR.value())
         );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_absorbs_client_reset_after_response_abandonment() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (mut primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::BestEffort,
+            Duration::from_secs(5),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        )
+        .await?;
+        drop(body);
+        primed.remote.reset(quinn::VarInt::from_u32(0x10c))?;
+        let (bytes, summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("a request-side reset during drain must not reset the response")??;
+        assert_eq!(bytes, 1);
+        assert!(summary.is_none());
         Ok::<_, anyhow::Error>(())
     })
     .await?
@@ -748,7 +771,7 @@ async fn request_body_drain_timeout_stops_trickle() -> Result<()> {
         assert!(summary.is_none());
         assert_eq!(
             primed.remote.stopped().await?.map(u64::from),
-            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+            Some(::h3::error::Code::H3_NO_ERROR.value())
         );
         Ok::<_, anyhow::Error>(())
     })

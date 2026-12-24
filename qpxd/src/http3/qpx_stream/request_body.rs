@@ -173,7 +173,7 @@ fn admit_drain(
     let timeout = drain_timeout.max(Duration::from_millis(1));
     match mode {
         H3RequestBodyDrainMode::Abort => {
-            req_stream.abort_message_stream();
+            req_stream.stop_receiving_unneeded_request_body();
             metrics::h3_request_body_drain_aborted(listener, "abort_mode");
             DrainAdmission::Finished(bytes_read as u64)
         }
@@ -188,7 +188,7 @@ fn admit_drain(
                 })
             }
             Err(_) => {
-                req_stream.abort_message_stream();
+                req_stream.stop_receiving_unneeded_request_body();
                 metrics::h3_request_body_drain_limited(listener);
                 DrainAdmission::Finished(bytes_read as u64)
             }
@@ -311,19 +311,32 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             read.await
         };
         let chunk = match chunk {
-            Ok(chunk) => chunk?,
-            Err(err) => {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(err)) => {
                 sender.abort();
-                req_stream.abort_message_stream();
                 if let Some(draining) = &drain
                     && drain_deadline_binding(draining, stream_deadline)
                 {
+                    req_stream.stop_receiving_unneeded_request_body();
+                    metrics::h3_request_body_drain_aborted(listener_label, "error");
+                    return Ok((bytes_read as u64, None));
+                }
+                req_stream.abort_message_stream();
+                return Err(err.into());
+            }
+            Err(err) => {
+                sender.abort();
+                if let Some(draining) = &drain
+                    && drain_deadline_binding(draining, stream_deadline)
+                {
+                    req_stream.stop_receiving_unneeded_request_body();
                     metrics::h3_request_body_drain_aborted(
                         listener_label,
                         drain_abort_reason(draining),
                     );
                     return Ok((bytes_read as u64, None));
                 }
+                req_stream.abort_message_stream();
                 return Err(err);
             }
         };
@@ -457,19 +470,32 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     .await;
     receiver_open &= !sender.is_closed();
     let trailers = match trailers {
-        Ok(trailers) => trailers?,
-        Err(err) => {
+        Ok(Ok(trailers)) => trailers,
+        Ok(Err(err)) => {
             sender.abort();
-            req_stream.abort_message_stream();
             if let Some(draining) = &drain
                 && drain_deadline_binding(draining, stream_deadline)
             {
+                req_stream.stop_receiving_unneeded_request_body();
+                metrics::h3_request_body_drain_aborted(listener_label, "error");
+                return Ok((bytes_read as u64, None));
+            }
+            req_stream.abort_message_stream();
+            return Err(err.into());
+        }
+        Err(err) => {
+            sender.abort();
+            if let Some(draining) = &drain
+                && drain_deadline_binding(draining, stream_deadline)
+            {
+                req_stream.stop_receiving_unneeded_request_body();
                 metrics::h3_request_body_drain_aborted(
                     listener_label,
                     drain_abort_reason(draining),
                 );
                 return Ok((bytes_read as u64, None));
             }
+            req_stream.abort_message_stream();
             return Err(err);
         }
     };

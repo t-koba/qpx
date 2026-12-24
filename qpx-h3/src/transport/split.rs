@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
     ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
-    H3_MESSAGE_ERROR, H3_REQUEST_CANCELLED, validate_message_stream_frame,
+    H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -331,9 +331,18 @@ impl RequestRecvStream {
         self.closed = true;
     }
 
-    /// Stops receiving request body bytes.
+    /// Stops receiving request body bytes because the request was cancelled.
     pub fn stop_receiving_request_body(&mut self) {
         stop_recv_stream(&mut self.recv, H3_REQUEST_CANCELLED);
+        self.closed = true;
+    }
+
+    /// Stops receiving an unread request body after sending an early response.
+    ///
+    /// RFC 9114 §4.1 recommends H3_NO_ERROR for this case: the request body
+    /// was not malformed, and clients must retain the complete response.
+    pub fn stop_receiving_unneeded_request_body(&mut self) {
+        stop_recv_stream(&mut self.recv, H3_NO_ERROR);
         self.closed = true;
     }
 }

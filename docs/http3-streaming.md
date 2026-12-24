@@ -17,11 +17,13 @@ read, the unread remainder is handled according to `mode` (applies to the
 HTTP/3 forward and reverse served paths; a body already read up to its
 `Content-Length` is not affected):
 
-- `abort`: stop sending (`STOP_SENDING`, `H3_MESSAGE_ERROR`) at once.
+- `abort`: stop sending at once with `STOP_SENDING` and `H3_NO_ERROR`. The early
+  response is complete, and the unread request body is not itself malformed.
 - `bounded` (default): discard the remainder until the client's
   `END_STREAM`, bounded by `max_concurrent` concurrent drains (semaphore)
-  and by `timeout_ms` overall. When no drain slot is free, or on timeout
-  or a read error, the stream is stopped as in `abort`.
+  and by `timeout_ms` overall. When no drain slot is free, or on timeout or
+  a read error, the request receive side is stopped with `H3_NO_ERROR` as in
+  `abort`.
 - `best_effort`: discard the remainder under the same `timeout_ms` bound,
   without the concurrency limit.
 
