@@ -149,7 +149,7 @@ async fn shm_response_meta_survives_writer_completion_mid_frame() {
         &mut body_writer,
     ));
     let mut context = Context::from_waker(Waker::noop());
-    let mut once = Box::pin(poll_fn(|cx| read.as_mut().poll(cx)));
+    let mut once = std::pin::pin!(poll_fn(|cx| read.as_mut().poll(cx)));
     assert!(
         matches!(once.as_mut().poll(&mut context), Poll::Pending),
         "header read should be pending"
@@ -165,7 +165,7 @@ async fn shm_response_meta_survives_writer_completion_mid_frame() {
     .expect("writer done flag");
     finish_rx.await.expect("body writer completion");
 
-    let mut after_writer = Box::pin(poll_fn(|cx| read.as_mut().poll(cx)));
+    let mut after_writer = std::pin::pin!(poll_fn(|cx| read.as_mut().poll(cx)));
     assert!(
         matches!(after_writer.as_mut().poll(&mut context), Poll::Pending),
         "writer completion should leave frame payload pending"

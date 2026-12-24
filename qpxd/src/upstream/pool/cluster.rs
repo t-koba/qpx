@@ -169,7 +169,7 @@ impl UpstreamProxyCluster {
                 cluster.withdraw_dynamic_endpoints(config.stale_hold_ms);
             }
             let attempt_start_ms = now();
-            let mut refresh_future = Box::pin(refresh());
+            let mut refresh_future = std::pin::pin!(refresh());
             let outcome = loop {
                 let now1 = now();
                 let deadline_remaining = if hold.is_withdrawn() {

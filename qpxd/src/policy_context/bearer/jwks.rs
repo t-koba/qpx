@@ -201,13 +201,11 @@ pub(super) fn select_jwks_key(
         return Ok(None);
     };
     let mut matching = cached.keys.iter().filter(|key| {
-        key.algorithm.map_or_else(
-            || {
-                matches!(
-                    algorithm,
-                    JwtAlgorithm::Rs256 | JwtAlgorithm::Rs384 | JwtAlgorithm::Rs512
-                )
-            },
+        key.algorithm.map_or(
+            matches!(
+                algorithm,
+                JwtAlgorithm::Rs256 | JwtAlgorithm::Rs384 | JwtAlgorithm::Rs512
+            ),
             |key_algorithm| key_algorithm == algorithm,
         ) && kid.is_none_or(|kid| key.kid.as_deref() == Some(kid))
     });

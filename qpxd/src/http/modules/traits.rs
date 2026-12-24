@@ -245,59 +245,6 @@ fn merge_body_access(left: BodyAccess, right: BodyAccess) -> BodyAccess {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{BodyAccess, merge_body_access};
-
-    #[test]
-    fn streaming_body_access_does_not_hide_buffering_access() {
-        assert_eq!(
-            merge_body_access(
-                BodyAccess::Streaming,
-                BodyAccess::RequestBodyBuffered { max_bytes: 1024 }
-            ),
-            BodyAccess::RequestBodyBuffered { max_bytes: 1024 }
-        );
-        assert_eq!(
-            merge_body_access(
-                BodyAccess::ResponseBodyBuffered { max_bytes: 2048 },
-                BodyAccess::Streaming
-            ),
-            BodyAccess::ResponseBodyBuffered { max_bytes: 2048 }
-        );
-    }
-
-    #[test]
-    fn combined_buffered_merge_takes_componentwise_maxima() {
-        let pair =
-            |max_request_bytes, max_response_bytes| BodyAccess::RequestAndResponseBodyBuffered {
-                max_request_bytes,
-                max_response_bytes,
-            };
-        let merged = pair(100, 200);
-        assert_eq!(merge_body_access(pair(1, 2), pair(100, 200)), merged);
-        assert_eq!(merge_body_access(pair(100, 200), pair(1, 2)), merged);
-        assert_eq!(merge_body_access(pair(100, 2), pair(1, 200)), merged);
-    }
-
-    #[test]
-    fn body_access_exposes_mode_and_streaming_safety() {
-        assert_eq!(BodyAccess::HeadersOnly.mode_label(), "headers_only");
-        assert!(BodyAccess::HeadersOnly.streaming_safe());
-        assert_eq!(BodyAccess::Streaming.mode_label(), "stream_transform");
-        assert!(BodyAccess::Streaming.streaming_safe());
-
-        let buffered = BodyAccess::RequestAndResponseBodyBuffered {
-            max_request_bytes: 1024,
-            max_response_bytes: 2048,
-        };
-        assert_eq!(buffered.mode_label(), "request_and_response_buffer_inspect");
-        assert!(!buffered.streaming_safe());
-        assert_eq!(buffered.request_buffer_bytes(), Some(1024));
-        assert_eq!(buffered.response_buffer_bytes(), Some(2048));
-    }
-}
-
 pub enum RequestHeadersOutcome {
     Continue,
     Respond(Box<HttpModuleResponse>),
@@ -407,4 +354,57 @@ pub trait HttpModule: Send + Sync {
         ctx: &mut HttpModuleContext,
         event: HttpModuleEvent<'a>,
     ) -> Result<HttpModuleEvent<'a>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BodyAccess, merge_body_access};
+
+    #[test]
+    fn streaming_body_access_does_not_hide_buffering_access() {
+        assert_eq!(
+            merge_body_access(
+                BodyAccess::Streaming,
+                BodyAccess::RequestBodyBuffered { max_bytes: 1024 }
+            ),
+            BodyAccess::RequestBodyBuffered { max_bytes: 1024 }
+        );
+        assert_eq!(
+            merge_body_access(
+                BodyAccess::ResponseBodyBuffered { max_bytes: 2048 },
+                BodyAccess::Streaming
+            ),
+            BodyAccess::ResponseBodyBuffered { max_bytes: 2048 }
+        );
+    }
+
+    #[test]
+    fn combined_buffered_merge_takes_componentwise_maxima() {
+        let pair =
+            |max_request_bytes, max_response_bytes| BodyAccess::RequestAndResponseBodyBuffered {
+                max_request_bytes,
+                max_response_bytes,
+            };
+        let merged = pair(100, 200);
+        assert_eq!(merge_body_access(pair(1, 2), pair(100, 200)), merged);
+        assert_eq!(merge_body_access(pair(100, 200), pair(1, 2)), merged);
+        assert_eq!(merge_body_access(pair(100, 2), pair(1, 200)), merged);
+    }
+
+    #[test]
+    fn body_access_exposes_mode_and_streaming_safety() {
+        assert_eq!(BodyAccess::HeadersOnly.mode_label(), "headers_only");
+        assert!(BodyAccess::HeadersOnly.streaming_safe());
+        assert_eq!(BodyAccess::Streaming.mode_label(), "stream_transform");
+        assert!(BodyAccess::Streaming.streaming_safe());
+
+        let buffered = BodyAccess::RequestAndResponseBodyBuffered {
+            max_request_bytes: 1024,
+            max_response_bytes: 2048,
+        };
+        assert_eq!(buffered.mode_label(), "request_and_response_buffer_inspect");
+        assert!(!buffered.streaming_safe());
+        assert_eq!(buffered.request_buffer_bytes(), Some(1024));
+        assert_eq!(buffered.response_buffer_bytes(), Some(2048));
+    }
 }
