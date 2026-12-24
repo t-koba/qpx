@@ -555,7 +555,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: load pinned performance comparison toolchain
+        id: comparison_rust_toolchain
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["comparison_rust_toolchain"])')
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid comparison Rust toolchain: $version" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$version" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.comparison_rust_toolchain.outputs.version }}
       - uses: Swatinem/rust-cache@v2
       - name: checkout pinned previous release
         uses: actions/checkout@v5
@@ -587,7 +599,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: load pinned performance comparison toolchain
+        id: comparison_rust_toolchain
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["comparison_rust_toolchain"])')
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid comparison Rust toolchain: $version" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$version" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.comparison_rust_toolchain.outputs.version }}
       - uses: Swatinem/rust-cache@v2
       - name: install startup layout build tools
         run: bash ./scripts/ci-ubuntu-tools.sh valgrind curl

@@ -162,6 +162,29 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue((directory / "fixture.jsonl").is_file())
         return result, len(calls)
 
+    def test_comparison_toolchain_is_pinned_and_shared(self):
+        policies = [objectives(kind)[0]["ci_policy"] for kind in ("proxy", "origin", "http2")]
+        self.assertEqual(len({policy["comparison_rust_toolchain"] for policy in policies}), 1)
+        self.assertRegex(policies[0]["comparison_rust_toolchain"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        config = json.loads((ROOT / "perf/proxy-performance-objectives.json").read_text())
+        config["ci_policy"]["comparison_rust_toolchain"] = "stable"
+        path = self.directory / "invalid-comparison-toolchain.json"
+        write_json(path, config)
+        with self.assertRaises(ValueError):
+            objectives("proxy", path)
+
+    def test_comparison_binary_builds_use_shared_policy_toolchain(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        for job in ("perf_previous_release_binary", "perf_current_qpxd_binary"):
+            match = re.search(
+                rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
+            self.assertIsNotNone(match, job)
+            block = match.group(1)
+            self.assertIn("id: comparison_rust_toolchain", block)
+            self.assertIn("perf/proxy-performance-objectives.json", block)
+            self.assertIn("toolchain: ${{ steps.comparison_rust_toolchain.outputs.version }}", block)
+            self.assertIn('RUSTUP_TOOLCHAIN=%s\\n', block)
+
     def test_candidate_inconclusive_is_not_retried_or_failed(self):
         lane = next(lane for lane in self.pair_lanes if lane["bench"] == "proxy_cache_miss_http1")
         calls = []

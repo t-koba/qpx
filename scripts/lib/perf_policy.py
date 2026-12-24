@@ -146,11 +146,15 @@ def objectives(kind, path=None):
         if field.startswith(("min_", "max_")):
             number(defaults, field)
     policy = config.get("ci_policy", {})
-    if (policy.get("schema_version") != 1 or policy.get("max_attempts") != 3
+    if (policy.get("schema_version") != 2 or policy.get("max_attempts") != 3
             or policy.get("pair_samples") != 3
             or policy.get("shared_competitive") != "report_only"
             or policy.get("scheduler_queue_delay") != "diagnostic_only"):
         fail("unsupported or missing CI measurement policy")
+    comparison_toolchain = policy.get("comparison_rust_toolchain")
+    if not isinstance(comparison_toolchain, str) or not re.fullmatch(
+            r"[0-9]+\.[0-9]+\.[0-9]+", comparison_toolchain):
+        fail("comparison Rust toolchain must be pinned to an exact version")
     pin = policy.get("previous_release", {})
     if not re.fullmatch(r"[0-9a-f]{40}", pin.get("sha", "")) or not pin.get("tag"):
         fail("previous release must be pinned by tag and full commit SHA")
