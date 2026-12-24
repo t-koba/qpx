@@ -185,7 +185,7 @@ async fn bounded_channel_backpressure_wakes_on_capacity_and_body_drop() {
     ));
     drop(blocked);
     assert!(sender.is_closed());
-    assert!(poll(Box::pin(sender.closed()).as_mut()).is_ready());
+    assert!(poll(std::pin::pin!(sender.closed())).is_ready());
     assert!(sender.send_data(Bytes::new()).await.is_err());
 }
 
@@ -211,7 +211,7 @@ fn closed_waiter_is_woken_without_scheduling_or_sleeping() {
     let wakes = Arc::new(WakeCount::default());
     let waker = Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
-    let mut closed = Box::pin(sender.closed());
+    let mut closed = std::pin::pin!(sender.closed());
     assert!(closed.as_mut().poll(&mut cx).is_pending());
     drop(body);
     assert!(wakes.0.load(Ordering::SeqCst) > 0);
