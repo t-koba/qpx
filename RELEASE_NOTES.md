@@ -38,6 +38,7 @@
 - HTTP/3 streams reset with `H3_MESSAGE_ERROR` on `Content-Length` overrun or underflow,
   including mismatches found at trailers or FIN and while writing responses.
 - A clean FIN inside a `HEADERS`, `DATA`, or discarded HTTP/3 frame payload closes the connection with `H3_FRAME_ERROR`.
+- Concurrent HTTP/3 request and SETTINGS processing no longer causes spurious stream resets.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - The legacy draft-05 WebTransport relay is removed: the `:protocol webtransport` extended-CONNECT
   tunnel, the `runtime.webtransport_datagram_channel_capacity` and

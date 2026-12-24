@@ -3,9 +3,10 @@ use super::{
     FRAME_PRIORITY_UPDATE_PUSH, FRAME_PRIORITY_UPDATE_REQUEST, FRAME_PUSH_PROMISE,
     FRAME_WINDOW_UPDATE, H3_EXCESSIVE_LOAD, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_ID_ERROR,
     H3_STREAM_CREATION_ERROR, MAX_BUFFERED_PRIORITY_UPDATES, MAX_TRACKED_PRIORITY_REQUESTS,
-    PeerControlState, PriorityUpdates, StreamPriority, decode_settings_frame, encode_varint,
-    parse_priority, parse_priority_fields, push_varint, read_frame, read_frame_header_after_idle,
-    read_varint_slice, validate_control_stream_frame, validate_message_stream_frame,
+    PeerControlState, PeerSettings, PriorityUpdates, StreamPriority, decode_settings_frame,
+    encode_varint, parse_priority, parse_priority_fields, push_varint, read_frame,
+    read_frame_header_after_idle, read_varint_slice, validate_control_stream_frame,
+    validate_message_stream_frame,
 };
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -122,6 +123,33 @@ async fn read_frame_rejects_oversized_payload_before_allocation() {
         err.to_string().contains("exceeds limit 4"),
         "unexpected error: {err}"
     );
+}
+
+#[tokio::test]
+async fn control_state_wakes_all_settings_waiters() {
+    let state = PeerControlState::default();
+    let mut waiters = Vec::new();
+    for _ in 0..4 {
+        let state = state.clone();
+        waiters.push(tokio::spawn(async move { state.wait_for_settings().await }));
+    }
+    tokio::task::yield_now().await;
+
+    state
+        .register_settings(PeerSettings {
+            qpack_max_table_capacity: 4096,
+            ..PeerSettings::default()
+        })
+        .await
+        .unwrap();
+
+    for waiter in waiters {
+        let settings = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("settings waiter should wake")
+            .expect("settings waiter task should complete");
+        assert_eq!(settings.qpack_max_table_capacity, 4096);
+    }
 }
 
 #[tokio::test]

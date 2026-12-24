@@ -257,10 +257,13 @@ impl PeerControlState {
 
     pub(crate) async fn wait_for_settings(&self) -> PeerSettings {
         loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if let Some(settings) = self.settings_snapshot().await {
                 return settings;
             }
-            self.notify.notified().await;
+            notified.await;
         }
     }
 
