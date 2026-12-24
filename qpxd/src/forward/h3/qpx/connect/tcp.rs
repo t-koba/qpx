@@ -7,6 +7,7 @@
 //! capsules reset the stream.
 
 use super::super::{ForwardQpxHandler, h3_body_read_timeout};
+use super::ConnectPolicyResponder;
 use super::prepare::PreparedQpxConnect;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
 use crate::forward::h3::connect::tcp::{
@@ -61,39 +62,16 @@ pub(super) async fn run_connect_tcp_relay(
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
         Duration::from_millis(state.plan.limits.timeouts.upstream_http_timeout_ms)
     });
-    macro_rules! send_policy {
-        ($response:expr, $outcome:expr) => {
-            super::super::response::send_qpx_policy_response(
-                &mut req_stream,
-                $response,
-                H3ConnectAuditContext {
-                    state: &state,
-                    listener_name: handler.listener_name.as_ref(),
-                    remote_ip: conn.remote_addr.ip(),
-                    host: host.as_str(),
-                    path: audit_path.as_deref(),
-                    outcome: $outcome,
-                    matched_rule: matched_rule_name,
-                    decision_service_policy_id: decision_service_policy_id.as_deref(),
-                    log_context: &log_context,
-                },
-            )
-        };
-    }
-    macro_rules! send_proxy_error {
-        () => {
-            send_policy!(
-                finalize_h3_connect_owner_response(
-                    proxy_name.as_str(),
-                    crate::forward::h3::h3_bad_gateway_base_response(
-                        state.messages.proxy_error.clone(),
-                    ),
-                    response_headers.as_deref(),
-                ),
-                DispatchOutcome::Error
-            )
-        };
-    }
+    let policy_responder = ConnectPolicyResponder {
+        state: &state,
+        listener_name: handler.listener_name.as_ref(),
+        remote_ip: conn.remote_addr.ip(),
+        host: host.as_str(),
+        audit_path: audit_path.as_deref(),
+        matched_rule: matched_rule_name,
+        decision_service_policy_id: decision_service_policy_id.as_deref(),
+        log_context: &log_context,
+    };
 
     if !matches!(
         action.kind,
@@ -110,7 +88,9 @@ pub(super) async fn run_connect_tcp_relay(
             response_headers.as_deref(),
             false,
         );
-        send_policy!(response, DispatchOutcome::Block).await?;
+        policy_responder
+            .send(&mut req_stream, response, DispatchOutcome::Block)
+            .await?;
         return Ok(());
     }
 
@@ -118,7 +98,13 @@ pub(super) async fn run_connect_tcp_relay(
         Ok(upstream) => upstream,
         Err(err) => {
             warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT-TCP upstream resolution failed");
-            send_proxy_error!().await?;
+            policy_responder
+                .send_proxy_error(
+                    &mut req_stream,
+                    proxy_name.as_str(),
+                    response_headers.as_deref(),
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -137,7 +123,13 @@ pub(super) async fn run_connect_tcp_relay(
                 &concurrency,
                 original_incremental,
             );
-            send_policy!(response, DispatchOutcome::ConcurrencyLimited).await?;
+            policy_responder
+                .send(
+                    &mut req_stream,
+                    response,
+                    DispatchOutcome::ConcurrencyLimited,
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -156,7 +148,13 @@ pub(super) async fn run_connect_tcp_relay(
             Ok(tunnel) => tunnel.io,
             Err(err) => {
                 warn!(error = ?err, "forward HTTP/3 qpx-h3 CONNECT-TCP upstream tunnel failed");
-                send_proxy_error!().await?;
+                policy_responder
+                    .send_proxy_error(
+                        &mut req_stream,
+                        proxy_name.as_str(),
+                        response_headers.as_deref(),
+                    )
+                    .await?;
                 return Ok(());
             }
         }
@@ -176,12 +174,20 @@ pub(super) async fn run_connect_tcp_relay(
                     blocked(state.messages.blocked.as_str()),
                     response_headers.as_deref(),
                 );
-                send_policy!(response, DispatchOutcome::Block).await?;
+                policy_responder
+                    .send(&mut req_stream, response, DispatchOutcome::Block)
+                    .await?;
                 return Ok(());
             }
             Err(err) => {
                 warn!(error = ?err, "forward HTTP/3 direct CONNECT-TCP setup failed");
-                send_proxy_error!().await?;
+                policy_responder
+                    .send_proxy_error(
+                        &mut req_stream,
+                        proxy_name.as_str(),
+                        response_headers.as_deref(),
+                    )
+                    .await?;
                 return Ok(());
             }
         }

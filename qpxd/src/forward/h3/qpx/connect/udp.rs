@@ -1,7 +1,7 @@
 use super::super::ForwardQpxHandler;
 use super::super::connect_upstream::open_upstream_qpx_connect_udp_stream;
 use super::super::relay::{relay_qpx_connect_udp_stream, relay_qpx_connect_udp_stream_chained};
-use super::super::response::send_qpx_policy_response;
+use super::ConnectPolicyResponder;
 use super::prepare::PreparedQpxConnect;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
 use crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket;
@@ -74,25 +74,16 @@ pub(super) async fn run_connect_udp_relay(
             crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs),
         ),
     };
-    macro_rules! send_policy {
-        ($req_stream:expr, $response:expr, $outcome:expr) => {
-            send_qpx_policy_response(
-                $req_stream,
-                $response,
-                H3ConnectAuditContext {
-                    state: &state,
-                    listener_name: handler.listener_name.as_ref(),
-                    remote_ip: conn.remote_addr.ip(),
-                    host: host.as_str(),
-                    path: audit_path.as_deref(),
-                    outcome: $outcome,
-                    matched_rule: matched_rule_name,
-                    decision_service_policy_id: decision_service_policy_id.as_deref(),
-                    log_context: &log_context,
-                },
-            )
-        };
-    }
+    let policy_responder = ConnectPolicyResponder {
+        state: &state,
+        listener_name: handler.listener_name.as_ref(),
+        remote_ip: conn.remote_addr.ip(),
+        host: host.as_str(),
+        audit_path: audit_path.as_deref(),
+        matched_rule: matched_rule_name,
+        decision_service_policy_id: decision_service_policy_id.as_deref(),
+        log_context: &log_context,
+    };
     macro_rules! send_bad_gateway {
         ($body:expr) => {{
             let response = connect_udp_bad_gateway_response(
@@ -100,7 +91,9 @@ pub(super) async fn run_connect_udp_relay(
                 $body,
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Error).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Error)
+                .await?;
             return Ok(());
         }};
     }
@@ -126,12 +119,13 @@ pub(super) async fn run_connect_udp_relay(
                 &concurrency,
                 original_incremental,
             );
-            send_policy!(
-                &mut req_stream,
-                response,
-                DispatchOutcome::ConcurrencyLimited
-            )
-            .await?;
+            policy_responder
+                .send(
+                    &mut req_stream,
+                    response,
+                    DispatchOutcome::ConcurrencyLimited,
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -192,7 +186,9 @@ pub(super) async fn run_connect_udp_relay(
                 blocked_response(state.messages.blocked.as_str()),
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Block).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Block)
+                .await?;
             return Ok(());
         }
         Err(err) => {

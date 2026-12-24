@@ -34,6 +34,65 @@ mod tcp;
 mod udp;
 
 use self::prepare::{PrepareQpxConnectInput, PreparedQpxConnect, prepare_qpx_connect_request};
+
+/// Policy-response sender for one H3 CONNECT stream: bundles the audit
+/// fields every CONNECT handler assembles at each send site.
+pub(super) struct ConnectPolicyResponder<'a> {
+    state: &'a crate::runtime::RuntimeState,
+    listener_name: &'a str,
+    remote_ip: std::net::IpAddr,
+    host: &'a str,
+    audit_path: Option<&'a str>,
+    matched_rule: Option<&'a str>,
+    decision_service_policy_id: Option<&'a str>,
+    log_context: &'a qpx_observability::access_log::RequestLogContext,
+}
+
+impl ConnectPolicyResponder<'_> {
+    async fn send<R: crate::http::response_carrier::ResponseCarrier>(
+        &self,
+        req_stream: &mut qpx_h3::RequestStream,
+        response: R,
+        outcome: DispatchOutcome,
+    ) -> Result<()> {
+        send_qpx_policy_response(
+            req_stream,
+            response,
+            H3ConnectAuditContext {
+                state: self.state,
+                listener_name: self.listener_name,
+                remote_ip: self.remote_ip,
+                host: self.host,
+                path: self.audit_path,
+                outcome,
+                matched_rule: self.matched_rule,
+                decision_service_policy_id: self.decision_service_policy_id,
+                log_context: self.log_context,
+            },
+        )
+        .await
+    }
+
+    async fn send_proxy_error(
+        &self,
+        req_stream: &mut qpx_h3::RequestStream,
+        proxy_name: &str,
+        header_control: Option<&qpx_core::rules::CompiledHeaderControl>,
+    ) -> Result<()> {
+        self.send(
+            req_stream,
+            finalize_h3_connect_owner_response(
+                proxy_name,
+                crate::forward::h3::h3_bad_gateway_base_response(
+                    self.state.messages.proxy_error.clone(),
+                ),
+                header_control,
+            ),
+            DispatchOutcome::Error,
+        )
+        .await
+    }
+}
 pub(super) async fn handle_qpx_connect_stream(
     handler: &ForwardQpxHandler,
     req_head: qpx_core::http_message::Request<()>,
@@ -154,25 +213,16 @@ async fn run_qpx_traditional_connect_tunnel(
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
         Duration::from_millis(state.plan.limits.timeouts.upstream_http_timeout_ms)
     });
-    macro_rules! send_policy {
-        ($req_stream:expr, $response:expr, $outcome:expr) => {
-            send_qpx_policy_response(
-                $req_stream,
-                $response,
-                H3ConnectAuditContext {
-                    state: &state,
-                    listener_name: handler.listener_name.as_ref(),
-                    remote_ip: conn.remote_addr.ip(),
-                    host: host.as_str(),
-                    path: audit_path.as_deref(),
-                    outcome: $outcome,
-                    matched_rule: matched_rule_name,
-                    decision_service_policy_id: decision_service_policy_id.as_deref(),
-                    log_context: &log_context,
-                },
-            )
-        };
-    }
+    let policy_responder = ConnectPolicyResponder {
+        state: &state,
+        listener_name: handler.listener_name.as_ref(),
+        remote_ip: conn.remote_addr.ip(),
+        host: host.as_str(),
+        audit_path: audit_path.as_deref(),
+        matched_rule: matched_rule_name,
+        decision_service_policy_id: decision_service_policy_id.as_deref(),
+        log_context: &log_context,
+    };
 
     if !matches!(
         action.kind,
@@ -187,7 +237,9 @@ async fn run_qpx_traditional_connect_tunnel(
             response_headers.as_deref(),
             false,
         );
-        send_policy!(&mut req_stream, response, DispatchOutcome::Block).await?;
+        policy_responder
+            .send(&mut req_stream, response, DispatchOutcome::Block)
+            .await?;
         return Ok(());
     }
 
@@ -202,12 +254,13 @@ async fn run_qpx_traditional_connect_tunnel(
                 &concurrency,
                 original_incremental,
             );
-            send_policy!(
-                &mut req_stream,
-                response,
-                DispatchOutcome::ConcurrencyLimited
-            )
-            .await?;
+            policy_responder
+                .send(
+                    &mut req_stream,
+                    response,
+                    DispatchOutcome::ConcurrencyLimited,
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -223,7 +276,9 @@ async fn run_qpx_traditional_connect_tunnel(
                 ),
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Error).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Error)
+                .await?;
             return Ok(());
         }
     };
@@ -247,7 +302,9 @@ async fn run_qpx_traditional_connect_tunnel(
                 ),
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Error).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Error)
+                .await?;
             return Ok(());
         }
     };
@@ -353,25 +410,16 @@ async fn handle_qpx_extended_connect_stream(
     let upstream_timeout = timeout_override.unwrap_or_else(|| {
         Duration::from_millis(state.plan.limits.timeouts.upstream_http_timeout_ms)
     });
-    macro_rules! send_policy {
-        ($req_stream:expr, $response:expr, $outcome:expr) => {
-            send_qpx_policy_response(
-                $req_stream,
-                $response,
-                H3ConnectAuditContext {
-                    state: &state,
-                    listener_name: handler.listener_name.as_ref(),
-                    remote_ip: conn.remote_addr.ip(),
-                    host: host.as_str(),
-                    path: audit_path.as_deref(),
-                    outcome: $outcome,
-                    matched_rule: matched_rule_name,
-                    decision_service_policy_id: decision_service_policy_id.as_deref(),
-                    log_context: &log_context,
-                },
-            )
-        };
-    }
+    let policy_responder = ConnectPolicyResponder {
+        state: &state,
+        listener_name: handler.listener_name.as_ref(),
+        remote_ip: conn.remote_addr.ip(),
+        host: host.as_str(),
+        audit_path: audit_path.as_deref(),
+        matched_rule: matched_rule_name,
+        decision_service_policy_id: decision_service_policy_id.as_deref(),
+        log_context: &log_context,
+    };
 
     if !matches!(
         action.kind,
@@ -386,7 +434,9 @@ async fn handle_qpx_extended_connect_stream(
             response_headers.as_deref(),
             false,
         );
-        send_policy!(&mut req_stream, response, DispatchOutcome::Block).await?;
+        policy_responder
+            .send(&mut req_stream, response, DispatchOutcome::Block)
+            .await?;
         return Ok(());
     }
 
@@ -401,12 +451,13 @@ async fn handle_qpx_extended_connect_stream(
                 &concurrency,
                 original_incremental,
             );
-            send_policy!(
-                &mut req_stream,
-                response,
-                DispatchOutcome::ConcurrencyLimited
-            )
-            .await?;
+            policy_responder
+                .send(
+                    &mut req_stream,
+                    response,
+                    DispatchOutcome::ConcurrencyLimited,
+                )
+                .await?;
             return Ok(());
         }
     };
@@ -421,7 +472,9 @@ async fn handle_qpx_extended_connect_stream(
                 response,
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Error).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Error)
+                .await?;
             return Ok(());
         };
         let device = crate::connect_ip::SystemIpDevice::open(
@@ -493,7 +546,9 @@ async fn handle_qpx_extended_connect_stream(
                 ),
                 response_headers.as_deref(),
             );
-            send_policy!(&mut req_stream, response, DispatchOutcome::Error).await?;
+            policy_responder
+                .send(&mut req_stream, response, DispatchOutcome::Error)
+                .await?;
             return Ok(());
         }
     };
