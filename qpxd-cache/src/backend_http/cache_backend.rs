@@ -113,34 +113,7 @@ impl CacheBackend for HttpCacheBackend {
         }
         self.apply_common_headers(&mut req);
 
-        let uri = req.uri().clone();
-        let scheme = uri
-            .scheme_str()
-            .ok_or_else(|| anyhow!("cache backend request missing scheme"))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| anyhow!("cache backend request missing authority"))?
-            .to_string();
-        let authority_parsed: http::uri::Authority = authority.parse()?;
-        let host = authority_parsed.host();
-        let port = authority_parsed.port_u16().unwrap_or(match scheme {
-            "https" => 443,
-            _ => 80,
-        });
-        let origin = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
-        *req.uri_mut() = Uri::builder().path_and_query(origin).build()?;
-        *req.version_mut() = http::Version::HTTP_11;
-        if !req.headers().contains_key(&ord("host")) {
-            req.headers_mut().insert(
-                ord("host"),
-                http::HeaderValue::from_str(authority.as_str())?,
-            );
-        }
-
-        let sender = self.checkout_sender(scheme, host, port).await?;
-        let (resp, sender) = self
-            .send_with_fresh_retry(sender, req, scheme, host, port)
-            .await?;
+        let (resp, sender) = self.send_prepared(req).await?;
         let expected_status = if range.is_some() {
             StatusCode::PARTIAL_CONTENT
         } else {

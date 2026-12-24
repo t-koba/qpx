@@ -211,16 +211,14 @@ impl HttpCacheBackend {
         recycle_sender(self.idle.clone(), sender).await;
     }
 
-    async fn send_collect(
+    /// Rewrites `req` to origin-form for its pooled origin connection
+    /// (default ports, Host from the authority when absent), checks out a
+    /// sender, and sends with fresh retry. The one owner of this sequence
+    /// for every cache-backend request shape.
+    async fn send_prepared(
         &self,
         mut req: OwnerRequest<Body>,
-    ) -> Result<(StatusCode, bytes::Bytes)> {
-        let _permit = self
-            .active
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("http cache backend operation limiter closed"))?;
+    ) -> Result<(hyper::Response<hyper::body::Incoming>, Http1SendRequest)> {
         let uri = req.uri().clone();
         let scheme = uri
             .scheme_str()
@@ -247,9 +245,18 @@ impl HttpCacheBackend {
         }
 
         let sender = self.checkout_sender(scheme, host, port).await?;
-        let (resp, sender) = self
-            .send_with_fresh_retry(sender, req, scheme, host, port)
-            .await?;
+        self.send_with_fresh_retry(sender, req, scheme, host, port)
+            .await
+    }
+
+    async fn send_collect(&self, req: OwnerRequest<Body>) -> Result<(StatusCode, bytes::Bytes)> {
+        let _permit = self
+            .active
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("http cache backend operation limiter closed"))?;
+        let (resp, sender) = self.send_prepared(req).await?;
         let status = resp.status();
         let max_body_bytes = if status == StatusCode::OK {
             self.max_object_bytes
@@ -276,7 +283,7 @@ impl HttpCacheBackend {
 
     async fn send_collect_object(
         &self,
-        mut req: OwnerRequest<Body>,
+        req: OwnerRequest<Body>,
     ) -> Result<(StatusCode, CachedBody)> {
         let _permit = self
             .active
@@ -284,35 +291,7 @@ impl HttpCacheBackend {
             .acquire_owned()
             .await
             .map_err(|_| anyhow!("http cache backend operation limiter closed"))?;
-        let uri = req.uri().clone();
-        let scheme = uri
-            .scheme_str()
-            .ok_or_else(|| anyhow!("cache backend request missing scheme"))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| anyhow!("cache backend request missing authority"))?
-            .to_string();
-        let authority_parsed: http::uri::Authority = authority.parse()?;
-        let host = authority_parsed.host();
-        let port = authority_parsed.port_u16().unwrap_or(match scheme {
-            "https" => 443,
-            _ => 80,
-        });
-
-        let origin = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
-        *req.uri_mut() = Uri::builder().path_and_query(origin).build()?;
-        *req.version_mut() = http::Version::HTTP_11;
-        if !req.headers().contains_key(&ord("host")) {
-            req.headers_mut().insert(
-                ord("host"),
-                http::HeaderValue::from_str(authority.as_str())?,
-            );
-        }
-
-        let sender = self.checkout_sender(scheme, host, port).await?;
-        let (resp, sender) = self
-            .send_with_fresh_retry(sender, req, scheme, host, port)
-            .await?;
+        let (resp, sender) = self.send_prepared(req).await?;
         let status = resp.status();
         let max_body_bytes = if status == StatusCode::OK {
             self.max_object_bytes
