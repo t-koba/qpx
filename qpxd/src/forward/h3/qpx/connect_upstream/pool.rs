@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::lookup_host;
 use tokio::sync::Mutex;
-use tokio::time::{Duration, Instant, timeout, timeout_at};
+use tokio::time::{Duration, Instant, timeout_at};
 
 const QPX_H3_UPSTREAM_SESSION_POOL_SHARDS: usize = 64;
 const MAX_QPX_H3_UPSTREAM_SESSIONS: usize = 1024;
@@ -193,40 +193,54 @@ impl QpxH3UpstreamSessionPool {
     }
 }
 
-async fn connect_qpx_h3_upstream_session(
+async fn connect_qpx_h3_upstream_at(
     key: &QpxH3UpstreamSessionKey,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
-    timeout_dur: Duration,
-    max_inflight_streams_per_session: usize,
-) -> Result<qpx_h3::ClientSession> {
-    let upstream_addr = match timeout(
-        timeout_dur,
-        lookup_host((key.connect_host.as_str(), key.connect_port)),
-    )
-    .await
-    {
-        Ok(Ok(mut addrs)) => addrs
-            .next()
-            .ok_or_else(|| anyhow!("failed to resolve qpx-h3 upstream"))?,
-        Ok(Err(err)) => return Err(anyhow!(err)),
-        Err(_) => return Err(anyhow!("qpx-h3 upstream resolution timed out")),
-    };
+    upstream_addr: std::net::SocketAddr,
+    deadline: Instant,
+) -> Result<(quinn::Endpoint, quinn::Connection)> {
     let bind_addr = crate::http3::quic::upstream_client_bind_addr(upstream_addr);
     let mut endpoint = quinn::Endpoint::client(bind_addr)?;
     endpoint.set_default_client_config(crate::http3::quic::build_h3_client_config(
         key.verify_upstream,
         trust,
     )?);
-    let connection = match timeout(
-        timeout_dur,
+    let connection = timeout_at(
+        deadline,
         endpoint.connect(upstream_addr, &key.connect_host)?,
     )
     .await
+    .map_err(|_| anyhow!("qpx-h3 upstream connect timed out"))??;
+    Ok((endpoint, connection))
+}
+
+async fn connect_qpx_h3_upstream_session(
+    key: &QpxH3UpstreamSessionKey,
+    trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
+    timeout_dur: Duration,
+    max_inflight_streams_per_session: usize,
+) -> Result<qpx_h3::ClientSession> {
+    let deadline = Instant::now() + timeout_dur;
+    let addresses: Vec<std::net::SocketAddr> = match timeout_at(
+        deadline,
+        lookup_host((key.connect_host.as_str(), key.connect_port)),
+    )
+    .await
     {
-        Ok(Ok(connection)) => connection,
+        Ok(Ok(addrs)) => addrs.collect(),
         Ok(Err(err)) => return Err(anyhow!(err)),
-        Err(_) => return Err(anyhow!("qpx-h3 upstream connect timed out")),
+        Err(_) => return Err(anyhow!("qpx-h3 upstream resolution timed out")),
     };
+    if addresses.is_empty() {
+        return Err(anyhow!("failed to resolve qpx-h3 upstream"));
+    }
+    let (endpoint, connection) = crate::upstream::dial::connect_first_staggered(
+        addresses,
+        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        deadline,
+        |upstream_addr| connect_qpx_h3_upstream_at(key, trust, upstream_addr, deadline),
+    )
+    .await?;
     crate::http3::quic::enforce_h3_connection_trust(&connection, &key.connect_host, trust)?;
     qpx_h3::ClientSession::new(
         endpoint,

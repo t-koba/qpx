@@ -166,14 +166,15 @@ pub(crate) async fn handle_ftp(
         return Ok(ftp_error(err));
     }
 
-    let addr = match timeout(timeout_dur, lookup_host((host.as_str(), port))).await {
-        Ok(Ok(mut iter)) => match iter.next() {
-            Some(addr) => addr,
-            None => return Ok(ftp_error(anyhow!("unable to resolve ftp host"))),
-        },
-        Ok(Err(err)) => return Ok(ftp_error(err.into())),
-        Err(_) => return Ok(ftp_error(anyhow::Error::new(OperationTimedOut))),
-    };
+    let addrs: Vec<SocketAddr> =
+        match timeout(timeout_dur, lookup_host((host.as_str(), port))).await {
+            Ok(Ok(iter)) => iter.collect(),
+            Ok(Err(err)) => return Ok(ftp_error(err.into())),
+            Err(_) => return Ok(ftp_error(anyhow::Error::new(OperationTimedOut))),
+        };
+    if addrs.is_empty() {
+        return Ok(ftp_error(anyhow!("unable to resolve ftp host")));
+    }
 
     let permit = match timeout(timeout_dur, semaphore.acquire_owned()).await {
         Ok(Ok(permit)) => permit,
@@ -186,7 +187,7 @@ pub(crate) async fn handle_ftp(
     let deadline = FtpDeadline::new(timeout_dur);
     let result = handle_async(AsyncFtpJob {
         method,
-        addr,
+        addrs,
         user,
         pass,
         path,
@@ -203,7 +204,7 @@ pub(crate) async fn handle_ftp(
 
 struct AsyncFtpJob {
     method: Method,
-    addr: SocketAddr,
+    addrs: Vec<SocketAddr>,
     user: String,
     pass: String,
     path: String,
@@ -218,7 +219,7 @@ struct AsyncFtpJob {
 async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
     let AsyncFtpJob {
         method,
-        addr,
+        addrs,
         user,
         pass,
         path,
@@ -239,7 +240,7 @@ async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
 
     if is_list || (method == Method::GET && is_dir_listing) {
         let transfer =
-            open_list_with_mode_fallback(addr, user.as_str(), pass.as_str(), path_opt, deadline)
+            open_list_with_mode_fallback(&addrs, user.as_str(), pass.as_str(), path_opt, deadline)
                 .await?;
         let body = spawn_ftp_response_body(
             transfer,
@@ -253,7 +254,7 @@ async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
     match method {
         Method::GET => {
             let transfer = open_get_file_with_mode_fallback(
-                addr,
+                &addrs,
                 user.as_str(),
                 pass.as_str(),
                 path.as_str(),
@@ -271,7 +272,7 @@ async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
         Method::PUT => {
             let _permit = permit;
             put_file_with_mode_fallback(
-                addr,
+                &addrs,
                 user.as_str(),
                 pass.as_str(),
                 path.as_str(),

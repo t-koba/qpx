@@ -9,14 +9,14 @@ use tokio::time::timeout;
 use tracing::warn;
 
 pub(super) async fn open_list_with_mode_fallback(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     user: &str,
     pass: &str,
     path: Option<&str>,
     deadline: FtpDeadline,
 ) -> Result<FtpDataTransfer> {
     match open_transfer_once_passive(
-        addr,
+        addrs,
         user,
         pass,
         list_command(path),
@@ -28,7 +28,7 @@ pub(super) async fn open_list_with_mode_fallback(
     {
         Ok(list) => Ok(list),
         Err(passive_err) => open_transfer_once_active(
-            addr,
+            addrs,
             user,
             pass,
             list_command(path),
@@ -72,6 +72,19 @@ impl FtpDeadline {
             .map_err(|_| anyhow::Error::new(OperationTimedOut))?
             .map_err(Into::into)
     }
+
+    pub(super) async fn connect_staggered(self, addrs: &[SocketAddr]) -> Result<TcpStream> {
+        let deadline = tokio::time::Instant::now() + self.remaining()?;
+        crate::upstream::dial::connect_tcp_staggered(addrs.iter().copied(), Some(deadline))
+            .await
+            .map_err(|err| {
+                if err.to_string().contains("timed out") {
+                    anyhow::Error::new(OperationTimedOut)
+                } else {
+                    err
+                }
+            })
+    }
 }
 
 pub(super) struct BasicFtpClient {
@@ -86,8 +99,8 @@ pub(super) struct FtpReply {
 }
 
 impl BasicFtpClient {
-    pub(super) async fn connect(addr: SocketAddr, deadline: FtpDeadline) -> Result<Self> {
-        let stream = deadline.connect(addr).await?;
+    pub(super) async fn connect(addrs: &[SocketAddr], deadline: FtpDeadline) -> Result<Self> {
+        let stream = deadline.connect_staggered(addrs).await?;
         let mut client = Self {
             reader: BufReader::new(stream),
             deadline,
@@ -282,7 +295,7 @@ pub(super) fn ensure_safe_ftp_path(path: Option<&str>) -> Result<()> {
 }
 
 pub(super) async fn open_transfer_once_passive(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     user: &str,
     pass: &str,
     command: String,
@@ -290,7 +303,7 @@ pub(super) async fn open_transfer_once_passive(
     finalize_context: &'static str,
     deadline: FtpDeadline,
 ) -> Result<FtpDataTransfer> {
-    let mut client = BasicFtpClient::connect(addr, deadline).await?;
+    let mut client = BasicFtpClient::connect(addrs, deadline).await?;
     client.login(user, pass).await?;
     if matches!(command_context, "RETR" | "STOR") {
         client.expect_command("TYPE I", &[200], "TYPE I").await?;
@@ -308,7 +321,7 @@ pub(super) async fn open_transfer_once_passive(
 }
 
 pub(super) async fn open_transfer_once_active(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     user: &str,
     pass: &str,
     command: String,
@@ -316,7 +329,7 @@ pub(super) async fn open_transfer_once_active(
     finalize_context: &'static str,
     deadline: FtpDeadline,
 ) -> Result<FtpDataTransfer> {
-    let mut client = BasicFtpClient::connect(addr, deadline).await?;
+    let mut client = BasicFtpClient::connect(addrs, deadline).await?;
     client.login(user, pass).await?;
     if matches!(command_context, "RETR" | "STOR") {
         client.expect_command("TYPE I", &[200], "TYPE I").await?;

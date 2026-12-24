@@ -20,6 +20,9 @@ pub mod connect;
 pub mod constant_time;
 /// Cross-Origin Resource Sharing policy compilation and request semantics.
 pub mod cors;
+/// Staggered connection attempts over resolved addresses (RFC 8305).
+#[cfg(feature = "ipc-support")]
+pub mod dial;
 /// Demonstrating Proof-of-Possession validation primitives.
 pub mod dpop;
 /// Environment-variable substitution helpers for configuration loading.

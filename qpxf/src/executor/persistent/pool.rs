@@ -7,7 +7,6 @@ use bytes::Bytes;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -144,7 +143,7 @@ pub(super) async fn connect_backend(address: &str) -> Result<BoxedIo> {
             ))
         }
     } else {
-        let stream = TcpStream::connect(address)
+        let stream = qpx_core::dial::connect_authority_staggered(address, None)
             .await
             .with_context(|| format!("failed to connect tcp backend {address}"))?;
         Ok(Box::pin(stream))

@@ -6,7 +6,6 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use qpx_http::tls::builder::connect_client_http1;
 use std::borrow::Cow;
-use tokio::net::TcpStream;
 use url::Url;
 
 use super::HttpHealthCheckRuntime;
@@ -32,7 +31,7 @@ pub(in crate::reverse) async fn probe_upstream(
         }
     }
     let addr = tcp_probe_authority(origin)?;
-    let _ = TcpStream::connect(addr.as_ref()).await?;
+    let _ = crate::upstream::dial::connect_authority_staggered(addr.as_ref(), None).await?;
     Ok(())
 }
 
@@ -99,7 +98,7 @@ async fn probe_http_tls(
     let authority = origin.host_header_authority(443)?;
     let addr = origin.connect_authority(443)?;
     let server_name = origin.tls_server_name()?;
-    let tcp = TcpStream::connect(addr).await?;
+    let tcp = crate::upstream::dial::connect_authority_staggered(&addr, None).await?;
     let (tls, _cert) = connect_client_http1(server_name.as_str(), tcp, true, trust).await?;
     let (mut sender, conn) =
         qpx_http::protocol::common::handshake_http1(tls, max_header_bytes).await?;

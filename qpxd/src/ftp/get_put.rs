@@ -15,14 +15,14 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 pub(super) async fn open_get_file_with_mode_fallback(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     user: &str,
     pass: &str,
     path: &str,
     deadline: FtpDeadline,
 ) -> Result<FtpDataTransfer> {
     match open_transfer_once_passive(
-        addr,
+        addrs,
         user,
         pass,
         format!("RETR {path}"),
@@ -34,7 +34,7 @@ pub(super) async fn open_get_file_with_mode_fallback(
     {
         Ok(data) => Ok(data),
         Err(passive_err) => open_transfer_once_active(
-            addr,
+            addrs,
             user,
             pass,
             format!("RETR {path}"),
@@ -54,7 +54,7 @@ pub(super) async fn open_get_file_with_mode_fallback(
 }
 
 pub(super) async fn put_file_with_mode_fallback(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     user: &str,
     pass: &str,
     path: &str,
@@ -63,7 +63,7 @@ pub(super) async fn put_file_with_mode_fallback(
     deadline: FtpDeadline,
 ) -> Result<()> {
     let transfer = match open_transfer_once_passive(
-        addr,
+        addrs,
         user,
         pass,
         format!("STOR {path}"),
@@ -75,7 +75,7 @@ pub(super) async fn put_file_with_mode_fallback(
     {
         Ok(transfer) => transfer,
         Err(passive_err) => open_transfer_once_active(
-            addr,
+            addrs,
             user,
             pass,
             format!("STOR {path}"),

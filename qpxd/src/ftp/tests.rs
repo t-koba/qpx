@@ -626,10 +626,12 @@ async fn ftp_diagnostics_do_not_include_echoed_credentials() {
             .await
             .unwrap();
     });
-    let mut client =
-        super::control::BasicFtpClient::connect(addr, FtpDeadline::new(StdDuration::from_secs(5)))
-            .await
-            .unwrap();
+    let mut client = super::control::BasicFtpClient::connect(
+        &[addr],
+        FtpDeadline::new(StdDuration::from_secs(5)),
+    )
+    .await
+    .unwrap();
     let err = client
         .login("synthetic-user", "synthetic-pass")
         .await
