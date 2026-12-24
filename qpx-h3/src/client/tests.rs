@@ -174,6 +174,7 @@ async fn second_request_completes_while_first_handler_suspended() -> anyhow::Res
         let mut stream = crate::RequestStream::new_client_request(
             send,
             recv,
+            connection.clone(),
             qpack.clone(),
             config,
             http::Method::GET,
@@ -374,6 +375,7 @@ async fn response_priority_orders_pending_data_under_constraint() -> anyhow::Res
         let mut stream = crate::RequestStream::new_client_request(
             send,
             recv,
+            connection.clone(),
             qpack.clone(),
             config,
             http::Method::GET,

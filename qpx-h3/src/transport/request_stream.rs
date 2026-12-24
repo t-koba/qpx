@@ -28,6 +28,7 @@ impl RequestStream {
     pub(crate) fn new_client_request(
         send: quinn::SendStream,
         recv: quinn::RecvStream,
+        connection: quinn::Connection,
         qpack: QpackConnection,
         config: RequestStreamConfig,
         request_method: http::Method,
@@ -38,6 +39,7 @@ impl RequestStream {
             response_state: None,
             recv: RequestRecvStream {
                 recv,
+                connection,
                 stream_id,
                 qpack,
                 read_timeout: config.read_timeout,
@@ -63,6 +65,7 @@ impl RequestStream {
     pub(crate) fn new_server_response(
         send: quinn::SendStream,
         recv: quinn::RecvStream,
+        connection: quinn::Connection,
         qpack: QpackConnection,
         config: RequestStreamConfig,
         params: ServerResponseParams,
@@ -80,6 +83,7 @@ impl RequestStream {
             }),
             recv: RequestRecvStream {
                 recv,
+                connection,
                 stream_id,
                 qpack,
                 read_timeout: config.read_timeout,

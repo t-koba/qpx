@@ -219,6 +219,44 @@ impl RequestHandler for RequestBodyUnderflowHandler {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncated_request_frame_payload_closes_with_h3_frame_error() -> Result<()> {
+    for frame_type in [FRAME_DATA, 0x21] {
+        let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
+        let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+        open_client_control_stream(&connection).await?;
+        open_client_qpack_streams(&connection).await?;
+
+        let authority = format!("localhost:{}", addr.port());
+        let (mut send, _recv) = connection.open_bi().await?;
+        write_frame_raw(
+            &mut send,
+            FRAME_HEADERS,
+            &build_head_request_headers(&authority),
+        )
+        .await?;
+        // The frame declares four payload bytes, then the stream ends after three.
+        send.write_all(&[frame_type as u8, 4, b'a', b'b', b'c'])
+            .await?;
+        send.finish()?;
+
+        let close = timeout(TEST_TIMEOUT, connection.closed()).await?;
+        server_task.abort();
+        let _ = server_task.await;
+        match close {
+            quinn::ConnectionError::ApplicationClosed(reason) => {
+                assert_eq!(u64::from(reason.error_code), H3_FRAME_ERROR);
+            }
+            other => {
+                return Err(anyhow!(
+                    "expected H3_FRAME_ERROR connection close, got {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_content_length_underflow_at_fin_resets_with_h3_message_error() -> Result<()> {
     let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;

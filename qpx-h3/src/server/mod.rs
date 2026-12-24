@@ -294,6 +294,7 @@ pub async fn serve_connection<H: RequestHandler>(
     let decode_semaphore = Arc::new(Semaphore::new(pending_budget));
 
     let sched_handler = handler.clone();
+    let sched_connection = connection.clone();
     let sched_conn_info = conn_info.clone();
     let sched_settings = settings.clone();
     let sched_datagrams = datagram_dispatch.clone();
@@ -305,6 +306,7 @@ pub async fn serve_connection<H: RequestHandler>(
             admit_rx,
             sched_semaphore,
             sched_handler,
+            sched_connection,
             sched_conn_info,
             sched_settings,
             sched_datagrams,
@@ -351,6 +353,7 @@ pub async fn serve_connection<H: RequestHandler>(
         let seq = next_seq;
         next_seq = next_seq.wrapping_add(1);
         let decode_ctx = RequestStreamContext {
+            connection: connection.clone(),
             conn_info: conn_info.clone(),
             settings: settings.clone(),
             datagram_dispatch: datagram_dispatch.clone(),
@@ -458,6 +461,7 @@ async fn run_admission_scheduler<H: RequestHandler>(
     mut rx: mpsc::Receiver<QueuedAdmission>,
     processing: Arc<Semaphore>,
     handler: H,
+    connection: quinn::Connection,
     conn_info: ConnectionInfo,
     settings: Settings,
     datagram_dispatch: Option<Arc<DatagramDispatch>>,
@@ -503,6 +507,7 @@ async fn run_admission_scheduler<H: RequestHandler>(
         drop(queued._decode_permit);
         let handler = handler.clone();
         let ctx = RequestStreamContext {
+            connection: connection.clone(),
             conn_info: conn_info.clone(),
             settings: settings.clone(),
             datagram_dispatch: datagram_dispatch.clone(),

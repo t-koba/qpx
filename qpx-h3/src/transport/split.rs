@@ -1,7 +1,8 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
-    H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED, validate_message_stream_frame,
+    ActivePriorityGuard, ConnectionClose, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR,
+    H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED,
+    close_quic_connection, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -9,7 +10,8 @@ use bytes::Bytes;
 use std::time::Duration;
 
 use super::{
-    ResponseSendState, abort_bidi_stream, declared_response_body_length, stop_recv_stream,
+    FramePayloadReadError, ResponseSendState, abort_bidi_stream, declared_response_body_length,
+    stop_recv_stream,
 };
 
 /// Send half of an HTTP/3 request stream.
@@ -82,6 +84,7 @@ fn abort_on_recv_error(
 #[derive(Debug)]
 pub struct RequestRecvStream {
     pub(super) recv: quinn::RecvStream,
+    pub(super) connection: quinn::Connection,
     pub(super) stream_id: u64,
     pub(super) qpack: QpackConnection,
     pub(super) read_timeout: Duration,
@@ -150,7 +153,9 @@ impl RequestRecvStream {
                 return Err(anyhow!(close.message).into());
             }
             if ty != FRAME_HEADERS {
-                self.discard_frame_payload(len).await?;
+                if let Err(err) = self.discard_frame_payload(len).await {
+                    return self.frame_payload_error(err);
+                }
                 continue;
             }
             let decoded = match self
@@ -190,17 +195,35 @@ impl RequestRecvStream {
         }
     }
 
-    pub(super) async fn discard_frame_payload(&mut self, len: usize) -> Result<()> {
+    pub(super) async fn discard_frame_payload(
+        &mut self,
+        len: usize,
+    ) -> std::result::Result<(), FramePayloadReadError> {
         super::discard_frame_payload(&mut self.recv, self.read_timeout, len).await
     }
 
-    async fn read_pending_data_chunk(&mut self) -> Result<Option<Bytes>> {
+    async fn read_pending_data_chunk(
+        &mut self,
+    ) -> std::result::Result<Option<Bytes>, FramePayloadReadError> {
         super::read_pending_data_chunk(
             &mut self.recv,
             self.read_timeout,
             &mut self.pending_data_frame_bytes,
         )
         .await
+    }
+
+    fn frame_payload_error<T>(&self, err: FramePayloadReadError) -> Result<T> {
+        match err {
+            FramePayloadReadError::Truncated => {
+                close_quic_connection(
+                    &self.connection,
+                    &ConnectionClose::new(H3_FRAME_ERROR, "truncated HTTP/3 frame payload"),
+                );
+                Err(anyhow!("truncated HTTP/3 frame payload").into())
+            }
+            FramePayloadReadError::Other(err) => Err(err.into()),
+        }
     }
 
     /// Receives one DATA frame payload.
@@ -219,8 +242,10 @@ impl RequestRecvStream {
             return Ok(None);
         }
         loop {
-            if let Some(chunk) = self.read_pending_data_chunk().await? {
-                return Ok(Some(chunk));
+            match self.read_pending_data_chunk().await {
+                Ok(Some(chunk)) => return Ok(Some(chunk)),
+                Ok(None) => {}
+                Err(err) => return self.frame_payload_error(err),
             }
             let Some((ty, len)) = self.read_next_frame_header().await? else {
                 if let Err(err) = self.enforce_received_content_length_complete() {
@@ -241,8 +266,10 @@ impl RequestRecvStream {
                         return Err(err);
                     }
                     self.pending_data_frame_bytes = len;
-                    if let Some(chunk) = self.read_pending_data_chunk().await? {
-                        return Ok(Some(chunk));
+                    match self.read_pending_data_chunk().await {
+                        Ok(Some(chunk)) => return Ok(Some(chunk)),
+                        Ok(None) => {}
+                        Err(err) => return self.frame_payload_error(err),
                     }
                 }
                 FRAME_HEADERS => {
@@ -273,7 +300,9 @@ impl RequestRecvStream {
                         abort_on_recv_error(send.as_deref_mut(), &mut self.recv, close.code);
                         return Err(anyhow!(close.message).into());
                     }
-                    self.discard_frame_payload(len).await?;
+                    if let Err(err) = self.discard_frame_payload(len).await {
+                        return self.frame_payload_error(err);
+                    }
                 }
             }
         }

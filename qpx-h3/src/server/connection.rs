@@ -44,6 +44,7 @@ pub(crate) fn encode_settings(settings: &Settings) -> Vec<u8> {
 
 #[derive(Clone)]
 pub(super) struct RequestStreamContext {
+    pub(super) connection: quinn::Connection,
     pub(super) conn_info: ConnectionInfo,
     pub(super) settings: Settings,
     pub(super) datagram_dispatch: Option<Arc<DatagramDispatch>>,
@@ -332,6 +333,7 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
                 RequestStream::new_server_response(
                     send,
                     recv,
+                    ctx.connection.clone(),
                     ctx.qpack.clone(),
                     stream_config,
                     ServerResponseParams {
@@ -368,6 +370,7 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
     let stream = RequestStream::new_server_response(
         send,
         recv,
+        ctx.connection.clone(),
         ctx.qpack.clone(),
         stream_config,
         ServerResponseParams {

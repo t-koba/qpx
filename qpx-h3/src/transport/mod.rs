@@ -182,20 +182,36 @@ pub(super) async fn read_next_frame_header(
     Ok(Some((ty, len as usize)))
 }
 
-/// Discards a frame's payload without reading it into memory.
+/// A frame payload ended before its declared length, or its read otherwise failed.
+#[derive(Debug)]
+pub(super) enum FramePayloadReadError {
+    Truncated,
+    Other(anyhow::Error),
+}
+
+/// Discards a frame's payload in bounded chunks.
 pub(super) async fn discard_frame_payload(
     recv: &mut quinn::RecvStream,
     read_timeout: Duration,
     len: usize,
-) -> Result<()> {
+) -> std::result::Result<(), FramePayloadReadError> {
     let mut remaining = len;
-    let mut buf = [0u8; 8192];
     while remaining > 0 {
-        let want = remaining.min(buf.len());
-        timeout(read_timeout, recv.read_exact(&mut buf[..want]))
-            .await
-            .map_err(|_| anyhow!("timed out discarding frame payload"))??;
-        remaining -= want;
+        let want = remaining.min(8192);
+        let chunk = match timeout(read_timeout, recv.read_chunk(want, true)).await {
+            Err(_) => {
+                return Err(FramePayloadReadError::Other(anyhow!(
+                    "timed out discarding frame payload"
+                )));
+            }
+            Ok(Err(err)) => return Err(FramePayloadReadError::Other(err.into())),
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => return Err(FramePayloadReadError::Truncated),
+        };
+        if chunk.bytes.is_empty() {
+            return Err(FramePayloadReadError::Truncated);
+        }
+        remaining -= chunk.bytes.len();
     }
     Ok(())
 }
@@ -204,17 +220,23 @@ pub(super) async fn read_pending_data_chunk(
     recv: &mut quinn::RecvStream,
     read_timeout: Duration,
     pending_data_frame_bytes: &mut usize,
-) -> Result<Option<Bytes>> {
+) -> std::result::Result<Option<Bytes>, FramePayloadReadError> {
     if *pending_data_frame_bytes == 0 {
         return Ok(None);
     }
     let want = (*pending_data_frame_bytes).min(MESSAGE_DATA_CHUNK_BYTES);
-    let chunk = timeout(read_timeout, recv.read_chunk(want, true))
-        .await
-        .map_err(|_| anyhow!("timed out reading DATA frame payload"))??
-        .ok_or_else(|| anyhow!("truncated DATA frame payload"))?;
+    let chunk = match timeout(read_timeout, recv.read_chunk(want, true)).await {
+        Err(_) => {
+            return Err(FramePayloadReadError::Other(anyhow!(
+                "timed out reading DATA frame payload"
+            )));
+        }
+        Ok(Err(err)) => return Err(FramePayloadReadError::Other(err.into())),
+        Ok(Ok(Some(chunk))) => chunk,
+        Ok(Ok(None)) => return Err(FramePayloadReadError::Truncated),
+    };
     if chunk.bytes.is_empty() {
-        return Err(anyhow!("truncated DATA frame payload").into());
+        return Err(FramePayloadReadError::Truncated);
     }
     *pending_data_frame_bytes = (*pending_data_frame_bytes).saturating_sub(chunk.bytes.len());
     Ok(Some(chunk.bytes))
