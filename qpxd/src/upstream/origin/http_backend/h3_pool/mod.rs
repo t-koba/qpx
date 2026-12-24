@@ -66,6 +66,7 @@ struct H3OriginEntry {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct OriginKey {
     connect_authority: String,
+    connect_addrs: Option<std::sync::Arc<[std::net::SocketAddr]>>,
     server_name: String,
     trust_key: Option<String>,
     verify_upstream_cert: bool,
@@ -203,6 +204,7 @@ pub(super) async fn proxy_h3_origin(
     let server_name = origin.tls_server_name()?;
     let key = OriginKey {
         connect_authority,
+        connect_addrs: origin.connect_addrs().map(std::sync::Arc::from),
         server_name,
         trust_key: trust.map(CompiledUpstreamTlsTrust::pool_key),
         verify_upstream_cert,
@@ -300,12 +302,16 @@ async fn connect_h3_origin(
     trust: Option<&CompiledUpstreamTlsTrust>,
     deadline: Instant,
 ) -> Result<H3PooledConnection> {
-    let addresses = h3_dial_phase(
-        deadline,
-        "HTTP/3 upstream DNS resolution timed out",
-        lookup_host(key.connect_authority.as_str()),
-    )
-    .await?;
+    let addresses = match key.connect_addrs.as_deref() {
+        Some(addrs) => addrs.to_vec(),
+        None => h3_dial_phase(
+            deadline,
+            "HTTP/3 upstream DNS resolution timed out",
+            lookup_host(key.connect_authority.as_str()),
+        )
+        .await?
+        .collect::<Vec<_>>(),
+    };
     qpx_core::dial::connect_first_staggered(
         addresses,
         qpx_core::dial::CONNECTION_ATTEMPT_DELAY,

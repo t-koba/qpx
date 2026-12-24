@@ -269,9 +269,15 @@ async fn proxy_h3(
 }
 
 async fn open_plain_http_origin_stream(
+    pinned_addrs: Option<&[std::net::SocketAddr]>,
     connect_authority: &str,
 ) -> Result<pool::PlainHttp1OriginConnection> {
-    let stream = qpx_core::dial::connect_authority_staggered(connect_authority, None).await?;
+    let stream = match pinned_addrs {
+        Some(addrs) if !addrs.is_empty() => {
+            qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), None).await?
+        }
+        _ => qpx_core::dial::connect_authority_staggered(connect_authority, None).await?,
+    };
     let _ = stream.set_nodelay(true);
     Ok(pool::PlainHttp1OriginConnection::new(
         stream,
@@ -297,6 +303,7 @@ async fn proxy_plain_http(
         pools,
         req,
         connect_authority.as_ref(),
+        origin.connect_addrs(),
         host_authority.as_ref(),
         connection_pool,
         response_body_read_timeout,
@@ -356,6 +363,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
     match acquire_https_connection(
         &slot,
         connect_authority.as_str(),
+        origin.connect_addrs(),
         server_name.as_str(),
         verify_upstream_cert,
         trust,

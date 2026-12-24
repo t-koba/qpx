@@ -14,6 +14,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim(
         pools,
         req,
         connect_authority,
+        None,
         host_authority,
         None,
         response_body_read_timeout,
@@ -56,10 +57,12 @@ pub(crate) fn plain_http1_recycler(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn proxy_direct_plain_http1_with_interim_inner(
     pools: &crate::pool::PoolRegistry,
     mut req: OwnerRequest<Body>,
     connect_authority: &str,
+    pinned_addrs: Option<&[std::net::SocketAddr]>,
     host_authority: &str,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
     response_body_read_timeout: Duration,
@@ -79,7 +82,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim_inner(
     };
     let connection = match pooled {
         Some(connection) => connection,
-        None => open_plain_http_origin_stream(connect_authority).await?,
+        None => open_plain_http_origin_stream(pinned_addrs, connect_authority).await?,
     };
     let recycler = plain_http1_recycler(slot, local_target, connection.birth);
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;

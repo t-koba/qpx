@@ -43,6 +43,7 @@ pub(crate) async fn shared_reverse_https_request_with_trust(
     match acquire_https_connection(
         &slot,
         authority.as_str(),
+        None,
         host.as_str(),
         true,
         trust,

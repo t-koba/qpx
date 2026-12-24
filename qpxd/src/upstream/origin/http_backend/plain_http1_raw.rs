@@ -46,7 +46,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
     let active_permit = slot.acquire_active().await?;
     let connection = match take_reusable_plain_http_stream(|| slot.pop_idle()).await {
         Some(connection) => connection,
-        None => open_plain_http_origin_stream(connect_authority).await?,
+        None => open_plain_http_origin_stream(None, connect_authority).await?,
     };
     let recycler = plain_http1_recycler_for_slot(Arc::clone(&slot), connection.birth);
     let mut response = send_http1_request_with_interim_reusable_raw_response(
@@ -92,7 +92,7 @@ pub(super) async fn proxy_bodyless_plain_http1_raw_response_with_interim(
     let (mut connection, reused) = match pooled {
         Some(connection) => (connection, true),
         None => (
-            open_plain_http_origin_stream(connect_authority).await?,
+            open_plain_http_origin_stream(None, connect_authority).await?,
             false,
         ),
     };
@@ -123,7 +123,7 @@ pub(super) async fn proxy_bodyless_plain_http1_raw_response_with_interim(
             if !reused || !is_transport_error(&first_error) {
                 return Err(first_error);
             }
-            let mut connection = open_plain_http_origin_stream(connect_authority).await?;
+            let mut connection = open_plain_http_origin_stream(None, connect_authority).await?;
             connection.write_buf = request_head;
             send_serialized_http1_head_with_interim_reusable_raw_response(
                 connection.stream,
@@ -167,7 +167,7 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
     let (connection, reused) = match stashed.or_else(|| origin.slot.pop_idle()) {
         Some(connection) => (connection, true),
         None => (
-            open_plain_http_origin_stream(origin.connect_authority.as_ref()).await?,
+            open_plain_http_origin_stream(None, origin.connect_authority.as_ref()).await?,
             false,
         ),
     };
@@ -200,7 +200,7 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
     if let Some(sink) = &mut interim_sink {
         sink.retry();
     }
-    let connection = open_plain_http_origin_stream(origin.connect_authority.as_ref()).await?;
+    let connection = open_plain_http_origin_stream(None, origin.connect_authority.as_ref()).await?;
     send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
         connection.stream,
         connection.read_buf,

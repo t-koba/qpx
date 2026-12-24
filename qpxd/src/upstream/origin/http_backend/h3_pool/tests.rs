@@ -79,12 +79,14 @@ fn h3_origin_request_export_preserves_cookie_occurrences_and_sensitivity() {
 fn h3_upstream_origin_key_keeps_authority_and_tls_name_distinct() {
     let a = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
+        connect_addrs: None,
         server_name: "a.example".to_string(),
         trust_key: None,
         verify_upstream_cert: true,
     };
     let b = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
+        connect_addrs: None,
         server_name: "b.example".to_string(),
         trust_key: None,
         verify_upstream_cert: true,
@@ -96,12 +98,14 @@ fn h3_upstream_origin_key_keeps_authority_and_tls_name_distinct() {
 fn h3_upstream_origin_key_keeps_trust_policy_distinct() {
     let a = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
+        connect_addrs: None,
         server_name: "a.example".to_string(),
         trust_key: Some("pin=a".to_string()),
         verify_upstream_cert: true,
     };
     let b = OriginKey {
         connect_authority: "127.0.0.1:443".to_string(),
+        connect_addrs: None,
         server_name: "a.example".to_string(),
         trust_key: Some("pin=b".to_string()),
         verify_upstream_cert: true,

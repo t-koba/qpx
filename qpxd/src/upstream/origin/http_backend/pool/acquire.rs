@@ -161,12 +161,18 @@ pub(super) async fn wait_for_h2_sender(
 }
 
 pub(super) async fn open_https_origin_stream(
+    pinned_addrs: Option<&[std::net::SocketAddr]>,
     connect_authority: &str,
     server_name: &str,
     verify_upstream_cert: bool,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<(BoxTlsStream, bool, UpstreamCertificateInfo)> {
-    let tcp = qpx_core::dial::connect_authority_staggered(connect_authority, None).await?;
+    let tcp = match pinned_addrs {
+        Some(addrs) if !addrs.is_empty() => {
+            qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), None).await?
+        }
+        _ => qpx_core::dial::connect_authority_staggered(connect_authority, None).await?,
+    };
     let _ = tcp.set_nodelay(true);
     connect_client_h2_h1(server_name, tcp, verify_upstream_cert, trust).await
 }
@@ -174,6 +180,7 @@ pub(super) async fn open_https_origin_stream(
 pub(crate) async fn acquire_https_connection(
     slot: &HttpsOriginSlot,
     connect_authority: &str,
+    pinned_addrs: Option<&[std::net::SocketAddr]>,
     server_name: &str,
     verify_upstream_cert: bool,
     trust: Option<&CompiledUpstreamTlsTrust>,
@@ -186,8 +193,14 @@ pub(crate) async fn acquire_https_connection(
     if slot.has_h2_connections()
         && let Some(reservation) = slot.try_reserve_h2_connection()
     {
-        match open_https_origin_stream(connect_authority, server_name, verify_upstream_cert, trust)
-            .await
+        match open_https_origin_stream(
+            pinned_addrs,
+            connect_authority,
+            server_name,
+            verify_upstream_cert,
+            trust,
+        )
+        .await
         {
             Ok((tls, negotiated_h2, upstream_cert)) => {
                 if negotiated_h2 {
@@ -260,9 +273,14 @@ pub(crate) async fn acquire_https_connection(
         }
         H2SlotWaitOutcome::ReuseH1(entry) => return Ok(HttpsConnectionAcquisition::H1(entry)),
     };
-    let (tls, negotiated_h2, upstream_cert) =
-        open_https_origin_stream(connect_authority, server_name, verify_upstream_cert, trust)
-            .await?;
+    let (tls, negotiated_h2, upstream_cert) = open_https_origin_stream(
+        pinned_addrs,
+        connect_authority,
+        server_name,
+        verify_upstream_cert,
+        trust,
+    )
+    .await?;
     if negotiated_h2 {
         let (sender, connection) = crate::http::codec::h2::tuned_h2_client_builder_with(h2_tuning)
             .handshake(tls)

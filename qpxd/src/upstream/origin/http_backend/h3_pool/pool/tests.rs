@@ -41,6 +41,7 @@ async fn dummy_h3_connection(tasks: &mut JoinSet<()>, age: Duration) -> Arc<H3Po
 fn test_origin_key() -> OriginKey {
     OriginKey {
         connect_authority: String::from("127.0.0.1:443"),
+        connect_addrs: None,
         server_name: String::from("example.test"),
         trust_key: None,
         verify_upstream_cert: true,

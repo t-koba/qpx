@@ -208,16 +208,10 @@ impl HttpModuleContext {
         req: OwnerRequest<Body>,
         connect_addrs: Vec<SocketAddr>,
     ) -> Result<OwnerResponse<Body>> {
-        // Policy already validated every candidate; race the TCP connects so
-        // one blackholed family cannot hide a working one, then pin the live
-        // address for the request itself (no re-resolution).
-        let probe = qpx_core::dial::connect_tcp_staggered(
-            connect_addrs.iter().copied(),
-            Some(tokio::time::Instant::now() + self.upstream_options().timeout),
-        )
-        .await?;
-        let connect_addr = probe.peer_addr()?;
-        drop(probe);
+        // Policy already validated every candidate. The candidate list
+        // travels with the origin, so the dial that actually sends the
+        // request staggers over it (no re-resolution, no throwaway probe
+        // connection).
         let uri = req.uri();
         let scheme = uri
             .scheme_str()
@@ -231,10 +225,9 @@ impl HttpModuleContext {
             _ => 443,
         });
         let url = uri.to_string();
-        let origin = OriginEndpoint::discovered(
+        let origin = OriginEndpoint::discovered_pinned(
             url.as_str(),
-            connect_addr.ip().to_string(),
-            connect_addr.port(),
+            &connect_addrs,
             host.to_string(),
             logical_port,
             host.to_string(),

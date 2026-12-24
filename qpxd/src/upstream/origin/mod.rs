@@ -45,6 +45,7 @@ pub struct OriginEndpoint {
     logical_host: Option<String>,
     logical_port: Option<u16>,
     tls_name: Option<String>,
+    connect_addrs: Option<Arc<[std::net::SocketAddr]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -83,6 +84,7 @@ impl OriginEndpoint {
             logical_host: None,
             logical_port: None,
             tls_name: None,
+            connect_addrs: None,
         }
     }
 
@@ -125,7 +127,39 @@ impl OriginEndpoint {
             logical_host: Some(logical_host),
             logical_port: Some(logical_port),
             tls_name: Some(tls_name),
+            connect_addrs: None,
         }
+    }
+
+    /// Pinned-address variant of [`Self::discovered`]: the dial path uses
+    /// only these already-validated addresses (never re-resolves the name)
+    /// and staggers over them, so one blackholed family cannot hide a
+    /// working one. The first address also keys pools/labels as before.
+    pub(crate) fn discovered_pinned(
+        base_upstream: &str,
+        addrs: &[std::net::SocketAddr],
+        logical_host: String,
+        logical_port: u16,
+        tls_name: String,
+    ) -> Self {
+        let (host, port) = addrs
+            .first()
+            .map(|addr| (addr.ip().to_string(), addr.port()))
+            .expect("pinned address list is non-empty");
+        let mut endpoint = Self::discovered(
+            base_upstream,
+            host,
+            port,
+            logical_host,
+            logical_port,
+            tls_name,
+        );
+        endpoint.connect_addrs = Some(Arc::from(addrs));
+        endpoint
+    }
+
+    pub(crate) fn connect_addrs(&self) -> Option<&[std::net::SocketAddr]> {
+        self.connect_addrs.as_deref()
     }
 
     pub(crate) fn label(&self) -> &str {
