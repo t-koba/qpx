@@ -7,7 +7,9 @@ use super::*;
 /// ```
 /// use qpx_core::http_message::OrdinaryHeaderName;
 /// assert!(OrdinaryHeaderName::try_from("X-Trace").is_ok());
+/// assert!("X-Trace".parse::<OrdinaryHeaderName>().is_ok());
 /// assert!(OrdinaryHeaderName::try_from("Content-Length").is_err());
+/// assert!("Content-Length".parse::<OrdinaryHeaderName>().is_err());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OrdinaryHeaderName(pub(super) HeaderName);
@@ -29,13 +31,21 @@ impl TryFrom<HeaderName> for OrdinaryHeaderName {
     }
 }
 
+impl core::str::FromStr for OrdinaryHeaderName {
+    type Err = InvalidOrdinaryHeaderName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| InvalidOrdinaryHeaderName)?
+            .try_into()
+    }
+}
+
 impl TryFrom<&str> for OrdinaryHeaderName {
     type Error = InvalidOrdinaryHeaderName;
 
     fn try_from(name: &str) -> Result<Self, Self::Error> {
-        HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| InvalidOrdinaryHeaderName)?
-            .try_into()
+        name.parse()
     }
 }
 

@@ -1,6 +1,6 @@
 //! Owned HTTP messages for in-domain processing.
 //!
-//! [`Headers`](crate::http_message::Headers) keeps Content-Length behind its typed declaration API. Ordinary
+//! [`Headers`] keeps Content-Length behind its typed declaration API. Ordinary
 //! fields retain `http`'s bytes, sensitivity and per-name occurrence order; they
 //! can only be accessed with a name that cannot denote Content-Length.
 //!
@@ -10,12 +10,12 @@
 //! serializer boundary. Export validates and canonicalizes the declaration; it
 //! does not choose transfer coding or implement method/status body policy.
 //! Responses may also cross a genuine library hook with
-//! [`Response::into_http_for_library`](crate::http_message::Response::into_http_for_library), a lossless transfer without framing checks.
+//! [`Response::into_http_for_library`], a lossless transfer without framing checks.
 //!
 //! This is the ownership primitive, not a claim that all workspace HTTP paths
 //! have migrated. Existing raw-H1 and interim head owners remain independent.
-//! [`HeaderTransferPatch`](crate::http_message::HeaderTransferPatch) and
-//! [`HeaderExpansionPlan`](crate::http_message::HeaderExpansionPlan) provide closed configured
+//! [`HeaderTransferPatch`] and
+//! [`HeaderExpansionPlan`] provide closed configured
 //! effects for future callers; they do not migrate the live pipeline or serialize
 //! request previews.
 

@@ -304,7 +304,7 @@ impl MatchPrefilterIndex {
     ) {
         candidates.resize(self.all.words.len(), 0);
         scratch.resize(self.all.words.len(), 0);
-        candidates.as_mut_slice().copy_from_slice(&self.all.words);
+        candidates.copy_from_slice(&self.all.words);
 
         self.fill_method_mask(scratch.as_mut_slice(), ctx.method);
         bit_and_assign(candidates.as_mut_slice(), scratch.as_slice());
