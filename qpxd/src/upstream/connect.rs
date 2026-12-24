@@ -233,7 +233,8 @@ pub(crate) async fn connect_tunnel_target(
             }
         };
     }
-    let stream = timeout(timeout_dur, TcpStream::connect((host, port))).await??;
+    let stream =
+        crate::upstream::dial::connect_host_staggered(host, port, Some(timeout_dur)).await?;
     let _ = stream.set_nodelay(true);
     let peer_addr = stream.peer_addr().ok();
     Ok(ConnectedTunnel {

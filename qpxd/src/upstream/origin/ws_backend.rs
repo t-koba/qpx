@@ -4,7 +4,6 @@ use qpx_core::http_message::{
     OrdinaryHeaderName, Request as OwnerRequest, Response as OwnerResponse,
 };
 use qpx_http::body::Body;
-use tokio::net::TcpStream;
 use tokio::time::{Duration, timeout};
 use tracing::warn;
 
@@ -106,7 +105,9 @@ async fn proxy_wss(
     let (expected_accept, offered_protocols) =
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
     let client_upgrade = crate::http::protocol::upgrade::on(req.extensions_mut());
-    let tcp = timeout(timeout_dur, TcpStream::connect(connect_authority)).await??;
+    let tcp =
+        crate::upstream::dial::connect_authority_staggered(connect_authority, Some(timeout_dur))
+            .await?;
     let _ = tcp.set_nodelay(true);
     let tls = timeout(
         timeout_dur,

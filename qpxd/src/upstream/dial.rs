@@ -120,6 +120,60 @@ where
     }
 }
 
+/// Staggered TCP connect over already-resolved addresses. With no finite
+/// budget the deadline is a day out, so attempts are bounded only by the
+/// OS per-address connect timeout, matching an unbounded sequential dial.
+pub(crate) async fn connect_tcp_staggered(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    deadline: Option<Instant>,
+) -> Result<tokio::net::TcpStream> {
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
+    connect_first_staggered(
+        addresses,
+        CONNECTION_ATTEMPT_DELAY,
+        deadline,
+        |address| async move { Ok(tokio::net::TcpStream::connect(address).await?) },
+    )
+    .await
+}
+
+/// Resolves `authority` ("host:port") once and staggered-dials the answers,
+/// sharing one deadline across lookup and dial when `timeout` is given.
+pub(crate) async fn connect_authority_staggered(
+    authority: &str,
+    timeout: Option<Duration>,
+) -> Result<tokio::net::TcpStream> {
+    let deadline = timeout.map(|dur| Instant::now() + dur);
+    let addresses = match deadline {
+        Some(deadline) => timeout_at(deadline, tokio::net::lookup_host(authority))
+            .await?
+            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+        None => tokio::net::lookup_host(authority)
+            .await
+            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+    };
+    connect_tcp_staggered(addresses?, deadline).await
+}
+
+/// Resolves `(host, port)` once and staggered-dials the answers, sharing one
+/// deadline across lookup and dial when `timeout` is given.
+pub(crate) async fn connect_host_staggered(
+    host: &str,
+    port: u16,
+    timeout: Option<Duration>,
+) -> Result<tokio::net::TcpStream> {
+    let deadline = timeout.map(|dur| Instant::now() + dur);
+    let addresses = match deadline {
+        Some(deadline) => timeout_at(deadline, tokio::net::lookup_host((host, port)))
+            .await?
+            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+        None => tokio::net::lookup_host((host, port))
+            .await
+            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+    };
+    connect_tcp_staggered(addresses?, deadline).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +224,16 @@ mod tests {
         .unwrap();
         assert_eq!(connected, live);
         assert!(started.elapsed() < Duration::from_millis(150));
+    }
+
+    #[tokio::test]
+    async fn authority_dial_connects_to_a_live_listener() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = listener.local_addr().unwrap().to_string();
+        let stream = connect_authority_staggered(&authority, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap().to_string(), authority);
     }
 
     #[tokio::test]

@@ -15,7 +15,6 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use qpx_http::tls::builder::connect_client_http1;
 use std::time::Duration;
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::warn;
 use url::Url;
@@ -265,10 +264,11 @@ pub(crate) async fn open_upstream_proxy_sender(
     trust: Option<&CompiledUpstreamTlsTrust>,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let tcp = match timeout_dur {
-        Some(dur) => timeout(dur, TcpStream::connect(endpoint.authority.as_str())).await??,
-        None => TcpStream::connect(endpoint.authority.as_str()).await?,
-    };
+    let tcp = crate::upstream::dial::connect_authority_staggered(
+        endpoint.authority.as_str(),
+        timeout_dur,
+    )
+    .await?;
     match endpoint.scheme {
         UpstreamProxyScheme::Http => {
             let (sender, conn) = match timeout_dur {
@@ -344,10 +344,7 @@ pub(crate) async fn open_http1_sender(
     context: &str,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let stream = match timeout_dur {
-        Some(dur) => timeout(dur, TcpStream::connect(authority)).await??,
-        None => TcpStream::connect(authority).await?,
-    };
+    let stream = crate::upstream::dial::connect_authority_staggered(authority, timeout_dur).await?;
     let (sender, conn) = match timeout_dur {
         Some(dur) => {
             timeout(

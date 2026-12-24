@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::Instant;
-use tokio::net::TcpStream;
 use tracing::warn;
 
 use crate::http::codec::h2::H2TransportTuning;
@@ -167,7 +166,7 @@ pub(super) async fn open_https_origin_stream(
     verify_upstream_cert: bool,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<(BoxTlsStream, bool, UpstreamCertificateInfo)> {
-    let tcp = TcpStream::connect(connect_authority).await?;
+    let tcp = crate::upstream::dial::connect_authority_staggered(connect_authority, None).await?;
     let _ = tcp.set_nodelay(true);
     connect_client_h2_h1(server_name, tcp, verify_upstream_cert, trust).await
 }

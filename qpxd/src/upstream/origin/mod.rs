@@ -9,7 +9,7 @@ mod ipc_backend;
 mod ws_backend;
 
 #[cfg(feature = "http3")]
-pub(crate) use dns::resolve_upstream_socket_addr;
+pub(crate) use dns::resolve_upstream_socket_addrs;
 pub(crate) use dns::{
     discover_origin_endpoints, dns_query_timeout, dns_ttl_fallback, nameserver_cache_ttl,
 };

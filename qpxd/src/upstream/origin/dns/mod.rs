@@ -218,20 +218,24 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
 }
 
 #[cfg(feature = "http3")]
-pub(crate) async fn resolve_upstream_socket_addr(
+pub(crate) async fn resolve_upstream_socket_addrs(
     upstream: &str,
     default_port: u16,
     resolve_timeout: Duration,
-) -> Result<SocketAddr> {
+) -> Result<Vec<SocketAddr>> {
     let parsed = parse_origin_target(upstream)?;
     let port = parsed
         .port
         .or_else(|| parsed.scheme.as_deref().map(default_port_for_scheme))
         .unwrap_or(default_port);
-    let mut addrs = timeout(resolve_timeout, lookup_host((parsed.host.as_str(), port))).await??;
-    addrs
-        .next()
-        .ok_or_else(|| anyhow!("failed to resolve upstream address: {}", upstream))
+    let addrs: Vec<SocketAddr> =
+        timeout(resolve_timeout, lookup_host((parsed.host.as_str(), port)))
+            .await??
+            .collect();
+    if addrs.is_empty() {
+        return Err(anyhow!("failed to resolve upstream address: {}", upstream));
+    }
+    Ok(addrs)
 }
 
 fn clamp_refresh_delay(delay: Duration, config: &UpstreamDiscoveryConfig) -> Duration {

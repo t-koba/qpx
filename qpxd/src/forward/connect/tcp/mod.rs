@@ -432,10 +432,11 @@ pub(crate) async fn open_direct_connect_tcp_stream(
         .await
         .context("CONNECT-TCP target resolution timed out")?
         .context("CONNECT-TCP target resolution failed")?;
-    let Some(target) = addresses
+    let targets: Vec<_> = addresses
         .into_iter()
-        .find(|addr| allowed.is_empty() || allowed.iter().any(|cidr| cidr.contains(&addr.ip())))
-    else {
+        .filter(|addr| allowed.is_empty() || allowed.iter().any(|cidr| cidr.contains(&addr.ip())))
+        .collect();
+    if targets.is_empty() {
         return if allowed.is_empty() {
             Err(anyhow!(
                 "CONNECT-TCP target resolution returned no addresses"
@@ -443,11 +444,13 @@ pub(crate) async fn open_direct_connect_tcp_stream(
         } else {
             Ok(None)
         };
-    };
-    let stream = timeout(upstream_timeout, tokio::net::TcpStream::connect(target))
-        .await
-        .context("CONNECT-TCP connect timed out")?
-        .context("CONNECT-TCP connect failed")?;
+    }
+    let stream = crate::upstream::dial::connect_tcp_staggered(
+        targets,
+        Some(tokio::time::Instant::now() + upstream_timeout),
+    )
+    .await
+    .context("CONNECT-TCP connect failed")?;
     let _ = stream.set_nodelay(true);
     Ok(Some(stream))
 }

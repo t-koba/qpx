@@ -209,10 +209,10 @@ impl TlsPassthroughUpstream<'_> {
             guard,
         } = self;
         let addr = endpoint.origin.connect_authority(443)?;
-        let dial = timeout(limit, tokio::net::TcpStream::connect(addr)).await;
+        let dial = crate::upstream::dial::connect_authority_staggered(&addr, Some(limit)).await;
         // Passthrough has no HTTP response boundary. Count the dial, not relay lifetime.
         if let Some(probe) = guard.as_ref().and_then(|guard| guard.probe) {
-            if matches!(dial, Ok(Ok(_))) {
+            if dial.is_ok() {
                 endpoint.mark_response_success(Some(probe), &policy.lifecycle);
             } else {
                 endpoint.mark_failure(&policy.health);
@@ -223,7 +223,7 @@ impl TlsPassthroughUpstream<'_> {
         // tunnel does not pin `max_probes` for its whole lifetime; the relay
         // below continues untracked.
         drop(guard);
-        Ok(dial??)
+        dial
     }
 }
 

@@ -11,7 +11,6 @@ use hyper::Response;
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
-use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant, timeout};
 
 pub(crate) async fn send_via_upstream_proxy(
@@ -227,7 +226,8 @@ async fn open_upstream_proxy_stream(
     endpoint: &UpstreamProxyEndpoint,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<qpx_http::tls::builder::BoxTlsStream> {
-    let tcp = TcpStream::connect(endpoint.authority.as_str()).await?;
+    let tcp = crate::upstream::dial::connect_authority_staggered(endpoint.authority.as_str(), None)
+        .await?;
     let _ = tcp.set_nodelay(true);
     match endpoint.scheme {
         UpstreamProxyScheme::Http => Ok(Box::new(tcp)),

@@ -80,8 +80,10 @@ pub(crate) async fn run_http3_passthrough(
     } = runtime;
     let mut upstream_addrs = Vec::with_capacity(upstreams.len());
     for upstream in upstreams {
-        upstream_addrs.push(
-            crate::upstream::origin::resolve_upstream_socket_addr(
+        // Packet relay has no dial to stagger; flatten every resolved
+        // address so sessions spread over the upstream's whole answer.
+        upstream_addrs.extend(
+            crate::upstream::origin::resolve_upstream_socket_addrs(
                 &upstream,
                 443,
                 upstream_resolve_timeout,
