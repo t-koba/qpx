@@ -681,3 +681,76 @@ async fn read_frame_raw_buffered(
         buf.extend_from_slice(chunk.as_ref());
     }
 }
+
+#[tokio::test]
+async fn stalled_handshake_is_bounded_by_connection_age_cap() -> Result<()> {
+    #[derive(Clone)]
+    struct StallProbe(tokio::sync::mpsc::Sender<()>);
+
+    impl RequestHandler for StallProbe {
+        fn settings(&self) -> Settings {
+            Settings {
+                max_connection_duration: Some(Duration::from_millis(250)),
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _: Request,
+            _: ConnectionInfo,
+            _: RequestStream,
+        ) -> H3Result<()> {
+            let _ = self.0.try_send(());
+            Ok(())
+        }
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (addr, client_config, server_task) = start_server(StallProbe(tx)).await?;
+
+    // Relay between client and server that forwards client packets but
+    // drops everything the server sends back, so the handshake stalls
+    // after the server has accepted the connection.
+    let relay = tokio::net::UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+    let relay_addr = relay.local_addr()?;
+    let relay_task = tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        loop {
+            let Ok((n, peer)) = relay.recv_from(&mut buf).await else {
+                break;
+            };
+            if peer == addr {
+                continue;
+            }
+            let _ = relay.send_to(&buf[..n], addr).await;
+        }
+    });
+
+    let mut client_endpoint = quinn::Endpoint::client(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    client_endpoint.set_default_client_config(client_config);
+    let connecting = client_endpoint.connect(relay_addr, "localhost")?;
+    let client_task = tokio::spawn(async move {
+        let _ = connecting.await;
+    });
+
+    let started = std::time::Instant::now();
+    let joined = timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("stalled handshake must be bounded by the connection age cap");
+    let elapsed = started.elapsed();
+    relay_task.abort();
+    client_task.abort();
+    drop(client_endpoint);
+
+    joined.expect("serve_connection task panicked")?;
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "stalled handshake resolved before the age cap: {elapsed:?}"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "stalled handshake must serve nothing"
+    );
+    Ok(())
+}
