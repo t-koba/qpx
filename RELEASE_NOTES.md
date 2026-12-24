@@ -18,6 +18,8 @@
   challenge); `http3.connect_tcp_enabled` selects only its HTTP/3 transport (automatic by
   default).
 - `runtime.h3_request_body_drain` is applied on the HTTP/3 served path again: when a response finishes before the request body is fully read, `abort` stops the stream sending at once, `bounded` (the default) drains the remainder under `max_concurrent` and `timeout_ms`, and `best_effort` drains under the timeout without the concurrency bound. Drains emit the `qpx_h3_request_body_drain*` metrics.
+- HTTP/3 forward requests, CONNECT requests, and reverse-termination requests
+  share the same 128-field header limit; excess fields are rejected.
 - CONNECT-TCP requests must use the draft `/.well-known/masque/tcp/{target_host}/{target_port}/`
   template or a configured `uri_template`; the legacy `?target_host=...&target_port=...` query
   target form is no longer accepted.
