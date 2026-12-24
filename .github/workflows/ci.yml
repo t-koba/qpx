@@ -669,11 +669,9 @@ jobs:
           chmod +x "$binary"
           mkdir -p target/release
           cp "$binary" target/release/qpxd
-      - name: verify comparison binary toolchain
+      - name: verify comparison binary toolchains match
         run: |
-          rustc -Vv > "$RUNNER_TEMP/perf-rustc-vv.txt"
-          diff -u "$RUNNER_TEMP/perf-rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-current-candidate/rustc-vv.txt"
-          diff -u "$RUNNER_TEMP/perf-rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-previous-release/rustc-vv.txt"
+          diff -u "$RUNNER_TEMP/qpx-perf-current-candidate/rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-previous-release/rustc-vv.txt"
       - name: record current qpxd ELF section sizes
         continue-on-error: true
         run: |
@@ -806,11 +804,9 @@ jobs:
           chmod +x "$binary"
           mkdir -p target/release
           cp "$binary" target/release/qpxd
-      - name: verify comparison binary toolchain
+      - name: verify comparison binary toolchains match
         run: |
-          rustc -Vv > "$RUNNER_TEMP/perf-rustc-vv.txt"
-          diff -u "$RUNNER_TEMP/perf-rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-current-candidate/rustc-vv.txt"
-          diff -u "$RUNNER_TEMP/perf-rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-previous-release/rustc-vv.txt"
+          diff -u "$RUNNER_TEMP/qpx-perf-current-candidate/rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-previous-release/rustc-vv.txt"
       - name: external http2 comparison bench
         id: external_http2_comparison_bench
         continue-on-error: true

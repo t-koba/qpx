@@ -304,6 +304,13 @@ require .github/workflows/ci.yml 'id: external_proxy_comparison_bench'
 require .github/workflows/ci.yml 'check performance policy fixtures'
 require .github/workflows/ci.yml 'id: external_http2_comparison_bench'
 require .github/workflows/ci.yml 'QPX_PREVIOUS_SOURCE_SHA'
+comparison_toolchain_check='diff -u "$RUNNER_TEMP/qpx-perf-current-candidate/rustc-vv.txt" "$RUNNER_TEMP/qpx-perf-previous-release/rustc-vv.txt"'
+comparison_toolchain_check_count=$(grep -Fc -- "$comparison_toolchain_check" .github/workflows/ci.yml || true)
+if [ "$comparison_toolchain_check_count" -ne 2 ]; then
+  echo "ci acceptance gate expected two comparison-binary toolchain checks, found ${comparison_toolchain_check_count}" >&2
+  exit 1
+fi
+reject .github/workflows/ci.yml 'diff -u "$RUNNER_TEMP/perf-rustc-vv.txt"'
 require .github/workflows/ci.yml 'id: external_long_streaming_comparison_bench'
 require .github/workflows/ci.yml 'id: enforce_streaming_performance_objectives'
 require .github/workflows/ci.yml 'id: allocation_profile'
