@@ -18,6 +18,10 @@ impl<I> PrefixedIo<I> {
         Self { inner, prefix }
     }
 
+    pub fn inner(&self) -> &I {
+        &self.inner
+    }
+
     pub fn into_inner_with_leading_prefix(self, leading: Bytes) -> (I, Bytes) {
         let remaining = self.prefix;
         if remaining.is_empty() {
@@ -30,6 +34,23 @@ impl<I> PrefixedIo<I> {
         combined.extend_from_slice(&leading);
         combined.extend_from_slice(&remaining);
         (self.inner, combined.freeze())
+    }
+}
+
+impl PrefixedIo<tokio::net::TcpStream> {
+    /// True when the peer has already closed (FIN or RST queued) behind any
+    /// buffered prefix bytes, so spending a TLS handshake on the buffered
+    /// ClientHello would only waste the crypto. Buffered prefix bytes were
+    /// already read from the socket; an EOF on the inner stream therefore
+    /// means the peer is gone regardless of the prefix. Data ready, no
+    /// data yet, and an empty prefix with data still queued all read as
+    /// "not closed": the handshake proceeds untouched.
+    pub async fn peer_already_closed(&self) -> bool {
+        let mut buf = [0u8; 1];
+        matches!(
+            tokio::time::timeout(std::time::Duration::ZERO, self.inner.peek(&mut buf)).await,
+            Ok(Ok(0)) | Ok(Err(_))
+        )
     }
 }
 
@@ -98,6 +119,71 @@ mod tests {
 
         assert_eq!(consumed, *b"ab");
         assert_eq!(prefix, b"12cdef"[..]);
+    }
+
+    async fn accepted_prefixed_pair(prefix: Bytes) -> (TcpStream, PrefixedIo<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("listener address");
+        let connect = TcpStream::connect(address);
+        let accept = listener.accept();
+        let (client, accepted) = tokio::join!(connect, accept);
+        let client = client.expect("connect");
+        let (server, _) = accepted.expect("accept");
+        (client, PrefixedIo::new(server, prefix))
+    }
+
+    async fn eventually_closed(prefixed: &PrefixedIo<TcpStream>) -> bool {
+        for _ in 0..40 {
+            if prefixed.peer_already_closed().await {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        prefixed.peer_already_closed().await
+    }
+
+    #[tokio::test]
+    async fn peer_closed_behind_buffered_prefix_is_detected() {
+        use tokio::io::AsyncWriteExt;
+
+        // Mirror the listener flow: the ClientHello bytes are read off the
+        // socket into the prefix, then the peer half-closes behind them.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("listener address");
+        let mut client = TcpStream::connect(address).await.expect("connect");
+        let (mut server, _) = listener.accept().await.expect("accept");
+        client.write_all(b"hello").await.expect("send");
+        let mut peeked = [0u8; 5];
+        server.read_exact(&mut peeked).await.expect("peek read");
+        client.shutdown().await.expect("half-close");
+        let prefixed = PrefixedIo::new(server, Bytes::copy_from_slice(&peeked));
+
+        assert!(eventually_closed(&prefixed).await);
+    }
+
+    #[tokio::test]
+    async fn peer_closed_without_data_is_detected() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut client, prefixed) = accepted_prefixed_pair(Bytes::new()).await;
+        client.shutdown().await.expect("half-close");
+
+        assert!(eventually_closed(&prefixed).await);
+    }
+
+    #[tokio::test]
+    async fn open_peer_is_not_reported_closed() {
+        use tokio::io::AsyncWriteExt;
+
+        // Data queued behind the prefix, peer still open.
+        let (mut client, prefixed) = accepted_prefixed_pair(Bytes::from_static(b"hello")).await;
+        client.write_all(b"hello").await.expect("send");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!prefixed.peer_already_closed().await);
+
+        // No data yet, peer still open.
+        let (_idle_client, idle_prefixed) = accepted_prefixed_pair(Bytes::new()).await;
+        assert!(!idle_prefixed.peer_already_closed().await);
     }
 
     #[tokio::test]

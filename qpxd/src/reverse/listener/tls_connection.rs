@@ -371,6 +371,13 @@ where
     }
 }
 
+/// True when the peer already closed behind the buffered ClientHello, so
+/// the TLS handshake below would only spend crypto on a departed client.
+#[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
+async fn peer_already_closed(stream: &PrefixedIo<PrefixedIo<TcpStream>>) -> bool {
+    stream.inner().peer_already_closed().await
+}
+
 #[cfg(feature = "tls-rustls")]
 async fn handle_tls_connection(
     stream: PrefixedIo<TcpStream>,
@@ -393,6 +400,9 @@ async fn handle_tls_connection(
         acceptor,
         tls_accept_timeout,
     } = prepared;
+    if peer_already_closed(&stream).await {
+        return Ok(());
+    }
     let tls_stream = timeout(tls_accept_timeout, acceptor.accept(stream)).await??;
     let negotiated_h2 = tls_stream
         .get_ref()
@@ -453,6 +463,9 @@ async fn handle_tls_connection(
         acceptor,
         tls_accept_timeout,
     } = prepared;
+    if peer_already_closed(&stream).await {
+        return Ok(());
+    }
     let tls_stream = timeout(tls_accept_timeout, acceptor.accept(stream, sni.as_deref())).await??;
     let negotiated_alpn = tls_stream
         .get_ref()
