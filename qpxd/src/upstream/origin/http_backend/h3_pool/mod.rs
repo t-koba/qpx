@@ -312,13 +312,19 @@ async fn connect_h3_origin(
         .await?
         .collect::<Vec<_>>(),
     };
-    qpx_core::dial::connect_first_staggered(
+    match qpx_core::dial::connect_first_staggered(
         addresses,
         qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |upstream_addr| connect_h3_origin_at(key, trust, upstream_addr, deadline),
     )
     .await
+    {
+        Ok(connection) => Ok(connection),
+        Err(qpx_core::dial::DialError::Failed(error)) => Err(error),
+        Err(qpx_core::dial::DialError::TimedOut(error)) => Err(anyhow::Error::new(error)),
+        Err(qpx_core::dial::DialError::NoAddress) => Err(anyhow!("no address to connect to")),
+    }
 }
 
 async fn connect_h3_origin_at(

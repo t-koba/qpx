@@ -71,12 +71,11 @@ async fn connect_backend(
             let addr = format!("{}:{}", host, port);
             let stream = qpx_core::dial::connect_authority_staggered(&addr, Some(timeout_dur))
                 .await
-                .map_err(|err| {
-                    if err.downcast_ref::<qpx_core::dial::DialTimedOut>().is_some() {
+                .map_err(|err| match err {
+                    qpx_core::dial::DialError::TimedOut(_) => {
                         anyhow!("IPC connect timeout: {}", addr)
-                    } else {
-                        err
                     }
+                    err => anyhow::Error::new(err),
                 })?;
             let _ = stream.set_nodelay(true);
             Ok(PooledIpcConnection {

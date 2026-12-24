@@ -5,15 +5,14 @@
 //! and each next attempt starts after a short delay while earlier attempts
 //! keep running; the first success wins and drops the rest.
 
-use anyhow::{Result, anyhow};
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use std::error::Error;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-/// The dial deadline expired before any attempt connected. Callers
-/// classify this by downcast instead of matching the message text.
+/// The dial deadline expired before any attempt connected.
 #[derive(Debug)]
 pub struct DialTimedOut(pub Option<SocketAddr>);
 
@@ -27,6 +26,41 @@ impl std::fmt::Display for DialTimedOut {
 }
 
 impl std::error::Error for DialTimedOut {}
+
+/// Failure to resolve or establish a connection across the supplied addresses.
+///
+/// `Failed` retains the resolver or attempt error type, `TimedOut` identifies
+/// expiry of the shared deadline, and `NoAddress` identifies an empty address
+/// set. This type implements [`std::error::Error`] when `E` does.
+#[derive(Debug)]
+pub enum DialError<E> {
+    /// The resolver or caller supplied no addresses.
+    NoAddress,
+    /// The shared deadline expired during lookup or a connection attempt.
+    TimedOut(DialTimedOut),
+    /// The resolver or last connection attempt returned an error.
+    Failed(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for DialError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAddress => f.write_str("no address to connect to"),
+            Self::TimedOut(error) => write!(f, "{error}"),
+            Self::Failed(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl<E: Error + 'static> Error for DialError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::NoAddress => None,
+            Self::TimedOut(error) => Some(error),
+            Self::Failed(error) => Some(error),
+        }
+    }
+}
 
 /// The recommended delay between starting attempts (RFC 8305 section 5).
 pub const CONNECTION_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
@@ -78,17 +112,19 @@ pub fn interleave_addresses(addresses: impl IntoIterator<Item = SocketAddr>) -> 
 /// A started attempt keeps running while the next one starts, and a failed
 /// attempt only removes itself. The delay shrinks so that an attempt starts
 /// before an equal share of the remaining budget could be spent, and every
-/// attempt is bounded by `deadline`. When none succeeds, the last error is
-/// returned.
-pub async fn connect_first_staggered<T, F, Fut>(
+/// attempt is bounded by `deadline`. An empty address set returns
+/// [`DialError::NoAddress`]; otherwise the final failure is carried by
+/// [`DialError::Failed`] or [`DialError::TimedOut`].
+pub async fn connect_first_staggered<T, E, F, Fut>(
     addresses: impl IntoIterator<Item = SocketAddr>,
     attempt_delay: Duration,
     deadline: Instant,
     attempt: F,
-) -> Result<T>
+) -> std::result::Result<T, DialError<E>>
 where
+    E: std::fmt::Debug + std::fmt::Display + Send + Sync + 'static,
     F: Fn(SocketAddr) -> Fut,
-    Fut: Future<Output = Result<T>>,
+    Fut: Future<Output = std::result::Result<T, E>>,
 {
     let mut addresses = interleave_addresses(addresses).into_iter();
     let mut left = addresses.len();
@@ -109,14 +145,15 @@ where
             let future = attempt(address);
             pending.push(async move {
                 match timeout_at(deadline, future).await {
-                    Ok(result) => result,
-                    Err(_) => Err(anyhow::Error::new(DialTimedOut(Some(address)))),
+                    Ok(Ok(value)) => Ok(value),
+                    Ok(Err(error)) => Err(DialError::Failed(error)),
+                    Err(_) => Err(DialError::TimedOut(DialTimedOut(Some(address)))),
                 }
             });
         }
         if pending.is_empty() {
             if left == 0 || Instant::now() >= deadline {
-                return Err(last_error.unwrap_or_else(|| anyhow!("no address to connect to")));
+                return Err(last_error.unwrap_or(DialError::NoAddress));
             }
             // Nothing is running, so a failed attempt must not delay the rest.
             next_start = Instant::now();
@@ -148,15 +185,33 @@ pub async fn connect_tcp_at(address: SocketAddr) -> std::io::Result<tokio::net::
 pub async fn connect_tcp_staggered(
     addresses: impl IntoIterator<Item = SocketAddr>,
     deadline: Option<Instant>,
-) -> Result<tokio::net::TcpStream> {
+) -> std::result::Result<tokio::net::TcpStream, DialError<std::io::Error>> {
     let deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
     connect_first_staggered(
         addresses,
         CONNECTION_ATTEMPT_DELAY,
         deadline,
-        |address| async move { Ok(tokio::net::TcpStream::connect(address).await?) },
+        tokio::net::TcpStream::connect,
     )
     .await
+}
+
+async fn resolve_addresses<I, F>(
+    lookup: F,
+    deadline: Option<Instant>,
+) -> std::result::Result<Vec<SocketAddr>, DialError<std::io::Error>>
+where
+    I: IntoIterator<Item = SocketAddr>,
+    F: Future<Output = std::io::Result<I>>,
+{
+    let addresses = match deadline {
+        Some(deadline) => timeout_at(deadline, lookup)
+            .await
+            .map_err(|_| DialError::TimedOut(DialTimedOut(None)))?
+            .map_err(DialError::Failed)?,
+        None => lookup.await.map_err(DialError::Failed)?,
+    };
+    Ok(addresses.into_iter().collect())
 }
 
 /// Resolves `authority` ("host:port") once and staggered-dials the answers,
@@ -164,20 +219,10 @@ pub async fn connect_tcp_staggered(
 pub async fn connect_authority_staggered(
     authority: &str,
     timeout: Option<Duration>,
-) -> Result<tokio::net::TcpStream> {
+) -> std::result::Result<tokio::net::TcpStream, DialError<std::io::Error>> {
     let deadline = timeout.map(|dur| Instant::now() + dur);
-    let addresses: Result<Vec<SocketAddr>> = match deadline {
-        Some(deadline) => timeout_at(deadline, tokio::net::lookup_host(authority))
-            .await
-            .map_err(|_| anyhow::Error::new(DialTimedOut(None)))?
-            .map_err(anyhow::Error::from)
-            .map(|addrs| addrs.collect()),
-        None => tokio::net::lookup_host(authority)
-            .await
-            .map_err(anyhow::Error::from)
-            .map(|addrs| addrs.collect()),
-    };
-    connect_tcp_staggered(addresses?, deadline).await
+    let addresses = resolve_addresses(tokio::net::lookup_host(authority), deadline).await?;
+    connect_tcp_staggered(addresses, deadline).await
 }
 
 /// Resolves `(host, port)` once and staggered-dials the answers, sharing one
@@ -186,20 +231,10 @@ pub async fn connect_host_staggered(
     host: &str,
     port: u16,
     timeout: Option<Duration>,
-) -> Result<tokio::net::TcpStream> {
+) -> std::result::Result<tokio::net::TcpStream, DialError<std::io::Error>> {
     let deadline = timeout.map(|dur| Instant::now() + dur);
-    let addresses: Result<Vec<SocketAddr>> = match deadline {
-        Some(deadline) => timeout_at(deadline, tokio::net::lookup_host((host, port)))
-            .await
-            .map_err(|_| anyhow::Error::new(DialTimedOut(None)))?
-            .map_err(anyhow::Error::from)
-            .map(|addrs| addrs.collect()),
-        None => tokio::net::lookup_host((host, port))
-            .await
-            .map_err(anyhow::Error::from)
-            .map(|addrs| addrs.collect()),
-    };
-    connect_tcp_staggered(addresses?, deadline).await
+    let addresses = resolve_addresses(tokio::net::lookup_host((host, port)), deadline).await?;
+    connect_tcp_staggered(addresses, deadline).await
 }
 
 #[cfg(test)]
@@ -245,7 +280,7 @@ mod tests {
                 if address == stalled {
                     std::future::pending::<()>().await;
                 }
-                Ok(address)
+                Ok::<_, std::io::Error>(address)
             },
         )
         .await
@@ -271,23 +306,61 @@ mod tests {
             vec![addr("192.0.2.1:443"), addr("[2001:db8::1]:443")],
             Duration::from_millis(10),
             started + Duration::from_millis(50),
-            |_| async { std::future::pending::<Result<SocketAddr>>().await },
+            |_| async { std::future::pending::<std::io::Result<SocketAddr>>().await },
         )
         .await;
-        let error = result.unwrap_err();
-        assert!(error.downcast_ref::<DialTimedOut>().is_some());
+        assert!(matches!(
+            result,
+            Err(DialError::TimedOut(DialTimedOut(Some(_))))
+        ));
         assert!(started.elapsed() >= Duration::from_millis(50));
     }
 
     #[tokio::test]
+    async fn empty_address_list_is_typed() {
+        let result = connect_first_staggered(
+            Vec::<SocketAddr>::new(),
+            Duration::from_millis(10),
+            Instant::now() + Duration::from_millis(100),
+            |_| async { Ok::<_, std::io::Error>(()) },
+        )
+        .await;
+        assert!(matches!(result, Err(DialError::NoAddress)));
+    }
+
+    #[test]
+    fn failed_dial_exposes_the_attempt_error_as_its_source() {
+        let error = DialError::Failed(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "upstream refused",
+        ));
+        assert_eq!(
+            std::error::Error::source(&error)
+                .expect("failed dial should expose its attempt error")
+                .to_string(),
+            "upstream refused"
+        );
+    }
+
+    #[tokio::test]
     async fn a_failing_attempt_returns_its_error_when_nothing_connects() {
-        let result: Result<()> = connect_first_staggered(
+        let result: std::result::Result<(), DialError<std::io::Error>> = connect_first_staggered(
             vec![addr("192.0.2.1:443")],
             Duration::from_millis(10),
             Instant::now() + Duration::from_millis(100),
-            |address| async move { Err(anyhow!("refused by {address}")) },
+            |address| async move {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    format!("refused by {address}"),
+                ))
+            },
         )
         .await;
-        assert_eq!(result.unwrap_err().to_string(), "refused by 192.0.2.1:443");
+        match result {
+            Err(DialError::Failed(error)) => {
+                assert_eq!(error.to_string(), "refused by 192.0.2.1:443");
+            }
+            other => panic!("unexpected dial result: {other:?}"),
+        }
     }
 }

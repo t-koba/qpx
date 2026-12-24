@@ -93,6 +93,7 @@
 
 ## Configuration and operations
 
+- qpx-core's staggered-dial APIs report empty address sets, deadline expiry, and resolver or connection failures with typed errors; standard error sources retain the underlying failure.
 - `qpxd schema` now prints the schema generated from the configuration types themselves: the same draft 2020-12 document with shared types under `$defs`, carrying each type's own bounds and descriptions.
 - The generated schema now publishes the loader's numeric bounds for cache sizes and
   TTLs, response status ranges and endpoint lifecycle timings, so schema validation

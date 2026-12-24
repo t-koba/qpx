@@ -234,13 +234,23 @@ async fn connect_qpx_h3_upstream_session(
     if addresses.is_empty() {
         return Err(anyhow!("failed to resolve qpx-h3 upstream"));
     }
-    let (endpoint, connection) = qpx_core::dial::connect_first_staggered(
+    let (endpoint, connection) = match qpx_core::dial::connect_first_staggered(
         addresses,
         qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |upstream_addr| connect_qpx_h3_upstream_at(key, trust, upstream_addr, deadline),
     )
-    .await?;
+    .await
+    {
+        Ok(connection) => connection,
+        Err(qpx_core::dial::DialError::Failed(error)) => return Err(error),
+        Err(qpx_core::dial::DialError::TimedOut(error)) => {
+            return Err(anyhow::Error::new(error));
+        }
+        Err(qpx_core::dial::DialError::NoAddress) => {
+            return Err(anyhow!("no address to connect to"));
+        }
+    };
     crate::http3::quic::enforce_h3_connection_trust(&connection, &key.connect_host, trust)?;
     qpx_h3::ClientSession::new(
         endpoint,

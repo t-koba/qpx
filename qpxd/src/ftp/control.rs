@@ -74,12 +74,9 @@ impl FtpDeadline {
         let deadline = tokio::time::Instant::now() + self.remaining()?;
         qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), Some(deadline))
             .await
-            .map_err(|err| {
-                if err.downcast_ref::<qpx_core::dial::DialTimedOut>().is_some() {
-                    anyhow::Error::new(OperationTimedOut)
-                } else {
-                    err
-                }
+            .map_err(|err| match err {
+                qpx_core::dial::DialError::TimedOut(_) => anyhow::Error::new(OperationTimedOut),
+                err => anyhow::Error::new(err),
             })
     }
 }

@@ -84,11 +84,7 @@ pub(crate) async fn connect_via_upstream(
         addresses,
         qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
-        |address| async move {
-            qpx_core::dial::connect_tcp_at(address)
-                .await
-                .map_err(anyhow::Error::from)
-        },
+        qpx_core::dial::connect_tcp_at,
     )
     .await
     {
@@ -99,7 +95,7 @@ pub(crate) async fn connect_via_upstream(
         }
         Err(err) => {
             upstream.mark_connect_error();
-            return Err(err);
+            return Err(anyhow::Error::new(err));
         }
     };
     let _ = tcp.set_nodelay(true);

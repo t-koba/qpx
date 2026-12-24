@@ -105,16 +105,13 @@ async fn connect_extended_upstream_addrs_with(
     // (for example a SYN blackhole): the next attempt starts after a short
     // delay while earlier ones keep running, and all of them are bounded by
     // the overall budget.
-    qpx_core::dial::connect_first_staggered(
+    Ok(qpx_core::dial::connect_first_staggered(
         addrs,
         qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         Instant::now() + timeout_dur,
-        |addr| {
-            let attempt = connect(addr);
-            async move { attempt.await.map_err(anyhow::Error::from) }
-        },
+        connect,
     )
-    .await
+    .await?)
 }
 
 pub(super) async fn open_upstream_h2_extended_connect_stream(

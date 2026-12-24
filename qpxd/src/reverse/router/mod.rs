@@ -223,7 +223,7 @@ impl TlsPassthroughUpstream<'_> {
         // tunnel does not pin `max_probes` for its whole lifetime; the relay
         // below continues untracked.
         drop(guard);
-        dial
+        Ok(dial?)
     }
 }
 
