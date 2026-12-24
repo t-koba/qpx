@@ -31,11 +31,7 @@ pub(in crate::forward) fn validate_h3_connect_pseudo_headers(
     authority_port: u16,
     protocol: H3ConnectProtocol,
 ) -> Result<()> {
-    if headers.field_count() > crate::http3::codec::H3_MAX_HEADER_COUNT {
-        return Err(anyhow!(
-            "HTTP/3 request header fields exceeded configured limits"
-        ));
-    }
+    crate::http3::codec::check_h3_header_count(headers.field_count())?;
     if req_head.method() != ::http::Method::CONNECT {
         return Err(anyhow!("CONNECT method required"));
     }

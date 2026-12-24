@@ -71,6 +71,15 @@ pub(crate) fn sanitize_interim_response_for_h3(
 // knob for stricter limits.
 pub(crate) const H3_MAX_HEADER_COUNT: usize = 128;
 
+pub(crate) fn check_h3_header_count(count: usize) -> Result<()> {
+    if count > H3_MAX_HEADER_COUNT {
+        return Err(anyhow!(
+            "HTTP/3 request header fields exceeded configured limits"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedH3ResponseHead {
     pub(crate) head: Http1Response<()>,

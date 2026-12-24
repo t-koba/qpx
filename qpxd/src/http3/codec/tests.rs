@@ -309,6 +309,17 @@ fn h3_header_count_cap_matches_edge_caps() {
 }
 
 #[test]
+fn h3_header_count_accepts_the_ceiling_and_rejects_one_over() {
+    super::check_h3_header_count(H3_MAX_HEADER_COUNT).expect("the transport ceiling is allowed");
+    assert_eq!(
+        super::check_h3_header_count(H3_MAX_HEADER_COUNT + 1)
+            .expect_err("one field above the ceiling must fail")
+            .to_string(),
+        "HTTP/3 request header fields exceeded configured limits"
+    );
+}
+
+#[test]
 fn h3_interim_response_keeps_order_duplicates_and_sensitive_bytes() {
     use crate::upstream::raw_http1::InterimResponseHead;
     let mut headers = http::HeaderMap::new();

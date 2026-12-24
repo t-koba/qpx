@@ -190,11 +190,7 @@ impl ReverseQpxHandler {
         }
 
         let (sender, body) = Body::channel_with_capacity(request_streaming.body_channel_capacity);
-        if request.head.headers().field_count() > crate::http3::codec::H3_MAX_HEADER_COUNT {
-            return Err(anyhow!(
-                "HTTP/3 request header fields exceeded configured limits"
-            ));
-        }
+        crate::http3::codec::check_h3_header_count(request.head.headers().field_count())?;
         let mut req = request.head.map_body(|()| body);
         if let Some(content_length) = declared_content_length {
             set_observed_request_size(&mut req, content_length);

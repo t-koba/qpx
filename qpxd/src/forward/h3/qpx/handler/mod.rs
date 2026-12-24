@@ -197,11 +197,7 @@ impl ForwardQpxHandler {
         }
 
         let (sender, body) = Body::channel_with_capacity(listener_streaming.body_channel_capacity);
-        if request.headers().field_count() > crate::http3::codec::H3_MAX_HEADER_COUNT {
-            return Err(anyhow!(
-                "HTTP/3 request header fields exceeded configured limits"
-            ));
-        }
+        crate::http3::codec::check_h3_header_count(request.headers().field_count())?;
         // Keep decoded field occurrences intact through common request policy;
         // protocol-specific normalization belongs at an upstream codec boundary.
         let mut req = request.map_body(|()| body);
