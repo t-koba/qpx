@@ -39,6 +39,7 @@
   including mismatches found at trailers or FIN and while writing responses.
 - A clean FIN inside a `HEADERS`, `DATA`, or discarded HTTP/3 frame payload closes the connection with `H3_FRAME_ERROR`.
 - Concurrent HTTP/3 request and SETTINGS processing no longer causes spurious stream resets.
+- HTTP/3 QPACK requests no longer miss encoder updates while a HEADERS payload is arriving; blocked field sections are buffered incrementally.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - The legacy draft-05 WebTransport relay is removed: the `:protocol webtransport` extended-CONNECT
   tunnel, the `runtime.webtransport_datagram_channel_capacity` and

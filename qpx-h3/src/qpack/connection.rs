@@ -211,29 +211,52 @@ impl QpackConnection {
         let (sign_bit, delta_base) = reader.read_prefixed_int(7).await?;
         let mut blocked_registered = false;
         let prefix = loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let result = {
                 let mut state = self.state.lock().await;
-                let prefix = state
-                    .decode_field_section_prefix_values(
-                        encoded_insert_count as usize,
-                        sign_bit,
-                        delta_base as usize,
-                    )
-                    .map_err(|err| HeaderDecodeError::qpack(err.to_string()))?;
-                if prefix.required_insert_count <= state.total_inserted() {
-                    break prefix;
+                match state.decode_field_section_prefix_values(
+                    encoded_insert_count as usize,
+                    sign_bit,
+                    delta_base as usize,
+                ) {
+                    Ok(prefix) if prefix.required_insert_count <= state.total_inserted() => {
+                        Ok((Some(prefix), prefix.required_insert_count))
+                    }
+                    Ok(prefix) => {
+                        if !blocked_registered {
+                            match state.register_blocked_stream(stream_id) {
+                                Ok(()) => blocked_registered = true,
+                                Err(err) => return Err(HeaderDecodeError::qpack(err)),
+                            }
+                        }
+                        Ok((None, prefix.required_insert_count))
+                    }
+                    Err(err) => Err(HeaderDecodeError::qpack(err.to_string())),
                 }
-                if !blocked_registered {
-                    state
-                        .register_blocked_stream(stream_id)
-                        .map_err(HeaderDecodeError::qpack)?;
-                    blocked_registered = true;
-                }
-                Ok::<_, HeaderDecodeError>(prefix.required_insert_count)
             };
-            let required_refs = result?;
-            reader.ensure_complete().await?;
-            if timeout(wait_timeout, self.notify.notified()).await.is_err() {
+            let (ready_prefix, required_refs) = match result {
+                Ok(check) => check,
+                Err(err) => {
+                    if blocked_registered {
+                        self.state.lock().await.unregister_blocked_stream(stream_id);
+                    }
+                    return Err(err);
+                }
+            };
+            if let Some(prefix) = ready_prefix {
+                break prefix;
+            }
+            if let Err(err) = reader.ensure_complete().await {
+                if blocked_registered {
+                    self.state.lock().await.unregister_blocked_stream(stream_id);
+                }
+                return Err(err);
+            }
+            let still_blocked = self.state.lock().await.total_inserted() < required_refs;
+            if still_blocked && timeout(wait_timeout, &mut notified).await.is_err() {
                 if blocked_registered {
                     self.state.lock().await.unregister_blocked_stream(stream_id);
                 }

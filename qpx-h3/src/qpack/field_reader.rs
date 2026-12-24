@@ -32,20 +32,13 @@ impl FieldPayloadReader<'_> {
     }
 
     pub(super) async fn ensure_complete(&mut self) -> std::result::Result<(), HeaderDecodeError> {
-        let remaining = self.remaining();
-        if remaining == 0 {
-            return Ok(());
+        while self.stream_remaining != 0 {
+            self.read_next_chunk().await?;
         }
-        let bytes = self.read_exact_bytes(remaining).await?;
-        self.buffered_len += bytes.len();
-        self.buffers.push_front(bytes);
         Ok(())
     }
 
-    async fn refill(&mut self) -> std::result::Result<(), HeaderDecodeError> {
-        if self.buffered_len != 0 {
-            return Ok(());
-        }
+    async fn read_next_chunk(&mut self) -> std::result::Result<(), HeaderDecodeError> {
         if self.stream_remaining == 0 {
             return Err(HeaderDecodeError::qpack("truncated QPACK field section"));
         }
@@ -62,6 +55,13 @@ impl FieldPayloadReader<'_> {
         self.buffered_len += chunk.bytes.len();
         self.buffers.push_back(chunk.bytes);
         Ok(())
+    }
+
+    async fn refill(&mut self) -> std::result::Result<(), HeaderDecodeError> {
+        if self.buffered_len != 0 {
+            return Ok(());
+        }
+        self.read_next_chunk().await
     }
 
     pub(super) async fn read_u8(&mut self) -> std::result::Result<u8, HeaderDecodeError> {

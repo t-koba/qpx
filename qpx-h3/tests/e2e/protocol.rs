@@ -281,9 +281,10 @@ async fn truncated_request_headers_payload_closes_with_h3_frame_error() -> Resul
         let authority = format!("localhost:{}", addr.port());
         let (mut send, _recv) = connection.open_bi().await?;
         if truncate_initial_headers {
-            let headers = build_head_request_headers(&authority);
-            write_frame_with_declared_len(&mut send, FRAME_HEADERS, headers.len() + 1, &headers)
-                .await?;
+            let mut headers = build_dynamic_request_headers(&authority);
+            headers.truncate(2);
+            headers.resize(2 + 8 * 1024, 0);
+            write_frame_with_declared_len(&mut send, FRAME_HEADERS, 240 * 1024, &headers).await?;
         } else {
             write_frame_raw(
                 &mut send,
@@ -523,6 +524,50 @@ async fn dynamic_qpack_request_reaches_handler() -> Result<()> {
     let header = timeout(TEST_TIMEOUT, seen_rx)
         .await
         .map_err(|_| anyhow!("timed out waiting for dynamic QPACK request"))??;
+    assert_eq!(header, "dynamic-value");
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dynamic_qpack_insert_during_headers_completion_wakes_request() -> Result<()> {
+    let (seen_tx, seen_rx) = oneshot::channel();
+    let handler = DynamicHeaderHandler {
+        seen: Arc::new(Mutex::new(Some(seen_tx))),
+    };
+    let (addr, client_config, server_task) = start_server(handler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+
+    let mut encoder = connection.open_uni().await?;
+    encoder.write_all(&[STREAM_QPACK_ENCODER as u8]).await?;
+    let mut _decoder = connection.open_uni().await?;
+    _decoder.write_all(&[STREAM_QPACK_DECODER as u8]).await?;
+
+    let authority = format!("localhost:{}", addr.port());
+    let headers = build_dynamic_request_headers(&authority);
+    let mut frame_prefix = Vec::new();
+    push_varint(&mut frame_prefix, FRAME_HEADERS);
+    push_varint(&mut frame_prefix, headers.len() as u64);
+    frame_prefix.extend_from_slice(&headers[..2]);
+    let (mut send, _) = connection.open_bi().await?;
+    send.write_all(&frame_prefix).await?;
+
+    // The blocked prefix is now waiting for the rest of the field section.
+    // Insert the referenced entry before those bytes complete the frame.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    encoder
+        .write_all(&build_dynamic_encoder_instructions("dynamic-value"))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send.write_all(&headers[2..]).await?;
+    send.finish()?;
+
+    let header = timeout(TEST_TIMEOUT, seen_rx)
+        .await
+        .map_err(|_| anyhow!("timed out after QPACK insert during HEADERS completion"))??;
     assert_eq!(header, "dynamic-value");
 
     server_task.abort();
