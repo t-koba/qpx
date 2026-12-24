@@ -271,8 +271,7 @@ async fn proxy_h3(
 async fn open_plain_http_origin_stream(
     connect_authority: &str,
 ) -> Result<pool::PlainHttp1OriginConnection> {
-    let stream =
-        crate::upstream::dial::connect_authority_staggered(connect_authority, None).await?;
+    let stream = qpx_core::dial::connect_authority_staggered(connect_authority, None).await?;
     let _ = stream.set_nodelay(true);
     Ok(pool::PlainHttp1OriginConnection::new(
         stream,

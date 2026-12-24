@@ -12,6 +12,22 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
+/// The dial deadline expired before any attempt connected. Callers
+/// classify this by downcast instead of matching the message text.
+#[derive(Debug)]
+pub struct DialTimedOut(pub Option<SocketAddr>);
+
+impl std::fmt::Display for DialTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(address) => write!(f, "connect to {address} timed out"),
+            None => write!(f, "connect timed out"),
+        }
+    }
+}
+
+impl std::error::Error for DialTimedOut {}
+
 /// The recommended delay between starting attempts (RFC 8305 section 5).
 pub const CONNECTION_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
@@ -94,7 +110,7 @@ where
             pending.push(async move {
                 match timeout_at(deadline, future).await {
                     Ok(result) => result,
-                    Err(_) => Err(anyhow!("connect to {address} timed out")),
+                    Err(_) => Err(anyhow::Error::new(DialTimedOut(Some(address)))),
                 }
             });
         }
@@ -118,9 +134,6 @@ where
     }
 }
 
-/// Staggered TCP connect over already-resolved addresses. With no finite
-/// budget the deadline is a day out, so attempts are bounded only by the
-/// OS per-address connect timeout, matching an unbounded sequential dial.
 /// One TCP connect attempt to an already-resolved address. This is the
 /// attempt passed to [`connect_first_staggered`]; callers needing a plain
 /// connect to one address use [`connect_tcp_staggered`] with a one-element
@@ -129,7 +142,9 @@ pub async fn connect_tcp_at(address: SocketAddr) -> std::io::Result<tokio::net::
     tokio::net::TcpStream::connect(address).await
 }
 
-/// Staggered connect over resolved addresses under one deadline.
+/// Staggered connect over resolved addresses. With no finite budget the
+/// deadline is a day out, so attempts are bounded only by the OS
+/// per-address connect timeout, matching an unbounded sequential dial.
 pub async fn connect_tcp_staggered(
     addresses: impl IntoIterator<Item = SocketAddr>,
     deadline: Option<Instant>,
@@ -151,13 +166,16 @@ pub async fn connect_authority_staggered(
     timeout: Option<Duration>,
 ) -> Result<tokio::net::TcpStream> {
     let deadline = timeout.map(|dur| Instant::now() + dur);
-    let addresses = match deadline {
+    let addresses: Result<Vec<SocketAddr>> = match deadline {
         Some(deadline) => timeout_at(deadline, tokio::net::lookup_host(authority))
-            .await?
-            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+            .await
+            .map_err(|_| anyhow::Error::new(DialTimedOut(None)))?
+            .map_err(anyhow::Error::from)
+            .map(|addrs| addrs.collect()),
         None => tokio::net::lookup_host(authority)
             .await
-            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+            .map_err(anyhow::Error::from)
+            .map(|addrs| addrs.collect()),
     };
     connect_tcp_staggered(addresses?, deadline).await
 }
@@ -170,13 +188,16 @@ pub async fn connect_host_staggered(
     timeout: Option<Duration>,
 ) -> Result<tokio::net::TcpStream> {
     let deadline = timeout.map(|dur| Instant::now() + dur);
-    let addresses = match deadline {
+    let addresses: Result<Vec<SocketAddr>> = match deadline {
         Some(deadline) => timeout_at(deadline, tokio::net::lookup_host((host, port)))
-            .await?
-            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+            .await
+            .map_err(|_| anyhow::Error::new(DialTimedOut(None)))?
+            .map_err(anyhow::Error::from)
+            .map(|addrs| addrs.collect()),
         None => tokio::net::lookup_host((host, port))
             .await
-            .map(|addrs| addrs.collect::<Vec<SocketAddr>>()),
+            .map_err(anyhow::Error::from)
+            .map(|addrs| addrs.collect()),
     };
     connect_tcp_staggered(addresses?, deadline).await
 }
@@ -254,7 +275,7 @@ mod tests {
         )
         .await;
         let error = result.unwrap_err();
-        assert!(error.to_string().contains("timed out"));
+        assert!(error.downcast_ref::<DialTimedOut>().is_some());
         assert!(started.elapsed() >= Duration::from_millis(50));
     }
 

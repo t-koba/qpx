@@ -106,8 +106,7 @@ async fn proxy_wss(
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
     let client_upgrade = crate::http::protocol::upgrade::on(req.extensions_mut());
     let tcp =
-        crate::upstream::dial::connect_authority_staggered(connect_authority, Some(timeout_dur))
-            .await?;
+        qpx_core::dial::connect_authority_staggered(connect_authority, Some(timeout_dur)).await?;
     let _ = tcp.set_nodelay(true);
     let tls = timeout(
         timeout_dur,

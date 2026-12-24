@@ -445,7 +445,7 @@ pub(crate) async fn open_direct_connect_tcp_stream(
             Ok(None)
         };
     }
-    let stream = crate::upstream::dial::connect_tcp_staggered(
+    let stream = qpx_core::dial::connect_tcp_staggered(
         targets,
         Some(tokio::time::Instant::now() + upstream_timeout),
     )

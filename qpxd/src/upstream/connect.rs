@@ -80,12 +80,12 @@ pub(crate) async fn connect_via_upstream(
             return Err(anyhow!("upstream proxy connect timed out"));
         }
     };
-    let tcp = match crate::upstream::dial::connect_first_staggered(
+    let tcp = match qpx_core::dial::connect_first_staggered(
         addresses,
-        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |address| async move {
-            crate::upstream::dial::connect_tcp_at(address)
+            qpx_core::dial::connect_tcp_at(address)
                 .await
                 .map_err(anyhow::Error::from)
         },
@@ -233,8 +233,7 @@ pub(crate) async fn connect_tunnel_target(
             }
         };
     }
-    let stream =
-        crate::upstream::dial::connect_host_staggered(host, port, Some(timeout_dur)).await?;
+    let stream = qpx_core::dial::connect_host_staggered(host, port, Some(timeout_dur)).await?;
     let _ = stream.set_nodelay(true);
     let peer_addr = stream.peer_addr().ok();
     Ok(ConnectedTunnel {

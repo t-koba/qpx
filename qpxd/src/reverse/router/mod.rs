@@ -209,7 +209,7 @@ impl TlsPassthroughUpstream<'_> {
             guard,
         } = self;
         let addr = endpoint.origin.connect_authority(443)?;
-        let dial = crate::upstream::dial::connect_authority_staggered(&addr, Some(limit)).await;
+        let dial = qpx_core::dial::connect_authority_staggered(&addr, Some(limit)).await;
         // Passthrough has no HTTP response boundary. Count the dial, not relay lifetime.
         if let Some(probe) = guard.as_ref().and_then(|guard| guard.probe) {
             if dial.is_ok() {

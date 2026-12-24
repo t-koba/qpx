@@ -234,9 +234,9 @@ async fn connect_qpx_h3_upstream_session(
     if addresses.is_empty() {
         return Err(anyhow!("failed to resolve qpx-h3 upstream"));
     }
-    let (endpoint, connection) = crate::upstream::dial::connect_first_staggered(
+    let (endpoint, connection) = qpx_core::dial::connect_first_staggered(
         addresses,
-        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |upstream_addr| connect_qpx_h3_upstream_at(key, trust, upstream_addr, deadline),
     )

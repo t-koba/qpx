@@ -167,7 +167,7 @@ async fn query_raw_dns_tcp(
     nameserver: SocketAddr,
     query_timeout: Duration,
 ) -> Result<Vec<u8>> {
-    let mut stream = crate::upstream::dial::connect_tcp_staggered(
+    let mut stream = qpx_core::dial::connect_tcp_staggered(
         [nameserver],
         Some(tokio::time::Instant::now() + query_timeout),
     )

@@ -264,11 +264,8 @@ pub(crate) async fn open_upstream_proxy_sender(
     trust: Option<&CompiledUpstreamTlsTrust>,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let tcp = crate::upstream::dial::connect_authority_staggered(
-        endpoint.authority.as_str(),
-        timeout_dur,
-    )
-    .await?;
+    let tcp = qpx_core::dial::connect_authority_staggered(endpoint.authority.as_str(), timeout_dur)
+        .await?;
     match endpoint.scheme {
         UpstreamProxyScheme::Http => {
             let (sender, conn) = match timeout_dur {
@@ -344,7 +341,7 @@ pub(crate) async fn open_http1_sender(
     context: &str,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let stream = crate::upstream::dial::connect_authority_staggered(authority, timeout_dur).await?;
+    let stream = qpx_core::dial::connect_authority_staggered(authority, timeout_dur).await?;
     let (sender, conn) = match timeout_dur {
         Some(dur) => {
             timeout(

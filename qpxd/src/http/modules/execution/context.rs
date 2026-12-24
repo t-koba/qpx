@@ -211,7 +211,7 @@ impl HttpModuleContext {
         // Policy already validated every candidate; race the TCP connects so
         // one blackholed family cannot hide a working one, then pin the live
         // address for the request itself (no re-resolution).
-        let probe = crate::upstream::dial::connect_tcp_staggered(
+        let probe = qpx_core::dial::connect_tcp_staggered(
             connect_addrs.iter().copied(),
             Some(tokio::time::Instant::now() + self.upstream_options().timeout),
         )

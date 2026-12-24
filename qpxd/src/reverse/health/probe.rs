@@ -31,7 +31,7 @@ pub(in crate::reverse) async fn probe_upstream(
         }
     }
     let addr = tcp_probe_authority(origin)?;
-    let _ = crate::upstream::dial::connect_authority_staggered(addr.as_ref(), None).await?;
+    let _ = qpx_core::dial::connect_authority_staggered(addr.as_ref(), None).await?;
     Ok(())
 }
 
@@ -98,7 +98,7 @@ async fn probe_http_tls(
     let authority = origin.host_header_authority(443)?;
     let addr = origin.connect_authority(443)?;
     let server_name = origin.tls_server_name()?;
-    let tcp = crate::upstream::dial::connect_authority_staggered(&addr, None).await?;
+    let tcp = qpx_core::dial::connect_authority_staggered(&addr, None).await?;
     let (tls, _cert) = connect_client_http1(server_name.as_str(), tcp, true, trust).await?;
     let (mut sender, conn) =
         qpx_http::protocol::common::handshake_http1(tls, max_header_bytes).await?;

@@ -151,7 +151,10 @@ internal compatibility re-exports.
 
 ## Shared library crates
 
-- `qpx-core`: no network I/O. `config/` (types, load/include/env expansion,
+- `qpx-core`: configuration/validation/policy and low-level utilities,
+  with one network exception: `dial.rs`, the RFC 8305 staggered TCP dialer
+  (feature `dial`) shared by qpxd, qpxf and qpxd-cache so every outbound TCP
+  connect races address families under one deadline. `config/` (types, load/include/env expansion,
   validate), `rules/` + `prefilter/` + `matchers/` policy engine, `tls/`
   (trust compilation, CA management, ClientHello types, cert info, resolver),
   `shm_ring.rs` shared-memory ring, `ipc/` QPX-IPC framing + metadata,

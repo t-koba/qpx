@@ -87,7 +87,7 @@ async fn connect_extended_upstream_addrs(
     timeout_dur: Duration,
 ) -> Result<TcpStream> {
     connect_extended_upstream_addrs_with(addrs, timeout_dur, |addr| {
-        Box::pin(crate::upstream::dial::connect_tcp_at(addr))
+        Box::pin(qpx_core::dial::connect_tcp_at(addr))
     })
     .await
 }
@@ -105,9 +105,9 @@ async fn connect_extended_upstream_addrs_with(
     // (for example a SYN blackhole): the next attempt starts after a short
     // delay while earlier ones keep running, and all of them are bounded by
     // the overall budget.
-    crate::upstream::dial::connect_first_staggered(
+    qpx_core::dial::connect_first_staggered(
         addrs,
-        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         Instant::now() + timeout_dur,
         |addr| {
             let attempt = connect(addr);
@@ -478,7 +478,7 @@ mod tests {
                     if addr == stalled_addr {
                         Box::pin(std::future::pending::<std::io::Result<TcpStream>>())
                     } else {
-                        Box::pin(crate::upstream::dial::connect_tcp_at(addr))
+                        Box::pin(qpx_core::dial::connect_tcp_at(addr))
                     }
                 },
             ),

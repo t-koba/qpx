@@ -72,10 +72,10 @@ impl FtpDeadline {
 
     pub(super) async fn connect_staggered(self, addrs: &[SocketAddr]) -> Result<TcpStream> {
         let deadline = tokio::time::Instant::now() + self.remaining()?;
-        crate::upstream::dial::connect_tcp_staggered(addrs.iter().copied(), Some(deadline))
+        qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), Some(deadline))
             .await
             .map_err(|err| {
-                if err.to_string().contains("timed out") {
+                if err.downcast_ref::<qpx_core::dial::DialTimedOut>().is_some() {
                     anyhow::Error::new(OperationTimedOut)
                 } else {
                     err

@@ -166,7 +166,7 @@ pub(super) async fn open_https_origin_stream(
     verify_upstream_cert: bool,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<(BoxTlsStream, bool, UpstreamCertificateInfo)> {
-    let tcp = crate::upstream::dial::connect_authority_staggered(connect_authority, None).await?;
+    let tcp = qpx_core::dial::connect_authority_staggered(connect_authority, None).await?;
     let _ = tcp.set_nodelay(true);
     connect_client_h2_h1(server_name, tcp, verify_upstream_cert, trust).await
 }

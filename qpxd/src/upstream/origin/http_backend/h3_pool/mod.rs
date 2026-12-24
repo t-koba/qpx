@@ -306,9 +306,9 @@ async fn connect_h3_origin(
         lookup_host(key.connect_authority.as_str()),
     )
     .await?;
-    crate::upstream::dial::connect_first_staggered(
+    qpx_core::dial::connect_first_staggered(
         addresses,
-        crate::upstream::dial::CONNECTION_ATTEMPT_DELAY,
+        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
         deadline,
         |upstream_addr| connect_h3_origin_at(key, trust, upstream_addr, deadline),
     )

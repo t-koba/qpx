@@ -69,16 +69,15 @@ async fn connect_backend(
     match backend {
         IpcBackend::Tcp { host, port } => {
             let addr = format!("{}:{}", host, port);
-            let stream =
-                crate::upstream::dial::connect_authority_staggered(&addr, Some(timeout_dur))
-                    .await
-                    .map_err(|err| {
-                        if err.to_string().contains("timed out") {
-                            anyhow!("IPC connect timeout: {}", addr)
-                        } else {
-                            err
-                        }
-                    })?;
+            let stream = qpx_core::dial::connect_authority_staggered(&addr, Some(timeout_dur))
+                .await
+                .map_err(|err| {
+                    if err.downcast_ref::<qpx_core::dial::DialTimedOut>().is_some() {
+                        anyhow!("IPC connect timeout: {}", addr)
+                    } else {
+                        err
+                    }
+                })?;
             let _ = stream.set_nodelay(true);
             Ok(PooledIpcConnection {
                 stream: IpcStream::Tcp(stream),

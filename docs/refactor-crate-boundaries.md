@@ -16,7 +16,10 @@ the HTTP/3 broker, and upstream clients.
 
 Other workspace ownership is split by concern: `qpx-core` owns shared
 configuration, validation, policy/matcher types, and low-level protocol
-utilities; `qpx-h3` owns qpx's HTTP/3 transport implementation; `qpx-auth`,
+utilities, plus `dial.rs`, the shared RFC 8305 staggered TCP dialer
+(feature `dial`) — the one network-I/O utility qpx-core owns, because
+qpxd, qpxf and qpxd-cache all open outbound TCP connections and must
+share a single implementation; `qpx-h3` owns qpx's HTTP/3 transport implementation; `qpx-auth`,
 `qpx-acme`, `qpx-observability`, `qpx-webdav`, `qpx-wasm`, `qpxf`, `qpxr`, and
 `qpxc` own auth, certificate, telemetry, WebDAV, WASM, execution,
 capture-reader, and capture-client concerns. `xtask` owns repository structure

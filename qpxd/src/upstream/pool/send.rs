@@ -226,8 +226,8 @@ async fn open_upstream_proxy_stream(
     endpoint: &UpstreamProxyEndpoint,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<qpx_http::tls::builder::BoxTlsStream> {
-    let tcp = crate::upstream::dial::connect_authority_staggered(endpoint.authority.as_str(), None)
-        .await?;
+    let tcp =
+        qpx_core::dial::connect_authority_staggered(endpoint.authority.as_str(), None).await?;
     let _ = tcp.set_nodelay(true);
     match endpoint.scheme {
         UpstreamProxyScheme::Http => Ok(Box::new(tcp)),
