@@ -2036,6 +2036,7 @@ dependencies = [
  "bytes",
  "cidr",
  "dirs-next",
+ "futures-util",
  "globset",
  "http",
  "libc",
