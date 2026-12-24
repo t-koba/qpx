@@ -35,6 +35,8 @@
 - HTTP/3 responses to a successful CONNECT no longer forward `Content-Length` or `Trailer`:
   the stream carries tunnel data, so a declared length neither bounds it nor reaches the
   client, matching HTTP/1 and HTTP/2.
+- HTTP/3 response streams reset with `H3_MESSAGE_ERROR` when body bytes exceed the declared
+  `Content-Length`, or when the stream finishes or sends trailers short of it.
 - qpx-H3 reliably forwards ordinary HTTP/3 requests while preserving configured trailer idle timeouts.
 - The legacy draft-05 WebTransport relay is removed: the `:protocol webtransport` extended-CONNECT
   tunnel, the `runtime.webtransport_datagram_channel_capacity` and

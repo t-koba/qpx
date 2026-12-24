@@ -1,5 +1,5 @@
 use crate::H3Result as Result;
-use crate::protocol::{FRAME_DATA, FRAME_HEADERS, read_varint, write_frame};
+use crate::protocol::{FRAME_DATA, FRAME_HEADERS, H3_MESSAGE_ERROR, read_varint, write_frame};
 use anyhow::anyhow;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -91,8 +91,11 @@ pub(super) async fn send_response_data(
             return Err(anyhow!("HTTP/3 DATA is not allowed for this response").into());
         }
     }
-    if let Some(state) = response_state.as_mut() {
-        enforce_response_content_length_send(state, payload.len())?;
+    if let Some(state) = response_state.as_mut()
+        && let Err(err) = enforce_response_content_length_send(state, payload.len())
+    {
+        reset_send_stream(send, H3_MESSAGE_ERROR);
+        return Err(err);
     }
     write_frame(send, FRAME_DATA, payload.as_ref()).await
 }
@@ -111,7 +114,10 @@ pub(super) async fn send_response_trailers(
         if !state.body_allowed {
             return Err(anyhow!("HTTP/3 trailers are not allowed for this response").into());
         }
-        enforce_response_content_length_complete(state)?;
+        if let Err(err) = enforce_response_content_length_complete(state) {
+            reset_send_stream(send, H3_MESSAGE_ERROR);
+            return Err(err);
+        }
         crate::response::sanitize_trailers_for_h3(&mut trailers)?;
     }
     let payload = encode_trailers(&trailers);
@@ -129,8 +135,11 @@ pub(super) async fn finish_response(
     {
         return Err(anyhow!("HTTP/3 response ended without final response HEADERS").into());
     }
-    if let Some(state) = response_state.as_ref() {
-        enforce_response_content_length_complete(state)?;
+    if let Some(state) = response_state.as_ref()
+        && let Err(err) = enforce_response_content_length_complete(state)
+    {
+        reset_send_stream(send, H3_MESSAGE_ERROR);
+        return Err(err);
     }
     send.finish()?;
     Ok(())
@@ -388,6 +397,10 @@ fn stop_recv_stream(recv: &mut quinn::RecvStream, code: u64) {
 
 fn abort_bidi_stream(send: &mut quinn::SendStream, recv: &mut quinn::RecvStream, code: u64) {
     stop_recv_stream(recv, code);
+    reset_send_stream(send, code);
+}
+
+fn reset_send_stream(send: &mut quinn::SendStream, code: u64) {
     if let Ok(code) = quinn::VarInt::from_u64(code) {
         let _ = send.reset(code);
     }

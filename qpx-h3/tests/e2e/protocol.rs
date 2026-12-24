@@ -89,6 +89,113 @@ async fn unknown_frame_before_request_headers_is_ignored() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct ResponseLengthMismatchHandler {
+    release_body: Arc<tokio::sync::Notify>,
+}
+
+impl RequestHandler for ResponseLengthMismatchHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        let mismatch = request.head.uri().path();
+        if !matches!(mismatch, "/short" | "/trailers" | "/overflow") {
+            return Err(anyhow!("unexpected mismatch-test path: {mismatch}").into());
+        }
+        let response = http::Response::builder()
+            .status(http::StatusCode::OK)
+            .header(http::header::CONTENT_LENGTH, "4")
+            .body(())?;
+        stream.send_response_head(&response).await?;
+        stream.send_data(Bytes::from_static(b"abc")).await?;
+
+        // Let the client consume the valid prefix before ending short,
+        // sending trailers early, or attempting to exceed the declared length.
+        self.release_body.notified().await;
+        let result = match mismatch {
+            "/short" => stream.finish().await,
+            "/trailers" => stream.send_trailers(&http::HeaderMap::new()).await,
+            "/overflow" => stream.send_data(Bytes::from_static(b"de")).await,
+            _ => unreachable!("mismatch path was checked"),
+        };
+        if result.is_err() {
+            Ok(())
+        } else {
+            Err(anyhow!("qpx-h3 accepted a response Content-Length mismatch").into())
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn response_content_length_mismatch_resets_with_h3_message_error() -> Result<()> {
+    let release_body = Arc::new(tokio::sync::Notify::new());
+    let handler = ResponseLengthMismatchHandler {
+        release_body: release_body.clone(),
+    };
+    let (addr, client_config, server_task) = start_server(handler).await?;
+    let (endpoint, connection) = connect_client(addr, client_config).await?;
+    let session =
+        qpx_h3::ClientSession::new(endpoint, connection, Settings::default(), TEST_TIMEOUT).await?;
+
+    for path in ["/short", "/trailers", "/overflow"] {
+        let request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("https://localhost{path}"))
+            .body(())?;
+        let mut client_stream = session.open_request_stream(request, TEST_TIMEOUT).await?;
+        client_stream.request_stream.finish().await?;
+        let response = timeout(
+            TEST_TIMEOUT,
+            client_stream.request_stream.recv_response_head(),
+        )
+        .await??
+        .ok_or_else(|| anyhow!("response closed before headers"))?;
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(response.headers()[http::header::CONTENT_LENGTH], "4");
+
+        let prefix = timeout(TEST_TIMEOUT, client_stream.request_stream.recv_data())
+            .await??
+            .ok_or_else(|| anyhow!("response closed before the valid body prefix"))?;
+        assert_eq!(prefix, Bytes::from_static(b"abc"));
+        release_body.notify_one();
+
+        let err = timeout(TEST_TIMEOUT, client_stream.request_stream.recv_data())
+            .await?
+            .expect_err("mismatched response body must reset the stream");
+        let is_message_error_reset = match &err {
+            qpx_h3::H3Error::Read(quinn::ReadError::Reset(code)) => {
+                u64::from(*code) == H3_MESSAGE_ERROR
+            }
+            qpx_h3::H3Error::Io(error) => error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<quinn::ReadError>())
+                .is_some_and(|read_error| {
+                    matches!(read_error, quinn::ReadError::Reset(code)
+                        if u64::from(*code) == H3_MESSAGE_ERROR)
+                }),
+            _ => false,
+        };
+        assert!(
+            is_message_error_reset,
+            "expected H3_MESSAGE_ERROR, got {err:?}"
+        );
+    }
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
 type TrailerObservation = std::result::Result<(Vec<u8>, String), String>;
 
 enum TrailerRecv<'a> {
