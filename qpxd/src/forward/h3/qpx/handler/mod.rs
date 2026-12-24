@@ -255,6 +255,7 @@ impl ForwardQpxHandler {
                 )
             })
             .flatten();
+        let drain_state = self.runtime.state();
         let relay_body_fut = crate::http3::qpx_stream::relay_qpx_request_body_observed_from_recv(
             &mut request_body_stream,
             sender,
@@ -262,6 +263,17 @@ impl ForwardQpxHandler {
                 read_timeout: Duration::from_millis(listener_streaming.body_read_timeout_ms),
                 max_body_bytes: listener_streaming.max_request_body_bytes,
                 declared_content_length,
+                drain_mode: drain_state.plan.limits.h3.request_body_drain.mode,
+                drain_timeout: Duration::from_millis(
+                    drain_state
+                        .plan
+                        .limits
+                        .h3
+                        .request_body_drain
+                        .timeout_ms
+                        .max(1),
+                ),
+                drain_semaphore: drain_state.h3_request_body_drain_semaphore.clone(),
                 grpc_observer,
                 listener_name: Some(self.listener_name.as_ref()),
                 // The relay wrapper below owns the stream budget: it cancels

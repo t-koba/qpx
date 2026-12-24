@@ -1,9 +1,13 @@
+use crate::http3::metrics;
 use crate::http3::stream_limits::timeout_or_deadline;
 use anyhow::{Result, anyhow};
+use qpx_core::config::H3RequestBodyDrainMode;
 use qpx_http::body::{BodyError, Sender};
 use std::future::Future;
+use std::sync::Arc;
 #[cfg(test)]
 use std::task::Poll;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, Instant, sleep_until};
 
 #[cfg(test)]
@@ -104,6 +108,15 @@ pub(crate) struct QpxRequestBodyRelayOptions<'a> {
     pub(crate) read_timeout: Duration,
     pub(crate) max_body_bytes: usize,
     pub(crate) declared_content_length: Option<u64>,
+    // Drain policy applied when the handler abandons the body before it was
+    // fully read (runtime.h3_request_body_drain): abort stops sending at
+    // once, bounded drains under the semaphore, best_effort drains under
+    // the timeout only. drain_timeout bounds a drain in every mode that
+    // drains; drain_semaphore is the bounded mode's concurrency budget,
+    // shared from RuntimeState so reloads reconstruct it with the plan.
+    pub(crate) drain_mode: H3RequestBodyDrainMode,
+    pub(crate) drain_timeout: Duration,
+    pub(crate) drain_semaphore: Arc<Semaphore>,
     pub(crate) grpc_observer: Option<crate::http::rpc::streaming::StreamingRpcObserver>,
     pub(crate) listener_name: Option<&'a str>,
     pub(crate) grpc_stream_deadline: Option<Instant>,
@@ -111,6 +124,85 @@ pub(crate) struct QpxRequestBodyRelayOptions<'a> {
     pub(crate) observe_grpc_messages: bool,
     #[cfg(test)]
     pub(crate) send_probe: Option<RequestBodySendProbe>,
+}
+
+struct Drain {
+    started: Instant,
+    deadline: Instant,
+    // Bounded-mode concurrency permit, held until the drain ends.
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+enum DrainAdmission {
+    Admitted(Drain),
+    // The stream was aborted at admission; the relay returns this byte count.
+    Finished(u64),
+}
+
+// A drain absorbs a failure only when its own deadline is the binding
+// constraint. If the stream budget (request-body or gRPC deadline) expires
+// first, the error still propagates: the handler wrapper owns that outcome
+// (synthetic deadline reply), and an absorbed Ok would hide it.
+fn drain_deadline_binding(drain: &Drain, stream_deadline: Option<Instant>) -> bool {
+    stream_deadline.is_none_or(|deadline| drain.deadline < deadline)
+}
+
+fn drain_abort_reason(drain: &Drain) -> &'static str {
+    if Instant::now() >= drain.deadline {
+        "timeout"
+    } else {
+        "error"
+    }
+}
+
+fn body_incomplete(declared_content_length: Option<u64>, bytes_read: usize) -> bool {
+    declared_content_length.is_none_or(|declared| (bytes_read as u64) < declared)
+}
+
+// Decide the fate of an unread request body at the moment the handler
+// abandons it. Abort and exhausted-bounded stop the stream sending at once;
+// admitted modes drain-discarding until END_STREAM or the drain deadline.
+fn admit_drain(
+    req_stream: &mut qpx_h3::RequestRecvStream,
+    mode: H3RequestBodyDrainMode,
+    drain_timeout: Duration,
+    semaphore: &Arc<Semaphore>,
+    listener: &str,
+    bytes_read: usize,
+) -> DrainAdmission {
+    let timeout = drain_timeout.max(Duration::from_millis(1));
+    match mode {
+        H3RequestBodyDrainMode::Abort => {
+            req_stream.abort_message_stream();
+            metrics::h3_request_body_drain_aborted(listener, "abort_mode");
+            DrainAdmission::Finished(bytes_read as u64)
+        }
+        H3RequestBodyDrainMode::Bounded => match semaphore.clone().try_acquire_owned() {
+            Ok(permit) => {
+                metrics::h3_request_body_drain_started(listener);
+                let started = Instant::now();
+                DrainAdmission::Admitted(Drain {
+                    started,
+                    deadline: started + timeout,
+                    _permit: Some(permit),
+                })
+            }
+            Err(_) => {
+                req_stream.abort_message_stream();
+                metrics::h3_request_body_drain_limited(listener);
+                DrainAdmission::Finished(bytes_read as u64)
+            }
+        },
+        H3RequestBodyDrainMode::BestEffort => {
+            metrics::h3_request_body_drain_started(listener);
+            let started = Instant::now();
+            DrainAdmission::Admitted(Drain {
+                started,
+                deadline: started + timeout,
+                _permit: None,
+            })
+        }
+    }
 }
 
 const SEND_DEADLINE_ERROR: &str = "qpx-h3 request body duration exceeded configured limit";
@@ -157,6 +249,7 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     mut sender: Sender,
     options: QpxRequestBodyRelayOptions<'_>,
 ) -> Result<(u64, Option<crate::http::rpc::FramedBodySummary>)> {
+    let listener_label = options.listener_name.unwrap_or("unknown");
     let mut grpc_observer = options.grpc_observer;
     let (stream_deadline, deadline_message) = match options.request_body_deadline {
         Some(deadline) => (
@@ -170,13 +263,41 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     };
     let mut bytes_read = 0usize;
     let mut receiver_open = true;
+    let mut drain: Option<Drain> = None;
     loop {
+        // The handler abandoned the body (its channel receiver closed) while
+        // bytes remain unread: decide its fate once, then discard under the
+        // drain deadline. Failures from here on cannot reset the response
+        // the handler already produced, so they finish the relay as Ok.
+        if !receiver_open
+            && drain.is_none()
+            && body_incomplete(options.declared_content_length, bytes_read)
+        {
+            match admit_drain(
+                req_stream,
+                options.drain_mode,
+                options.drain_timeout,
+                &options.drain_semaphore,
+                listener_label,
+                bytes_read,
+            ) {
+                DrainAdmission::Admitted(admitted) => drain = Some(admitted),
+                DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
+            }
+        }
+        let (read_deadline, read_deadline_message) = match &drain {
+            Some(draining) if drain_deadline_binding(draining, stream_deadline) => (
+                Some(draining.deadline),
+                "qpx-h3 request body drain timed out",
+            ),
+            _ => (stream_deadline, deadline_message),
+        };
         let read = timeout_or_deadline(
             req_stream.recv_data(),
             options.read_timeout,
-            stream_deadline,
+            read_deadline,
             "qpx-h3 request body read timed out",
-            deadline_message,
+            read_deadline_message,
         );
         let chunk = if receiver_open {
             tokio::select! {
@@ -194,6 +315,15 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             Err(err) => {
                 sender.abort();
                 req_stream.abort_message_stream();
+                if let Some(draining) = &drain
+                    && drain_deadline_binding(draining, stream_deadline)
+                {
+                    metrics::h3_request_body_drain_aborted(
+                        listener_label,
+                        drain_abort_reason(draining),
+                    );
+                    return Ok((bytes_read as u64, None));
+                }
                 return Err(err);
             }
         };
@@ -205,12 +335,20 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             None => {
                 sender.abort();
                 req_stream.abort_message_stream();
+                if drain.is_some() {
+                    metrics::h3_request_body_drain_aborted(listener_label, "error");
+                    return Ok((bytes_read as u64, None));
+                }
                 return Err(anyhow!("qpx-h3 request body length overflow"));
             }
         };
         if next > options.max_body_bytes {
             sender.abort();
             req_stream.abort_message_stream();
+            if drain.is_some() {
+                metrics::h3_request_body_drain_aborted(listener_label, "error");
+                return Ok((bytes_read as u64, None));
+            }
             return Err(anyhow!(
                 "qpx-h3 request body exceeds configured limit: {} bytes",
                 options.max_body_bytes
@@ -221,6 +359,10 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         {
             sender.abort();
             req_stream.abort_message_stream();
+            if drain.is_some() {
+                metrics::h3_request_body_drain_aborted(listener_label, "error");
+                return Ok((bytes_read as u64, None));
+            }
             return Err(anyhow!("qpx-h3 request body exceeds Content-Length"));
         }
         if let Some(observer) = grpc_observer.as_mut()
@@ -228,6 +370,10 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         {
             sender.abort();
             req_stream.abort_message_stream();
+            if drain.is_some() {
+                metrics::h3_request_body_drain_aborted(listener_label, "error");
+                return Ok((bytes_read as u64, None));
+            }
             return Err(anyhow!(err));
         }
         bytes_read = next;
@@ -267,17 +413,46 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     {
         sender.abort();
         req_stream.abort_message_stream();
+        if drain.is_some() {
+            metrics::h3_request_body_drain_aborted(listener_label, "error");
+            return Ok((bytes_read as u64, None));
+        }
         return Err(anyhow!(
             "qpx-h3 request Content-Length mismatch: expected {content_length}, got {bytes_read}"
         ));
     }
 
+    // The handler may abandon the body after the last data frame but before
+    // trailers: the same admission decides here, with no data left to read.
+    if !receiver_open
+        && drain.is_none()
+        && body_incomplete(options.declared_content_length, bytes_read)
+    {
+        match admit_drain(
+            req_stream,
+            options.drain_mode,
+            options.drain_timeout,
+            &options.drain_semaphore,
+            listener_label,
+            bytes_read,
+        ) {
+            DrainAdmission::Admitted(admitted) => drain = Some(admitted),
+            DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
+        }
+    }
+    let (trailer_deadline, trailer_deadline_message) = match &drain {
+        Some(draining) if drain_deadline_binding(draining, stream_deadline) => (
+            Some(draining.deadline),
+            "qpx-h3 request body drain timed out",
+        ),
+        _ => (stream_deadline, deadline_message),
+    };
     let trailers = timeout_or_deadline(
         req_stream.recv_trailers(),
         options.read_timeout,
-        stream_deadline,
+        trailer_deadline,
         "qpx-h3 request trailers read timed out",
-        deadline_message,
+        trailer_deadline_message,
     )
     .await;
     receiver_open &= !sender.is_closed();
@@ -286,6 +461,15 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         Err(err) => {
             sender.abort();
             req_stream.abort_message_stream();
+            if let Some(draining) = &drain
+                && drain_deadline_binding(draining, stream_deadline)
+            {
+                metrics::h3_request_body_drain_aborted(
+                    listener_label,
+                    drain_abort_reason(draining),
+                );
+                return Ok((bytes_read as u64, None));
+            }
             return Err(err);
         }
     };
@@ -293,6 +477,10 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         if let Err(err) = qpx_http::protocol::semantics::validate_request_trailers(&trailers) {
             sender.abort();
             req_stream.abort_message_stream();
+            if drain.is_some() {
+                metrics::h3_request_body_drain_aborted(listener_label, "error");
+                return Ok((bytes_read as u64, None));
+            }
             return Err(anyhow!("invalid qpx-h3 request trailers: {err}"));
         }
         if receiver_open {
@@ -345,6 +533,12 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     } else {
         None
     };
+    if let Some(draining) = &drain {
+        metrics::h3_request_body_drain_completed(
+            listener_label,
+            draining.started.elapsed().as_secs_f64(),
+        );
+    }
     Ok((bytes_read as u64, summary))
 }
 

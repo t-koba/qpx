@@ -862,7 +862,7 @@ Key cost signals:
 - `qpx_body_spooled_bytes_total`
 - `qpx_h3_request_body_drains_*`
 - `qpx_h3_origin_pool_*`
-- `qpx_datagrams_*`
+- `qpx_datagram_*`
 - `qpx_tunnel_*`
 
 Use `qpxd explain --format json` before rollout to identify routes that can buffer and why.

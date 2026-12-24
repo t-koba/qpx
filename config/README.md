@@ -316,6 +316,7 @@ cargo build -p qpxd -p qpxf
   decision service and Bearer JWKS fetches (the shared client is floored at
   Hyper's 8 KiB minimum buffer). Bodies and read-ahead bytes after a complete
   block do not count; HTTP/2 and HTTP/3 limits are separate.
+- `runtime.h3_request_body_drain` (`mode`: `bounded` (default), `abort`, or `best_effort`; `max_concurrent` default `1024`; `timeout_ms` default `30000`) decides what happens to an unread HTTP/3 request body when the response is finished: `abort` stops the stream sending at once, `bounded` discards the remainder under the concurrency bound and timeout, and `best_effort` discards it under the timeout only. See `docs/http3-streaming.md`.
 - Downstream HTTP/2 servers (forward, transparent, and reverse plaintext/TLS) use
   `runtime.h2_server_max_header_list_size_bytes` (default `131072`, 128 KiB) and
   `runtime.h2_server_max_concurrent_streams` (default `256`). Both accept integers

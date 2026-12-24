@@ -137,6 +137,9 @@ async fn qpx_request_content_length_mismatches_abort_body_relay() -> Result<()> 
                         read_timeout: Duration::from_secs(1),
                         max_body_bytes: 1024,
                         declared_content_length: Some(4),
+                        drain_mode: qpx_core::config::H3RequestBodyDrainMode::default(),
+                        drain_timeout: Duration::from_secs(30),
+                        drain_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
                         grpc_observer: None,
                         listener_name: None,
                         grpc_stream_deadline: None,
@@ -213,6 +216,9 @@ async fn request_body_relay_deadline_stops_trickle_after_consumer_closes() -> Re
                     read_timeout: Duration::from_secs(2),
                     max_body_bytes: 1024,
                     declared_content_length: None,
+                    drain_mode: qpx_core::config::H3RequestBodyDrainMode::default(),
+                    drain_timeout: Duration::from_secs(30),
+                    drain_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
                     grpc_observer: None,
                     listener_name: None,
                     grpc_stream_deadline: None,
@@ -293,6 +299,9 @@ async fn request_body_relay_deadline_stops_blocked_send() -> Result<()> {
                     read_timeout: Duration::from_secs(3),
                     max_body_bytes: 1024,
                     declared_content_length: None,
+                    drain_mode: qpx_core::config::H3RequestBodyDrainMode::default(),
+                    drain_timeout: Duration::from_secs(30),
+                    drain_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
                     grpc_observer: None,
                     listener_name: None,
                     grpc_stream_deadline: None,
@@ -382,6 +391,9 @@ async fn request_body_relay_deadline_stops_blocked_trailer_send() -> Result<()> 
                     read_timeout: Duration::from_secs(3),
                     max_body_bytes: 1024,
                     declared_content_length: None,
+                    drain_mode: qpx_core::config::H3RequestBodyDrainMode::default(),
+                    drain_timeout: Duration::from_secs(30),
+                    drain_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
                     grpc_observer: None,
                     listener_name: None,
                     grpc_stream_deadline: None,
@@ -467,6 +479,9 @@ async fn request_body_relay_without_deadline_stays_blocked_on_full_channel() -> 
                     read_timeout: Duration::from_secs(3),
                     max_body_bytes: 1024,
                     declared_content_length: None,
+                    drain_mode: qpx_core::config::H3RequestBodyDrainMode::default(),
+                    drain_timeout: Duration::from_secs(30),
+                    drain_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
                     grpc_observer: None,
                     listener_name: None,
                     grpc_stream_deadline: None,
@@ -504,6 +519,237 @@ async fn request_body_relay_without_deadline_stays_blocked_on_full_channel() -> 
         control.assert_recorded(None);
         relay.abort();
         let _ = relay.await;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+// Drain-policy scenarios: the consumer is dropped after one relayed byte,
+// as when a handler produces its response without reading the whole body.
+struct PrimedRelay {
+    _client: quinn::Endpoint,
+    _control: quinn::SendStream,
+    remote: quinn::SendStream,
+    relay: tokio::task::JoinHandle<Result<(u64, Option<crate::http::rpc::FramedBodySummary>)>>,
+}
+
+async fn prime_relay(
+    tasks: &mut tokio::task::JoinSet<()>,
+    drain_mode: qpx_core::config::H3RequestBodyDrainMode,
+    drain_timeout: Duration,
+    drain_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+) -> Result<(PrimedRelay, Body)> {
+    let (_client, conn, mut rx) = qpx_loopback(tasks, None).await?;
+    let mut control = conn.open_uni().await?;
+    control.write_all(&[0x00, 0x04, 0x00]).await?;
+    let (mut remote, _response_recv) = conn.open_bi().await?;
+    let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
+    remote.write_all(&[0x01, headers.len() as u8]).await?;
+    remote.write_all(headers).await?;
+    let local = rx.recv().await.expect("captured QPX request stream");
+    let (_response_send, mut local) = local.split();
+    let (body_sender, mut body) = Body::channel();
+    let relay = tokio::spawn(async move {
+        relay_qpx_request_body_observed_from_recv(
+            &mut local,
+            body_sender,
+            QpxRequestBodyRelayOptions {
+                read_timeout: Duration::from_secs(2),
+                max_body_bytes: 1024,
+                declared_content_length: None,
+                drain_mode,
+                drain_timeout,
+                drain_semaphore,
+                grpc_observer: None,
+                listener_name: Some("drain-test"),
+                grpc_stream_deadline: None,
+                request_body_deadline: None,
+                observe_grpc_messages: false,
+                send_probe: None,
+            },
+        )
+        .await
+    });
+    remote.write_all(b"\x00\x01x").await?;
+    assert_eq!(
+        timeout(Duration::from_secs(1), body.data())
+            .await?
+            .expect("initial relayed data")?,
+        Bytes::from_static(b"x")
+    );
+    Ok((
+        PrimedRelay {
+            _client,
+            _control: control,
+            remote,
+            relay,
+        },
+        body,
+    ))
+}
+
+#[tokio::test]
+async fn request_body_drain_abort_mode_stops_sending() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::Abort,
+            Duration::from_secs(30),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
+        )
+        .await?;
+        drop(body);
+        let (bytes, summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("abort-mode drain must return promptly")??;
+        assert_eq!(bytes, 1);
+        assert!(summary.is_none());
+        assert_eq!(
+            primed.remote.stopped().await?.map(u64::from),
+            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_bounded_limited_by_semaphore() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let _permit = semaphore
+            .clone()
+            .try_acquire_owned()
+            .expect("the single drain permit is free");
+        let (primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::Bounded,
+            Duration::from_secs(30),
+            semaphore,
+        )
+        .await?;
+        drop(body);
+        let (bytes, summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("limited drain must return promptly")??;
+        assert_eq!(bytes, 1);
+        assert!(summary.is_none());
+        assert_eq!(
+            primed.remote.stopped().await?.map(u64::from),
+            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_bounded_completes_when_client_finishes() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (mut primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::Bounded,
+            Duration::from_secs(5),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        )
+        .await?;
+        drop(body);
+        primed.remote.write_all(b"\x00\x01y").await?;
+        primed.remote.finish()?;
+        let (bytes, _summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("bounded drain must finish with the body")??;
+        assert_eq!(bytes, 2);
+        assert_eq!(
+            timeout(Duration::from_millis(300), primed.remote.stopped())
+                .await
+                .expect("stopped() resolves once the client finished")?
+                .map(u64::from),
+            None,
+            "a completed drain must not stop the client's sending side"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_best_effort_ignores_semaphore() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let _permit = semaphore
+            .clone()
+            .try_acquire_owned()
+            .expect("the single drain permit is free");
+        let (mut primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::BestEffort,
+            Duration::from_secs(5),
+            semaphore,
+        )
+        .await?;
+        drop(body);
+        primed.remote.write_all(b"\x00\x01y").await?;
+        primed.remote.finish()?;
+        let (bytes, _summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("best-effort drain must finish with the body")??;
+        assert_eq!(bytes, 2);
+        assert_eq!(
+            timeout(Duration::from_millis(300), primed.remote.stopped())
+                .await
+                .expect("stopped() resolves once the client finished")?
+                .map(u64::from),
+            None,
+            "best-effort drain must not stop the client's sending side"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_timeout_stops_trickle() -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (mut primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::Bounded,
+            Duration::from_millis(300),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
+        )
+        .await?;
+        drop(body);
+        let relay = primed.relay;
+        tokio::pin!(relay);
+        let started = tokio::time::Instant::now();
+        let joined = loop {
+            tokio::select! {
+                joined = &mut relay => break joined,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    let _ = primed.remote.write_all(b"\x00\x01x").await;
+                }
+            }
+        };
+        let (bytes, summary) = joined??;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "drain timeout must bound the trickle, elapsed {:?}",
+            started.elapsed()
+        );
+        assert!(
+            bytes >= 1,
+            "primed byte is counted before the drain timeout"
+        );
+        assert!(summary.is_none());
+        assert_eq!(
+            primed.remote.stopped().await?.map(u64::from),
+            Some(::h3::error::Code::H3_MESSAGE_ERROR.value())
+        );
         Ok::<_, anyhow::Error>(())
     })
     .await?

@@ -12,7 +12,26 @@ runtime:
     timeout_ms: 30000
 ```
 
-Metrics:
+When the handler produces its response before the request body is fully
+read, the unread remainder is handled according to `mode` (applies to the
+HTTP/3 forward and reverse served paths; a body already read up to its
+`Content-Length` is not affected):
+
+- `abort`: stop sending (`STOP_SENDING`, `H3_MESSAGE_ERROR`) at once.
+- `bounded` (default): discard the remainder until the client's
+  `END_STREAM`, bounded by `max_concurrent` concurrent drains (semaphore)
+  and by `timeout_ms` overall. When no drain slot is free, or on timeout
+  or a read error, the stream is stopped as in `abort`.
+- `best_effort`: discard the remainder under the same `timeout_ms` bound,
+  without the concurrency limit.
+
+A drain failure after the response was produced does not reset that
+response; however, when the stream budget (request-body or gRPC deadline)
+expires before the drain timeout, the budget still owns the outcome and
+the synthetic deadline reply is sent. Discarded bytes still count toward
+the request body limits.
+
+Metrics (labels: `listener`, plus `reason` where shown):
 
 - `qpx_h3_request_body_drains_started_total`
 - `qpx_h3_request_body_drains_completed_total`
