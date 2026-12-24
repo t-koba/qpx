@@ -169,6 +169,9 @@ impl RequestRecvStream {
                 .await
             {
                 Ok(decoded) => decoded,
+                Err(err) if err.is_frame_truncated() => {
+                    return self.frame_payload_error(FramePayloadReadError::Truncated);
+                }
                 Err(err) => {
                     stop_recv_stream(&mut self.recv, err.code());
                     return Err(anyhow!(err.to_string()).into());
@@ -284,6 +287,9 @@ impl RequestRecvStream {
                         .await
                     {
                         Ok(trailers) => self.pending_trailers = Some(trailers),
+                        Err(err) if err.is_frame_truncated() => {
+                            return self.frame_payload_error(FramePayloadReadError::Truncated);
+                        }
                         Err(err) => {
                             abort_on_recv_error(send.as_deref_mut(), &mut self.recv, err.code());
                             return Err(anyhow!(err.to_string()).into());

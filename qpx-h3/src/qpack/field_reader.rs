@@ -31,6 +31,17 @@ impl FieldPayloadReader<'_> {
         self.stream_remaining + self.buffered_len
     }
 
+    pub(super) async fn ensure_complete(&mut self) -> std::result::Result<(), HeaderDecodeError> {
+        let remaining = self.remaining();
+        if remaining == 0 {
+            return Ok(());
+        }
+        let bytes = self.read_exact_bytes(remaining).await?;
+        self.buffered_len += bytes.len();
+        self.buffers.push_front(bytes);
+        Ok(())
+    }
+
     async fn refill(&mut self) -> std::result::Result<(), HeaderDecodeError> {
         if self.buffered_len != 0 {
             return Ok(());
@@ -43,9 +54,9 @@ impl FieldPayloadReader<'_> {
             .await
             .map_err(|_| HeaderDecodeError::qpack("timed out reading QPACK field section"))?
             .map_err(|err| HeaderDecodeError::qpack(err.to_string()))?
-            .ok_or_else(|| HeaderDecodeError::qpack("truncated QPACK field section"))?;
+            .ok_or_else(HeaderDecodeError::frame_truncated)?;
         if chunk.bytes.is_empty() {
-            return Err(HeaderDecodeError::qpack("truncated QPACK field section"));
+            return Err(HeaderDecodeError::frame_truncated());
         }
         self.stream_remaining = self.stream_remaining.saturating_sub(chunk.bytes.len());
         self.buffered_len += chunk.bytes.len();

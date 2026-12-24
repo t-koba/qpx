@@ -256,6 +256,64 @@ async fn truncated_request_frame_payload_closes_with_h3_frame_error() -> Result<
     Ok(())
 }
 
+async fn write_frame_with_declared_len(
+    send: &mut quinn::SendStream,
+    frame_type: u64,
+    declared_len: usize,
+    payload: &[u8],
+) -> Result<()> {
+    let mut encoded = Vec::new();
+    push_varint(&mut encoded, frame_type);
+    push_varint(&mut encoded, declared_len as u64);
+    encoded.extend_from_slice(payload);
+    send.write_all(&encoded).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncated_request_headers_payload_closes_with_h3_frame_error() -> Result<()> {
+    for truncate_initial_headers in [true, false] {
+        let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
+        let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+        open_client_control_stream(&connection).await?;
+        open_client_qpack_streams(&connection).await?;
+
+        let authority = format!("localhost:{}", addr.port());
+        let (mut send, _recv) = connection.open_bi().await?;
+        if truncate_initial_headers {
+            let headers = build_head_request_headers(&authority);
+            write_frame_with_declared_len(&mut send, FRAME_HEADERS, headers.len() + 1, &headers)
+                .await?;
+        } else {
+            write_frame_raw(
+                &mut send,
+                FRAME_HEADERS,
+                &build_head_request_headers(&authority),
+            )
+            .await?;
+            // An empty QPACK field section is two bytes; the declared frame
+            // payload has one more byte than the peer sends before clean FIN.
+            write_frame_with_declared_len(&mut send, FRAME_HEADERS, 3, &[0, 0]).await?;
+        }
+        send.finish()?;
+
+        let close = timeout(TEST_TIMEOUT, connection.closed()).await?;
+        server_task.abort();
+        let _ = server_task.await;
+        match close {
+            quinn::ConnectionError::ApplicationClosed(reason) => {
+                assert_eq!(u64::from(reason.error_code), H3_FRAME_ERROR);
+            }
+            other => {
+                return Err(anyhow!(
+                    "expected H3_FRAME_ERROR connection close, got {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_content_length_underflow_at_fin_resets_with_h3_message_error() -> Result<()> {
     let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{FRAME_HEADERS, write_frame};
+use crate::protocol::{FRAME_DATA, FRAME_HEADERS, FRAME_SETTINGS, write_frame};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::SocketAddr;
@@ -35,6 +35,154 @@ fn endpoints() -> anyhow::Result<(quinn::Endpoint, quinn::Endpoint)> {
         QuicClientConfig::try_from(client_tls)?,
     )));
     Ok((client, server))
+}
+
+fn append_frame_with_declared_len(
+    encoded: &mut Vec<u8>,
+    frame_type: u64,
+    declared_len: usize,
+    payload: &[u8],
+) {
+    crate::protocol::push_varint(encoded, frame_type);
+    crate::protocol::push_varint(encoded, declared_len as u64);
+    encoded.extend_from_slice(payload);
+}
+
+async fn raw_response_session(
+    response_frames: Vec<u8>,
+) -> anyhow::Result<(
+    ClientSession,
+    tokio::task::JoinHandle<anyhow::Result<quinn::ConnectionError>>,
+)> {
+    let (client, server) = endpoints()?;
+    let addr = server.local_addr()?;
+    let server_task = tokio::spawn(async move {
+        let incoming = server
+            .accept()
+            .await
+            .ok_or_else(|| anyhow!("raw HTTP/3 peer closed before accepting"))?;
+        let connection = incoming.await?;
+        let mut control = connection.open_uni().await?;
+        let mut stream_type = Vec::new();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_CONTROL);
+        control.write_all(&stream_type).await?;
+        write_frame(&mut control, FRAME_SETTINGS, &[]).await?;
+
+        let mut encoder = connection.open_uni().await?;
+        stream_type.clear();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_ENCODER);
+        encoder.write_all(&stream_type).await?;
+
+        let mut decoder = connection.open_uni().await?;
+        stream_type.clear();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_DECODER);
+        decoder.write_all(&stream_type).await?;
+
+        let (mut send, _recv) = connection.accept_bi().await?;
+        send.write_all(&response_frames).await?;
+        send.finish()?;
+        let _critical_streams = (control, encoder, decoder);
+        Ok::<_, anyhow::Error>(connection.closed().await)
+    });
+
+    let connection = timeout(TEST_TIMEOUT, client.connect(addr, "localhost")?)
+        .await
+        .map_err(|_| anyhow!("timed out connecting to raw HTTP/3 peer"))??;
+    let session = ClientSession::new(
+        client,
+        connection.clone(),
+        Settings::default(),
+        TEST_TIMEOUT,
+    )
+    .await?;
+    Ok((session, server_task))
+}
+
+async fn assert_h3_frame_error(
+    server_task: tokio::task::JoinHandle<anyhow::Result<quinn::ConnectionError>>,
+) -> anyhow::Result<()> {
+    let close = timeout(TEST_TIMEOUT, server_task)
+        .await
+        .map_err(|_| anyhow!("raw HTTP/3 peer did not observe connection close"))??;
+    let close = close?;
+    match close {
+        quinn::ConnectionError::ApplicationClosed(reason) => {
+            assert_eq!(
+                u64::from(reason.error_code),
+                crate::protocol::H3_FRAME_ERROR
+            );
+        }
+        other => {
+            return Err(anyhow!(
+                "expected H3_FRAME_ERROR connection close, got {other:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn truncated_response_headers_payload_closes_connection_with_h3_frame_error()
+-> anyhow::Result<()> {
+    // A required insert count of one makes QPACK wait for dynamic state; frame
+    // truncation must still win over that wait when the peer cleanly FINs.
+    let head = [2, 0];
+    let mut frames = Vec::new();
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, head.len() + 1, &head);
+    let (session, server_task) = raw_response_session(frames).await?;
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("https://localhost/truncated-head")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    exchange.request_stream.finish().await?;
+    let response = timeout(TEST_TIMEOUT, exchange.request_stream.recv_response_head())
+        .await
+        .map_err(|_| anyhow!("timed out reading truncated response HEADERS"))?;
+    let err = response.expect_err("truncated response HEADERS unexpectedly decoded");
+    assert!(
+        err.to_string().contains("truncated HTTP/3 frame payload"),
+        "unexpected response HEADERS error: {err}"
+    );
+    assert_h3_frame_error(server_task).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn truncated_response_trailers_payload_closes_connection_with_h3_frame_error()
+-> anyhow::Result<()> {
+    let head = crate::qpack::encode_response_head(&http::Response::builder().status(200).body(())?);
+    let trailers = crate::qpack::encode_trailers(&http::HeaderMap::new());
+    let mut frames = Vec::new();
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, head.len(), &head);
+    append_frame_with_declared_len(&mut frames, FRAME_DATA, 1, b"x");
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, trailers.len() + 1, &trailers);
+    let (session, server_task) = raw_response_session(frames).await?;
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("https://localhost/truncated-trailers")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    exchange.request_stream.finish().await?;
+    let response = timeout(TEST_TIMEOUT, exchange.request_stream.recv_response_head())
+        .await
+        .map_err(|_| anyhow!("timed out reading response HEADERS before trailers"))??
+        .ok_or_else(|| anyhow!("response closed before valid HEADERS"))?;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let body = timeout(TEST_TIMEOUT, exchange.request_stream.recv_data())
+        .await
+        .map_err(|_| anyhow!("timed out reading response DATA before trailers"))??;
+    assert_eq!(body.as_deref(), Some(&b"x"[..]));
+    let trailers_result = timeout(TEST_TIMEOUT, exchange.request_stream.recv_data())
+        .await
+        .map_err(|_| anyhow!("timed out reading truncated response trailers"))?;
+    let err = trailers_result.expect_err("truncated response trailers unexpectedly decoded");
+    assert!(
+        err.to_string().contains("truncated HTTP/3 frame payload"),
+        "unexpected response trailers error: {err}"
+    );
+    assert_h3_frame_error(server_task).await?;
+    Ok(())
 }
 
 #[tokio::test]

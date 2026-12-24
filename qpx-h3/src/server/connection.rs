@@ -5,11 +5,12 @@ use super::helpers::{
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR,
-    H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
-    SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
-    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
-    discard_frame_payload, parse_priority_fields, read_varint,
+    ActivePriorityGuard, ConnectionClose, FRAME_HEADERS, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED,
+    H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings,
+    PriorityUpdates, SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM,
+    SETTING_MAX_FIELD_SECTION_SIZE, SETTING_QPACK_MAX_BLOCKED_STREAMS,
+    SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority, close_quic_connection, discard_frame_payload,
+    parse_priority_fields, read_varint,
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{DatagramDispatch, RequestStream, ServerResponseParams};
@@ -230,6 +231,13 @@ pub(super) async fn decode_request_for_admission(
         Err(err) => {
             ensure_processing_permit!();
             warn!(error = ?err, "qpx-h3 failed to decode request head");
+            if err.is_frame_truncated() {
+                close_quic_connection(
+                    &ctx.connection,
+                    &ConnectionClose::new(H3_FRAME_ERROR, "truncated HTTP/3 HEADERS frame payload"),
+                );
+                return Ok(DecodeOutcome::Complete);
+            }
             abort_stream_with_code(&mut send, &mut recv, err.code()).await?;
             return Ok(DecodeOutcome::Complete);
         }

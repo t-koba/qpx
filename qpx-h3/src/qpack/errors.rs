@@ -47,6 +47,7 @@ impl std::error::Error for FieldDecodeError {}
 pub(crate) enum HeaderDecodeError {
     Qpack(String),
     Message(String),
+    FrameTruncated,
 }
 
 impl HeaderDecodeError {
@@ -58,10 +59,19 @@ impl HeaderDecodeError {
         Self::Message(message.into())
     }
 
+    pub(super) fn frame_truncated() -> Self {
+        Self::FrameTruncated
+    }
+
+    pub(crate) fn is_frame_truncated(&self) -> bool {
+        matches!(self, Self::FrameTruncated)
+    }
+
     pub(crate) fn code(&self) -> u64 {
         match self {
             Self::Qpack(_) => QPACK_DECOMPRESSION_FAILED,
             Self::Message(_) => crate::protocol::H3_MESSAGE_ERROR,
+            Self::FrameTruncated => crate::protocol::H3_FRAME_ERROR,
         }
     }
 }
@@ -70,6 +80,7 @@ impl std::fmt::Display for HeaderDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Qpack(message) | Self::Message(message) => f.write_str(message),
+            Self::FrameTruncated => f.write_str("truncated HTTP/3 HEADERS frame payload"),
         }
     }
 }

@@ -232,6 +232,7 @@ impl QpackConnection {
                 Ok::<_, HeaderDecodeError>(prefix.required_insert_count)
             };
             let required_refs = result?;
+            reader.ensure_complete().await?;
             if timeout(wait_timeout, self.notify.notified()).await.is_err() {
                 if blocked_registered {
                     self.state.lock().await.unregister_blocked_stream(stream_id);
