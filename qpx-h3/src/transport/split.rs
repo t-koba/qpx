@@ -223,8 +223,11 @@ impl RequestRecvStream {
                 return Ok(Some(chunk));
             }
             let Some((ty, len)) = self.read_next_frame_header().await? else {
+                if let Err(err) = self.enforce_received_content_length_complete() {
+                    abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
+                    return Err(err);
+                }
                 self.closed = true;
-                self.enforce_received_content_length_complete()?;
                 return Ok(None);
             };
             if self.pending_trailers.is_some() && matches!(ty, FRAME_DATA | FRAME_HEADERS) {

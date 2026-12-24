@@ -196,6 +196,61 @@ async fn response_content_length_mismatch_resets_with_h3_message_error() -> Resu
     Ok(())
 }
 
+#[derive(Clone, Default)]
+struct RequestBodyUnderflowHandler;
+
+impl RequestHandler for RequestBodyUnderflowHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        while stream.recv_data().await?.is_some() {}
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_content_length_underflow_at_fin_resets_with_h3_message_error() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    let authority = format!("localhost:{}", addr.port());
+    let mut headers = Vec::new();
+    encode_prefixed_int(&mut headers, 8, 0, 0);
+    encode_prefixed_int(&mut headers, 7, 0, 0);
+    encode_prefixed_int(&mut headers, 6, 0b11, 20); // Static :method POST.
+    headers.extend_from_slice(&build_head_request_headers(&authority)[3..]);
+    encode_prefixed_int(&mut headers, 4, 0b0101, 4); // Static content-length name.
+    encode_string(&mut headers, 8, 0, b"4");
+
+    let (mut send, mut recv) = connection.open_bi().await?;
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+    write_frame_raw(&mut send, FRAME_DATA, b"abc").await?;
+    send.finish()?;
+
+    let response = timeout(TEST_TIMEOUT, recv.read_chunk(usize::MAX, true)).await;
+    server_task.abort();
+    let _ = server_task.await;
+    match response? {
+        Err(quinn::ReadError::Reset(code)) => {
+            assert_eq!(u64::from(code), H3_MESSAGE_ERROR);
+        }
+        other => return Err(anyhow!("expected H3_MESSAGE_ERROR reset, got {other:?}")),
+    }
+    Ok(())
+}
+
 type TrailerObservation = std::result::Result<(Vec<u8>, String), String>;
 
 enum TrailerRecv<'a> {
