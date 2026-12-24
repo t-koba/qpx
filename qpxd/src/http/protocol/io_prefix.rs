@@ -18,6 +18,7 @@ impl<I> PrefixedIo<I> {
         Self { inner, prefix }
     }
 
+    #[cfg(any(feature = "tls-rustls", feature = "tls-native"))]
     pub fn inner(&self) -> &I {
         &self.inner
     }
@@ -37,6 +38,7 @@ impl<I> PrefixedIo<I> {
     }
 }
 
+#[cfg(any(feature = "tls-rustls", feature = "tls-native", test))]
 impl PrefixedIo<tokio::net::TcpStream> {
     /// True when the peer has already closed (FIN or RST queued) behind any
     /// buffered prefix bytes, so spending a TLS handshake on the buffered
