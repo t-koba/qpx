@@ -89,6 +89,45 @@ async fn response_streaming_not_buffered() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reverse_h3_preserves_early_response_when_abort_stops_request_body() -> Result<()> {
+    let deadline = Duration::from_secs(10);
+    let (backend_port, backend_task, _closed) = streaming_backend::spawn_slow_chunked_backend(
+        vec![(Bytes::from_static(b"ok"), Duration::ZERO)],
+        vec![("content-type", "text/plain")],
+        None,
+    )
+    .await;
+    let (proxy, port, cert_path) = spawn_reverse_h3_proxy_with_runtime_extra(
+        backend_port,
+        "",
+        "  h3_request_body_drain:\n    mode: abort\n",
+    )
+    .await?;
+
+    // Keep the request stream open and short of its declared length. The
+    // reverse origin answers from the headers, so the proxy must stop reading
+    // the body without resetting the already-produced H3 response.
+    let response = request_h3_post_trickled(
+        port,
+        &cert_path,
+        "/early",
+        &[("content-length", "100")],
+        Bytes::from_static(b"x"),
+    )
+    .await?;
+    assert_eq!(
+        response.status,
+        http::StatusCode::OK,
+        "{}\nbody: {}",
+        proxy.log_tail(),
+        String::from_utf8_lossy(&response.body)
+    );
+    assert_eq!(response.body, b"ok");
+    timeout(deadline, backend_task).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_response_bounded_memory() -> Result<()> {
     let payload = Bytes::from(vec![b'x'; 16 * 1024]);
     let chunks = (0..625)
@@ -692,6 +731,14 @@ async fn spawn_reverse_h3_proxy(
     backend_port: u16,
     route_extra: &str,
 ) -> Result<(H3StreamingProxy, u16, PathBuf)> {
+    spawn_reverse_h3_proxy_with_runtime_extra(backend_port, route_extra, "").await
+}
+
+async fn spawn_reverse_h3_proxy_with_runtime_extra(
+    backend_port: u16,
+    route_extra: &str,
+    runtime_extra: &str,
+) -> Result<(H3StreamingProxy, u16, PathBuf)> {
     let permit = h3_streaming_proxy_permit().await?;
     let dir = temp_dir("qpxd-h3-streaming")?;
     let state_dir = dir.join("state");
@@ -707,7 +754,7 @@ state_dir: {state_dir}
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
-edges:
+{runtime_extra}edges:
 - kind: reverse
   name: h3-streaming
   listen: 127.0.0.1:{port}
