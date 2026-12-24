@@ -231,7 +231,7 @@ impl HttpModuleContext {
             host.to_string(),
             logical_port,
             host.to_string(),
-        );
+        )?;
         self.send_origin_request(req, &origin).await
     }
 

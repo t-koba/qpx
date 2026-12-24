@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn discovered_pinned_rejects_empty_address_lists() {
+    assert!(
+        OriginEndpoint::discovered_pinned(
+            "https://origin.example",
+            &[],
+            "origin.example".to_string(),
+            443,
+            "origin.example".to_string(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn dns_response_validation_requires_matching_question_and_success_header() -> Result<()> {
     let query = build_test_dns_query(0x1234, "service.example", DNS_TYPE_A)?;
     let mut answers = HashMap::new();

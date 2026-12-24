@@ -141,11 +141,11 @@ impl OriginEndpoint {
         logical_host: String,
         logical_port: u16,
         tls_name: String,
-    ) -> Self {
+    ) -> Result<Self> {
         let (host, port) = addrs
             .first()
             .map(|addr| (addr.ip().to_string(), addr.port()))
-            .expect("pinned address list is non-empty");
+            .ok_or_else(|| anyhow!("pinned address list is empty"))?;
         let mut endpoint = Self::discovered(
             base_upstream,
             host,
@@ -155,7 +155,7 @@ impl OriginEndpoint {
             tls_name,
         );
         endpoint.connect_addrs = Some(Arc::from(addrs));
-        endpoint
+        Ok(endpoint)
     }
 
     pub(crate) fn connect_addrs(&self) -> Option<&[std::net::SocketAddr]> {

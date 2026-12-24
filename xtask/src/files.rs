@@ -34,7 +34,7 @@ fn collect_rust_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 
 pub(crate) fn is_test_file(path: &Path) -> bool {
     path.components()
-        .any(|component| component.as_os_str() == "tests")
+        .any(|component| component.as_os_str() == "tests" || component.as_os_str() == "test_util")
         || path
             .file_name()
             .and_then(|name| name.to_str())
@@ -92,13 +92,19 @@ fn meta_is_test_only(meta: &Meta) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::has_cfg_test;
+    use super::{has_cfg_test, is_test_file};
+    use std::path::Path;
     use syn::ItemFn;
 
     fn attrs(source: &str) -> Vec<syn::Attribute> {
         syn::parse_str::<ItemFn>(source)
             .expect("test item parses")
             .attrs
+    }
+
+    #[test]
+    fn test_util_source_directories_are_test_files() {
+        assert!(is_test_file(Path::new("qpxd/src/test_util/quic.rs")));
     }
 
     #[test]
