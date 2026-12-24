@@ -125,7 +125,9 @@ check_crate() {
 check_crate qpx-core 47536d82719ed466682998ff8bf8fa0180e2f62bd55d1066b628487baeb52e89
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
-# violations and abrupt tunnel closure use H3_CONNECT_ERROR.
+# violations and abrupt tunnel closure use H3_CONNECT_ERROR, and
+# stop_receiving_unneeded_request_body() so a complete early response stops
+# unread request bytes with H3_NO_ERROR (RFC 9114 §4.1).
 # qpx-h3 Settings exposes `max_connection_duration` (default None = unlimited)
 # for the opt-in downstream H3 connection age cap. BACKEND_NAME is gone: the
 # backend name is internal, with no public caller.
@@ -138,7 +140,10 @@ check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8c
 # (a reusable session: open ordinary and extended-CONNECT streams, inflight accounting,
 # closure and GOAWAY-drain state), `ClientRequestStream`, and `RequestRecvStream`'s
 # `recv_response_head`/`recv_response_with_interim` with the split request stream.
-check_crate qpx-h3 d2b262b1cd054de63f4d93a58cac54d35715779899934afee16892d666f0479a
+# RequestRecvStream also exposes `stop_receiving_unneeded_request_body()` for
+# policy-driven early responses; this is distinct from malformed-message and
+# CONNECT-cancellation stop codes.
+check_crate qpx-h3 45378f8915160de15abd240cfb38668009de4e263fd6a6beb01c19e46bf4220b
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 # qpx-observability's listing likewise references qpx_core::http_message::message types,
 # so the same qpx-core canonical path change moved its fingerprint; no qpx-observability
