@@ -18,6 +18,7 @@
   challenge); `http3.connect_tcp_enabled` selects only its HTTP/3 transport (automatic by
   default).
 - `runtime.h3_request_body_drain` is applied on the HTTP/3 served path: when a response finishes before the request body is fully read, `abort` stops the stream sending at once, `bounded` (the default) drains the remainder under `max_concurrent` and `timeout_ms`, and `best_effort` drains under the timeout without the concurrency bound. Request-side read errors and drain timeouts no longer reset the completed response; an actual earlier request or gRPC deadline still applies. Drains emit the `qpx_h3_request_body_drain*` metrics. The HTTP/3 origin pool exposes aggregate request-stream open latency and saturation-rejection counters, separate from connection-dial errors, without per-origin metric labels.
+- Tunnel metrics use the documented `protocol` label without a redundant `transport` label.
 - HTTP/3 forward requests, CONNECT requests, and reverse-termination requests
   share the same 128-field header limit; excess fields are rejected.
 - CONNECT-TCP requests must use the draft `/.well-known/masque/tcp/{target_host}/{target_port}/`

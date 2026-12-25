@@ -54,9 +54,9 @@ pub(super) fn emit_tunnel_metrics(policy: &TunnelPolicy, stats: &TunnelStats) {
     let reason = stats.close_reason.as_label();
     bytes(policy, "client_to_server", stats.bytes_client_to_server);
     bytes(policy, "server_to_client", stats.bytes_server_to_client);
-    histogram!("qpx_tunnel_duration_seconds", "protocol" => policy.transport, "transport" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown", "close_reason" => reason).record(stats.duration.as_secs_f64());
+    histogram!("qpx_tunnel_duration_seconds", "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown", "close_reason" => reason).record(stats.duration.as_secs_f64());
     histogram!("qpx_stream_duration_seconds", "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").record(stats.duration.as_secs_f64());
-    counter!("qpx_tunnel_close_total", "protocol" => policy.transport, "transport" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown", "close_reason" => reason).increment(1);
+    counter!("qpx_tunnel_close_total", "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown", "close_reason" => reason).increment(1);
     let reset = matches!(
         stats.close_reason,
         TunnelCloseReason::IdleTimeout | TunnelCloseReason::ByteLimitExceeded
@@ -70,7 +70,7 @@ pub(super) fn emit_tunnel_metrics(policy: &TunnelPolicy, stats: &TunnelStats) {
 }
 
 pub(super) fn emit_tunnel_active(policy: &TunnelPolicy, delta: f64) {
-    gauge!("qpx_tunnel_active", "protocol" => policy.transport, "transport" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").increment(delta);
+    gauge!("qpx_tunnel_active", "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").increment(delta);
     gauge!("qpx_streams_active", "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown", "direction" => "bidirectional").increment(delta);
 }
 
@@ -84,7 +84,7 @@ fn backpressure(
 }
 
 fn bytes(policy: &TunnelPolicy, direction: &'static str, bytes: u64) {
-    counter!("qpx_tunnel_bytes_total", "direction" => direction, "protocol" => policy.transport, "transport" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").increment(bytes);
+    counter!("qpx_tunnel_bytes_total", "direction" => direction, "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").increment(bytes);
     counter!("qpx_stream_bytes_total", "direction" => direction, "protocol" => policy.transport, "listener" => policy.listener.to_string(), "route" => "unknown").increment(bytes);
 }
 
