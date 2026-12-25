@@ -49,3 +49,29 @@ Request-body drain metrics use `listener` and `reason` where applicable; respons
 - `qpx_h3_origin_pool_reuse_total`
 - `qpx_h3_origin_pool_evictions_total`
 - `qpx_h3_origin_pool_connection_errors_total`
+
+## HTTP/3 DATAGRAM metrics
+
+The qpx-h3 stream-DATAGRAM metrics measure application payloads separately
+from the QUIC socket-broker metrics described in `docs/performance.md`:
+
+- `qpx_datagram_sent_total` and `qpx_datagram_sent_bytes_total` count
+  datagrams and payload bytes after a QUIC send succeeds.
+- `qpx_datagram_received_total` and `qpx_datagram_received_bytes_total` count
+  datagrams and payload bytes after a registered stream's receive channel
+  accepts them. Both byte counters exclude the encoded stream prefix.
+- `qpx_datagram_dropped_total` counts receive-side routing drops with the
+  bounded `reason` values `channel_full`, `disabled`, and `unknown_stream`.
+  Protocol-invalid datagrams close the connection and are not included here.
+- `qpx_datagram_channel_utilization` samples receive-channel occupancy as a
+  fraction of capacity immediately before enqueue, on the first and then
+  once per 64 additional enabled-stream datagrams on each connection. It is a
+  sampled utilization histogram, not exact queue depth.
+- `qpx_datagram_prefix_copy_bytes_total` and
+  `qpx_datagram_prefix_copy_payload_bytes` measure the payload copy path used
+  to add a stream prefix; they are copy-work metrics, not wire-volume metrics.
+
+These qpx-h3 metrics use `transport=qpx_h3`; the stream counters and channel
+utilization currently use the literal `listener=unknown`, so they are not
+split by listener. Broker metrics describe separate socket-broker work and do
+not replace these stream-payload metrics.

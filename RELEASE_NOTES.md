@@ -40,8 +40,8 @@
   upgrade-drain timeouts are configurable. Experimental rate-limit fields use draft-12 names,
   not the former draft-11 names. Configuration reload follows symlink replacement and repair,
   and upgrades drain accepted connections before closing listeners.
-- HTTP/3 observability documents broker drops, packet-copy work and packet-pool activity without
-  presenting them as total datagram traffic or queue depth; origin-pool open latency and
+- HTTP/3 observability distinguishes stream-DATAGRAM payload counts, bytes, drops and sampled
+  channel utilization from broker packet-copy and packet-pool events; origin-pool open latency and
   saturation rejections are aggregated without per-origin labels.
 
 See `config/README.md` and the topic guides in `docs/` for configuration details and protocol

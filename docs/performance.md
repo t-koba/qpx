@@ -867,8 +867,12 @@ Key cost signals:
   `qpx_quic_broker_packet_size_bytes` (copy volume and payload size by bucket)
 - `qpx_quic_broker_packet_pool_events_total` (packet-pool events by event and
   bucket)
-
-These broker signals do not measure total datagram traffic or queue depth.
 - `qpx_tunnel_*`
+
+These broker signals describe socket-broker drops, packet copies and pool
+events; they do not measure HTTP/3 stream-payload totals or receive-channel
+utilization. The separate `qpx_datagram_*` metrics in
+`docs/http3-streaming.md` measure stream payloads and sampled channel
+utilization, not exact queue depth.
 
 Use `qpxd explain --format json` before rollout to identify routes that can buffer and why.
