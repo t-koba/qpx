@@ -74,6 +74,21 @@ struct BatchGetResponse {
     values: Vec<Option<String>>,
 }
 
+#[derive(Deserialize)]
+struct TestVariantIndex {
+    variants: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct TestSearchIndex {
+    members: Vec<TestSearchMember>,
+}
+
+#[derive(Deserialize)]
+struct TestSearchMember {
+    variant: String,
+}
+
 /// HTTP and related RFC contract tests.
 ///
 /// Scope: provides black-box e2e/contract tests that detect regressions in
@@ -758,25 +773,76 @@ async fn wait_for_cache_index_publications(
     }
 }
 
-/// Waits until the object store holds a representation with this body.
-///
-/// The index count is global to the store, so a late publication from an
-/// earlier scenario can satisfy a count threshold before this scenario's
-/// representation is stored; the body itself is the exact signal.
-async fn wait_for_cached_body(store: TestCacheStore, body: &[u8]) -> Result<()> {
+/// Waits until the exact body is referenced by both its primary variant
+/// index and the No-Vary-Search index used by the alternate request.
+async fn wait_for_indexed_cached_body(store: TestCacheStore, body: &[u8]) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let stored = store
-            .lock()
-            .await
-            .values()
-            .any(|value| value.windows(body.len()).any(|window| window == body));
-        if stored {
+        let (published, diagnostic) = {
+            let store = store.lock().await;
+            let mut body_keys: Vec<_> = store
+                .iter()
+                .filter(|(key, value)| {
+                    key.ends_with(":body") && value.windows(body.len()).any(|window| window == body)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            body_keys.sort();
+
+            let mut primary_variants = Vec::new();
+            for (index_key, raw) in store.iter() {
+                let Some((namespace, _)) = index_key.rsplit_once("/idx:") else {
+                    continue;
+                };
+                let Ok(index) = serde_json::from_slice::<TestVariantIndex>(raw) else {
+                    continue;
+                };
+                for variant in index.variants {
+                    let body_key = format!("{namespace}/{variant}:body");
+                    if body_keys.binary_search(&body_key).is_ok() {
+                        primary_variants.push(format!("{namespace}/{variant}"));
+                    }
+                }
+            }
+            primary_variants.sort();
+            primary_variants.dedup();
+
+            let mut search_variants = Vec::new();
+            for (index_key, raw) in store.iter() {
+                let Some((namespace, index_name)) = index_key.rsplit_once('/') else {
+                    continue;
+                };
+                if !index_name.starts_with("nvs:") {
+                    continue;
+                }
+                let Ok(index) = serde_json::from_slice::<TestSearchIndex>(raw) else {
+                    continue;
+                };
+                for member in index.members {
+                    let variant = format!("{namespace}/{}", member.variant);
+                    if primary_variants.binary_search(&variant).is_ok() {
+                        search_variants.push(variant);
+                    }
+                }
+            }
+            search_variants.sort();
+            search_variants.dedup();
+            let published = primary_variants
+                .iter()
+                .any(|variant| search_variants.binary_search(variant).is_ok());
+            (
+                published,
+                format!(
+                    "stored body objects={body_keys:?}, primary-indexed variants={primary_variants:?}, No-Vary-Search variants={search_variants:?}"
+                ),
+            )
+        };
+        if published {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(anyhow!(
-                "timed out waiting for the cached representation of {:?}",
+                "timed out waiting for the exact No-Vary-Search publication of {:?}: {diagnostic}",
                 String::from_utf8_lossy(body)
             ));
         }

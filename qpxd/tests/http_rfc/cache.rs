@@ -17,7 +17,7 @@ pub(crate) async fn cache_contract() -> Result<()> {
     let (cache_addr, _cache_shutdown, cache_store) = start_http_cache_backend().await?;
 
     let cfg_path = dir.join("qpxd-cache-forward.yaml");
-    let (forward_port, _qpxd) =
+    let (forward_port, qpxd) =
         spawn_qpxd_on_random_port(&cfg_path, dir.join("qpxd-cache-forward.log"), |port| {
             let state_dir_yaml = yaml_quote_path(&state_dir);
             format!(
@@ -303,8 +303,10 @@ caches:
             "failed to prime stale-if-error No-Vary-Search entry: {status:?} {body:?}"
         ));
     }
-    wait_for_cache_index_publications(cache_store.clone(), 8).await?;
-    wait_for_cached_body(cache_store.clone(), b"STALE-FALLBACK-A").await?;
+    if let Err(error) = wait_for_indexed_cached_body(cache_store.clone(), b"STALE-FALLBACK-A").await
+    {
+        return Err(anyhow!("{error}{}", qpxd.log_tail()));
+    }
 
     let stale_request = format!("GET {stale_b} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
     let (status, _, body) =
