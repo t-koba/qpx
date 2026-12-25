@@ -247,3 +247,76 @@ async fn complete_request_body_still_recycles_upstream_connection() {
     );
     origin.await.expect("origin task");
 }
+
+#[tokio::test]
+async fn early_response_during_upload_is_returned_without_recycling_connection() {
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    let origin = tokio::spawn(async move {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 1024];
+        crate::test_util::read_request_head(&mut peer, &mut raw, &mut buf).await;
+        peer.write_all(
+            b"HTTP/1.1 413 Payload Too Large\r\ncontent-length: 3\r\nconnection: keep-alive\r\n\r\nERR",
+        )
+        .await
+        .expect("write early response");
+        raw
+    });
+
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.example.test")
+        .header(CONTENT_LENGTH, "65536")
+        .body(qpx_http::body::Body::from(vec![b'x'; 65_536]))
+        .expect("request");
+
+    let recycled = Arc::new(AtomicUsize::new(0));
+    let recycled_in_closure = recycled.clone();
+    let recycler = Http1ConnectionRecycler::new(move |_stream, _read_buf, _write_buf| {
+        recycled_in_closure.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let mut response = tokio::time::timeout(
+        Duration::from_secs(2),
+        super::super::send_http1_request_with_interim_reusable_with_response_body_timeout(
+            stream,
+            BytesMut::new(),
+            BytesMut::new(),
+            request,
+            recycler,
+            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            super::super::Http1ReadLimits::new(
+                RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                MAX_HEADER_BYTES,
+            ),
+        ),
+    )
+    .await
+    .expect("early response must not wait for the unfinished upload")
+    .expect("valid early response");
+
+    assert_eq!(response.response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            to_bytes(response.response.body_mut()),
+        )
+        .await
+        .expect("early response body must not hang")
+        .expect("early response body"),
+        Bytes::from_static(b"ERR")
+    );
+    assert_eq!(
+        recycled.load(Ordering::SeqCst),
+        0,
+        "a partially written request must never return its upstream connection to the pool"
+    );
+    let head = origin.await.expect("origin task");
+    assert!(
+        String::from_utf8_lossy(&head)
+            .to_ascii_lowercase()
+            .contains("content-length: 65536"),
+        "the origin must have received the declared upload head"
+    );
+}
