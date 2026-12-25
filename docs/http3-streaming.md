@@ -33,7 +33,7 @@ expires before the drain timeout, the budget still owns the outcome and
 the synthetic deadline reply is sent. Discarded bytes still count toward
 the request body limits.
 
-Metrics (labels: `listener`, plus `reason` where shown):
+Request-body drain metrics use `listener` and `reason` where applicable; response-send errors use `stage` and `reason`; origin-pool metrics use `origin` with `state`, `reason`, or `outcome` where applicable.
 
 - `qpx_h3_request_body_drains_started_total`
 - `qpx_h3_request_body_drains_completed_total`
@@ -44,6 +44,8 @@ Metrics (labels: `listener`, plus `reason` where shown):
 - `qpx_h3_origin_pool_connections`
 - `qpx_h3_origin_pool_inflight`
 - `qpx_h3_origin_pool_wait_seconds`
+- `qpx_h3_origin_pool_request_open_seconds` (`outcome=success|error`): request-stream open duration, from calling the H3 session until it returns a stream or error
+- `qpx_h3_origin_pool_saturation_rejections_total`: increments when checkout fails because capacity remains unavailable at the overall deadline; excludes dial errors and age-expiry retries
 - `qpx_h3_origin_pool_reuse_total`
 - `qpx_h3_origin_pool_evictions_total`
 - `qpx_h3_origin_pool_connection_errors_total`

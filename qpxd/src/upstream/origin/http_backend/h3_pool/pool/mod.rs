@@ -84,6 +84,7 @@ impl H3OriginPool {
                     let remaining_checkout = overall_deadline.saturating_duration_since(now);
                     if remaining_checkout.is_zero() {
                         super::metrics::wait(&key, waited.elapsed());
+                        super::metrics::saturation_rejection(&key);
                         return Err(anyhow!(
                             "HTTP/3 origin pool is saturated for {}",
                             key.connect_authority
@@ -113,6 +114,7 @@ impl H3OriginPool {
                         // of failing saturation.
                         continue;
                     }
+                    super::metrics::saturation_rejection(&key);
                     return Err(anyhow!(
                         "HTTP/3 origin pool is saturated for {}",
                         key.connect_authority

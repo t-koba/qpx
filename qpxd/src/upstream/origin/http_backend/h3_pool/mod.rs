@@ -138,10 +138,18 @@ impl H3PooledConnection {
         request: ::http::Request<()>,
         timeout_dur: Duration,
     ) -> Result<H3ClientRequestStream> {
-        self.session
+        let started = Instant::now();
+        let result = self
+            .session
             .open_request_stream(request, timeout_dur)
             .await
-            .map_err(anyhow::Error::from)
+            .map_err(anyhow::Error::from);
+        metrics::request_open(
+            &self.origin_label,
+            started.elapsed(),
+            if result.is_ok() { "success" } else { "error" },
+        );
+        result
     }
 
     async fn wait_for_inflight_below(&self, threshold: usize, timeout_dur: Duration) -> bool {
