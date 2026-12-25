@@ -410,6 +410,27 @@ async fn alt_svc_withdrawn_h3_replaces_seeded_route() {
 }
 
 #[tokio::test]
+async fn pinned_origins_do_not_share_alt_svc_routes() {
+    let origin = alt_svc_test_origin("pinned");
+    let host = "alt-svc-pinned.example";
+    let pinned = OriginEndpoint::discovered_pinned(
+        &origin.upstream,
+        &["192.0.2.1:443".parse().unwrap()],
+        host.into(),
+        443,
+        host.into(),
+    )
+    .unwrap();
+    for value in [r#"h3=":8443""#, r#"h3="other.example:443""#] {
+        record_h3_alt_svc(&origin, &alt_svc_headers(&[value])).await;
+        assert!(cached_alt_svc_h3_endpoint(&pinned).await.unwrap().is_none());
+        record_h3_alt_svc(&pinned, &alt_svc_headers(&["clear"])).await;
+        assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_some());
+    }
+    forget_alt_svc_h3_endpoint(&origin).await;
+}
+
+#[tokio::test]
 async fn alt_svc_usable_h3_wins_within_mixed_field() {
     let origin = alt_svc_test_origin("mixed-field-wins");
     forget_alt_svc_h3_endpoint(&origin).await;

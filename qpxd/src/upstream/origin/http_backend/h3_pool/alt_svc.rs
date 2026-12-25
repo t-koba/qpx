@@ -63,7 +63,9 @@ pub(super) struct AltSvcH3Endpoint {
 pub(in crate::upstream::origin::http_backend) async fn cached_alt_svc_h3_endpoint(
     origin: &OriginEndpoint,
 ) -> Result<Option<OriginEndpoint>> {
-    let key = alt_svc_cache_key(origin)?;
+    let Some(key) = alt_svc_cache_key(origin)? else {
+        return Ok(None);
+    };
     let Some(entry) = H3_ALT_SVC_CACHE.get(&key).await else {
         return Ok(None);
     };
@@ -87,9 +89,8 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
     let Ok(alt_svc) = OrdinaryHeaderName::try_from("alt-svc") else {
         return;
     };
-    let key = match alt_svc_cache_key(origin) {
-        Ok(key) => key,
-        Err(_) => return,
+    let Ok(Some(key)) = alt_svc_cache_key(origin) else {
+        return;
     };
     // ma counts from response generation (RFC7838 section 3.1), not receipt.
     // The Alt-Svc layer sees only the network response, so response delay and
@@ -152,7 +153,7 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
 pub(in crate::upstream::origin::http_backend) async fn forget_alt_svc_h3_endpoint(
     origin: &OriginEndpoint,
 ) {
-    if let Ok(key) = alt_svc_cache_key(origin) {
+    if let Ok(Some(key)) = alt_svc_cache_key(origin) {
         H3_ALT_SVC_CACHE.remove(&key).await;
     }
 }
@@ -168,11 +169,15 @@ pub(in crate::upstream::origin::http_backend) fn request_can_use_alt_svc_h3(
         && { matches!(req.headers().declared_content_length(), Ok(None | Some(0))) }
 }
 
-fn alt_svc_cache_key(origin: &OriginEndpoint) -> Result<String> {
-    let default_port = origin.default_port_hint();
-    Ok(origin
-        .host_header_authority(default_port)?
-        .to_ascii_lowercase())
+fn alt_svc_cache_key(origin: &OriginEndpoint) -> Result<Option<String>> {
+    // Even a hostless alternative would re-resolve the logical name instead
+    // of dialing only the validated socket addresses. Keep pins out of the
+    // shared discovery cache in both directions.
+    if origin.connect_addrs().is_some() {
+        return Ok(None);
+    }
+    let authority = origin.host_header_authority(origin.default_port_hint())?;
+    Ok(Some(authority.to_ascii_lowercase()))
 }
 
 pub(super) fn parse_h3_alt_svc(value: &str) -> Option<AltSvcH3Endpoint> {
