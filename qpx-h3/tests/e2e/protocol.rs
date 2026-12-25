@@ -331,20 +331,30 @@ async fn request_content_length_underflow_at_fin_resets_with_h3_message_error() 
     encode_prefixed_int(&mut headers, 4, 0b0101, 4); // Static content-length name.
     encode_string(&mut headers, 8, 0, b"4");
 
-    let (mut send, mut recv) = connection.open_bi().await?;
-    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
-    write_frame_raw(&mut send, FRAME_DATA, b"abc").await?;
-    send.finish()?;
+    // Include the headers-only HEADERS+FIN shape as well as a partial DATA
+    // body; both must be rejected as malformed when the body reader reaches EOF.
+    for (case, body) in [("headers-only", None), ("partial body", Some(&b"abc"[..]))] {
+        let (mut send, mut recv) = connection.open_bi().await?;
+        write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+        if let Some(body) = body {
+            write_frame_raw(&mut send, FRAME_DATA, body).await?;
+        }
+        send.finish()?;
 
-    let response = timeout(TEST_TIMEOUT, recv.read_chunk(usize::MAX, true)).await;
+        let response = timeout(TEST_TIMEOUT, recv.read_chunk(usize::MAX, true)).await;
+        match response? {
+            Err(quinn::ReadError::Reset(code)) => {
+                assert_eq!(u64::from(code), H3_MESSAGE_ERROR);
+            }
+            other => {
+                return Err(anyhow!(
+                    "expected H3_MESSAGE_ERROR reset for {case} request, got {other:?}"
+                ));
+            }
+        }
+    }
     server_task.abort();
     let _ = server_task.await;
-    match response? {
-        Err(quinn::ReadError::Reset(code)) => {
-            assert_eq!(u64::from(code), H3_MESSAGE_ERROR);
-        }
-        other => return Err(anyhow!("expected H3_MESSAGE_ERROR reset, got {other:?}")),
-    }
     Ok(())
 }
 
