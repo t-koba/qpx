@@ -44,5 +44,8 @@
   channel utilization from broker packet-copy and packet-pool events; origin-pool open latency and
   saturation rejections are aggregated without per-origin labels.
 
+- HTTP/3 interop guidance separates external GET smoke, local suite and focused protocol coverage;
+  workflow artifacts carry per-run results and tested revisions.
+
 See `config/README.md` and the topic guides in `docs/` for configuration details and protocol
 behavior.

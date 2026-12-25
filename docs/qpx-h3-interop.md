@@ -43,40 +43,38 @@ When investigating failures, capture qlog/packet traces where available.
 
 ## Repository test-suite and targeted protocol coverage
 
-`scripts/h3-interop/run.sh all` runs one repository integration suite per row
-(`h3_streaming_e2e suite`, `forward_e2e suite`, `reverse_h3_e2e suite`) and
-writes the matrix JSON with the tested commit and time.
-The `ci / perf audit (qpx-only)` job runs this matrix and
-publishes `target/perf/qpx-h3-interop-matrix.json` in artifact
-`qpx-perf-audit-jsonl-qpx`. Each row is a suite-level result, not a protocol
-claim: the scenario names the Cargo integration suite that passed as a whole.
-Suite rows are distinct from the
-external-client smoke rows above and from the targeted protocol rows below; a
-suite pass does not identify any single protocol path and is not
-external-interoperability evidence. The non-WebSocket rows below record
-separate targeted local E2E runs, not external interoperability. The existing
-smoke and advanced-transport performance test use `:protocol=websocket`
-and WebSocket metadata on a direct route; they do not evidence a generic token
-or the chained sample route. The table uses `pass/fail`; the generated JSON
-field is `pass_fail`.
+`scripts/h3-interop/run.sh all` runs one repository integration suite per
+matrix row: `h3_streaming_e2e`, `forward_e2e`, and `reverse_h3_e2e`. The
+`ci / perf audit (qpx-only)` job runs this matrix and publishes
+`target/perf/qpx-h3-interop-matrix.json` in artifact
+`qpx-perf-audit-jsonl-qpx`. Its rows are suite-level results, not individual
+protocol claims. The external-client GET smoke above, the repository suites,
+and focused tests are separate evidence; none implies general HTTP/3
+interoperability.
 
-On success, the matrix contains all selected completed suite rows. On the first
-suite failure, `run.sh` writes the completed rows plus a failure row with its
-numeric `exit_status` and any event-bearing qlog paths from that invocation,
-then exits with the suite's status without running later suites. The output
-file is removed at run start, so a failed run cannot leave an older matrix
-looking current; suites not run are omitted.
+Focused local commands available in these suites include:
 
-| scenario | peer/client | pass/fail | qlog_available | known_limitation | tested_commit | tested_at | command_or_test |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| gRPC over H3 | repository e2e | pending | no | pending targeted result; suite artifact is aggregate | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3 grpc` |
-| SSE over H3 | repository e2e | pending | no | pending targeted result; suite artifact is aggregate | pending | pending | `cargo test -p qpxd --test h3_streaming_e2e --features http3 sse` |
-| CONNECT-UDP | repository e2e | pending | no | pending targeted result; suite artifact is aggregate | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3 connect_udp` |
-| MASQUE | repository e2e | pending | no | URI-template coverage shares CONNECT-UDP path | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3 masque` |
-| WebSocket extended CONNECT (direct route) | repository e2e and perf smoke | pending | no | `:protocol=websocket` with WebSocket metadata; direct route only; no generic-token or chained-route evidence; suite-level matrix artifact is aggregate and does not identify this path individually | pending | pending | `cargo test -p qpxd --test forward_e2e --features http3,mitm forward_h3_qpx_extended_connect_websocket_smoke`; `cargo test -p qpxd --release --test advanced_transport_perf --locked --features http3,mitm -- --nocapture --test-threads=1` |
-| non-WebSocket extended CONNECT (direct route) | repository e2e | pass | no | local loopback qpx-h3 upstream verifies token, authority, path and echoed bytes; no external interoperability; suite-level matrix artifact is aggregate and does not identify this path individually | 3d1cca19 | 2026-12-11 | `cargo test -p qpxd --test forward_e2e --locked --offline --features http3,mitm,auth-basic forward_h3_qpx_non_websocket_extended_connect -- --nocapture --test-threads=1` |
-| non-WebSocket extended CONNECT (chained route) | repository e2e | pass | no | local qpx-h3 upstream substitutes for the sample's external gateway; host, Capsule-Protocol and local-auth routing are exercised; no external interoperability; suite-level matrix artifact is aggregate and does not identify this path individually | 3d1cca19 | 2026-12-11 | `cargo test -p qpxd --test forward_e2e --locked --offline --features http3,mitm,auth-basic forward_h3_qpx_non_websocket_extended_connect -- --nocapture --test-threads=1` |
-| trailers over H3 | repository e2e | pending | no | pending targeted result; suite artifact is aggregate | pending | pending | `cargo test -p qpxd --test reverse_h3_e2e --features http3 trailers` |
+| coverage | command | boundary |
+| --- | --- | --- |
+| gRPC over HTTP/3 | `cargo test -p qpxd --test h3_streaming_e2e --features http3 grpc` | local repository tests only |
+| CONNECT-UDP and its MASQUE URI-template path | `cargo test -p qpxd --test forward_e2e --features http3 connect_udp` | local repository tests only |
+| WebSocket extended CONNECT | `cargo test -p qpxd --test forward_e2e --features http3,mitm forward_h3_qpx_extended_connect_websocket_smoke` | direct route; WebSocket token and metadata only |
+| Non-WebSocket extended CONNECT | `cargo test -p qpxd --test forward_e2e --features http3,mitm,auth-basic forward_h3_qpx_non_websocket_extended_connect` | direct and chained routes with a local qpx-h3 upstream; not external interoperability |
+
+Test outcomes and tested revisions belong to the corresponding workflow run
+and artifacts; this guide records coverage, not dated pass/fail results. A
+suite-level matrix row does not identify which individual protocol cases
+passed. On success, the matrix contains all selected completed suite rows. On
+the first suite failure, `run.sh` writes completed rows plus a failure row
+with its numeric `exit_status` and any event-bearing qlog paths from that
+invocation, then exits with the suite's status without running later suites.
+The output file is removed at run start, so a failed run cannot leave an older
+matrix looking current; suites not run are omitted. The generated JSON field
+is `pass_fail`.
+
+The existing WebSocket smoke and advanced-transport performance test use
+`:protocol=websocket` and WebSocket metadata on a direct route; they do not
+evidence a generic token or the chained sample route.
 
 Use `scripts/h3-interop/run.sh` to write `target/interop/qpx-h3-matrix.json`
 locally (`QPX_H3_INTEROP_JSON` overrides the output path). The qpx-only perf
