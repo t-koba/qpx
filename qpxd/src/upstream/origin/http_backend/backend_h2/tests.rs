@@ -111,6 +111,7 @@ async fn recv_h2_response_with_interim_keeps_buffered_early_hints() -> Result<()
 
 #[tokio::test]
 async fn final_h2_response_does_not_wait_for_request_upload() -> Result<()> {
+    use std::future::Future;
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -122,7 +123,35 @@ async fn final_h2_response_does_not_wait_for_request_upload() -> Result<()> {
 
     let server_task = tokio::spawn(async move {
         let mut server_connection = h2::server::handshake(server_io).await?;
-        let (_request, mut respond) = server_connection.accept().await.expect("accept request")?;
+        let (mut request, mut respond) =
+            server_connection.accept().await.expect("accept request")?;
+        assert_eq!(
+            request.headers().get(::http::header::CONTENT_LENGTH),
+            Some(&::http::HeaderValue::from_static("65536"))
+        );
+        let mut request_data = Box::pin(request.body_mut().data());
+        let partial = timeout(
+            Duration::from_secs(2),
+            poll_fn(|cx| {
+                if let Poll::Ready(data) = request_data.as_mut().poll(cx) {
+                    return Poll::Ready(data);
+                }
+                match server_connection.poll_closed(cx) {
+                    Poll::Ready(Ok(())) => Poll::Ready(None),
+                    Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+                    Poll::Pending => request_data.as_mut().poll(cx),
+                }
+            }),
+        )
+        .await
+        .expect("partial upload must reach the origin")
+        .expect("request stream stays open after partial data")?;
+        drop(request_data);
+        assert_eq!(partial.as_ref(), b"partial");
+        request
+            .body_mut()
+            .flow_control()
+            .release_capacity(partial.len())?;
         let response = ::http::Response::builder()
             .status(::http::StatusCode::FORBIDDEN)
             .body(())
@@ -138,10 +167,14 @@ async fn final_h2_response_does_not_wait_for_request_upload() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     });
 
-    let (upload_sender, body) = Body::channel();
+    let (mut upload_sender, body) = Body::channel();
+    upload_sender
+        .send_data(Bytes::from_static(b"partial"))
+        .await?;
     let request = hyper::Request::builder()
         .method("POST")
         .uri("https://origin.test/upload")
+        .header(::http::header::CONTENT_LENGTH, "65536")
         .body(body)?;
     let exchange = timeout(
         Duration::from_secs(2),
