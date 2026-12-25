@@ -862,7 +862,13 @@ Key cost signals:
 - `qpx_body_spooled_bytes_total`
 - `qpx_h3_request_body_drains_*`
 - `qpx_h3_origin_pool_*`
-- `qpx_datagram_*`
+- `qpx_quic_broker_dropped_datagrams_total` (drop count by queue and reason)
+- `qpx_quic_broker_packet_copy_bytes_total` and
+  `qpx_quic_broker_packet_size_bytes` (copy volume and payload size by bucket)
+- `qpx_quic_broker_packet_pool_events_total` (packet-pool events by event and
+  bucket)
+
+These broker signals do not measure total datagram traffic or queue depth.
 - `qpx_tunnel_*`
 
 Use `qpxd explain --format json` before rollout to identify routes that can buffer and why.
