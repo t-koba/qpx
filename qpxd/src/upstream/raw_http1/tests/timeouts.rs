@@ -103,6 +103,83 @@ async fn response_head_idle_timeout_still_applies_after_request_upload() {
 }
 
 #[tokio::test]
+async fn early_response_during_incomplete_upload_does_not_recycle_connection() {
+    let (stream, mut origin) = tokio::io::duplex(4096);
+    let origin_task = tokio::spawn(async move {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(origin.read_u8().await.expect("read request head"));
+        }
+        assert!(
+            String::from_utf8_lossy(&head)
+                .to_ascii_lowercase()
+                .contains("content-length: 4")
+        );
+        // The origin answers before the declared upload body arrives and keeps
+        // the connection eligible for reuse; qpx must still drop this stream.
+        origin
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .expect("write early response");
+    });
+
+    let (sender, body) = Body::channel();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.example.test")
+        .header(CONTENT_LENGTH, "4")
+        .body(body)
+        .expect("request");
+    let recycled = Arc::new(AtomicUsize::new(0));
+    let recycled_in_closure = Arc::clone(&recycled);
+    let recycler = Http1ConnectionRecycler::new(move |_, _, _| {
+        recycled_in_closure.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let mut response = tokio::time::timeout(
+        Duration::from_secs(2),
+        super::super::send_http1_request_with_interim_inner(
+            stream,
+            BytesMut::new(),
+            BytesMut::new(),
+            request,
+            super::super::Http1ExchangeTimeouts {
+                head_idle: Duration::from_secs(1),
+                request_write_idle: Duration::from_secs(1),
+                response_body: super::super::Http1ReadLimits::new(
+                    RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+                    MAX_HEADER_BYTES,
+                ),
+            },
+            Some(recycler),
+        ),
+    )
+    .await
+    .expect("early response must finish the exchange")
+    .expect("early response head");
+    assert_eq!(response.response.status(), StatusCode::OK);
+    // Consume the body so an incorrectly retained recycler would run here.
+    let response_body = response.response.body_mut();
+    assert_eq!(
+        response_body
+            .data()
+            .await
+            .expect("response body chunk")
+            .expect("valid response body")
+            .as_ref(),
+        b"ok"
+    );
+    assert!(
+        response_body.data().await.is_none(),
+        "response body must finish"
+    );
+    drop(sender);
+    origin_task.await.expect("origin task");
+    assert_eq!(recycled.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn stalled_request_write_times_out_without_penalizing_progressing_uploads() {
     let idle_timeout = Duration::from_millis(100);
     let upload_len = 16 * 1024;
