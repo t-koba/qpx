@@ -1,8 +1,8 @@
 use crate::upstream::origin::OriginEndpoint;
 use crate::upstream::origin::http_backend::h3_pool::alt_svc::{
-    MAX_H3_ALT_SVC_MAX_AGE, alt_svc_effective_remaining, alt_svc_endpoint_matches_same_origin_host,
-    alt_svc_response_age, alt_svc_value_is_valid_advertisement, cached_alt_svc_h3_endpoint,
-    forget_alt_svc_h3_endpoint, parse_h3_alt_svc, record_h3_alt_svc,
+    MAX_H3_ALT_SVC_MAX_AGE, alt_svc_effective_remaining, alt_svc_response_age,
+    alt_svc_value_is_valid_advertisement, cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint,
+    parse_h3_alt_svc, record_h3_alt_svc,
 };
 use crate::upstream::origin::http_backend::h3_pool::response::{
     declared_h3_response_body_length, enforce_h3_body_content_length_complete,
@@ -129,27 +129,6 @@ fn parses_origin_host_h3_alt_svc_authority() {
 
     assert_eq!(parsed.connect_host, None);
     assert_eq!(parsed.connect_port, 443);
-}
-
-#[test]
-fn alt_svc_endpoint_is_intentionally_limited_to_same_origin_host() {
-    let same = parse_h3_alt_svc(r#"h3="Example.Test.:8443"; ma=60"#).expect("same origin alt-svc");
-    assert!(alt_svc_endpoint_matches_same_origin_host(
-        &same,
-        "example.test"
-    ));
-
-    let origin_host = parse_h3_alt_svc(r#"h3=":443"; ma=60"#).expect("origin-host alt-svc");
-    assert!(alt_svc_endpoint_matches_same_origin_host(
-        &origin_host,
-        "example.test"
-    ));
-
-    let cross = parse_h3_alt_svc(r#"h3="10.0.0.5:443"; ma=60"#).expect("cross origin alt-svc");
-    assert!(!alt_svc_endpoint_matches_same_origin_host(
-        &cross,
-        "example.test"
-    ));
 }
 
 #[test]
@@ -435,7 +414,7 @@ async fn alt_svc_usable_h3_wins_within_mixed_field() {
     let origin = alt_svc_test_origin("mixed-field-wins");
     forget_alt_svc_h3_endpoint(&origin).await;
 
-    // Leading cross-host entry must not hide a later same-host entry.
+    // The first usable cross-host alternative is retained.
     record_h3_alt_svc(
         &origin,
         &alt_svc_headers(&[r#"h3="other.example:443"; ma=60, h3=":8443"; ma=60"#]),
@@ -447,7 +426,7 @@ async fn alt_svc_usable_h3_wins_within_mixed_field() {
         .expect("kept");
     assert_eq!(
         cached.connect_authority(443).expect("authority"),
-        "alt-svc-mixed-field-wins.example:8443"
+        "other.example:443"
     );
 
     // Leading expired entry must not hide a later usable entry.
@@ -831,19 +810,24 @@ mod e2e {
     }
 
     #[tokio::test]
-    async fn h3_discovered_endpoint_uses_origin_sni_not_dial_target() -> Result<()> {
+    async fn h3_cross_host_alt_svc_uses_origin_sni_not_dial_target() -> Result<()> {
         let (sni_sender, mut sni_receiver) = tokio::sync::mpsc::unbounded_channel();
         let (direct, trust, server) = start_h3_origin(SniHandler(sni_sender)).await?;
+        let origin = super::alt_svc_test_origin("cross-host-sni");
+        let origin_name = origin.tls_server_name()?;
         let (connect_host, connect_port) = direct.connect_parts(443)?;
-        let origin_name = "origin.example.test";
-        let discovered = OriginEndpoint::discovered(
-            direct.upstream.as_str(),
-            connect_host,
-            connect_port,
-            origin_name.to_string(),
-            443,
-            origin_name.to_string(),
+        let advertisement = format!(r#"h3="{connect_host}:{connect_port}"; ma=60"#);
+        forget_alt_svc_h3_endpoint(&origin).await;
+        record_h3_alt_svc(&origin, &super::alt_svc_headers(&[advertisement.as_str()])).await;
+        let discovered = cached_alt_svc_h3_endpoint(&origin)
+            .await?
+            .expect("cross-host alternative is cached");
+        assert_eq!(
+            discovered.connect_authority(443)?,
+            format!("{connect_host}:{connect_port}")
         );
+        assert_eq!(discovered.tls_server_name()?, origin_name);
+
         let pool = H3OriginPool::new();
         let mut request = OwnerRequest::new(Body::from(Bytes::new()));
         *request.method_mut() = hyper::Method::GET;
@@ -868,8 +852,9 @@ mod e2e {
         let observed_sni = timeout(TEST_TIMEOUT, sni_receiver.recv())
             .await?
             .ok_or_else(|| anyhow!("test H3 server closed before observing SNI"))?;
-        assert_eq!(observed_sni.as_deref(), Some(origin_name));
+        assert_eq!(observed_sni.as_deref(), Some(origin_name.as_str()));
 
+        forget_alt_svc_h3_endpoint(&origin).await;
         drop(pool);
         server.await??;
         Ok(())

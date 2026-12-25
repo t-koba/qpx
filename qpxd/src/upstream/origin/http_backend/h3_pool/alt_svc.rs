@@ -91,10 +91,6 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
         Ok(key) => key,
         Err(_) => return,
     };
-    let default_port = origin.default_port_hint();
-    let Ok((logical_host, _logical_port)) = origin.logical_parts(default_port) else {
-        return;
-    };
     // ma counts from response generation (RFC7838 section 3.1), not receipt.
     // The Alt-Svc layer sees only the network response, so response delay and
     // resident time are treated as zero and current age is max(Age, apparent
@@ -111,16 +107,12 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
         }
         // A present Alt-Svc field replaces all cached alternatives for the
         // origin (RFC7838 section 3.1). Search every alternative in the value
-        // for a usable same-host H3 endpoint so a leading cross-host or
-        // expired entry does not hide a later same-host entry in the same
-        // field.
+        // for a usable H3 endpoint, so a leading malformed or expired entry does not
+        // hide a later usable entry in the same field.
         for alternative in split_alt_svc_values(value) {
             let Some(endpoint) = parse_h3_alt_svc(alternative) else {
                 continue;
             };
-            if !alt_svc_endpoint_matches_same_origin_host(&endpoint, logical_host.as_str()) {
-                continue;
-            }
             let advertised = endpoint
                 .expires_at
                 .saturating_duration_since(Instant::now());
@@ -149,8 +141,8 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
             found_valid_advertisement = true;
         }
     }
-    // Present and syntactically valid, but no usable same-host H3 (h2-only,
-    // expired ma=0, or cross-host-only): the origin withdrew the route.
+    // Present and syntactically valid, but no usable H3 (h2-only or expired
+    // ma=0): the origin withdrew the route.
     // Absent or malformed fields preserve the cached route.
     if found_valid_advertisement {
         H3_ALT_SVC_CACHE.remove(&key).await;
@@ -292,23 +284,6 @@ pub(super) fn alt_svc_effective_remaining(
     } else {
         Some(remaining)
     }
-}
-
-pub(super) fn alt_svc_endpoint_matches_same_origin_host(
-    endpoint: &AltSvcH3Endpoint,
-    logical_host: &str,
-) -> bool {
-    endpoint
-        .connect_host
-        .as_deref()
-        .map(|host| normalize_alt_svc_host(host) == normalize_alt_svc_host(logical_host))
-        .unwrap_or(true)
-}
-
-fn normalize_alt_svc_host(host: &str) -> String {
-    host.trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
 }
 
 fn prune_alt_svc_cache(cache: &mut HashMap<String, AltSvcH3Endpoint>) {
