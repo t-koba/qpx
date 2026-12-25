@@ -726,7 +726,35 @@ mod e2e {
         }
     }
 
-    async fn start_h3_origin() -> Result<(
+    #[derive(Clone)]
+    struct EarlyResponseHandler;
+
+    impl RequestHandler for EarlyResponseHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                read_timeout: TEST_TIMEOUT,
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _request: H3Request,
+            _conn: ConnectionInfo,
+            mut stream: RequestStream,
+        ) -> H3Result<()> {
+            let response = http::Response::builder()
+                .status(http::StatusCode::PAYLOAD_TOO_LARGE)
+                .body(())?;
+            stream.send_response_head(&response).await?;
+            stream.send_data(Bytes::from_static(b"too large")).await?;
+            stream.finish().await
+        }
+    }
+
+    async fn start_h3_origin<H: RequestHandler>(
+        handler: H,
+    ) -> Result<(
         OriginEndpoint,
         Arc<CompiledUpstreamTlsTrust>,
         JoinHandle<H3Result<()>>,
@@ -764,7 +792,7 @@ mod e2e {
                 .accept()
                 .await
                 .ok_or_else(|| anyhow!("test endpoint closed before accept"))?;
-            qpx_h3::serve_connection(connecting, addr.port(), EchoHandler).await
+            qpx_h3::serve_connection(connecting, addr.port(), handler).await
         });
         // The QUIC server listens on IPv4 loopback only, and the h3 origin dial
         // uses the first resolved address, so name the address the server bound
@@ -777,8 +805,48 @@ mod e2e {
     }
 
     #[tokio::test]
+    async fn h3_origin_early_final_response_is_not_delayed_by_open_upload() -> Result<()> {
+        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler).await?;
+        let pool = H3OriginPool::new();
+        let (mut body_sender, body) = Body::channel_with_capacity(1);
+        body_sender
+            .send_data(Bytes::from_static(b"partial"))
+            .await?;
+        let mut request = OwnerRequest::new(body);
+        *request.method_mut() = hyper::Method::POST;
+        *request.uri_mut() = "/early".parse()?;
+        request.headers_mut().set_content_length(65_536);
+
+        let proxied = timeout(
+            TEST_TIMEOUT,
+            proxy_h3_origin(
+                &pool,
+                request,
+                &origin,
+                "qpx",
+                Some(&trust),
+                false,
+                TEST_TIMEOUT,
+            ),
+        )
+        .await??;
+        assert_eq!(
+            proxied.response.status(),
+            http::StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let (_head, body) = proxied.response.into_head_and_body();
+        let body = timeout(TEST_TIMEOUT, to_bytes(body)).await??;
+        assert_eq!(body.as_ref(), b"too large");
+
+        drop(body_sender);
+        drop(pool);
+        timeout(TEST_TIMEOUT, server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn h3_origin_relays_request_and_response_bodies() -> Result<()> {
-        let (origin, trust, server) = start_h3_origin().await?;
+        let (origin, trust, server) = start_h3_origin(EchoHandler).await?;
         let pool = H3OriginPool::new();
         let mut request = OwnerRequest::new(Body::from(Bytes::from_static(b"hello")));
         *request.method_mut() = hyper::Method::POST;
