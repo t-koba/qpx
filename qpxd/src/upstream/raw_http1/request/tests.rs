@@ -98,6 +98,42 @@ async fn content_length_request_body_rejects_underflow_after_forwarding_availabl
 }
 
 #[tokio::test]
+async fn unknown_length_request_uses_each_chunk_length_for_chunked_framing() {
+    let body = Body::replay_chunks(
+        vec![Bytes::from_static(b"ab"), Bytes::from_static(b"cde")],
+        None,
+    );
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/upload")
+        .header("host", "origin.test")
+        .body(body)
+        .expect("request");
+    let (mut upstream, mut downstream) = tokio::io::duplex(256);
+    let mut head = BytesMut::new();
+
+    super::write_http1_request(&mut upstream, request, &mut head, Duration::from_secs(1))
+        .await
+        .expect("write chunked request");
+    drop(upstream);
+
+    let mut sent = Vec::new();
+    downstream
+        .read_to_end(&mut sent)
+        .await
+        .expect("read serialized request");
+    let head_end = sent
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("request head terminator");
+    let serialized_head = std::str::from_utf8(&sent[..head_end + 4]).expect("ASCII request head");
+    assert!(serialized_head.contains("transfer-encoding: chunked\r\n"));
+    assert!(!serialized_head.contains("content-length:"));
+    // The second chunk carries three bytes, not the cumulative five bytes.
+    assert_eq!(&sent[head_end + 4..], b"2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n");
+}
+
+#[tokio::test]
 async fn content_length_request_body_rejects_overflow_after_valid_prefix() {
     let body = Body::replay_chunks(
         vec![Bytes::from_static(b"O"), Bytes::from_static(b"K!")],
