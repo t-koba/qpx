@@ -29,6 +29,7 @@ impl H3OriginPool {
             max_connection_age_ms: std::sync::atomic::AtomicU64::new(
                 super::H3_MAX_CONNECTION_AGE_UNSET_MILLIS,
             ),
+            pooled_connection_count: AtomicUsize::new(0),
         }
     }
 
@@ -55,14 +56,18 @@ impl H3OriginPool {
             let shard = self.shard_for(&key);
             {
                 let mut connections = shard.connections.lock().await;
-                prune_h3_origin_pool(&mut connections);
-                let max_age = h3_max_connection_age(self);
-                prune_expired_h3_connections(&mut connections, &key, max_age);
+                let removed = prune_h3_origin_pool(&mut connections)
+                    + prune_expired_h3_connections(
+                        &mut connections,
+                        &key,
+                        h3_max_connection_age(self),
+                    );
+                self.pooled_connections_removed(removed);
                 if let Some(existing) = connections
                     .get_mut(&key)
                     .and_then(|entry| entry.next_available(max_inflight_streams_per_connection))
                 {
-                    super::metrics::reuse(&key);
+                    super::metrics::reuse();
                     return Ok(reserve_h3_origin_connection(existing));
                 }
                 let saturated = connections.get_mut(&key).and_then(|entry| {
@@ -83,8 +88,8 @@ impl H3OriginPool {
                     let now = Instant::now();
                     let remaining_checkout = overall_deadline.saturating_duration_since(now);
                     if remaining_checkout.is_zero() {
-                        super::metrics::wait(&key, waited.elapsed());
-                        super::metrics::saturation_rejection(&key);
+                        super::metrics::wait(waited.elapsed());
+                        super::metrics::saturation_rejection();
                         return Err(anyhow!(
                             "HTTP/3 origin pool is saturated for {}",
                             key.connect_authority
@@ -104,7 +109,7 @@ impl H3OriginPool {
                     let capacity_ready = saturated
                         .wait_for_inflight_below(wait_threshold, wait_dur)
                         .await;
-                    super::metrics::wait(&key, waited.elapsed());
+                    super::metrics::wait(waited.elapsed());
                     if capacity_ready {
                         continue;
                     }
@@ -114,7 +119,7 @@ impl H3OriginPool {
                         // of failing saturation.
                         continue;
                     }
-                    super::metrics::saturation_rejection(&key);
+                    super::metrics::saturation_rejection();
                     return Err(anyhow!(
                         "HTTP/3 origin pool is saturated for {}",
                         key.connect_authority
@@ -144,19 +149,21 @@ impl H3OriginPool {
             Ok(connection) => Arc::new(connection),
             Err(err) => {
                 connecting_guard.finish().await;
-                super::metrics::connection_error(&key, "connect");
+                super::metrics::connection_error("connect");
                 return Err(err);
             }
         };
         let shard = self.shard_for(&key);
         let mut connections = shard.connections.lock().await;
-        prune_h3_origin_pool(&mut connections);
-        prune_expired_h3_connections(&mut connections, &key, h3_max_connection_age(self));
-        evict_h3_origin_pool_if_full(&mut connections, &key, self.max_keys_per_shard());
+        let removed = prune_h3_origin_pool(&mut connections)
+            + prune_expired_h3_connections(&mut connections, &key, h3_max_connection_age(self))
+            + evict_h3_origin_pool_if_full(&mut connections, &key, self.max_keys_per_shard());
+        self.pooled_connections_removed(removed);
         let entry = connections.entry(key.clone()).or_default();
         if entry.connections.len() < self.max_connections_per_origin.load(Ordering::Relaxed) {
             entry.connections.push(connection.clone());
-            super::metrics::connections(&key, entry.connections.len());
+            self.pooled_connection_count.fetch_add(1, Ordering::Relaxed);
+            super::metrics::connection_opened();
             drop(connections);
             connecting_guard.finish().await;
             return Ok(reserve_h3_origin_connection(connection));
@@ -175,8 +182,8 @@ impl H3OriginPool {
 }
 
 fn reserve_h3_origin_connection(connection: Arc<H3PooledConnection>) -> Arc<H3PooledConnection> {
-    let inflight = connection.inflight_streams.fetch_add(1, Ordering::Relaxed) + 1;
-    super::metrics::inflight(connection.origin_label.as_str(), inflight);
+    connection.inflight_streams.fetch_add(1, Ordering::Relaxed);
+    super::metrics::inflight_opened();
     connection
 }
 
@@ -229,52 +236,62 @@ fn h3_connection_effective_load(conn: &H3PooledConnection) -> usize {
     conn.inflight_streams.load(Ordering::Relaxed)
 }
 
-fn prune_h3_origin_pool(connections: &mut HashMap<OriginKey, H3OriginEntry>) {
+fn prune_h3_origin_pool(connections: &mut HashMap<OriginKey, H3OriginEntry>) -> usize {
+    let mut removed = 0;
     connections.retain(|_, entry| {
+        let before = entry.connections.len();
         entry
             .connections
             .retain(|conn| !conn.session.is_closed() && !conn.session.is_draining());
+        removed += before - entry.connections.len();
         if entry.cursor >= entry.connections.len() {
             entry.cursor = 0;
         }
         !entry.connections.is_empty()
     });
+    removed
 }
 
 fn prune_expired_h3_connections(
     connections: &mut HashMap<OriginKey, H3OriginEntry>,
     key: &OriginKey,
     max_age: Option<Duration>,
-) {
+) -> usize {
     let Some(max) = max_age else {
-        return;
+        return 0;
     };
     let Some(entry) = connections.get_mut(key) else {
-        return;
+        return 0;
     };
     let before = entry.connections.len();
     entry
         .connections
         .retain(|conn| !h3_connection_expired(conn.created_at, Some(max)));
+    let removed = before - entry.connections.len();
     if entry.cursor >= entry.connections.len() {
         entry.cursor = 0;
     }
-    if entry.connections.len() != before && entry.connections.is_empty() {
-        connections.remove(key);
+    if !entry.connections.is_empty() {
+        return removed;
     }
+    connections.remove(key);
+    removed
 }
 
 fn evict_h3_origin_pool_if_full(
     connections: &mut HashMap<OriginKey, H3OriginEntry>,
     inserting_key: &OriginKey,
     max_keys: usize,
-) {
-    if let Some(oldest_key) =
+) -> usize {
+    if let Some((_, entry)) =
         crate::pool::evict_oldest_if_full(connections, inserting_key, max_keys, |entry| {
             entry.connections.iter().map(|conn| conn.created_at).min()
         })
     {
-        super::metrics::eviction(&oldest_key, "capacity");
+        super::metrics::eviction("capacity");
+        entry.connections.len()
+    } else {
+        0
     }
 }
 

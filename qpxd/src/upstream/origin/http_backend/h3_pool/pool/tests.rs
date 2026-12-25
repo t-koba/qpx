@@ -31,7 +31,6 @@ async fn dummy_h3_connection(tasks: &mut JoinSet<()>, age: Duration) -> Arc<H3Po
         session,
         inflight_streams: AtomicUsize::new(0),
         inflight_below_threshold: Notify::new(),
-        origin_label: String::from("test"),
         created_at: Instant::now() - age,
         upstream_cert: UpstreamCertificateInfo::default(),
         _endpoint: endpoint,
@@ -73,14 +72,20 @@ async fn h3_prune_expired_connections_removes_aged_out_and_keeps_fresh() {
         },
     );
 
-    prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_millis(50)));
+    assert_eq!(
+        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_millis(50))),
+        1
+    );
 
     let entry = connections.get(&key).expect("fresh connection survives");
     assert_eq!(entry.connections.len(), 1);
     assert!(Arc::ptr_eq(&entry.connections[0], &fresh));
 
     // A generous cap keeps the fresh connection.
-    prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_secs(60)));
+    assert_eq!(
+        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_secs(60))),
+        0
+    );
     assert_eq!(
         connections
             .get(&key)

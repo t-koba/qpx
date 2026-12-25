@@ -33,7 +33,7 @@ expires before the drain timeout, the budget still owns the outcome and
 the synthetic deadline reply is sent. Discarded bytes still count toward
 the request body limits.
 
-Request-body drain metrics use `listener` and `reason` where applicable; response-send errors use `stage` and `reason`; origin-pool metrics use `origin` with `state`, `reason`, or `outcome` where applicable.
+Request-body drain metrics use `listener` and `reason` where applicable; response-send errors use `stage` and `reason`. Origin-pool metrics aggregate across destinations and use only bounded `state`, `reason`, or `outcome` labels.
 
 - `qpx_h3_request_body_drains_started_total`
 - `qpx_h3_request_body_drains_completed_total`

@@ -23,6 +23,7 @@ Avoid metric labels for:
 - arbitrary header value
 
 Use access logs, audit logs, or tracing attributes for high-cardinality
-forensic detail. If `grpc_service`, `grpc_method`, or `connect_procedure`
-metrics are added, they must be opt-in telemetry detail and disabled by
-default.
+forensic detail. The HTTP/3 origin-pool metrics aggregate across destinations
+instead of labeling request-derived hostnames. If `grpc_service`, `grpc_method`,
+or `connect_procedure` metrics are added, they must be opt-in telemetry detail
+and disabled by default.

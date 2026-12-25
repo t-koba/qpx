@@ -306,9 +306,8 @@ impl InflightStreamGuard {
 impl Drop for InflightStreamGuard {
     fn drop(&mut self) {
         if let Some(pooled) = self.0.take() {
-            let previous = pooled.inflight_streams.fetch_sub(1, Ordering::Relaxed);
-            let current = previous.saturating_sub(1);
-            super::metrics::inflight(pooled.origin_label.as_str(), current);
+            pooled.inflight_streams.fetch_sub(1, Ordering::Relaxed);
+            super::metrics::inflight_closed();
             pooled.inflight_below_threshold.notify_waiters();
         }
     }

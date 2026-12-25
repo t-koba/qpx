@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 /// When `map` is at/over `max_keys` and `inserting_key` is not already present,
-/// removes and returns the key whose *oldest* member timestamp is smallest.
+/// removes and returns the key and value with the smallest oldest-member timestamp.
 ///
 /// `oldest` returns the oldest timestamp for a value (`None` for values with no
 /// members, which are skipped). Returns `None` when no eviction was needed or no
@@ -14,7 +14,7 @@ pub(crate) fn evict_oldest_if_full<K, V, T>(
     inserting_key: &K,
     max_keys: usize,
     oldest: impl Fn(&V) -> Option<T>,
-) -> Option<K>
+) -> Option<(K, V)>
 where
     K: Eq + Hash + Clone,
     T: Ord + Copy,
@@ -27,8 +27,7 @@ where
         .filter_map(|(key, value)| oldest(value).map(|ts| (key.clone(), ts)))
         .min_by_key(|(_, ts)| *ts)
         .map(|(key, _)| key)?;
-    map.remove(&oldest_key);
-    Some(oldest_key)
+    map.remove_entry(&oldest_key)
 }
 
 #[cfg(test)]
@@ -66,7 +65,7 @@ mod tests {
         map.insert(2, vec![5, 50]); // oldest = 5 -> evicted
         map.insert(3, vec![15]);
         let evicted = evict_oldest_if_full(&mut map, &9, 3, |v| v.iter().min().copied());
-        assert_eq!(evicted, Some(2));
+        assert_eq!(evicted, Some((2, vec![5, 50])));
         assert!(!map.contains_key(&2));
         assert_eq!(map.len(), 2);
     }

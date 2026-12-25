@@ -50,6 +50,7 @@ pub(crate) struct H3OriginPool {
     max_connections_per_origin: AtomicUsize,
     max_inflight_streams_per_connection: AtomicUsize,
     max_connection_age_ms: AtomicU64,
+    pooled_connection_count: AtomicUsize,
 }
 
 struct H3OriginPoolShard {
@@ -76,7 +77,6 @@ struct H3PooledConnection {
     session: ClientSession,
     inflight_streams: AtomicUsize,
     inflight_below_threshold: Notify,
-    origin_label: String,
     created_at: Instant,
     upstream_cert: UpstreamCertificateInfo,
     _endpoint: quinn::Endpoint,
@@ -95,6 +95,14 @@ pub(super) fn h3_connection_expired(created_at: Instant, max_age: Option<Duratio
 }
 
 impl H3OriginPool {
+    fn pooled_connections_removed(&self, count: usize) {
+        if count > 0 {
+            self.pooled_connection_count
+                .fetch_sub(count, Ordering::Relaxed);
+            metrics::connections_closed(count);
+        }
+    }
+
     pub(crate) fn set_limits(
         &self,
         max_connections_per_origin: usize,
@@ -132,6 +140,13 @@ impl H3OriginPool {
     }
 }
 
+impl Drop for H3OriginPool {
+    fn drop(&mut self) {
+        let remaining = self.pooled_connection_count.swap(0, Ordering::Relaxed);
+        metrics::connections_closed(remaining);
+    }
+}
+
 impl H3PooledConnection {
     async fn open_request(
         &self,
@@ -145,7 +160,6 @@ impl H3PooledConnection {
             .await
             .map_err(anyhow::Error::from);
         metrics::request_open(
-            &self.origin_label,
             started.elapsed(),
             if result.is_ok() { "success" } else { "error" },
         );
@@ -367,7 +381,6 @@ async fn connect_h3_origin_at(
         session,
         inflight_streams: AtomicUsize::new(0),
         inflight_below_threshold: Notify::new(),
-        origin_label: key.server_name.clone(),
         created_at: Instant::now(),
         upstream_cert,
         _endpoint: endpoint,
