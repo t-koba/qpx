@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Protect request-driven CI triggers on the integration branch.
+"""Protect candidate CI scope and the lightweight structure gate.
 
-The `!mizu` exclusion keeps the harness publication branch from running push CI:
-its checks are dispatched by exact SHA through `workflow_dispatch`, so a push
-would duplicate them. Parse the simple trigger-block YAML by indentation so
+The full CI and security-QA workflows exclude the harness publication branch
+from push runs because their checks are dispatched by exact SHA. The lightweight
+structure workflow intentionally runs on mizu pushes so the production ratchet
+is checked before integration. Parse trigger-block YAML by indentation so
 workflow_dispatch inputs do not alter this contract, while extra push/PR filters
 remain detectable.
 """
@@ -26,7 +27,6 @@ EXPECTED = {
         "push": '''  push:
     branches:
       - "**"
-      - "!mizu"
     tags:
       - "**"''',
         "pull_request": "  pull_request:",

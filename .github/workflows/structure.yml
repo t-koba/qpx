@@ -2,9 +2,10 @@ name: structure
 
 on:
   push:
+    # Keep the lightweight structural ratchet on candidate pushes; full CI is
+    # still request-driven on mizu in ci.yml.
     branches:
       - "**"
-      - "!mizu"
     tags:
       - "**"
   pull_request:
