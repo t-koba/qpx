@@ -727,6 +727,32 @@ mod e2e {
     }
 
     #[derive(Clone)]
+    struct SniHandler(tokio::sync::mpsc::UnboundedSender<Option<String>>);
+
+    impl RequestHandler for SniHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                read_timeout: TEST_TIMEOUT,
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _request: H3Request,
+            conn: ConnectionInfo,
+            mut stream: RequestStream,
+        ) -> H3Result<()> {
+            let _ = self.0.send(conn.tls_sni.map(|name| name.to_string()));
+            let response = http::Response::builder()
+                .status(http::StatusCode::OK)
+                .body(())?;
+            stream.send_response_head(&response).await?;
+            stream.finish().await
+        }
+    }
+
+    #[derive(Clone)]
     struct EarlyResponseHandler;
 
     impl RequestHandler for EarlyResponseHandler {
@@ -802,6 +828,51 @@ mod e2e {
             trust,
             task,
         ))
+    }
+
+    #[tokio::test]
+    async fn h3_discovered_endpoint_uses_origin_sni_not_dial_target() -> Result<()> {
+        let (sni_sender, mut sni_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (direct, trust, server) = start_h3_origin(SniHandler(sni_sender)).await?;
+        let (connect_host, connect_port) = direct.connect_parts(443)?;
+        let origin_name = "origin.example.test";
+        let discovered = OriginEndpoint::discovered(
+            direct.upstream.as_str(),
+            connect_host,
+            connect_port,
+            origin_name.to_string(),
+            443,
+            origin_name.to_string(),
+        );
+        let pool = H3OriginPool::new();
+        let mut request = OwnerRequest::new(Body::from(Bytes::new()));
+        *request.method_mut() = hyper::Method::GET;
+        *request.uri_mut() = "/sni".parse()?;
+        let proxied = timeout(
+            TEST_TIMEOUT,
+            proxy_h3_origin(
+                &pool,
+                request,
+                &discovered,
+                "qpx",
+                Some(&trust),
+                false,
+                TEST_TIMEOUT,
+            ),
+        )
+        .await??;
+        assert_eq!(proxied.response.status(), http::StatusCode::OK);
+        let (_head, body) = proxied.response.into_head_and_body();
+        let _ = to_bytes(body).await?;
+
+        let observed_sni = timeout(TEST_TIMEOUT, sni_receiver.recv())
+            .await?
+            .ok_or_else(|| anyhow!("test H3 server closed before observing SNI"))?;
+        assert_eq!(observed_sni.as_deref(), Some(origin_name));
+
+        drop(pool);
+        server.await??;
+        Ok(())
     }
 
     #[tokio::test]
