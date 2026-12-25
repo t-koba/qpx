@@ -18,6 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static ENV_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+const TEST_HMAC_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
 fn test_env_name(label: &str) -> String {
     format!(
         "QPX_TEST_SIGNED_ASSERTION_{}_{}_{}",
@@ -136,7 +138,7 @@ fn compile_hs256(
 #[test]
 fn verifies_hs256_and_es256_and_maps_configured_claims() {
     let _guard = crate::test_env_lock().lock().expect("env lock");
-    let secret_env = TestEnv::set("HS_SECRET", "hmac-test-secret");
+    let secret_env = TestEnv::set("HS_SECRET", TEST_HMAC_SECRET);
 
     let claims = IdentityClaimsConfig {
         user: Some("user_claim".to_string()),
@@ -161,7 +163,7 @@ fn verifies_hs256_and_es256_and_maps_configured_claims() {
     );
     let now = now();
     let token = sign_hmac(
-        b"hmac-test-secret",
+        TEST_HMAC_SECRET.as_bytes(),
         &json!({"alg": "HS256"}),
         &json!({
             "iss": "https://issuer.example",
@@ -226,7 +228,7 @@ fn verifies_hs256_and_es256_and_maps_configured_claims() {
 #[test]
 fn compiles_env_keys_derives_default_algorithms_and_redacts_debug() {
     let _guard = crate::test_env_lock().lock().expect("env lock");
-    let secret = "combined-hmac-secret";
+    let secret = TEST_HMAC_SECRET;
     let secret_env = TestEnv::set("COMBINED_SECRET", secret);
     let key_pair =
         rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("ecdsa keypair");
@@ -343,6 +345,56 @@ fn compiles_env_keys_derives_default_algorithms_and_redacts_debug() {
 }
 
 #[test]
+fn hmac_secret_length_meets_the_strongest_configured_algorithm() {
+    let _guard = crate::test_env_lock().lock().expect("env lock");
+    for (algorithm, minimum_bytes) in [("HS256", 32), ("HS384", 48), ("HS512", 64)] {
+        for (length, should_compile) in [(minimum_bytes - 1, false), (minimum_bytes, true)] {
+            let secret = "x".repeat(length);
+            let secret_env = TestEnv::set("KEY_MINIMUM", &secret);
+            let config = SignedAssertionConfig {
+                header: "x-assertion".to_string(),
+                algorithms: vec![algorithm.to_string()],
+                secret_env: Some(secret_env.name.clone()),
+                claims: IdentityClaimsConfig {
+                    user_from_sub: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let compiled = CompiledSignedAssertion::from_config("key-minimum", &config);
+            if should_compile {
+                assert!(compiled.is_ok(), "{algorithm}, {length} bytes");
+            } else {
+                let error = compiled.expect_err("short key must fail compilation");
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("at least {minimum_bytes} bytes")),
+                    "{algorithm} must report its minimum key length"
+                );
+            }
+        }
+    }
+
+    let secret = "x".repeat(63);
+    let secret_env = TestEnv::set("COMBINED_KEY_MINIMUM", &secret);
+    let config = SignedAssertionConfig {
+        header: "x-assertion".to_string(),
+        algorithms: vec!["HS256".to_string(), "HS512".to_string()],
+        secret_env: Some(secret_env.name.clone()),
+        claims: IdentityClaimsConfig {
+            user_from_sub: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        CompiledSignedAssertion::from_config("combined-key-minimum", &config).is_err(),
+        "the strongest configured HMAC algorithm determines the minimum"
+    );
+}
+
+#[test]
 fn parses_public_key_material_formats() {
     let key_pair =
         rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("ecdsa keypair");
@@ -377,7 +429,7 @@ fn parses_public_key_material_formats() {
 #[test]
 fn extracts_first_eligible_assertion_header_value_in_order() {
     let _guard = crate::test_env_lock().lock().expect("env lock");
-    let secret_env = TestEnv::set("HEADER_SECRET", "header-test-secret");
+    let secret_env = TestEnv::set("HEADER_SECRET", TEST_HMAC_SECRET);
     let compiled = compile_hs256(
         &secret_env.name,
         Some("Assertion "),
@@ -390,7 +442,7 @@ fn extracts_first_eligible_assertion_header_value_in_order() {
         },
     );
     let valid = sign_hmac(
-        b"header-test-secret",
+        TEST_HMAC_SECRET.as_bytes(),
         &json!({"alg": "HS256"}),
         &json!({"sub": "alice", "exp": now() + 300}),
     );
@@ -446,7 +498,7 @@ fn extracts_first_eligible_assertion_header_value_in_order() {
 #[test]
 fn rejects_invalid_signatures_algorithms_tokens_and_claims() {
     let _guard = crate::test_env_lock().lock().expect("env lock");
-    let secret_env = TestEnv::set("INVALID_SECRET", "invalid-test-secret");
+    let secret_env = TestEnv::set("INVALID_SECRET", TEST_HMAC_SECRET);
     let compiled = compile_hs256(
         &secret_env.name,
         None,
@@ -465,8 +517,13 @@ fn rejects_invalid_signatures_algorithms_tokens_and_claims() {
         "sub": "alice",
         "exp": now + 300
     });
-    let token =
-        |payload: &Value| sign_hmac(b"invalid-test-secret", &json!({"alg": "HS256"}), payload);
+    let token = |payload: &Value| {
+        sign_hmac(
+            TEST_HMAC_SECRET.as_bytes(),
+            &json!({"alg": "HS256"}),
+            payload,
+        )
+    };
     let raw_token = |alg: &str, payload: &Value| {
         format!(
             "{}.{}.{}",
@@ -562,7 +619,7 @@ fn rejects_invalid_signatures_algorithms_tokens_and_claims() {
         (
             "critical header",
             sign_hmac(
-                b"invalid-test-secret",
+                TEST_HMAC_SECRET.as_bytes(),
                 &json!({"alg": "HS256", "crit": ["b64"]}),
                 &base,
             ),
@@ -570,7 +627,7 @@ fn rejects_invalid_signatures_algorithms_tokens_and_claims() {
         (
             "unencoded payload",
             sign_hmac(
-                b"invalid-test-secret",
+                TEST_HMAC_SECRET.as_bytes(),
                 &json!({"alg": "HS256", "b64": false}),
                 &base,
             ),
@@ -598,7 +655,7 @@ fn rejects_invalid_signatures_algorithms_tokens_and_claims() {
 #[test]
 fn applies_configured_clock_skew() {
     let _guard = crate::test_env_lock().lock().expect("env lock");
-    let secret_env = TestEnv::set("SKEW_SECRET", "skew-test-secret");
+    let secret_env = TestEnv::set("SKEW_SECRET", TEST_HMAC_SECRET);
     let claims = || IdentityClaimsConfig {
         user_from_sub: true,
         ..Default::default()
@@ -621,7 +678,7 @@ fn applies_configured_clock_skew() {
     );
     let now = now();
     let token = sign_hmac(
-        b"skew-test-secret",
+        TEST_HMAC_SECRET.as_bytes(),
         &json!({"alg": "HS256"}),
         &json!({
             "iss": "https://issuer.example",
@@ -646,7 +703,7 @@ fn applies_configured_clock_skew() {
 async fn generic_authentication_response_hides_assertion_details() {
     let compiled = {
         let _guard = crate::test_env_lock().lock().expect("env lock");
-        let secret_env = TestEnv::set("GENERIC_SECRET", "generic-test-secret");
+        let secret_env = TestEnv::set("GENERIC_SECRET", TEST_HMAC_SECRET);
         compile_hs256(
             &secret_env.name,
             None,
@@ -709,7 +766,7 @@ async fn generic_authentication_response_hides_assertion_details() {
 async fn identity_source_resolution_verifies_assertions_and_leaves_header_unsanitized() {
     let (state, policy) = {
         let _guard = crate::test_env_lock().lock().expect("env lock");
-        let secret_env = TestEnv::set("RESOLVE_SECRET", "resolve-test-secret");
+        let secret_env = TestEnv::set("RESOLVE_SECRET", TEST_HMAC_SECRET);
         let config: Config = serde_yaml::from_str(&format!(
             r#"
 edges: []
@@ -738,7 +795,7 @@ security:
         (state, policy)
     };
     let token = sign_hmac(
-        b"resolve-test-secret",
+        TEST_HMAC_SECRET.as_bytes(),
         &json!({"alg": "HS256"}),
         &json!({
             "iss": "https://issuer.example",

@@ -51,7 +51,19 @@ impl JwtAlgorithm {
     }
 
     pub(super) fn is_hmac(self) -> bool {
-        matches!(self, Self::Hs256 | Self::Hs384 | Self::Hs512)
+        self.minimum_hmac_key_bytes().is_some()
+    }
+
+    // RFC 7518 §3.2 requires each HMAC key to be at least the hash output size.
+    pub(super) fn minimum_hmac_key_bytes(self) -> Option<usize> {
+        match self {
+            Self::Hs256 => Some(32),
+            Self::Hs384 => Some(48),
+            Self::Hs512 => Some(64),
+            Self::Rs256 | Self::Rs384 | Self::Rs512 | Self::Es256 | Self::Es384 | Self::Ed25519 => {
+                None
+            }
+        }
     }
 
     pub(super) fn verify_asymmetric(

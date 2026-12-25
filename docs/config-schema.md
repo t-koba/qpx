@@ -133,7 +133,10 @@ local user-identity allow/deny decisions.
   raw/SPKI public key). `assertion.algorithms` is optional; defaults derive from
   configured keys (secret to `HS256`, public key to `RS256`, `RS384`, `RS512`,
   `ES256`, `ES384`, `EdDSA`, both to their union), and every configured algorithm
-  must have its required key. Validation checks configured `issuer`/`audience`,
+  must have its required key. HMAC secrets must be at least 32/48/64 bytes for
+  `HS256`/`HS384`/`HS512` respectively (the largest minimum applies when several
+  are configured); use randomly generated high-entropy keys, not human-memorizable
+  passwords. Validation checks configured `issuer`/`audience`,
   required `exp`, optional `nbf`, and nonnegative `clock_skew_seconds` (default
   `60`, with no arbitrary upper bound), then maps configured `claims`. The first
   eligible header occurrence in order is selected; non-textual/empty values and

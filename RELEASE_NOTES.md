@@ -31,8 +31,9 @@
 
 - Optional local Basic authentication, trusted-header and client-certificate mapping, Bearer
   JWT/JWKS or introspection, DPoP proofs, signed assertions, and external decisions are available
-  at the edge. `user_from_sub` preserves the exact nonempty subject string. By default, mapped
-  identity headers are stripped when no configured source trusts the direct peer
+  at the edge. `user_from_sub` preserves the exact nonempty subject string. Signed-assertion
+  HMAC keys require 32/48/64 bytes for HS256/HS384/HS512; use random high-entropy keys, not
+  passwords. By default, mapped identity headers are stripped when no configured source trusts the direct peer
   (`strip_from_untrusted: true`); setting it to `false` preserves them as ordinary application
   data. qid remains responsible for identity issuance, sessions, tokens and user-level policy.
 - The configuration schema reflects loader types and bounds. HTTP/1 header limits apply to every

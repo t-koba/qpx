@@ -121,6 +121,20 @@ impl CompiledSignedAssertion {
                 ));
             }
         }
+        if let Some(minimum_bytes) = algorithms
+            .iter()
+            .filter_map(|algorithm| algorithm.minimum_hmac_key_bytes())
+            .max()
+        {
+            let key = hmac_secret.as_ref().ok_or_else(|| {
+                anyhow!("signed_assertion {name} HMAC algorithms require assertion.secret_env")
+            })?;
+            if key.len() < minimum_bytes {
+                return Err(anyhow!(
+                    "signed_assertion {name} HMAC secret must be at least {minimum_bytes} bytes for configured algorithms"
+                ));
+            }
+        }
         Ok(Self {
             name: name.to_string(),
             header,
