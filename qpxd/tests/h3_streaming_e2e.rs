@@ -48,18 +48,21 @@ struct H3ReadResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn response_streaming_not_buffered() -> Result<()> {
+async fn sse_response_streaming_not_buffered() -> Result<()> {
+    let expected_body = (0..5)
+        .map(|idx| format!("data: event-{idx}\n\n"))
+        .collect::<String>();
     let chunks = (0..5)
         .map(|idx| {
             (
-                Bytes::from(format!("chunk-{idx}\n")),
+                Bytes::from(format!("data: event-{idx}\n\n")),
                 Duration::from_millis(if idx == 0 { 0 } else { 100 }),
             )
         })
         .collect();
     let (backend_port, backend_task, _closed) = streaming_backend::spawn_slow_chunked_backend(
         chunks,
-        vec![("content-type", "text/plain")],
+        vec![("content-type", "text/event-stream")],
         None,
     )
     .await;
@@ -68,6 +71,13 @@ async fn response_streaming_not_buffered() -> Result<()> {
     let response = request_h3(port, &cert_path, "/stream", &[], false).await?;
 
     assert_eq!(response.status, http::StatusCode::OK);
+    assert_eq!(
+        response
+            .headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/event-stream")
+    );
     assert!(
         response.ttfb < Duration::from_millis(150),
         "TTFB was {:?}",
@@ -78,12 +88,13 @@ async fn response_streaming_not_buffered() -> Result<()> {
         "TTLB was {:?}",
         response.ttlb
     );
+    let first_data = response.first_data_at.expect("SSE response DATA");
     assert!(
-        response
-            .body
-            .windows(b"chunk-4".len())
-            .any(|window| window == b"chunk-4")
+        first_data < response.ttlb.saturating_sub(Duration::from_millis(100)),
+        "first DATA at {first_data:?} was not early relative to TTLB {:?}",
+        response.ttlb
     );
+    assert_eq!(response.body, expected_body.as_bytes());
     backend_task.await?;
     Ok(())
 }
