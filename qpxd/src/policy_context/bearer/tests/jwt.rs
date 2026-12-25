@@ -290,7 +290,9 @@ async fn bearer_identity_reaches_decision_service_and_auth_errors_become_respons
         &format!("http://{decision_addr}"),
     );
     let upstream = crate::test_util::spawn_request_head_echo_server().await;
-    let token = signer.sign("k1", &jwt_payload());
+    let mut payload = jwt_payload();
+    payload["sub"] = json!(" alice ");
+    let token = signer.sign("k1", &payload);
     let request = http::Request::builder()
         .method(http::Method::GET)
         .uri(format!("http://{upstream}/"))
@@ -323,7 +325,7 @@ async fn bearer_identity_reaches_decision_service_and_auth_errors_become_respons
 
     let captured = decisions.recv().await.expect("decision request");
     let body: Value = serde_json::from_str(&captured.body).expect("decision json");
-    assert_eq!(body["subject"]["user"], "alice");
+    assert_eq!(body["subject"]["user"], " alice ");
     assert_eq!(body["subject"]["groups"], json!(["eng", "ops"]));
     assert_eq!(body["subject"]["source"], "jwt");
 

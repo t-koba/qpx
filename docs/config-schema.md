@@ -83,8 +83,10 @@ local user-identity allow/deny decisions.
   when the reverse edge configures `tls.client_ca`, which verifies client
   certificates before their subjects are used.
 - `bearer` validates an incoming `Authorization: Bearer` credential and maps
-  configured claims into identity fields. `bearer.source.mode: jwt` requires
-  `issuer`, `audience`, and a `jwks_url` using HTTPS (or loopback HTTP), with
+  configured claims into identity fields. `user_from_sub` preserves a nonempty
+  string `sub` exactly, without trimming or canonicalization.
+  `bearer.source.mode: jwt` requires `issuer`, `audience`, and a `jwks_url` using
+  HTTPS (or loopback HTTP), with
   optional permitted asymmetric `algorithms` from `RS256`, `RS384`, `RS512`,
   `ES256`, `ES384`, `EdDSA` (default `RS256`, `ES256`) and
   `clock_skew_seconds` (default `60`, any nonnegative value). JWT validation

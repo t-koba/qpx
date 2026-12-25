@@ -31,10 +31,10 @@
 
 - Optional local Basic authentication, trusted-header and client-certificate mapping, Bearer
   JWT/JWKS or introspection, DPoP proofs, signed assertions, and external decisions are available
-  at the edge. By default, mapped identity headers are stripped when no configured source trusts
-  the direct peer (`strip_from_untrusted: true`); setting it to `false` preserves them as ordinary
-  application data. qid remains responsible for identity issuance, sessions, tokens and user-level
-  policy.
+  at the edge. `user_from_sub` preserves the exact nonempty subject string. By default, mapped
+  identity headers are stripped when no configured source trusts the direct peer
+  (`strip_from_untrusted: true`); setting it to `false` preserves them as ordinary application
+  data. qid remains responsible for identity issuance, sessions, tokens and user-level policy.
 - The configuration schema reflects loader types and bounds. HTTP/1 header limits apply to every
   HTTP/1 client qpx opens (128 KiB by default); idle, handshake, DNS, metrics-I/O, and
   upgrade-drain timeouts are configurable. Experimental rate-limit fields use draft-12 names,

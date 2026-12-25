@@ -237,6 +237,15 @@ fn json_string_claim(payload: &Value, claim: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn json_subject_claim(payload: &Value) -> Option<String> {
+    // Subject identifiers are opaque; preserve their exact string value.
+    payload
+        .get("sub")?
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn json_list_claim(payload: &Value, claim: &str, separator: Option<&str>) -> Vec<String> {
     let Some(value) = payload.get(claim) else {
         return Vec::new();
@@ -282,7 +291,7 @@ impl CompiledIdentityClaims {
     pub(super) fn extract(&self, source_name: &str, payload: &Value) -> ResolvedIdentity {
         let mut identity = ResolvedIdentity::default();
         if self.config.user_from_sub {
-            identity.user = json_string_claim(payload, "sub");
+            identity.user = json_subject_claim(payload);
         }
         if identity.user.is_none() {
             identity.user = self
