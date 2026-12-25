@@ -1,5 +1,5 @@
 use crate::http3::metrics;
-use crate::http3::stream_limits::timeout_or_deadline;
+use crate::http3::stream_limits::{TimeoutOrDeadlineError, timeout_or_deadline};
 use anyhow::{Result, anyhow};
 use qpx_core::config::H3RequestBodyDrainMode;
 use qpx_http::body::{BodyError, Sender};
@@ -139,20 +139,11 @@ enum DrainAdmission {
     Finished(u64),
 }
 
-// A drain absorbs a failure only when its own deadline is the binding
-// constraint. If the stream budget (request-body or gRPC deadline) expires
-// first, the error still propagates: the handler wrapper owns that outcome
-// (synthetic deadline reply), and an absorbed Ok would hide it.
+// Use the earlier drain or stream deadline to bound reads. Read errors during
+// an admitted drain are absorbed; only a stream-budget deadline that actually
+// wins the read race is propagated to the handler wrapper.
 fn drain_deadline_binding(drain: &Drain, stream_deadline: Option<Instant>) -> bool {
     stream_deadline.is_none_or(|deadline| drain.deadline < deadline)
-}
-
-fn drain_abort_reason(drain: &Drain) -> &'static str {
-    if Instant::now() >= drain.deadline {
-        "timeout"
-    } else {
-        "error"
-    }
 }
 
 fn body_incomplete(declared_content_length: Option<u64>, bytes_read: usize) -> bool {
@@ -285,8 +276,11 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
                 DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
             }
         }
+        let drain_deadline_is_binding = drain
+            .as_ref()
+            .is_some_and(|draining| drain_deadline_binding(draining, stream_deadline));
         let (read_deadline, read_deadline_message) = match &drain {
-            Some(draining) if drain_deadline_binding(draining, stream_deadline) => (
+            Some(draining) if drain_deadline_is_binding => (
                 Some(draining.deadline),
                 "qpx-h3 request body drain timed out",
             ),
@@ -314,9 +308,7 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             Ok(Ok(chunk)) => chunk,
             Ok(Err(err)) => {
                 sender.abort();
-                if let Some(draining) = &drain
-                    && drain_deadline_binding(draining, stream_deadline)
-                {
+                if drain.is_some() {
                     req_stream.stop_receiving_unneeded_request_body();
                     metrics::h3_request_body_drain_aborted(listener_label, "error");
                     return Ok((bytes_read as u64, None));
@@ -326,18 +318,18 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             }
             Err(err) => {
                 sender.abort();
-                if let Some(draining) = &drain
-                    && drain_deadline_binding(draining, stream_deadline)
-                {
+                let drain_timeout_ended = drain.is_some()
+                    && match &err {
+                        TimeoutOrDeadlineError::OperationTimeout(_) => true,
+                        TimeoutOrDeadlineError::Deadline(_) => drain_deadline_is_binding,
+                    };
+                if drain_timeout_ended {
                     req_stream.stop_receiving_unneeded_request_body();
-                    metrics::h3_request_body_drain_aborted(
-                        listener_label,
-                        drain_abort_reason(draining),
-                    );
+                    metrics::h3_request_body_drain_aborted(listener_label, "timeout");
                     return Ok((bytes_read as u64, None));
                 }
                 req_stream.abort_message_stream();
-                return Err(err);
+                return Err(err.into());
             }
         };
         let Some(chunk) = chunk else {
@@ -453,8 +445,11 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
         }
     }
+    let drain_deadline_is_binding = drain
+        .as_ref()
+        .is_some_and(|draining| drain_deadline_binding(draining, stream_deadline));
     let (trailer_deadline, trailer_deadline_message) = match &drain {
-        Some(draining) if drain_deadline_binding(draining, stream_deadline) => (
+        Some(draining) if drain_deadline_is_binding => (
             Some(draining.deadline),
             "qpx-h3 request body drain timed out",
         ),
@@ -473,9 +468,7 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         Ok(Ok(trailers)) => trailers,
         Ok(Err(err)) => {
             sender.abort();
-            if let Some(draining) = &drain
-                && drain_deadline_binding(draining, stream_deadline)
-            {
+            if drain.is_some() {
                 req_stream.stop_receiving_unneeded_request_body();
                 metrics::h3_request_body_drain_aborted(listener_label, "error");
                 return Ok((bytes_read as u64, None));
@@ -485,18 +478,18 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         }
         Err(err) => {
             sender.abort();
-            if let Some(draining) = &drain
-                && drain_deadline_binding(draining, stream_deadline)
-            {
+            let drain_timeout_ended = drain.is_some()
+                && match &err {
+                    TimeoutOrDeadlineError::OperationTimeout(_) => true,
+                    TimeoutOrDeadlineError::Deadline(_) => drain_deadline_is_binding,
+                };
+            if drain_timeout_ended {
                 req_stream.stop_receiving_unneeded_request_body();
-                metrics::h3_request_body_drain_aborted(
-                    listener_label,
-                    drain_abort_reason(draining),
-                );
+                metrics::h3_request_body_drain_aborted(listener_label, "timeout");
                 return Ok((bytes_read as u64, None));
             }
             req_stream.abort_message_stream();
-            return Err(err);
+            return Err(err.into());
         }
     };
     if let Some(trailers) = trailers {

@@ -538,6 +538,8 @@ async fn prime_relay(
     drain_mode: qpx_core::config::H3RequestBodyDrainMode,
     drain_timeout: Duration,
     drain_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    request_body_deadline: Option<tokio::time::Instant>,
+    read_timeout: Duration,
 ) -> Result<(PrimedRelay, Body)> {
     let (_client, conn, mut rx) = qpx_loopback(tasks, None).await?;
     let mut control = conn.open_uni().await?;
@@ -554,7 +556,7 @@ async fn prime_relay(
             &mut local,
             body_sender,
             QpxRequestBodyRelayOptions {
-                read_timeout: Duration::from_secs(2),
+                read_timeout,
                 max_body_bytes: 1024,
                 declared_content_length: None,
                 drain_mode,
@@ -563,7 +565,7 @@ async fn prime_relay(
                 grpc_observer: None,
                 listener_name: Some("drain-test"),
                 grpc_stream_deadline: None,
-                request_body_deadline: None,
+                request_body_deadline,
                 observe_grpc_messages: false,
                 send_probe: None,
             },
@@ -597,6 +599,8 @@ async fn request_body_drain_abort_mode_stops_sending() -> Result<()> {
             qpx_core::config::H3RequestBodyDrainMode::Abort,
             Duration::from_secs(30),
             std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
+            None,
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);
@@ -628,6 +632,8 @@ async fn request_body_drain_bounded_limited_by_semaphore() -> Result<()> {
             qpx_core::config::H3RequestBodyDrainMode::Bounded,
             Duration::from_secs(30),
             semaphore,
+            None,
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);
@@ -646,23 +652,61 @@ async fn request_body_drain_bounded_limited_by_semaphore() -> Result<()> {
 }
 
 #[tokio::test]
-async fn request_body_drain_absorbs_client_reset_after_response_abandonment() -> Result<()> {
+async fn request_body_drain_absorbs_client_reset_before_request_deadline() -> Result<()> {
     timeout(Duration::from_secs(5), async {
         let mut tasks = tokio::task::JoinSet::new();
+        let request_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let (mut primed, body) = prime_relay(
             &mut tasks,
             qpx_core::config::H3RequestBodyDrainMode::BestEffort,
-            Duration::from_secs(5),
+            Duration::from_secs(60),
             std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            Some(request_deadline),
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);
+        // Let the relay observe the closed consumer and enter drain mode before
+        // injecting the request-side reset.
+        tokio::task::yield_now().await;
+        assert!(tokio::time::Instant::now() < request_deadline);
         primed.remote.reset(quinn::VarInt::from_u32(0x10c))?;
         let (bytes, summary) = timeout(Duration::from_secs(2), primed.relay)
             .await
             .expect("a request-side reset during drain must not reset the response")??;
         assert_eq!(bytes, 1);
         assert!(summary.is_none());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn request_body_drain_absorbs_idle_read_timeout_before_request_deadline() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let request_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let (primed, body) = prime_relay(
+            &mut tasks,
+            qpx_core::config::H3RequestBodyDrainMode::BestEffort,
+            Duration::from_secs(60),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            Some(request_deadline),
+            Duration::from_millis(500),
+        )
+        .await?;
+        drop(body);
+        tokio::task::yield_now().await;
+        assert!(tokio::time::Instant::now() < request_deadline);
+        let (bytes, summary) = timeout(Duration::from_secs(2), primed.relay)
+            .await
+            .expect("idle timeout must end an admitted drain")??;
+        assert_eq!(bytes, 1);
+        assert!(summary.is_none());
+        assert_eq!(
+            primed.remote.stopped().await?.map(u64::from),
+            Some(::h3::error::Code::H3_NO_ERROR.value())
+        );
         Ok::<_, anyhow::Error>(())
     })
     .await?
@@ -677,6 +721,8 @@ async fn request_body_drain_bounded_completes_when_client_finishes() -> Result<(
             qpx_core::config::H3RequestBodyDrainMode::Bounded,
             Duration::from_secs(5),
             std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            None,
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);
@@ -713,6 +759,8 @@ async fn request_body_drain_best_effort_ignores_semaphore() -> Result<()> {
             qpx_core::config::H3RequestBodyDrainMode::BestEffort,
             Duration::from_secs(5),
             semaphore,
+            None,
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);
@@ -744,6 +792,8 @@ async fn request_body_drain_timeout_stops_trickle() -> Result<()> {
             qpx_core::config::H3RequestBodyDrainMode::Bounded,
             Duration::from_millis(300),
             std::sync::Arc::new(tokio::sync::Semaphore::new(1024)),
+            None,
+            Duration::from_secs(2),
         )
         .await?;
         drop(body);

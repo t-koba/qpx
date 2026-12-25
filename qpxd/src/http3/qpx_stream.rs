@@ -244,6 +244,7 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
                 chunk
             }
             Err(err) => {
+                let err: anyhow::Error = err.into();
                 sse_observer.record_read_error(&err);
                 abort_body_error!(err);
             }
