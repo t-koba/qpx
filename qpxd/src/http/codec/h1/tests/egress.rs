@@ -221,3 +221,120 @@ async fn send_http1_response_stops_when_response_body_limit_is_exceeded() {
     assert!(text.starts_with("HTTP/1.1 200"));
     assert!(!text.ends_with("abcde"));
 }
+
+async fn capture_http1_response(
+    mut response: Response<Body>,
+) -> (std::result::Result<bool, anyhow::Error>, Vec<u8>) {
+    crate::http::protocol::l7::finalize_response_in_place(
+        &Method::GET,
+        Version::HTTP_11,
+        "qpx",
+        &mut response,
+        false,
+    );
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (read_half, mut write_half) = tokio::io::split(server);
+    let result = send_http1_response_with_interim(
+        &mut write_half,
+        Version::HTTP_11,
+        &Method::GET,
+        OwnerResponse::from_http(response),
+        &[],
+        false,
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+        &mut BytesMut::new(),
+    )
+    .await;
+    drop(write_half);
+    drop(read_half);
+
+    let mut raw = Vec::new();
+    client.read_to_end(&mut raw).await.expect("read response");
+    (result, raw)
+}
+
+#[tokio::test]
+async fn send_http1_response_preserves_trailers_with_zero_content_length() {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("x-checksum", HeaderValue::from_static("abc"));
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_LENGTH, "0")
+        .body(Body::replay(Bytes::new(), Some(trailers)))
+        .expect("response");
+
+    let (result, raw) = capture_http1_response(response).await;
+    result.expect("send response");
+    let text = String::from_utf8(raw).expect("utf8");
+    let lower = text.to_ascii_lowercase();
+    assert!(lower.contains("transfer-encoding: chunked"), "{text}");
+    assert!(!lower.contains("content-length:"), "{text}");
+    assert!(lower.contains("trailer: x-checksum"), "{text}");
+    assert!(lower.contains("x-checksum: abc"), "{text}");
+    assert!(lower.ends_with("0\r\nx-checksum: abc\r\n\r\n"), "{text}");
+}
+
+#[tokio::test]
+async fn send_http1_response_keeps_zero_content_length_for_empty_body() {
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_LENGTH, "0")
+        .body(Body::empty())
+        .expect("response");
+
+    let (result, raw) = capture_http1_response(response).await;
+    result.expect("send response");
+    let lower = String::from_utf8(raw).expect("utf8").to_ascii_lowercase();
+    assert!(lower.contains("content-length: 0"), "{lower}");
+    assert!(!lower.contains("transfer-encoding:"), "{lower}");
+}
+
+#[tokio::test]
+async fn send_http1_response_rejects_data_with_zero_content_length() {
+    let (mut sender, body) = Body::channel_with_capacity(16);
+    sender
+        .send_data(Bytes::from_static(b"unexpected"))
+        .await
+        .expect("queue body data");
+    drop(sender);
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_LENGTH, "0")
+        .body(body)
+        .expect("response");
+
+    let (result, raw) = capture_http1_response(response).await;
+    let error = result.expect_err("declared zero length must reject body data");
+    assert!(
+        error
+            .to_string()
+            .contains("response body exceeded declared content-length")
+    );
+    assert!(
+        raw.is_empty(),
+        "invalid first body frame must be rejected before the response head: {raw:?}"
+    );
+}
+
+#[tokio::test]
+async fn send_http1_response_preserves_late_trailers_with_content_length() {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("x-checksum", HeaderValue::from_static("abc"));
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_LENGTH, "2")
+        .body(Body::replay(Bytes::from_static(b"ok"), Some(trailers)))
+        .expect("response");
+
+    let (result, raw) = capture_http1_response(response).await;
+    result.expect("send response");
+    let text = String::from_utf8(raw).expect("utf8");
+    let lower = text.to_ascii_lowercase();
+    assert!(lower.contains("transfer-encoding: chunked"), "{text}");
+    assert!(!lower.contains("content-length:"), "{text}");
+    assert!(
+        lower.ends_with("2\r\nok\r\n0\r\nx-checksum: abc\r\n\r\n"),
+        "{text}"
+    );
+}

@@ -25,7 +25,7 @@ use tokio::time::Duration;
 enum ResponseBodyKind {
     Empty,
     ContentLength(u64),
-    Chunked,
+    Chunked(Option<u64>),
     CloseDelimited,
 }
 
@@ -230,13 +230,13 @@ where
     let no_body = request_method == Method::HEAD
         || response_status_has_no_body(parts.status, false)
         || (request_method == Method::CONNECT && parts.status.is_success());
-    let body_kind = if let Some(raw) = raw_head.as_ref() {
+    let mut body_kind = if let Some(raw) = raw_head.as_ref() {
         match raw.framing() {
             RawHttp1BodyFraming::Empty => ResponseBodyKind::Empty,
             RawHttp1BodyFraming::ContentLength(length) => ResponseBodyKind::ContentLength(length),
-            RawHttp1BodyFraming::Chunked => ResponseBodyKind::Chunked,
+            RawHttp1BodyFraming::Chunked => ResponseBodyKind::Chunked(None),
             RawHttp1BodyFraming::CloseDelimited if request_version == Version::HTTP_11 => {
-                ResponseBodyKind::Chunked
+                ResponseBodyKind::Chunked(None)
             }
             RawHttp1BodyFraming::CloseDelimited => ResponseBodyKind::CloseDelimited,
         }
@@ -277,7 +277,7 @@ where
             // The declaration was parsed above, so an invalid one is still
             // refused rather than silently dropped.
             headers.remove(CONTENT_LENGTH);
-            ResponseBodyKind::Chunked
+            ResponseBodyKind::Chunked(None)
         } else if let Some(length) = declared_length {
             // RFC 9110 section 8.6: the value a sender writes is one
             // decimal, so the declaration leaves in the field's canonical
@@ -287,14 +287,33 @@ where
                 qpx_core::http_content_length::canonical_content_length_value(length),
             );
             if length == 0 {
-                ResponseBodyKind::Empty
+                if request_version == Version::HTTP_11 {
+                    match body.take_single_frame_without_trailers() {
+                        Some(chunk) if !chunk.is_empty() => {
+                            return Err(anyhow!("response body exceeded declared content-length"));
+                        }
+                        Some(_) => ResponseBodyKind::Empty,
+                        None if http_body::Body::is_end_stream(&body) => ResponseBodyKind::Empty,
+                        None => {
+                            // HTTP/2 and HTTP/3 can carry trailing fields after
+                            // zero DATA bytes. HTTP/1.1 needs chunked framing to
+                            // preserve those trailers; keep the declared zero
+                            // length as a body limit so unexpected data is refused.
+                            headers.remove(CONTENT_LENGTH);
+                            headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+                            ResponseBodyKind::Chunked(Some(0))
+                        }
+                    }
+                } else {
+                    ResponseBodyKind::Empty
+                }
             } else {
                 ResponseBodyKind::ContentLength(length)
             }
         } else if request_version == Version::HTTP_11 {
             headers.remove(CONTENT_LENGTH);
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-            ResponseBodyKind::Chunked
+            ResponseBodyKind::Chunked(None)
         } else {
             ResponseBodyKind::CloseDelimited
         }
@@ -350,11 +369,27 @@ where
         }
     }
 
-    let emit_trailers = if matches!(body_kind, ResponseBodyKind::Chunked) {
-        prepare_http1_trailer_metadata(&mut headers, first_trailers.as_mut())
-    } else {
-        false
-    };
+    if raw_head.is_none()
+        && request_version == Version::HTTP_11
+        && file_region.is_none()
+        && single_frame.is_none()
+        && let ResponseBodyKind::ContentLength(length) = &body_kind
+        && (first_trailers.is_some() || !http_body::Body::is_end_stream(&body))
+    {
+        headers.remove(CONTENT_LENGTH);
+        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        body_kind = ResponseBodyKind::Chunked(Some(*length));
+    }
+    if let ResponseBodyKind::Chunked(Some(length)) = body_kind
+        && first_chunk
+            .as_ref()
+            .is_some_and(|chunk| chunk.len() as u64 > length)
+    {
+        return Err(anyhow!("response body exceeded declared content-length"));
+    }
+    if matches!(body_kind, ResponseBodyKind::Chunked(_)) {
+        prepare_http1_trailer_metadata(&mut headers, first_trailers.as_mut());
+    }
 
     let keep_alive = request_keep_alive
         && request_version == Version::HTTP_11
@@ -383,7 +418,7 @@ where
             raw.header_lines(),
             &headers,
             connection_mode,
-            matches!(body_kind, ResponseBodyKind::Chunked),
+            matches!(body_kind, ResponseBodyKind::Chunked(_)),
         );
     } else {
         serialize_status_and_headers(
@@ -446,18 +481,19 @@ where
                 .await?;
             }
         }
-        ResponseBodyKind::Chunked => {
+        ResponseBodyKind::Chunked(expected_length) => {
             if let Some(err) = first_body_error.take() {
                 write_all_with_timeout(writer, head, write_timeout).await?;
                 return Err(err);
             }
+            let first_chunk_len = first_chunk.as_ref().map_or(0, |chunk| chunk.len() as u64);
             write_head_and_first_chunked_chunk(writer, head, first_chunk, write_timeout).await?;
             write_chunked_response_body(
                 writer,
                 &mut body,
-                None,
+                first_chunk_len,
+                expected_length,
                 first_trailers,
-                emit_trailers,
                 body_read_timeout,
                 write_timeout,
             )

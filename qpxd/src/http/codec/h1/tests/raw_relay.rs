@@ -378,30 +378,34 @@ async fn h1_owner_conversion_preserves_framing_and_interim_contract() {
 
 #[tokio::test]
 async fn h1_streamed_response_body_preserves_framing_and_error_order() {
-    for (declared, body, expected_error, expected_wire_tail) in [
+    for (declared, body, expected_error, expected_wire_tail, expect_chunked) in [
         (
             "9",
             Body::wrap(OneFrameThenEofBody { emitted: false }),
             Some("response body ended before declared content-length was satisfied"),
-            Some(b"complete".as_slice()),
+            Some(b"8\r\ncomplete\r\n".as_slice()),
+            true,
         ),
         (
             "7",
             Body::wrap(OneFrameThenEofBody { emitted: false }),
             Some("response body exceeded declared content-length"),
             None,
+            false,
         ),
         (
             "8",
             Body::wrap(CompleteAfterDataBody { emitted: false }),
             None,
             Some(b"\r\n\r\ncomplete".as_slice()),
+            false,
         ),
         (
             "7",
             Body::wrap(PendingThenDataBody { state: 0 }),
             None,
-            Some(b"\r\n\r\ndelayed".as_slice()),
+            Some(b"7\r\ndelayed\r\n0\r\n\r\n".as_slice()),
+            true,
         ),
     ] {
         let response = Response::builder()
@@ -442,11 +446,22 @@ async fn h1_streamed_response_body_preserves_framing_and_error_order() {
         match expected_wire_tail {
             Some(expected_tail) => {
                 assert!(wire.starts_with(b"HTTP/1.1 200 OK\r\n"));
-                let content_length = format!("content-length: {declared}\r\n");
-                assert!(
-                    wire.windows(content_length.len())
-                        .any(|window| window.eq_ignore_ascii_case(content_length.as_bytes()))
-                );
+                if expect_chunked {
+                    assert!(wire.windows(28).any(|window| {
+                        window.eq_ignore_ascii_case(b"transfer-encoding: chunked\r\n")
+                    }));
+                    assert!(
+                        !wire
+                            .windows(15)
+                            .any(|window| { window.eq_ignore_ascii_case(b"content-length:") })
+                    );
+                } else {
+                    let content_length = format!("content-length: {declared}\r\n");
+                    assert!(
+                        wire.windows(content_length.len())
+                            .any(|window| window.eq_ignore_ascii_case(content_length.as_bytes()))
+                    );
+                }
                 assert!(wire.ends_with(expected_tail), "written bytes: {wire:?}");
             }
             None => assert!(

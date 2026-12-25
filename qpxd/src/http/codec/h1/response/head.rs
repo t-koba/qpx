@@ -189,19 +189,17 @@ pub(in crate::http::codec::h1) fn http1_upgrade_accepted(
 pub(super) fn prepare_http1_trailer_metadata(
     headers: &mut HeaderMap,
     first_trailers: Option<&mut HeaderMap>,
-) -> bool {
+) {
     if headers.contains_key(TRAILER) {
-        return true;
+        return;
     }
     let Some(trailers) = first_trailers else {
-        return false;
+        return;
     };
     let _ = qpx_http::protocol::semantics::sanitize_response_trailers(trailers);
-    let Some(value) = serialize_trailer_field_names(trailers) else {
-        return false;
-    };
-    headers.insert(TRAILER, value);
-    true
+    if let Some(value) = serialize_trailer_field_names(trailers) {
+        headers.insert(TRAILER, value);
+    }
 }
 
 pub(super) fn serialize_trailer_field_names(trailers: &HeaderMap) -> Option<HeaderValue> {

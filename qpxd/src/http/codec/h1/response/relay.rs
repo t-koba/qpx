@@ -95,7 +95,7 @@ pub(crate) async fn send_raw_http1_response_relay_with_interim(
             )
             .await?;
         }
-        ResponseBodyKind::Chunked | ResponseBodyKind::CloseDelimited => unreachable!(),
+        ResponseBodyKind::Chunked(_) | ResponseBodyKind::CloseDelimited => unreachable!(),
     }
     // TcpStream has no user-space write buffer, so a flush cannot make bytes
     // more visible on the wire. Avoid an extra poll in the direct relay hot

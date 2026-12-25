@@ -55,20 +55,30 @@ where
 pub(super) async fn write_chunked_response_body<W>(
     writer: &mut W,
     body: &mut Body,
-    first_chunk: Option<Bytes>,
+    mut bytes_written: u64,
+    expected_length: Option<u64>,
     first_trailers: Option<HeaderMap>,
-    emit_trailers: bool,
     body_read_timeout: Duration,
     write_timeout: Duration,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    if let Some(chunk) = first_chunk {
-        write_chunk(writer, &chunk, write_timeout).await?;
-    }
     while let Some(chunk) = read_response_body_chunk(body, body_read_timeout).await? {
-        write_chunk(writer, &chunk?, write_timeout).await?;
+        let chunk = chunk?;
+        let next_length = bytes_written
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| anyhow!("response body length overflow"))?;
+        if expected_length.is_some_and(|expected| next_length > expected) {
+            return Err(anyhow!("response body exceeded declared content-length"));
+        }
+        write_chunk(writer, &chunk, write_timeout).await?;
+        bytes_written = next_length;
+    }
+    if expected_length.is_some_and(|expected| bytes_written != expected) {
+        return Err(anyhow!(
+            "response body ended before declared content-length was satisfied"
+        ));
     }
     let mut trailers = match first_trailers {
         Some(trailers) => Some(trailers),
@@ -77,7 +87,7 @@ where
     write_all_with_timeout(writer, b"0\r\n", write_timeout).await?;
     if let Some(trailers) = trailers.as_mut() {
         let _ = qpx_http::protocol::semantics::sanitize_response_trailers(trailers);
-        if emit_trailers && !trailers.is_empty() {
+        if !trailers.is_empty() {
             let mut out = Vec::with_capacity(256);
             serialize_headers(trailers, &mut out)?;
             write_all_with_timeout(writer, &out, write_timeout).await?;
