@@ -348,6 +348,83 @@ async fn request_content_length_underflow_at_fin_resets_with_h3_message_error() 
     Ok(())
 }
 
+#[derive(Clone, Default)]
+struct DrainAndRespondHandler;
+
+impl RequestHandler for DrainAndRespondHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        while stream.recv_data().await?.is_some() {}
+        let response = http::Response::builder()
+            .status(http::StatusCode::NO_CONTENT)
+            .body(())?;
+        stream.send_response_head(&response).await?;
+        stream.finish().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_content_length_overflow_with_open_send_resets_with_h3_message_error() -> Result<()>
+{
+    let (addr, client_config, server_task) = start_server(DrainAndRespondHandler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    let authority = format!("localhost:{}", addr.port());
+    let mut headers = Vec::new();
+    encode_prefixed_int(&mut headers, 8, 0, 0);
+    encode_prefixed_int(&mut headers, 7, 0, 0);
+    encode_prefixed_int(&mut headers, 6, 0b11, 20); // Static :method POST.
+    headers.extend_from_slice(&build_head_request_headers(&authority)[3..]);
+    encode_prefixed_int(&mut headers, 4, 0b0101, 4); // Static content-length name.
+    encode_string(&mut headers, 8, 0, b"4");
+
+    let (mut send, mut recv) = connection.open_bi().await?;
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+    write_frame_raw(&mut send, FRAME_DATA, b"abcde").await?;
+    // Keep the send half open: the decoded overrun must still abort the
+    // message stream instead of waiting for a FIN or closing the connection.
+    match timeout(TEST_TIMEOUT, recv.read_chunk(usize::MAX, true)).await? {
+        Err(quinn::ReadError::Reset(code)) => {
+            assert_eq!(u64::from(code), H3_MESSAGE_ERROR);
+        }
+        other => return Err(anyhow!("expected H3_MESSAGE_ERROR reset, got {other:?}")),
+    }
+    let stopped = timeout(TEST_TIMEOUT, send.stopped()).await??;
+    assert_eq!(
+        stopped.map(u64::from),
+        Some(H3_MESSAGE_ERROR),
+        "open request must observe H3_MESSAGE_ERROR STOP_SENDING"
+    );
+    assert!(
+        connection.close_reason().is_none(),
+        "stream overflow must not close the connection"
+    );
+
+    let (mut next_send, mut next_recv) = connection.open_bi().await?;
+    let next_headers = build_head_request_headers(&authority);
+    write_frame_raw(&mut next_send, FRAME_HEADERS, &next_headers).await?;
+    next_send.finish()?;
+    let (frame_type, _) = read_frame_raw(&mut next_recv, "response after overflow").await?;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
 type TrailerObservation = std::result::Result<(Vec<u8>, String), String>;
 
 enum TrailerRecv<'a> {

@@ -116,6 +116,19 @@ async fn https_h3_discovery_follows_alias_and_orders_service_targets() -> Result
                     (3, 8443u16.to_be_bytes().to_vec()),
                 ],
             )?,
+            // Unsupported mandatory parameters make a ServiceMode record unusable.
+            // It must not add an endpoint or lower the refresh TTL.
+            https_answer(
+                1,
+                "unsupported.example.test",
+                5,
+                &[
+                    (0, 65000u16.to_be_bytes().to_vec()),
+                    (1, vec![2, b'h', b'3']),
+                    (3, 9555u16.to_be_bytes().to_vec()),
+                    (4, vec![203, 0, 113, 99]),
+                ],
+            )?,
         ],
     );
     answers.insert(

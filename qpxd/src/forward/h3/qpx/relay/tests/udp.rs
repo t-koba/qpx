@@ -1,5 +1,21 @@
 use super::*;
 
+// Charge even a single byte of closed-direction DATAGRAM payload would exceed
+// this quota, so accounting on that direction would fail the relay.
+fn bounded_udp_byte_quota_limits() -> AppliedRateLimits {
+    use crate::rate_limit::{CompiledRateLimitPlan, RateLimitSet, TransportScope};
+
+    let config = serde_yaml::from_str(
+        "enabled: true\napply_to: [udp]\nkey: global\ntraffic: { quota_bytes: { interval_secs: 60, amount: 1 } }",
+    )
+    .unwrap();
+    CompiledRateLimitPlan::from_sets(
+        RateLimitSet::from_config(Some(&config), None),
+        RateLimitSet::default(),
+    )
+    .collect(TransportScope::Udp)
+}
+
 #[tokio::test]
 async fn connect_udp_local_response_after_client_fin_is_forwarded() -> Result<()> {
     let (mut client, stream, _, server) = stream_pair().await?;
@@ -323,6 +339,108 @@ async fn connect_udp_local_datagram_after_client_fin_is_dropped() -> Result<()> 
     assert_completion(&mut client.request_stream, false).await?;
     server.abort();
     if let Some(task) = client.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_chained_closed_direction_datagrams_do_not_consume_quota() -> Result<()> {
+    for from_upstream in [false, true] {
+        let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+            stream_pair().await?;
+        let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) =
+            stream_pair().await?;
+        let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
+            downstream_stream,
+            downstream_datagrams,
+            upstream_stream,
+            upstream_datagrams,
+            udp_config(),
+            RateLimitContext::default(),
+            bounded_udp_byte_quota_limits(),
+        ));
+        let datagram = Bytes::from_static(&[0, b'x']);
+        let mut scratch = BytesMut::new();
+        if from_upstream {
+            upstream.request_stream.finish().await?;
+            assert_completion(&mut downstream.request_stream, false).await?;
+            let mut sender = upstream.datagrams.as_mut().unwrap().sender.clone();
+            for _ in 0..10 {
+                sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            downstream.request_stream.finish().await?;
+        } else {
+            downstream.request_stream.finish().await?;
+            assert_completion(&mut upstream.request_stream, false).await?;
+            let mut sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+            for _ in 0..10 {
+                sender.send_unprefixed_datagram_with_scratch(datagram.clone(), &mut scratch)?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            upstream.request_stream.finish().await?;
+        }
+        let result = timeout(WAIT, relay).await??;
+        assert!(
+            result.is_ok(),
+            "closed-direction DATAGRAMs must not consume the UDP byte quota"
+        );
+        downstream_task.abort();
+        upstream_task.abort();
+        if let Some(task) = downstream.driver {
+            task.abort();
+        }
+        if let Some(task) = upstream.driver {
+            task.abort();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn connect_udp_chained_closed_direction_datagrams_do_not_renew_idle() -> Result<()> {
+    let (mut downstream, downstream_stream, downstream_datagrams, downstream_task) =
+        stream_pair().await?;
+    let (mut upstream, upstream_stream, upstream_datagrams, upstream_task) = stream_pair().await?;
+    let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
+        downstream_stream,
+        downstream_datagrams,
+        upstream_stream,
+        upstream_datagrams,
+        udp_config(),
+        RateLimitContext::default(),
+        AppliedRateLimits::default(),
+    ));
+
+    downstream.request_stream.finish().await?;
+    assert_completion(&mut upstream.request_stream, false).await?;
+    let mut sender = downstream.datagrams.as_mut().unwrap().sender.clone();
+    let sender_task = tokio::spawn(async move {
+        let mut scratch = BytesMut::new();
+        loop {
+            let _ = sender.send_unprefixed_datagram_with_scratch(
+                Bytes::from_static(&[0, b'x']),
+                &mut scratch,
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    let result = timeout(Duration::from_millis(2_200), relay).await??;
+    assert!(
+        result.is_ok(),
+        "closed-direction DATAGRAMs must not renew the idle deadline"
+    );
+    sender_task.abort();
+    downstream_task.abort();
+    upstream_task.abort();
+    if let Some(task) = downstream.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
         task.abort();
     }
     Ok(())

@@ -153,3 +153,53 @@ fn normalized_qpx_upstream_connect_request(
     prepare_request_with_headers_in_place(&mut request, proxy_name, None, false);
     request.map_body(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qpx_core::http_message::{Headers, OrdinaryHeaderName};
+
+    #[test]
+    fn normalized_qpx_upstream_connect_request_strips_proxy_auth_and_adds_via() {
+        let uri: http::Uri = "https://example.com:443/chat".parse().expect("uri");
+        let mut headers = Headers::new();
+        headers.insert(
+            OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION).expect("ordinary"),
+            http::HeaderValue::from_static("Basic abc"),
+        );
+        headers.insert(
+            OrdinaryHeaderName::try_from(http::header::CONNECTION).expect("ordinary"),
+            http::HeaderValue::from_static("keep-alive"),
+        );
+
+        let normalized = normalized_qpx_upstream_connect_request(&uri, &headers, "qpx");
+        assert_eq!(normalized.method(), http::Method::CONNECT);
+        assert_eq!(normalized.version(), http::Version::HTTP_3);
+        let headers = normalized.headers();
+        assert!(
+            headers
+                .get(
+                    &OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION)
+                        .expect("ordinary")
+                )
+                .is_none()
+        );
+        assert!(
+            headers
+                .get(&OrdinaryHeaderName::try_from(http::header::CONNECTION).expect("ordinary"))
+                .is_none()
+        );
+        assert_eq!(
+            headers
+                .get(&OrdinaryHeaderName::try_from(http::header::VIA).expect("ordinary"))
+                .and_then(|value| value.to_str().ok()),
+            Some("3 qpx")
+        );
+        assert_eq!(
+            headers
+                .get(&OrdinaryHeaderName::try_from(http::header::HOST).expect("ordinary"))
+                .and_then(|value| value.to_str().ok()),
+            Some("example.com:443")
+        );
+    }
+}

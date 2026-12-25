@@ -242,3 +242,80 @@ mod https_h2;
 #[cfg(feature = "tls-rustls")]
 mod https_http1;
 mod plain_http1;
+
+#[cfg(feature = "http3")]
+#[tokio::test]
+async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recording() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let response = || Http1ResponseWithInterim {
+        interim: Vec::new(),
+        response: OwnerResponse::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=300")
+                .header("age", "7")
+                .header("alt-svc", r#"h3=":443"; ma=600"#)
+                .body(Body::from("asset"))
+                .unwrap(),
+        ),
+        upstream_cert: None,
+        response_finalized: false,
+    };
+    let head_time_ms = 1_600_000_000_123u64;
+    let started = Instant::now();
+
+    // HTTPS without custom trust records Alt-Svc, but the cache receipt is
+    // sampled before the recorder runs.
+    let invoked = AtomicBool::new(false);
+    let (_, receipt) = complete_http_response(
+        response(),
+        &OriginEndpoint::direct("https://example.test"),
+        None,
+        Some(started),
+        || {
+            assert!(
+                !invoked.load(Ordering::SeqCst),
+                "Alt-Svc recorder ran before the response receipt was sampled"
+            );
+            head_time_ms
+        },
+        async |_headers| {
+            invoked.store(true, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+        },
+    )
+    .await;
+    assert!(invoked.load(Ordering::SeqCst));
+    assert!(receipt.is_some());
+
+    // Plain HTTP and custom-trust HTTPS origins must skip Alt-Svc recording
+    // and still produce the cache receipt.
+    let trust_config = qpx_core::config::UpstreamTlsTrustConfig {
+        pin_sha256: vec!["deadbeef".to_owned()],
+        ..Default::default()
+    };
+    let trust = CompiledUpstreamTlsTrust::from_config(Some(&trust_config))?.expect("custom trust");
+    for (origin, trust) in [
+        (OriginEndpoint::direct("http://example.test"), None),
+        (
+            OriginEndpoint::direct("https://example.test"),
+            Some(trust.as_ref()),
+        ),
+    ] {
+        let invoked = AtomicBool::new(false);
+        let (_, receipt) = complete_http_response(
+            response(),
+            &origin,
+            trust,
+            Some(started),
+            || head_time_ms,
+            async |_headers| {
+                invoked.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(!invoked.load(Ordering::SeqCst));
+        assert!(receipt.is_some());
+    }
+    Ok(())
+}

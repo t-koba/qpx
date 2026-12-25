@@ -764,3 +764,89 @@ async fn session_opens_an_ordinary_request_stream() -> anyhow::Result<()> {
     task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn session_releases_inflight_stream_slot_on_drop_and_failed_open() -> anyhow::Result<()> {
+    #[derive(Clone)]
+    struct NoContentHandler;
+
+    impl crate::RequestHandler for NoContentHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                read_timeout: TEST_TIMEOUT,
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _request: crate::Request,
+            _: crate::ConnectionInfo,
+            mut stream: crate::RequestStream,
+        ) -> crate::H3Result<()> {
+            let response = http::Response::builder().status(204).body(())?;
+            stream.send_response_head(&response).await?;
+            stream.finish().await
+        }
+    }
+
+    let (client, server) = endpoints()?;
+    let addr = server.local_addr()?;
+    let connecting = client.connect(addr, "localhost")?;
+    let incoming = server.accept().await.unwrap();
+    let task = tokio::spawn(crate::serve_connection(
+        incoming,
+        addr.port(),
+        NoContentHandler,
+    ));
+    let connection = connecting.await?;
+    let session = ClientSession::new(
+        client,
+        connection.clone(),
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        },
+        TEST_TIMEOUT,
+    )
+    .await?;
+    let request = || {
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("https://localhost/slot")
+            .body(())
+            .unwrap()
+    };
+
+    let exchange = session.open_request_stream(request(), TEST_TIMEOUT).await?;
+    assert_eq!(session.inflight_streams(), 1);
+    assert!(
+        !session
+            .wait_for_inflight_below(1, Duration::from_millis(25))
+            .await,
+        "a held stream keeps the capacity waiter waiting"
+    );
+    drop(exchange);
+    assert_eq!(session.inflight_streams(), 0);
+    assert!(
+        session.wait_for_inflight_below(1, TEST_TIMEOUT).await,
+        "dropping a stream must release its slot and wake capacity waiters"
+    );
+
+    connection.close(quinn::VarInt::from_u32(0x100), b"closed");
+    assert!(
+        session
+            .open_request_stream(request(), TEST_TIMEOUT)
+            .await
+            .is_err(),
+        "opening on a closed connection must fail"
+    );
+    assert_eq!(
+        session.inflight_streams(),
+        0,
+        "a failed open must not leak its inflight slot"
+    );
+    task.abort();
+    let _ = task.await;
+    Ok(())
+}

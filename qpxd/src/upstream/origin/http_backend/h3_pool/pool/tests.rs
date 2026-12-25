@@ -260,3 +260,52 @@ async fn h3_origin_checkout_honors_overall_timeout() {
     );
     tasks.abort_all();
 }
+
+// A checkout reserves an inflight slot immediately, so a connection at its
+// stream bound is not handed out again; releasing the guard frees capacity and
+// wakes the waiting checkout.
+#[tokio::test]
+async fn h3_origin_checkout_counts_inflight_streams_and_releases_capacity() {
+    use super::super::response::InflightStreamGuard;
+
+    let mut tasks = JoinSet::new();
+    let pool = Arc::new(H3OriginPool::new());
+    pool.set_limits(1, 1);
+    let key = test_origin_key();
+    let conn = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
+    insert_h3_test_connection(&pool, &key, conn.clone()).await;
+
+    let first = pool
+        .acquire(key.clone(), None, Duration::from_secs(1))
+        .await
+        .expect("first checkout");
+    assert!(Arc::ptr_eq(&first, &conn));
+    assert_eq!(
+        first.inflight_streams.load(Ordering::Relaxed),
+        1,
+        "checkout must reserve an inflight slot"
+    );
+    let guard = InflightStreamGuard::new(first);
+
+    let second = {
+        let pool = pool.clone();
+        let key = key.clone();
+        tokio::spawn(async move { pool.acquire(key, None, Duration::from_secs(5)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !second.is_finished(),
+        "a connection at its stream bound must not hand out another slot"
+    );
+    drop(guard);
+    let second = tokio::time::timeout(Duration::from_secs(2), second)
+        .await
+        .expect("releasing capacity must wake the waiting checkout")
+        .expect("checkout task must not panic")
+        .expect("waiting checkout must acquire after release");
+    assert!(Arc::ptr_eq(&second, &conn));
+    assert_eq!(second.inflight_streams.load(Ordering::Relaxed), 1);
+    drop(InflightStreamGuard::new(second));
+    assert_eq!(conn.inflight_streams.load(Ordering::Relaxed), 0);
+    tasks.abort_all();
+}
