@@ -73,7 +73,8 @@
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
   answers. HTTP readiness checks now cover `h3://` endpoints over QUIC. Downstream and pooled-origin connection
-  lifetimes can be bounded. HTTP/1 connections opened on retry get their full lifetime.
+  lifetimes can be bounded, including pooled HTTP/3 extended CONNECT sessions.
+  HTTP/1 connections opened on retry get their full lifetime.
   Before reusing an idle origin connection, qpx checks for closure or unexpected data.
 - The QUIC socket broker preserves destination addresses and congestion marks
   across upgrades, separates coalesced datagrams before routing and drops oversized

@@ -81,10 +81,6 @@ impl PoolRegistry {
             );
             self.h3_origin
                 .set_max_connection_age(limits.upstream_max_connection_age);
-            self.qpx_h3.set_limits(
-                limits.h3_origin_max_connections_per_origin,
-                limits.h3_origin_max_inflight_streams_per_connection,
-            );
         }
         #[cfg(not(feature = "http3"))]
         {
@@ -116,10 +112,6 @@ impl PoolRegistry {
             );
             self.h3_origin
                 .set_max_connection_age(other.h3_origin.max_connection_age());
-            self.qpx_h3.set_limits(
-                other.qpx_h3.max_sessions_per_key(),
-                other.qpx_h3.max_inflight_streams_per_session(),
-            );
         }
     }
 }

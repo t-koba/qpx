@@ -1,22 +1,17 @@
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::lookup_host;
 use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant, timeout_at};
 
 const QPX_H3_UPSTREAM_SESSION_POOL_SHARDS: usize = 64;
 const MAX_QPX_H3_UPSTREAM_SESSIONS: usize = 1024;
-const DEFAULT_QPX_H3_UPSTREAM_SESSIONS_PER_KEY: usize = 4;
-const DEFAULT_QPX_H3_INFLIGHT_STREAMS_PER_SESSION: usize = 64;
 
 /// Per-runtime pool of upstream qpx-h3 CONNECT sessions (datagram relay).
-/// Owned by [`crate::pool::PoolRegistry`] (formerly a process-global `LazyLock`).
+/// Uses the same live limits as the ordinary HTTP/3 origin pool.
 pub(crate) struct QpxH3UpstreamSessionPool {
     shards: Vec<QpxH3UpstreamSessionPoolShard>,
-    max_sessions_per_key: AtomicUsize,
-    max_inflight_streams_per_session: AtomicUsize,
 }
 
 struct QpxH3UpstreamSessionPoolShard {
@@ -40,26 +35,6 @@ struct PooledQpxH3Session {
 }
 
 impl QpxH3UpstreamSessionPool {
-    pub(crate) fn set_limits(
-        &self,
-        max_sessions_per_key: usize,
-        max_inflight_streams_per_session: usize,
-    ) {
-        self.max_sessions_per_key
-            .store(max_sessions_per_key.max(1), Ordering::Relaxed);
-        self.max_inflight_streams_per_session
-            .store(max_inflight_streams_per_session.max(1), Ordering::Relaxed);
-    }
-
-    pub(crate) fn max_sessions_per_key(&self) -> usize {
-        self.max_sessions_per_key.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn max_inflight_streams_per_session(&self) -> usize {
-        self.max_inflight_streams_per_session
-            .load(Ordering::Relaxed)
-    }
-
     pub(crate) fn new() -> Self {
         let shards = (0..QPX_H3_UPSTREAM_SESSION_POOL_SHARDS)
             .map(|_| QpxH3UpstreamSessionPoolShard {
@@ -67,13 +42,7 @@ impl QpxH3UpstreamSessionPool {
                 connecting: crate::pool::SingleFlight::new(),
             })
             .collect();
-        Self {
-            shards,
-            max_sessions_per_key: AtomicUsize::new(DEFAULT_QPX_H3_UPSTREAM_SESSIONS_PER_KEY),
-            max_inflight_streams_per_session: AtomicUsize::new(
-                DEFAULT_QPX_H3_INFLIGHT_STREAMS_PER_SESSION,
-            ),
-        }
+        Self { shards }
     }
 
     fn shard_for(&self, key: &QpxH3UpstreamSessionKey) -> &QpxH3UpstreamSessionPoolShard {
@@ -88,43 +57,42 @@ impl QpxH3UpstreamSessionPool {
 
     async fn acquire(
         &self,
+        limits: &crate::upstream::origin::H3OriginPool,
         key: QpxH3UpstreamSessionKey,
         trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
         timeout_dur: Duration,
         deadline: Instant,
     ) -> Result<qpx_h3::ClientSession> {
         let connecting_guard = loop {
-            let max_sessions_per_key = self.max_sessions_per_key.load(Ordering::Relaxed);
-            let max_inflight_streams_per_session = self
-                .max_inflight_streams_per_session
-                .load(Ordering::Relaxed);
-            let mut saturated_session = None;
-            {
+            let max_streams = limits.max_inflight_streams_per_connection();
+            let saturated = {
                 let shard = self.shard_for(&key);
                 let mut sessions = shard.sessions.lock().await;
-                prune_qpx_h3_upstream_sessions(&mut sessions);
-                if let Some(session) = sessions.get(&key).and_then(|entries| {
-                    least_loaded_qpx_h3_session(
-                        entries.as_slice(),
-                        max_inflight_streams_per_session,
-                    )
-                }) {
+                let max_age = limits.max_connection_age();
+                prune_qpx_h3_upstream_sessions(&mut sessions, max_age);
+                let entries = sessions.get(&key).map(Vec::as_slice).unwrap_or_default();
+                if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
                     return Ok(session);
                 }
-                if sessions
-                    .get(&key)
-                    .is_some_and(|entries| entries.len() >= max_sessions_per_key)
-                {
-                    saturated_session = sessions
-                        .get(&key)
-                        .and_then(|entries| least_busy_qpx_h3_session(entries.as_slice()));
+                if entries.len() >= limits.max_connections_per_origin() {
+                    // Any retiring session frees a slot for a new connection.
+                    let wake = max_age
+                        .and_then(|age| oldest_session(entries)?.checked_add(age))
+                        .unwrap_or(deadline)
+                        .min(deadline);
+                    least_busy_qpx_h3_session(entries).map(|session| (session, wake))
+                } else {
+                    None
                 }
-            }
-            if let Some(session) = saturated_session {
-                if session
-                    .wait_for_inflight_below(max_inflight_streams_per_session, timeout_dur)
-                    .await
-                {
+            };
+            if let Some((session, wake)) = saturated {
+                let available = session
+                    .wait_for_inflight_below(
+                        max_streams,
+                        wake.saturating_duration_since(Instant::now()),
+                    )
+                    .await;
+                if available || wake < deadline {
                     continue;
                 }
                 return Err(anyhow!(
@@ -143,10 +111,7 @@ impl QpxH3UpstreamSessionPool {
             }
         };
 
-        let max_sessions_per_key = self.max_sessions_per_key.load(Ordering::Relaxed);
-        let max_inflight_streams_per_session = self
-            .max_inflight_streams_per_session
-            .load(Ordering::Relaxed);
+        let max_inflight_streams_per_session = limits.max_inflight_streams_per_connection();
         let session = match connect_qpx_h3_upstream_session(
             &key,
             trust,
@@ -164,10 +129,10 @@ impl QpxH3UpstreamSessionPool {
         };
         let shard = self.shard_for(&key);
         let mut sessions = shard.sessions.lock().await;
-        prune_qpx_h3_upstream_sessions(&mut sessions);
+        prune_qpx_h3_upstream_sessions(&mut sessions, limits.max_connection_age());
         evict_qpx_h3_upstream_session_if_full(&mut sessions, &key, self.max_keys_per_shard());
         let entry = sessions.entry(key.clone()).or_default();
-        if entry.len() < max_sessions_per_key {
+        if entry.len() < limits.max_connections_per_origin() {
             entry.push(PooledQpxH3Session {
                 session: session.clone(),
                 created_at: Instant::now(),
@@ -265,9 +230,15 @@ fn qpx_h3_upstream_session_settings(
 
 fn prune_qpx_h3_upstream_sessions(
     sessions: &mut HashMap<QpxH3UpstreamSessionKey, Vec<PooledQpxH3Session>>,
+    max_age: Option<Duration>,
 ) {
+    let now = Instant::now();
     sessions.retain(|_, entries| {
-        entries.retain(|entry| !entry.session.is_closed() && !entry.session.is_draining());
+        entries.retain(|entry| {
+            !entry.session.is_closed()
+                && !entry.session.is_draining()
+                && max_age.is_none_or(|age| now.duration_since(entry.created_at) < age)
+        });
         !entries.is_empty()
     });
 }
@@ -278,8 +249,12 @@ fn evict_qpx_h3_upstream_session_if_full(
     max_keys: usize,
 ) {
     crate::pool::evict_oldest_if_full(sessions, inserting_key, max_keys, |entries| {
-        entries.iter().map(|entry| entry.created_at).min()
+        oldest_session(entries)
     });
+}
+
+fn oldest_session(entries: &[PooledQpxH3Session]) -> Option<Instant> {
+    entries.iter().map(|entry| entry.created_at).min()
 }
 
 fn least_loaded_qpx_h3_session(
@@ -301,7 +276,7 @@ fn least_busy_qpx_h3_session(entries: &[PooledQpxH3Session]) -> Option<qpx_h3::C
 }
 
 pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
-    pool: &QpxH3UpstreamSessionPool,
+    pools: &crate::pool::PoolRegistry,
     key: QpxH3UpstreamSessionKey,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     request: qpx_core::http_message::Request<()>,
@@ -315,8 +290,9 @@ pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
     timeout_at(deadline, async {
         let mut retry = true;
         loop {
-            let session = pool
-                .acquire(key.clone(), trust, timeout_dur, deadline)
+            let session = pools
+                .qpx_h3
+                .acquire(&pools.h3_origin, key.clone(), trust, timeout_dur, deadline)
                 .await?;
             match session
                 .open_extended_connect_stream(
@@ -342,18 +318,94 @@ mod tests {
     use super::*;
     use crate::pool::FlightRole;
 
-    #[tokio::test(start_paused = true)]
-    async fn successive_connect_leaders_do_not_restart_the_open_timeout() {
-        let pool = QpxH3UpstreamSessionPool::new();
-        let key = QpxH3UpstreamSessionKey {
+    fn test_key() -> QpxH3UpstreamSessionKey {
+        QpxH3UpstreamSessionKey {
             address: None,
             connect_host: "proxy.invalid".into(),
             connect_port: 443,
             verify_upstream: true,
             trust_key: None,
             enable_datagram: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn saturated_checkout_reconsiders_at_session_expiry() -> Result<()> {
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut connect = async || {
+            let (endpoint, connection, requests) =
+                crate::http3::qpx_stream::test_support::qpx_loopback(&mut tasks, None).await?;
+            let session = qpx_h3::ClientSession::new(
+                endpoint,
+                connection,
+                Default::default(),
+                Duration::from_secs(5),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((session, requests))
         };
-        let connecting = &pool.shard_for(&key).connecting;
+        let (old, _requests) = connect().await?;
+        let (fresh, _replacement_requests) = connect().await?;
+        let _active = old
+            .open_request_stream(
+                http::Request::builder()
+                    .uri("https://localhost/")
+                    .body(())?,
+                Duration::from_secs(5),
+            )
+            .await?;
+        let pools = crate::pool::PoolRegistry::new();
+        let key = test_key();
+        let shard = pools.qpx_h3.shard_for(&key);
+        pools.h3_origin.set_limits(1, 1);
+        let age = Duration::from_secs(1);
+        pools.h3_origin.set_max_connection_age(Some(age));
+        tokio::time::pause();
+        let start = Instant::now();
+        shard.sessions.lock().await.insert(
+            key.clone(),
+            vec![PooledQpxH3Session {
+                session: old,
+                created_at: start,
+            }],
+        );
+        let timeout = Duration::from_secs(10);
+        let checkout = pools.qpx_h3.acquire(
+            &pools.h3_origin,
+            key.clone(),
+            None,
+            timeout,
+            start + timeout,
+        );
+        tokio::pin!(checkout);
+        assert!(tokio::time::timeout(age / 2, &mut checkout).await.is_err());
+        // The limit increases and another dial completes during the wait.
+        pools.h3_origin.set_limits(2, 1);
+        shard
+            .sessions
+            .lock()
+            .await
+            .get_mut(&key)
+            .unwrap()
+            .push(PooledQpxH3Session {
+                session: fresh,
+                created_at: Instant::now(),
+            });
+        tokio::time::timeout(age * 3 / 4, checkout).await??;
+        assert!(start.elapsed() >= age);
+        assert_eq!(
+            shard.sessions.lock().await[&key].len(),
+            1,
+            "expired session must leave the pool"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successive_connect_leaders_do_not_restart_the_open_timeout() {
+        let pool = crate::pool::PoolRegistry::new();
+        let key = test_key();
+        let connecting = &pool.qpx_h3.shard_for(&key).connecting;
         let FlightRole::Leader(first) = connecting.join(&key).await else {
             panic!()
         };

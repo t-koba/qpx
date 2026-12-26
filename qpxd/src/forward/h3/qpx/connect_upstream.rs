@@ -76,7 +76,7 @@ impl ConnectUpstream<'_> {
         };
         let started = std::time::Instant::now();
         let stream = open_pooled_qpx_h3_extended_connect_stream(
-            &self.state.pools.qpx_h3,
+            &self.state.pools,
             key,
             trust,
             request,

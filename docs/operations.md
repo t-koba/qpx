@@ -209,7 +209,8 @@ Use a sticky strategy instead if repeated requests must favor the same server.
 - `runtime.max_upstream_connection_duration_ms` is an opt-in cap on pooled
   upstream origin connection age, unset by default (pooled connections are
   reused indefinitely). A pooled connection older than the cap is dropped at
-  checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3) so the next request dials
+  checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3, including HTTP/3 extended
+  CONNECT sessions) so the next request dials
   a fresh connection, while in-flight streams on it run to completion; a
   checkout already waiting for capacity on that connection is woken at the
   boundary and reconsidered instead of failing saturated. This is the knob
