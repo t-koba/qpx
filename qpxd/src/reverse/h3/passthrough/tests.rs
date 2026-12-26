@@ -10,12 +10,10 @@ fn test_quic_long_header() -> Vec<u8> {
 #[tokio::test]
 async fn cid_lookup_does_not_migrate_reverse_h3_session() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let original = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
     let (client_addr_tx, _client_addr_rx) = watch::channel(original);
     let session = Arc::new(PassthroughSession::new(
         socket,
-        close_tx,
         original,
         client_addr_tx,
         0,
@@ -45,13 +43,11 @@ async fn cid_lookup_does_not_migrate_reverse_h3_session() {
 #[tokio::test]
 async fn passthrough_session_index_maintenance_paths() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let client = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40011);
     let updated = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40012);
     let (client_addr_tx, _client_addr_rx) = watch::channel(client);
     let session = Arc::new(PassthroughSession::new(
         socket,
-        close_tx,
         client,
         client_addr_tx,
         10,
@@ -84,11 +80,9 @@ async fn passthrough_session_index_maintenance_paths() {
     assert!(index.evict_oldest().is_some());
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let (client_addr_tx, _client_addr_rx) = watch::channel(client);
     let session = Arc::new(PassthroughSession::new(
         socket,
-        close_tx,
         client,
         client_addr_tx,
         10,
@@ -108,4 +102,52 @@ fn session_touches_are_coalesced_per_session() {
     assert!(!should_queue_touch_at(&queued, 1_001));
     assert!(!should_queue_touch_at(&queued, 1_999));
     assert!(should_queue_touch_at(&queued, 2_000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn drain_releases_listener_before_first_relay_poll() {
+    let listener = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = listener.local_addr().unwrap();
+    let socket = Arc::downgrade(&listener);
+    let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let (tx, client_addr_rx) = watch::channel(addr);
+    let session = Arc::new(PassthroughSession::new(
+        upstream.clone(),
+        addr,
+        tx,
+        0,
+        1200,
+        0,
+    ));
+    let sessions = Arc::new(SharedSessionIndex::new());
+    sessions.insert_new(1, session.clone());
+    let run_started = Instant::now();
+    session
+        .relay_task
+        .attach(spawn_passthrough_upstream_relay(PassthroughRelayContext {
+            listener,
+            sessions: sessions.clone(),
+            session_id: 1,
+            upstream,
+            client_addr_rx,
+            touch_tx: mpsc::channel(1).0,
+            idle_timeout: Duration::from_secs(30),
+            run_started,
+            max_amplification: 3,
+        }));
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        drain_passthrough_sessions(
+            "edge",
+            addr,
+            sessions,
+            run_started,
+            false,
+            &Mutex::default(),
+        ),
+    )
+    .await
+    .expect("drain must not wait for idle expiry")
+    .unwrap();
+    assert!(socket.upgrade().is_none(), "listener still held");
 }

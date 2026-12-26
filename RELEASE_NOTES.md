@@ -55,7 +55,8 @@
   packets instead of truncating them. It queues packet-sized buffers and waits for
   space instead of spinning when the handoff queue fills. UDP resets no longer
   stop a listener, and fatal receive errors reach the endpoint. Retiring a
-  listener releases its broker tasks and UDP port.
+  listener releases its broker tasks and UDP port. Transparent UDP and reverse QUIC
+  relays stop on eviction or shutdown even during startup or bandwidth waits.
 - HTTP/3 resource limits, CONNECT-UDP destination allow-lists and QUIC migration are configurable,
   with optional strict response prioritization. Rate-limited CONNECT requests now carry consistent
   audit context across transports. WebDAV ACLs inherit stored collection policies and filter

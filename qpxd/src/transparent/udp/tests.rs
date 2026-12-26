@@ -119,7 +119,6 @@ fn test_quic_long_header() -> Vec<u8> {
 #[tokio::test]
 async fn cid_lookup_does_not_migrate_transparent_quic_session() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let original = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41001);
     let limits = AppliedRateLimits::default();
     let ctx = RateLimitContext::default();
@@ -128,7 +127,6 @@ async fn cid_lookup_does_not_migrate_transparent_quic_session() {
         .expect("permits");
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
         socket,
-        close_tx,
         client_addr: original,
         target_key: "198.51.100.7:443".to_string(),
         matched_rule: None,
@@ -160,7 +158,6 @@ async fn cid_lookup_does_not_migrate_transparent_quic_session() {
 #[tokio::test]
 async fn transparent_session_index_maintenance_paths() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let client = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42001);
     let updated = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42002);
     let permits = AppliedRateLimits::default()
@@ -168,7 +165,6 @@ async fn transparent_session_index_maintenance_paths() {
         .expect("permits");
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
         socket,
-        close_tx,
         client_addr: client,
         target_key: "198.51.100.8:443".to_string(),
         matched_rule: None,
@@ -193,13 +189,11 @@ async fn transparent_session_index_maintenance_paths() {
     assert_eq!(index.evict_expired(1_000, 1).len(), 1);
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let permits = AppliedRateLimits::default()
         .acquire_concurrency(&RateLimitContext::default())
         .expect("permits");
     let restored = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
         socket,
-        close_tx,
         client_addr: client,
         target_key: "198.51.100.9:443".to_string(),
         matched_rule: None,
@@ -218,7 +212,6 @@ async fn transparent_session_index_maintenance_paths() {
 async fn upstream_receive_timeout_keeps_recently_active_client_session() {
     let listener_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("listener"));
     let upstream_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("upstream"));
-    let (close_tx, _close_rx) = watch::channel(false);
     let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42001);
     let permits = AppliedRateLimits::default()
         .acquire_concurrency(&RateLimitContext::default())
@@ -226,7 +219,6 @@ async fn upstream_receive_timeout_keeps_recently_active_client_session() {
     let run_started = Instant::now();
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
         socket: upstream_socket.clone(),
-        close_tx,
         client_addr,
         target_key: "198.51.100.7:443".to_string(),
         matched_rule: None,
@@ -253,7 +245,7 @@ async fn upstream_receive_timeout_keeps_recently_active_client_session() {
     );
 
     // Auto-advance moves the paused clock only while every task is parked, so
-    // sleeping lets the spawned relay poll its select! and arm its first 500 ms
+    // sleeping lets the spawned relay poll its receive and arm its first 500 ms
     // receive deadline at virtual time zero before the clock moves. A bare
     // yield_now() cannot guarantee the relay runs before the jump.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -270,6 +262,6 @@ async fn upstream_receive_timeout_keeps_recently_active_client_session() {
         "recent client activity must keep the session alive"
     );
     assert!(sessions.session(7).is_some());
-    let _ = session.close_tx.send(true);
-    relay.await.expect("relay task");
+    relay.abort();
+    assert!(relay.await.unwrap_err().is_cancelled());
 }

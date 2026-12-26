@@ -16,7 +16,6 @@ use qpx_core::config::ActionKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
-use tokio::sync::watch;
 use tokio::time::{Duration, Instant, timeout};
 
 mod rule_eval;
@@ -248,10 +247,8 @@ pub(super) async fn handle_new_udp_session(ctx: NewUdpSessionContext<'_>) -> Res
 
 async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
     let udp = Arc::new(connect_udp_target(&input.connect_target, input.upstream_timeout).await?);
-    let (close_tx, _close_rx) = watch::channel(false);
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
         socket: udp.clone(),
-        close_tx,
         client_addr: input.client_addr,
         target_key: input.authority,
         matched_rule: input.matched_rule.map(str::to_string),
@@ -299,7 +296,7 @@ async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
 
 fn cleanup_new_udp_session(sessions: &SharedSessionIndex, session_id: u64) {
     if let Some(session) = sessions.remove_session(session_id) {
-        let _ = session.close_tx.send(true);
+        session.relay_task.abort();
     }
 }
 

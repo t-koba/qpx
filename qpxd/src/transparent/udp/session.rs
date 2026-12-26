@@ -9,7 +9,6 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::net::UdpSocket;
-use tokio::sync::watch;
 
 mod index;
 
@@ -21,7 +20,6 @@ pub(super) use crate::http3::quic_packet::parse_quic_long_header;
 
 pub(super) struct TransparentUdpSession {
     pub(super) socket: Arc<UdpSocket>,
-    pub(super) close_tx: watch::Sender<bool>,
     client_addr: StdMutex<SocketAddr>,
     pub(super) target_key: String,
     pub(super) matched_rule: Option<String>,
@@ -36,7 +34,6 @@ pub(super) struct TransparentUdpSession {
 
 pub(super) struct TransparentUdpSessionInit {
     pub(super) socket: Arc<UdpSocket>,
-    pub(super) close_tx: watch::Sender<bool>,
     pub(super) client_addr: SocketAddr,
     pub(super) target_key: String,
     pub(super) matched_rule: Option<String>,
@@ -51,7 +48,6 @@ impl TransparentUdpSession {
     pub(super) fn new(init: TransparentUdpSessionInit) -> Self {
         let TransparentUdpSessionInit {
             socket,
-            close_tx,
             client_addr,
             target_key,
             matched_rule,
@@ -63,7 +59,6 @@ impl TransparentUdpSession {
         } = init;
         Self {
             socket,
-            close_tx,
             client_addr: StdMutex::new(client_addr),
             target_key,
             matched_rule,

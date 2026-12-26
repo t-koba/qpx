@@ -12,7 +12,6 @@ const TOUCH_COALESCE_MS: u64 = 1_000;
 
 pub(in crate::reverse::h3::passthrough) struct PassthroughSession {
     pub(in crate::reverse::h3::passthrough) socket: Arc<UdpSocket>,
-    pub(in crate::reverse::h3::passthrough) close_tx: watch::Sender<bool>,
     client_addr_tx: watch::Sender<SocketAddr>,
     client_addr: StdMutex<SocketAddr>,
     last_seen_ms: AtomicU64,
@@ -26,7 +25,6 @@ pub(in crate::reverse::h3::passthrough) struct PassthroughSession {
 impl PassthroughSession {
     pub(in crate::reverse::h3::passthrough) fn new(
         socket: Arc<UdpSocket>,
-        close_tx: watch::Sender<bool>,
         client_addr: SocketAddr,
         client_addr_tx: watch::Sender<SocketAddr>,
         seen_ms: u64,
@@ -35,7 +33,6 @@ impl PassthroughSession {
     ) -> Self {
         Self {
             socket,
-            close_tx,
             client_addr_tx,
             client_addr: StdMutex::new(client_addr),
             last_seen_ms: AtomicU64::new(seen_ms),

@@ -119,7 +119,7 @@ pub(super) async fn run_transparent_udp_listener(
                 let now_ms = run_started.elapsed().as_millis() as u64;
                 let expired = sessions.evict_expired(now_ms, idle_timeout_ms);
                 for session in expired {
-                    let _ = session.close_tx.send(true);
+                    session.relay_task.abort();
                 }
             }
             recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {
@@ -162,7 +162,7 @@ pub(super) async fn run_transparent_udp_listener(
                                 "transparent UDP upstream send failed"
                             );
                             if let Some(session) = sessions.remove_session(session_id) {
-                                let _ = session.close_tx.send(true);
+                                session.relay_task.abort();
                             }
                             "error"
                         } else {
@@ -183,10 +183,14 @@ pub(super) async fn run_transparent_udp_listener(
                         "error"
                     }
                 } else {
+                    // Even a failed first send may have started a relay whose
+                    // final index removal must not touch the next session.
+                    let session_id = next_session_id;
+                    next_session_id = next_session_id.wrapping_add(1);
                     match handle_new_udp_session(NewUdpSessionContext {
                         listener_socket: socket.clone(),
                         sessions: sessions.clone(),
-                        session_id: next_session_id,
+                        session_id,
                         listener_name: &listener_name,
                         runtime: runtime.clone(),
                         client_addr,
@@ -196,12 +200,7 @@ pub(super) async fn run_transparent_udp_listener(
                         idle_timeout,
                     })
                     .await {
-                        Ok(result) => {
-                            if result == "tunneled" {
-                                next_session_id = next_session_id.wrapping_add(1);
-                            }
-                            result
-                        }
+                        Ok(result) => result,
                         Err(err) => {
                             warn!(error = ?err, "transparent UDP session setup failed");
                             "error"
@@ -237,13 +236,13 @@ async fn drain_transparent_udp_sessions(
 ) -> Result<()> {
     let drained = sessions.drain_all();
     for (_, session) in &drained {
-        let _ = session.close_tx.send(true);
+        session.relay_task.abort();
     }
-    for task in drained
-        .iter()
-        .filter_map(|(_, session)| session.relay_task.take())
-    {
-        task.await
+    for (_, session) in &drained {
+        session
+            .relay_task
+            .join()
+            .await
             .map_err(|err| anyhow!("transparent UDP relay join failed: {err}"))?;
     }
     if export && !drained.is_empty() {
@@ -327,10 +326,8 @@ async fn restore_transparent_udp_sessions(
         let concurrency_permits = limits
             .acquire_concurrency(&restored.rate_limit_ctx)
             .ok_or_else(|| anyhow!("failed to reacquire transparent UDP concurrency permit"))?;
-        let (close_tx, _close_rx) = watch::channel(false);
         let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
             socket: socket.clone(),
-            close_tx,
             client_addr: restored.client_addr,
             target_key: restored.target_key,
             matched_rule: restored.matched_rule,
@@ -384,35 +381,24 @@ fn spawn_transparent_udp_relay(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut recv_buf = vec![0u8; 65535];
-        let mut close_rx = session.close_tx.subscribe();
         loop {
-            let n = tokio::select! {
-                changed = close_rx.changed() => {
-                    if changed.is_ok() && *close_rx.borrow() {
+            let n = match timeout(idle_timeout, udp_recv.recv(&mut recv_buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => break,
+                // A silent upstream is not idle if the client is still
+                // sending: the shared timestamp is also used by the
+                // listener's expiry sweep.
+                Err(_) => {
+                    let now_ms = run_started.elapsed().as_millis() as u64;
+                    let expired = now_ms.saturating_sub(session.last_seen_ms())
+                        > idle_timeout.as_millis() as u64;
+                    if let Some(observer) = timeout_observer.take() {
+                        let _ = observer.send(expired);
+                    }
+                    if expired {
                         break;
                     }
                     continue;
-                }
-                recv = timeout(idle_timeout, udp_recv.recv(&mut recv_buf)) => {
-                    match recv {
-                        Ok(Ok(n)) => n,
-                        Ok(Err(_)) => break,
-                        // A silent upstream is not idle if the client is still
-                        // sending: the shared timestamp is also used by the
-                        // listener's expiry sweep.
-                        Err(_) => {
-                            let now_ms = run_started.elapsed().as_millis() as u64;
-                            let expired = now_ms.saturating_sub(session.last_seen_ms())
-                                > idle_timeout.as_millis() as u64;
-                            if let Some(observer) = timeout_observer.take() {
-                                let _ = observer.send(expired);
-                            }
-                            if expired {
-                                break;
-                            }
-                            continue;
-                        }
-                    }
                 }
             };
             let now_ms = run_started.elapsed().as_millis() as u64;

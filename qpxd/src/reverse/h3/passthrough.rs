@@ -37,7 +37,6 @@ struct PassthroughRelayContext {
     listener: Arc<UdpSocket>,
     sessions: Arc<SharedSessionIndex>,
     session_id: u64,
-    session: Arc<PassthroughSession>,
     upstream: Arc<UdpSocket>,
     client_addr_rx: watch::Receiver<SocketAddr>,
     touch_tx: mpsc::Sender<SessionTouch>,
@@ -195,7 +194,7 @@ fn cleanup_sessions(
     sessions.drain_session_touches(touch_rx);
     let expired = sessions.evict_expired(now_ms, idle_timeout_ms);
     for session in expired {
-        let _ = session.close_tx.send(true);
+        session.relay_task.abort();
     }
     Ok(())
 }
@@ -320,7 +319,6 @@ async fn create_passthrough_session(
     };
     let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
     socket.connect(upstream_addr).await?;
-    let (close_tx, _close_rx) = watch::channel(false);
     let (client_addr_tx, client_addr_rx) = watch::channel(client_addr);
     let session_id = *ctx.next_session_id;
     *ctx.next_session_id = ctx.next_session_id.wrapping_add(1);
@@ -332,7 +330,7 @@ async fn create_passthrough_session(
             let Some(evicted) = ctx.sessions.evict_oldest() else {
                 break;
             };
-            let _ = evicted.close_tx.send(true);
+            evicted.relay_task.abort();
         }
         if let Some((existing_id, existing)) = ctx
             .sessions
@@ -342,7 +340,6 @@ async fn create_passthrough_session(
         } else {
             let session = Arc::new(PassthroughSession::new(
                 socket.clone(),
-                close_tx,
                 client_addr,
                 client_addr_tx,
                 now_ms,
@@ -363,7 +360,6 @@ async fn create_passthrough_session(
                 listener: ctx.listener.clone(),
                 sessions: ctx.sessions.clone(),
                 session_id,
-                session: session.clone(),
                 upstream: socket.clone(),
                 client_addr_rx,
                 touch_tx: ctx.touch_tx.clone(),
@@ -379,7 +375,7 @@ async fn create_passthrough_session(
 
 fn cleanup_passthrough_session(sessions: &SharedSessionIndex, session_id: u64) {
     if let Some(session) = sessions.remove_session(session_id) {
-        let _ = session.close_tx.send(true);
+        session.relay_task.abort();
     }
 }
 
@@ -399,13 +395,13 @@ async fn drain_passthrough_sessions(
 ) -> Result<()> {
     let drained = sessions.drain_all();
     for (_, session) in &drained {
-        let _ = session.close_tx.send(true);
+        session.relay_task.abort();
     }
-    for task in drained
-        .iter()
-        .filter_map(|(_, session)| session.relay_task.take())
-    {
-        task.await
+    for (_, session) in &drained {
+        session
+            .relay_task
+            .join()
+            .await
             .map_err(|err| anyhow!("reverse h3 passthrough relay join failed: {err}"))?;
     }
     if export && !drained.is_empty() {
@@ -473,11 +469,9 @@ async fn restore_passthrough_sessions(
             UdpSocket::from_std(restored.socket)
                 .map_err(|err| anyhow!("failed to adopt restored passthrough session: {err}"))?,
         );
-        let (close_tx, _close_rx) = watch::channel(false);
         let (client_addr_tx, client_addr_rx) = watch::channel(restored.client_addr);
         let session = Arc::new(PassthroughSession::new(
             socket.clone(),
-            close_tx,
             restored.client_addr,
             client_addr_tx,
             restored.last_seen_ms,
@@ -503,7 +497,6 @@ async fn restore_passthrough_sessions(
             listener: listener.clone(),
             sessions: sessions.clone(),
             session_id: restored.session_id,
-            session: session.clone(),
             upstream: socket,
             client_addr_rx,
             touch_tx: touch_tx.clone(),
@@ -522,7 +515,6 @@ fn spawn_passthrough_upstream_relay(ctx: PassthroughRelayContext) -> JoinHandle<
         listener,
         sessions,
         session_id,
-        session,
         upstream,
         client_addr_rx,
         touch_tx,
@@ -532,21 +524,10 @@ fn spawn_passthrough_upstream_relay(ctx: PassthroughRelayContext) -> JoinHandle<
     } = ctx;
     tokio::spawn(async move {
         let mut recv_buf = vec![0u8; 65535];
-        let mut close_rx = session.close_tx.subscribe();
         loop {
-            let n = tokio::select! {
-                changed = close_rx.changed() => {
-                    if changed.is_ok() && *close_rx.borrow() {
-                        break;
-                    }
-                    continue;
-                }
-                recv = tokio::time::timeout(idle_timeout, upstream.recv(&mut recv_buf)) => {
-                    match recv {
-                        Ok(Ok(n)) => n,
-                        Ok(Err(_)) | Err(_) => break,
-                    }
-                }
+            let Ok(Ok(n)) = tokio::time::timeout(idle_timeout, upstream.recv(&mut recv_buf)).await
+            else {
+                break;
             };
             let now_ms = instant_to_millis(run_started, Instant::now());
             let (allowed, needs_index_update) = {
