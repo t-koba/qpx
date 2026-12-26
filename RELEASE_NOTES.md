@@ -3,6 +3,7 @@
 - HTTP/3 now uses the qpx-owned stack for both listeners and upstreams, including DNS HTTPS/SVCB discovery, cross-host Alt-Svc, and `h3://` health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, and extended CONNECT; optional CONNECT-TCP follows draft-18. Address-pinned subrequests and HTTPS endpoints from configured DNS resolvers remain bound to their selected addresses.
 - Direct HTTP/3 CONNECT-UDP setup retries another permitted DNS address when creating or connecting its UDP socket fails, within one upstream timeout.
 - HTTP/3 requests avoid an extra scheduled cleanup task when removing per-stream DATAGRAM routing state.
+- HTTP/3 datagrams for requests without datagram semantics reset only that request stream; datagrams after its receive side closes are dropped without disrupting the connection.
 - HTTP/1.1, HTTP/2, and HTTP/3 streaming and tunnels handle framing, trailers, cancellation, and early responses more reliably. Configurable body drains, idle deadlines, and connection limits keep relays bounded while allowing uploads and responses to progress independently.
 - HTTP/3 passthrough and transparent UDP now handle reloads, upgrades, peer changes, and shutdown more safely. Proxy chaining and discovery support split DNS, extended CONNECT, and configured upstream credentials without forwarding client credentials.
 

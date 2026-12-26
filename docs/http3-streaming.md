@@ -66,7 +66,11 @@ from the QUIC socket-broker metrics described in `docs/performance.md`:
   accepts them. Both byte counters exclude the encoded stream prefix.
 - `qpx_datagram_dropped_total` counts receive-side routing drops with the
   bounded `reason` values `channel_full`, `disabled`, and `unknown_stream`.
-  Protocol-invalid datagrams close the connection and are not included here.
+  Datagrams for requests without datagram semantics use `disabled`: if the
+  request receive side is open, only that stream is reset with
+  `H3_DATAGRAM_ERROR`; after it closes, datagrams are silently dropped.
+  Malformed or out-of-range stream prefixes are connection errors and are
+  not included here.
 - `qpx_datagram_channel_utilization` samples receive-channel occupancy as a
   fraction of capacity immediately before enqueue, on the first and then
   once per 64 additional enabled-stream datagrams on each connection. It is a

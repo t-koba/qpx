@@ -13,10 +13,11 @@ use crate::protocol::{
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{
-    DatagramDispatch, RequestStream, ServerResponseParams, discard_frame_payload,
-    read_frame_length, read_frame_varint, truncated_frame,
+    DatagramDispatch, DatagramStreamState, RequestStream, ServerResponseParams,
+    discard_frame_payload, read_frame_length, read_frame_varint, truncated_frame,
 };
 use anyhow::anyhow;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -53,6 +54,23 @@ pub(super) struct RequestStreamContext {
     pub(super) datagram_dispatch: Option<Arc<DatagramDispatch>>,
     pub(super) qpack: QpackConnection,
     pub(super) control: PeerControlState,
+}
+
+async fn dispatch_with_datagram_abort<F>(
+    datagram_state: Option<Arc<DatagramStreamState>>,
+    handler: F,
+) -> Result<()>
+where
+    F: Future<Output = Result<()>>,
+{
+    if let Some(state) = datagram_state {
+        tokio::select! {
+            result = handler => result,
+            () = state.wait_for_abort() => Ok(()),
+        }
+    } else {
+        handler.await
+    }
 }
 
 /// Decoded request awaiting a processing slot.
@@ -307,44 +325,52 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
         } else {
             None
         };
-        let _datagram_registration = if datagrams.is_none() {
-            if let Some(dispatch) = ctx.datagram_dispatch.as_ref() {
-                Some(dispatch.register_stream_without_datagrams(stream_id).await)
-            } else {
-                None
-            }
+        let datagram_registration = if datagrams.is_none() {
+            ctx.datagram_dispatch
+                .as_ref()
+                .map(|dispatch| dispatch.register_stream_without_datagrams(stream_id))
         } else {
             None
         };
+        let datagram_state = datagrams
+            .as_ref()
+            .map(|datagrams| datagrams.route_state())
+            .or_else(|| {
+                datagram_registration
+                    .as_ref()
+                    .map(|registration| registration.state())
+            });
         let request_method = decoded.request.method().clone();
         let stream_config = request_stream_config(&ctx.settings);
-        return handler
-            .handle_connect_stream(
-                decoded.request,
-                RequestStream::new_server_response(
-                    send,
-                    recv,
-                    ctx.connection.clone(),
-                    ctx.qpack.clone(),
-                    stream_config,
-                    ServerResponseParams {
-                        request_method,
-                        declared_request_body_bytes: declared_content_length,
-                        priority_guard,
-                    },
-                ),
-                ctx.conn_info,
-                protocol,
-                datagrams,
-            )
-            .await;
+        let handler = handler.handle_connect_stream(
+            decoded.request,
+            RequestStream::new_server_response(
+                send,
+                recv,
+                ctx.connection.clone(),
+                ctx.qpack.clone(),
+                stream_config,
+                ServerResponseParams {
+                    request_method,
+                    declared_request_body_bytes: declared_content_length,
+                    priority_guard,
+                    datagram_state: datagram_state.clone(),
+                },
+            ),
+            ctx.conn_info,
+            protocol,
+            datagrams,
+        );
+        return dispatch_with_datagram_abort(datagram_state, handler).await;
     }
 
-    let _datagram_registration = if let Some(dispatch) = ctx.datagram_dispatch.as_ref() {
-        Some(dispatch.register_stream_without_datagrams(stream_id).await)
-    } else {
-        None
-    };
+    let datagram_registration = ctx
+        .datagram_dispatch
+        .as_ref()
+        .map(|dispatch| dispatch.register_stream_without_datagrams(stream_id));
+    let datagram_state = datagram_registration
+        .as_ref()
+        .map(|registration| registration.state());
 
     // Set once before the handler can write or split the stream. Quinn sends
     // larger priorities first; leave control and tunnels at the default (0).
@@ -368,10 +394,13 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
             request_method,
             declared_request_body_bytes: declared_content_length,
             priority_guard,
+            datagram_state: datagram_state.clone(),
         },
     );
-    handler
-        .handle_request(request, ctx.conn_info, stream)
-        .await?;
+    dispatch_with_datagram_abort(
+        datagram_state,
+        handler.handle_request(request, ctx.conn_info, stream),
+    )
+    .await?;
     Ok(())
 }

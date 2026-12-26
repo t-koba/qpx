@@ -25,6 +25,7 @@ const H3_FRAME_ERROR: u64 = 0x106;
 const H3_REQUEST_INCOMPLETE: u64 = 0x10d;
 const H3_SETTINGS_ERROR: u64 = 0x109;
 const H3_MESSAGE_ERROR: u64 = 0x10e;
+const H3_DATAGRAM_ERROR: u64 = 0x33;
 const DEFAULT_QPACK_TABLE_CAPACITY: usize = 4096;
 
 fn send_test_datagram(datagrams: &mut StreamDatagrams, payload: Bytes) -> H3Result<()> {

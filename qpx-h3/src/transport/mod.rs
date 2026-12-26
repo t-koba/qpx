@@ -15,8 +15,8 @@ mod split;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use datagram::DatagramDispatch;
 pub use datagram::StreamDatagrams;
+pub(crate) use datagram::{DatagramDispatch, DatagramStreamState};
 pub use request_stream::RequestStream;
 pub(crate) use request_stream::ServerResponseParams;
 pub use split::{RequestRecvStream, RequestSendStream};

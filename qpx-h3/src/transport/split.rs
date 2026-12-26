@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_MESSAGE_ERROR,
-    H3_NO_ERROR, H3_REQUEST_CANCELLED, MessagePhase, close_quic_connection,
+    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_DATAGRAM_ERROR,
+    H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED, MessagePhase, close_quic_connection,
     validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
@@ -10,7 +10,8 @@ use bytes::Bytes;
 use std::time::Duration;
 
 use super::{
-    ResponseSendState, abort_bidi_stream, declared_response_body_length, stop_recv_stream,
+    DatagramStreamState, ResponseSendState, abort_bidi_stream, declared_response_body_length,
+    stop_recv_stream,
 };
 
 // Only CONNECT needs to carry the response decision across split halves.
@@ -44,13 +45,20 @@ pub struct RequestSendStream {
     pub(super) stream_id: u64,
     pub(super) response_state: Option<ResponseSendState>,
     pub(super) _active_priority_guard: ActivePriorityGuard,
+    pub(super) datagram_state: Option<std::sync::Arc<DatagramStreamState>>,
 }
 
 impl Drop for RequestSendStream {
     fn drop(&mut self) {
         // Quinn otherwise sends FIN on drop, making a partial upload without
         // Content-Length indistinguishable from a complete request.
-        if self.cancel_on_drop {
+        if self
+            .datagram_state
+            .as_ref()
+            .is_some_and(|state| state.is_aborted())
+        {
+            super::reset_send_stream(&mut self.send, H3_DATAGRAM_ERROR);
+        } else if self.cancel_on_drop {
             super::reset_send_stream(&mut self.send, H3_REQUEST_CANCELLED);
         }
     }
@@ -142,12 +150,20 @@ pub struct RequestRecvStream {
     pub(super) pending_trailers: Option<http::HeaderMap>,
     pub(super) closed: bool,
     pub(super) _active_priority_guard: ActivePriorityGuard,
+    pub(super) datagram_state: Option<std::sync::Arc<DatagramStreamState>>,
 }
 
 impl RequestRecvStream {
     /// Returns the QUIC stream id.
     pub fn id(&self) -> u64 {
         self.stream_id
+    }
+
+    pub(super) fn mark_closed(&mut self) {
+        self.closed = true;
+        if let Some(state) = &self.datagram_state {
+            state.close_receive_side();
+        }
     }
 
     /// Sets the timeout for subsequent reads inside frame payloads, including
@@ -188,7 +204,7 @@ impl RequestRecvStream {
         }
         loop {
             let Some((ty, len)) = self.read_next_frame_header().await? else {
-                self.closed = true;
+                self.mark_closed();
                 self.enforce_received_content_length_complete()?;
                 return Ok(None);
             };
@@ -303,15 +319,17 @@ impl RequestRecvStream {
             let Some((ty, len)) = self.read_next_frame_header().await? else {
                 if let Err(err) = self.enforce_received_content_length_complete() {
                     abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
+                    self.mark_closed();
                     return Err(err);
                 }
-                self.closed = true;
+                self.mark_closed();
                 return Ok(None);
             };
             match ty {
                 FRAME_DATA => {
                     if let Err(err) = self.enforce_received_data_frame_len(len) {
                         abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
+                        self.mark_closed();
                         return Err(err);
                     }
                     self.pending_data_frame_bytes = len;
@@ -333,11 +351,13 @@ impl RequestRecvStream {
                         }
                         Err(err) => {
                             abort_on_recv_error(send.as_deref_mut(), &mut self.recv, err.code());
+                            self.mark_closed();
                             return Err(anyhow!(err.to_string()).into());
                         }
                     }
                     if let Err(err) = self.enforce_received_content_length_complete() {
                         abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_MESSAGE_ERROR);
+                        self.mark_closed();
                         return Err(err);
                     }
                     continue;
@@ -396,19 +416,19 @@ impl RequestRecvStream {
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
         stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
-        self.closed = true;
+        self.mark_closed();
     }
 
     /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
     pub fn abort_connect_stream(&mut self) {
         stop_recv_stream(&mut self.recv, H3_CONNECT_ERROR);
-        self.closed = true;
+        self.mark_closed();
     }
 
     /// Stops receiving request body bytes because the request was cancelled.
     pub fn stop_receiving_request_body(&mut self) {
         stop_recv_stream(&mut self.recv, H3_REQUEST_CANCELLED);
-        self.closed = true;
+        self.mark_closed();
     }
 
     /// Stops receiving an unread request body after sending an early response.
@@ -417,6 +437,17 @@ impl RequestRecvStream {
     /// was not malformed, and clients must retain the complete response.
     pub fn stop_receiving_unneeded_request_body(&mut self) {
         stop_recv_stream(&mut self.recv, H3_NO_ERROR);
-        self.closed = true;
+        self.mark_closed();
+    }
+}
+
+impl Drop for RequestRecvStream {
+    fn drop(&mut self) {
+        if let Some(state) = &self.datagram_state {
+            state.close_receive_side();
+            if state.is_aborted() {
+                stop_recv_stream(&mut self.recv, H3_DATAGRAM_ERROR);
+            }
+        }
     }
 }

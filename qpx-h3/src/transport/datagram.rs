@@ -7,8 +7,8 @@ use bytes::{Bytes, BytesMut};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::mpsc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use tokio::sync::{Notify, mpsc};
 
 const DATAGRAM_ROUTE_SHARDS: usize = 64;
 
@@ -71,10 +71,80 @@ pub struct StreamDatagrams {
     _registration: DatagramRegistration,
 }
 
+impl StreamDatagrams {
+    pub(crate) fn route_state(&self) -> Arc<DatagramStreamState> {
+        self._registration.state()
+    }
+}
+
+const DATAGRAM_STREAM_OPEN: u8 = 0;
+const DATAGRAM_STREAM_CLOSED: u8 = 1;
+const DATAGRAM_STREAM_ABORTED: u8 = 2;
+
+/// Tracks whether HTTP/3 datagrams are still valid for a request stream.
+///
+/// The same state is shared by the request receive half and the datagram
+/// dispatcher so a datagram racing with request FIN is either delivered or
+/// dropped, never treated as a request violation after the receive side closed.
+#[derive(Debug)]
+pub(crate) struct DatagramStreamState {
+    status: AtomicU8,
+    abort_notify: Notify,
+}
+
+impl DatagramStreamState {
+    fn new() -> Self {
+        Self {
+            status: AtomicU8::new(DATAGRAM_STREAM_OPEN),
+            abort_notify: Notify::new(),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.status.load(Ordering::Acquire) == DATAGRAM_STREAM_OPEN
+    }
+
+    pub(crate) fn close_receive_side(&self) {
+        let _ = self.status.compare_exchange(
+            DATAGRAM_STREAM_OPEN,
+            DATAGRAM_STREAM_CLOSED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn abort_if_open(&self) -> bool {
+        self.status
+            .compare_exchange(
+                DATAGRAM_STREAM_OPEN,
+                DATAGRAM_STREAM_ABORTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.status.load(Ordering::Acquire) == DATAGRAM_STREAM_ABORTED
+    }
+
+    pub(crate) async fn wait_for_abort(&self) {
+        loop {
+            if self.is_aborted() {
+                return;
+            }
+            self.abort_notify.notified().await;
+        }
+    }
+}
+
 #[derive(Clone)]
 enum DatagramRoute {
-    Enabled(mpsc::Sender<Bytes>),
-    Disabled,
+    Enabled {
+        tx: mpsc::Sender<Bytes>,
+        state: Arc<DatagramStreamState>,
+    },
+    Disabled(Arc<DatagramStreamState>),
 }
 
 pub(crate) struct DatagramDispatch {
@@ -164,25 +234,35 @@ impl DatagramDispatch {
     ) -> Result<StreamDatagrams> {
         let sender = DatagramSender::new(self.conn.clone(), stream_id)?;
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
-        self.insert_route(stream_id, DatagramRoute::Enabled(tx.clone()));
+        let state = Arc::new(DatagramStreamState::new());
+        self.insert_route(
+            stream_id,
+            DatagramRoute::Enabled {
+                tx,
+                state: state.clone(),
+            },
+        );
         Ok(StreamDatagrams {
             sender,
             receiver: rx,
             _registration: DatagramRegistration {
                 dispatch: self.clone(),
                 stream_id,
+                state,
             },
         })
     }
 
-    pub(crate) async fn register_stream_without_datagrams(
+    pub(crate) fn register_stream_without_datagrams(
         self: &Arc<Self>,
         stream_id: u64,
     ) -> DatagramRegistration {
-        self.insert_route(stream_id, DatagramRoute::Disabled);
+        let state = Arc::new(DatagramStreamState::new());
+        self.insert_route(stream_id, DatagramRoute::Disabled(state.clone()));
         DatagramRegistration {
             dispatch: self.clone(),
             stream_id,
+            state,
         }
     }
 
@@ -213,7 +293,11 @@ impl DatagramDispatch {
             let payload = datagram.slice(used..);
             let route = self.route(stream_id);
             match route {
-                Some(DatagramRoute::Enabled(tx)) => {
+                Some(DatagramRoute::Enabled { tx, state }) => {
+                    if !state.is_open() {
+                        metrics::datagram_dropped("unknown_stream");
+                        continue;
+                    }
                     let len = payload.len() as u64;
                     if self.should_record_utilization() {
                         record_datagram_channel_utilization(&tx);
@@ -228,13 +312,14 @@ impl DatagramDispatch {
                         Err(mpsc::error::TrySendError::Closed(_)) => {}
                     }
                 }
-                Some(DatagramRoute::Disabled) => {
+                Some(DatagramRoute::Disabled(state)) => {
                     metrics::datagram_dropped("disabled");
-                    close_datagram_connection(
-                        &self.conn,
-                        "datagram received for stream without datagram semantics",
-                    );
-                    break;
+                    // RFC 9297 §2 makes this a request-stream error, not a
+                    // connection error. The state transition also drops a
+                    // datagram if request FIN already closed the receive side.
+                    if state.abort_if_open() {
+                        state.abort_notify.notify_one();
+                    }
                 }
                 None => {
                     metrics::datagram_dropped("unknown_stream");
@@ -251,6 +336,13 @@ fn record_datagram_channel_utilization(tx: &mpsc::Sender<Bytes>) {
 pub(crate) struct DatagramRegistration {
     dispatch: Arc<DatagramDispatch>,
     stream_id: u64,
+    state: Arc<DatagramStreamState>,
+}
+
+impl DatagramRegistration {
+    pub(crate) fn state(&self) -> Arc<DatagramStreamState> {
+        self.state.clone()
+    }
 }
 
 impl Drop for DatagramRegistration {

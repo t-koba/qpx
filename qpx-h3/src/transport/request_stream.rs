@@ -2,10 +2,12 @@ use crate::H3Result as Result;
 use crate::protocol::{ActivePriorityGuard, H3_CONNECT_ERROR, H3_MESSAGE_ERROR};
 use crate::qpack::QpackConnection;
 use bytes::Bytes;
+use std::sync::Arc;
 
 use super::split::Tunnel;
 use super::{
-    RequestRecvStream, RequestSendStream, RequestStreamConfig, ResponseSendState, abort_bidi_stream,
+    DatagramStreamState, RequestRecvStream, RequestSendStream, RequestStreamConfig,
+    ResponseSendState, abort_bidi_stream,
 };
 
 /// Server-only parameters for [`RequestStream::new_server_response`].
@@ -16,6 +18,7 @@ pub(crate) struct ServerResponseParams {
     pub(crate) request_method: http::Method,
     pub(crate) declared_request_body_bytes: Option<u64>,
     pub(crate) priority_guard: ActivePriorityGuard,
+    pub(crate) datagram_state: Option<Arc<DatagramStreamState>>,
 }
 
 /// Combined HTTP/3 request stream.
@@ -43,6 +46,7 @@ impl RequestStream {
                 response_state: None,
                 cancel_on_drop: true,
                 _active_priority_guard: ActivePriorityGuard::default(),
+                datagram_state: None,
             },
             recv: RequestRecvStream {
                 tunnel,
@@ -63,6 +67,7 @@ impl RequestStream {
                 pending_trailers: None,
                 closed: false,
                 _active_priority_guard: ActivePriorityGuard::default(),
+                datagram_state: None,
             },
         }
     }
@@ -77,6 +82,7 @@ impl RequestStream {
     ) -> Self {
         let stream_id = send.id().into();
         let tunnel = Tunnel::new(&params.request_method);
+        let datagram_state = params.datagram_state;
         Self {
             send: RequestSendStream {
                 tunnel: tunnel.clone(),
@@ -85,6 +91,7 @@ impl RequestStream {
                 cancel_on_drop: false,
                 _active_priority_guard: params.priority_guard.clone(),
                 response_state: Some(ResponseSendState::AwaitingFinal(params.request_method)),
+                datagram_state: datagram_state.clone(),
             },
             recv: RequestRecvStream {
                 tunnel,
@@ -105,6 +112,7 @@ impl RequestStream {
                 pending_trailers: None,
                 closed: false,
                 _active_priority_guard: params.priority_guard,
+                datagram_state,
             },
         }
     }
@@ -192,13 +200,13 @@ impl RequestStream {
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
         abort_bidi_stream(&mut self.send.send, &mut self.recv.recv, H3_MESSAGE_ERROR);
-        self.recv.closed = true;
+        self.recv.mark_closed();
     }
 
     /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
     pub fn abort_connect_stream(&mut self) {
         abort_bidi_stream(&mut self.send.send, &mut self.recv.recv, H3_CONNECT_ERROR);
-        self.recv.closed = true;
+        self.recv.mark_closed();
     }
 
     pub(crate) fn send_mut(&mut self) -> &mut quinn::SendStream {

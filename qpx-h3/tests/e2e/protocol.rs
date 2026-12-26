@@ -47,6 +47,155 @@ async fn mismatched_request_authority_is_reset_before_dispatch() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct DatagramViolationHandler {
+    active_started: Arc<tokio::sync::Notify>,
+    closed: Arc<tokio::sync::Notify>,
+    release_closed: Arc<tokio::sync::Notify>,
+}
+
+impl RequestHandler for DatagramViolationHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            enable_datagram: true,
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        match request.head.uri().path() {
+            "/active" => {
+                self.active_started.notify_one();
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+            "/closed" => {
+                if stream.recv_data().await?.is_some() {
+                    return Err(anyhow!("unexpected request body").into());
+                }
+                self.closed.notify_one();
+                self.release_closed.notified().await;
+                stream
+                    .send_response_head(
+                        &http::Response::builder()
+                            .status(http::StatusCode::NO_CONTENT)
+                            .body(())?,
+                    )
+                    .await?;
+                stream.finish().await
+            }
+            "/ok" => {
+                stream
+                    .send_response_head(
+                        &http::Response::builder()
+                            .status(http::StatusCode::NO_CONTENT)
+                            .body(())?,
+                    )
+                    .await?;
+                stream.finish().await
+            }
+            path => Err(anyhow!("unexpected datagram test path: {path}").into()),
+        }
+    }
+}
+
+fn send_datagram_for_stream(connection: &quinn::Connection, stream_id: u64) -> Result<()> {
+    let mut datagram = Vec::new();
+    push_varint(&mut datagram, stream_id / 4);
+    connection.send_datagram(Bytes::from(datagram))?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invalid_datagram_aborts_only_an_open_request_stream() -> Result<()> {
+    let active_started = Arc::new(tokio::sync::Notify::new());
+    let closed = Arc::new(tokio::sync::Notify::new());
+    let release_closed = Arc::new(tokio::sync::Notify::new());
+    let handler = DatagramViolationHandler {
+        active_started: active_started.clone(),
+        closed: closed.clone(),
+        release_closed: release_closed.clone(),
+    };
+    let (addr, client_config, server_task) = start_server(handler).await?;
+    let (endpoint, connection) = connect_client(addr, client_config).await?;
+    let datagram_connection = connection.clone();
+    let session = qpx_h3::ClientSession::new(
+        endpoint,
+        connection,
+        Settings {
+            enable_datagram: true,
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        },
+        TEST_TIMEOUT,
+    )
+    .await?;
+
+    let request = http::Request::builder()
+        .uri("https://localhost/active")
+        .body(())?;
+    let mut active = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    timeout(TEST_TIMEOUT, active_started.notified()).await?;
+    send_datagram_for_stream(&datagram_connection, active.request_stream.id())?;
+    let err = timeout(TEST_TIMEOUT, active.request_stream.recv_response_head())
+        .await?
+        .expect_err("invalid datagram must reset the active request stream");
+    let reset_code = match &err {
+        qpx_h3::H3Error::Read(quinn::ReadError::Reset(code)) => Some(u64::from(*code)),
+        qpx_h3::H3Error::Io(error) => error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<quinn::ReadError>())
+            .and_then(|error| match error {
+                quinn::ReadError::Reset(code) => Some(u64::from(*code)),
+                _ => None,
+            }),
+        _ => None,
+    };
+    assert_eq!(
+        reset_code,
+        Some(H3_DATAGRAM_ERROR),
+        "expected H3_DATAGRAM_ERROR stream reset, got {err:?}"
+    );
+    drop(active);
+
+    let request = http::Request::builder()
+        .uri("https://localhost/closed")
+        .body(())?;
+    let mut closed_stream = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    let closed_id = closed_stream.request_stream.id();
+    closed_stream.request_stream.finish().await?;
+    timeout(TEST_TIMEOUT, closed.notified()).await?;
+    send_datagram_for_stream(&datagram_connection, closed_id)?;
+    release_closed.notify_one();
+    let response = timeout(
+        TEST_TIMEOUT,
+        closed_stream.request_stream.recv_response_head(),
+    )
+    .await??
+    .ok_or_else(|| anyhow!("closed request ended before its response"))?;
+    assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+
+    let request = http::Request::builder()
+        .uri("https://localhost/ok")
+        .body(())?;
+    let mut next = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    next.request_stream.finish().await?;
+    let response = timeout(TEST_TIMEOUT, next.request_stream.recv_response_head())
+        .await??
+        .ok_or_else(|| anyhow!("connection closed before the next response"))?;
+    assert_eq!(response.status(), http::StatusCode::NO_CONTENT);
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_critical_streams_survive_request_read_timeout() -> Result<()> {
     let (addr, client_config, server_task) = start_server(IdleCriticalStreamsHandler).await?;
