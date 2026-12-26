@@ -3,6 +3,14 @@
 use super::*;
 use tokio::time::{Instant, timeout_at};
 
+// RFC 9298 §5: the UDP length field includes the eight-byte header.
+const MAX_UDP_PAYLOAD: usize = u16::MAX as usize - 8;
+
+#[cfg(unix)]
+const MESSAGE_TOO_LARGE: i32 = libc::EMSGSIZE;
+#[cfg(windows)]
+const MESSAGE_TOO_LARGE: i32 = windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
+
 struct UdpBandwidth {
     ctx: RateLimitContext,
     limits: AppliedRateLimits,
@@ -36,15 +44,17 @@ impl UdpBandwidth {
         send_tunnel_data(send, deadline, [bytes]).await
     }
 
-    async fn forward(&self, udp: &UdpSocket, payload: &[u8], deadline: Instant) -> Result<bool> {
-        let Some(packet) = decode_connect_udp_payload(payload) else {
-            return Ok(false);
-        };
+    async fn forward(&self, udp: &UdpSocket, packet: &[u8], deadline: Instant) -> Result<()> {
         self.charge(packet.len(), deadline).await?;
-        timeout_at(deadline, udp.send(packet))
+        match timeout_at(deadline, udp.send(packet))
             .await
-            .map_err(|_| anyhow!("CONNECT-UDP socket write timed out"))??;
-        Ok(true)
+            .map_err(|_| anyhow!("CONNECT-UDP socket write timed out"))?
+        {
+            Ok(_) => Ok(()),
+            // A legal payload can still exceed the target path MTU.
+            Err(err) if err.raw_os_error() == Some(MESSAGE_TOO_LARGE) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 }
 
@@ -73,19 +83,22 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
     let mut udp_buf = BytesMut::new();
     let mut req_eof = false;
 
-    loop {
+    let malformed = 'relay: loop {
         tokio::select! {
-            _ = &mut idle_deadline => {
-                break;
-            }
+            _ = &mut idle_deadline => break None,
             recv = req_chunks.try_next(), if !req_eof => {
                 match recv? {
                     Some(chunk) => {
-                        capsule_buf.push(chunk, connect_udp_cfg.max_capsule_buffer_bytes)?;
+                        if let Err(err) = capsule_buf.push(chunk, connect_udp_cfg.max_capsule_buffer_bytes) {
+                            break Some(err);
+                        }
                         while let Some((kind, payload)) = capsule_buf.take_next()? {
-                            if kind == 0 {
-                                bandwidth.forward(&udp, &payload, idle_deadline.deadline()).await?;
+                            if kind != 0 { continue; }
+                            let Some(packet) = decode_connect_udp_payload(&payload) else { continue };
+                            if packet.len() > MAX_UDP_PAYLOAD {
+                                break 'relay Some(anyhow!("CONNECT-UDP payload exceeds UDP length limit"));
                             }
+                            bandwidth.forward(&udp, packet, idle_deadline.deadline()).await?;
                         }
                         idle_deadline
                             .as_mut()
@@ -93,10 +106,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                     }
                     None => {
                         if let Err(err) = capsule_buf.ensure_complete() {
-                            req_send.abort_message_stream();
-                            drop(req_chunks);
-                            req_recv.abort_message_stream();
-                            return Err(err);
+                            break Some(err);
                         }
                         // The client FIN only closes its send direction: UDP
                         // responses and datagrams still flow to the client.
@@ -115,9 +125,9 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                 if req_eof {
                     continue;
                 }
-                if !bandwidth.forward(&udp, &payload, idle_deadline.deadline()).await? {
-                    continue;
-                }
+                // A QUIC DATAGRAM already fits inside a UDP packet.
+                let Some(packet) = decode_connect_udp_payload(&payload) else { continue };
+                bandwidth.forward(&udp, packet, idle_deadline.deadline()).await?;
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -144,6 +154,12 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
         }
+    };
+    if let Some(err) = malformed {
+        req_send.abort_message_stream();
+        drop(req_chunks);
+        req_recv.abort_message_stream();
+        return Err(err);
     }
 
     timeout(idle_timeout, req_send.finish())
@@ -165,7 +181,7 @@ pub(super) async fn recv_connect_udp_response(
     }
     udp_buf.extend_from_slice(&[0]); // CONNECT-UDP context ID
     let offset = udp_buf.len();
-    udp_buf.reserve(65_527); // Maximum UDP payload (RFC 9298 §5).
+    udp_buf.reserve(MAX_UDP_PAYLOAD);
     udp.recv_buf(udp_buf).await?;
     // Only the received bytes should remain pinned in the QUIC send queue.
     let datagram = Bytes::copy_from_slice(udp_buf);

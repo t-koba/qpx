@@ -17,6 +17,46 @@ fn bounded_udp_byte_quota_limits() -> AppliedRateLimits {
 }
 
 #[tokio::test]
+async fn connect_udp_path_loss_and_protocol_size_limit_are_distinct() -> Result<()> {
+    let (mut client, stream, _, server) = stream_pair().await?;
+    let peer = UdpSocket::bind("127.0.0.1:0").await?;
+    let udp = crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket(
+        "127.0.0.1",
+        peer.local_addr()?.port(),
+        WAIT,
+        &[],
+    )
+    .await?
+    .unwrap();
+    let mut cfg = udp_config();
+    cfg.max_capsule_buffer_bytes = 131_072;
+    let relay = tokio::spawn(relay_qpx_connect_udp_stream(
+        stream,
+        udp,
+        cfg,
+        None,
+        RateLimitContext::default(),
+        AppliedRateLimits::default(),
+    ));
+    // Context zero plus the largest legal payload, too large even for IPv4 loopback.
+    let data = vec![0; 65_529];
+    send_data_capsule(&mut client.request_stream, &data[..65_528]).await?;
+    send_data_capsule(&mut client.request_stream, &[0, 42]).await?;
+    let mut buf = [0; 2];
+    let (len, _) = timeout(WAIT, peer.recv_from(&mut buf)).await??;
+    assert_eq!(&buf[..len], &[42]);
+    // One byte more violates RFC 9298 and must reset the stream.
+    send_data_capsule(&mut client.request_stream, &data).await?;
+    assert!(timeout(WAIT, relay).await??.is_err());
+    assert_completion(&mut client.request_stream, true).await?;
+    server.abort();
+    if let Some(task) = client.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn connect_udp_local_response_after_client_fin_is_forwarded() -> Result<()> {
     let (mut client, stream, _, server) = stream_pair().await?;
     let udp = UdpSocket::bind("127.0.0.1:0").await?;
