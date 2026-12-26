@@ -478,17 +478,12 @@ pub fn attach_revalidation_headers(
         return false;
     }
 
-    if state.same_uri {
-        if let Some(tag) = state.envelope.etag() {
-            request_headers.insert(ord("if-none-match"), tag.clone());
-        }
-        if let Some(date) = state.envelope.headers.get(http::header::LAST_MODIFIED)
-            && date
-                .to_str()
-                .is_ok_and(|value| httpdate::parse_http_date(value).is_ok())
-        {
-            request_headers.insert(ord("if-modified-since"), date.clone());
-        }
+    let (tag, date) = state.validators();
+    if let Some(tag) = tag {
+        request_headers.insert(ord("if-none-match"), tag.clone());
+    }
+    if let Some(date) = date {
+        request_headers.insert(ord("if-modified-since"), date.clone());
     }
     true
 }

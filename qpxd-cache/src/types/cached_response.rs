@@ -102,6 +102,23 @@ pub struct RevalidationState {
 }
 
 impl RevalidationState {
+    /// Both the outbound conditional request and acceptance of an origin
+    /// 304 use the same URI scope and validator checks.
+    pub(crate) fn validators(&self) -> (Option<&http::HeaderValue>, Option<&http::HeaderValue>) {
+        if !self.same_uri {
+            return (None, None);
+        }
+        let date = self
+            .envelope
+            .headers
+            .get(http::header::LAST_MODIFIED)
+            .filter(|date| {
+                date.to_str()
+                    .is_ok_and(|v| httpdate::parse_http_date(v).is_ok())
+            });
+        (self.envelope.etag(), date)
+    }
+
     /// Attempts to claim the background-revalidation slot for this entry, returning
     /// a guard or `None` if one is already in flight.
     pub fn begin_background_revalidation(&self) -> Option<BackgroundRevalidationGuard> {

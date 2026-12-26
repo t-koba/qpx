@@ -571,5 +571,14 @@ async fn zero_max_age_entry_revalidates_on_immediate_lookup() {
     let outcome = lookup(&req, &key, &policy(), &backends, &test_revalidations())
         .await
         .expect("lookup");
-    assert!(matches!(outcome, LookupOutcome::Revalidate(_)));
+    let LookupOutcome::Revalidate(state) = outcome else {
+        panic!("expected revalidation")
+    };
+    // No validators were available. An unsolicited 304 must not resurrect body-a.
+    let mut unsolicited = qpx_core::http_message::Response::new(Body::empty());
+    *unsolicited.status_mut() = StatusCode::NOT_MODIFIED;
+    let result = revalidate_not_modified(&req, &policy(), unsolicited, state, 0, &backends)
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::BAD_GATEWAY);
 }

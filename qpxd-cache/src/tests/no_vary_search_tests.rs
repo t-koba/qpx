@@ -446,7 +446,7 @@ async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
     let ignored = revalidate_not_modified(&alternate, &policy, response, state, 0, &backends)
         .await
         .unwrap();
-    assert_eq!(ignored.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(ignored.status(), StatusCode::BAD_GATEWAY);
 
     // The alternate URI's 304 cannot change the original candidate's policy.
     assert!(matches!(

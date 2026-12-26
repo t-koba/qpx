@@ -222,6 +222,9 @@ async fn publish(
     let mut response = make_response(StatusCode::OK, control, body);
     response
         .headers_mut()
+        .insert(ETAG, format!("\"{version}\"").parse().unwrap());
+    response
+        .headers_mut()
         .insert("x-version", version.parse().unwrap());
     if vary {
         response
@@ -476,6 +479,9 @@ async fn revalidated_age_uses_normalized_304_headers() {
         let revalidations = test_revalidations();
         let mut stored = make_response(StatusCode::OK, "max-age=60", "cached body");
         stored.headers_mut().insert(DATE, OLD_DATE.parse().unwrap());
+        stored
+            .headers_mut()
+            .insert(LAST_MODIFIED, OLD_DATE.parse().unwrap());
         stored.headers_mut().insert(AGE, "120".parse().unwrap());
         store_and_drain_at(
             &get,
@@ -506,6 +512,7 @@ async fn revalidated_age_uses_normalized_304_headers() {
         assert_eq!(state.envelope.initial_age_secs, 120);
         let mut response = Response::builder()
             .status(StatusCode::NOT_MODIFIED)
+            .header(LAST_MODIFIED, OLD_DATE)
             .header(DATE, RECEIPT_DATE)
             .header(CACHE_CONTROL, "max-age=60");
         if let Some(age) = age {
@@ -604,6 +611,7 @@ async fn delayed_304_finalizers_cannot_mutate_a_published_replacement() {
                             qpx_core::http_message::Response::from_http(
                                 Response::builder()
                                     .status(304)
+                                    .header(ETAG, r#""old""#)
                                     .header(CACHE_CONTROL, *control)
                                     .header("x-version", "old-refreshed")
                                     .body(Body::empty())

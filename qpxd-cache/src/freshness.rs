@@ -217,13 +217,21 @@ pub(crate) enum Validation {
 
 // RFC 9111 §4.3.4. Inspect the normalized 304, not the merged head,
 // which can inherit validators. A strong tag must itself match strongly.
-pub(crate) fn validation(stored: &CachedResponseEnvelope, headers: &OwnedHeaders) -> Validation {
+pub(crate) fn validation(
+    state: &crate::types::RevalidationState,
+    headers: &OwnedHeaders,
+) -> Validation {
+    let (stored_tag, stored_date) = state.validators();
+    if stored_tag.is_none() && stored_date.is_none() {
+        // RFC 9110 §15.4.5: an unconditional fetch cannot validate a body.
+        return Validation::Conflict;
+    }
     let mut tags = headers.get_all(&ord("etag"));
     let mut dates = headers.get_all(&ord("last-modified"));
     let matches = if let Some(tag) = tags.next() {
         let tag = tag.as_bytes().trim_ascii();
         tags.next().is_none()
-            && stored.etag().is_some_and(|old| {
+            && stored_tag.is_some_and(|old| {
                 if tag.starts_with(b"W/") {
                     weak_etag_eq(tag, old.as_bytes())
                 } else {
@@ -233,17 +241,13 @@ pub(crate) fn validation(stored: &CachedResponseEnvelope, headers: &OwnedHeaders
     } else if let Some(date) = dates.next() {
         let parse = |v: &str| httpdate::parse_http_date(v).ok();
         dates.next().is_none()
-            && date
-                .to_str()
-                .ok()
-                .and_then(parse)
-                .is_some_and(|date| stored.last_modified().and_then(parse) == Some(date))
-    } else if stored.etag().is_some() || stored.last_modified().is_some() {
+            && date.to_str().ok().and_then(parse).is_some_and(|date| {
+                stored_date.and_then(|v| v.to_str().ok()).and_then(parse) == Some(date)
+            })
+    } else {
         // The conditional response can satisfy this request but cannot
         // identify a stored validator for a freshness extension.
         return Validation::ReplayOnly;
-    } else {
-        true
     };
     if matches {
         Validation::Refresh

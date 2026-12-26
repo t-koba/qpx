@@ -151,6 +151,7 @@ async fn dateless_304_revalidates_at_response_receipt() {
         Response::from_http(
             http::Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
+                .header("etag", r#""asset""#)
                 .header("cache-control", "public")
                 .header("expires", date_at(response_time_ms + 1_800_000))
                 .body(Body::empty())
@@ -295,6 +296,7 @@ async fn cache_owned_304_refreshes_metadata_without_storing_again() {
         };
         let not_modified = http::Response::builder()
             .status(StatusCode::NOT_MODIFIED)
+            .header("etag", r#""cached""#)
             .header("cache-control", "public, max-age=300")
             .body(Body::empty())
             .unwrap();

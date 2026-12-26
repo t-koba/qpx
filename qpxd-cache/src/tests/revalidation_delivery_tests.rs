@@ -170,6 +170,7 @@ async fn state(backend: &Arc<StreamingBackend>, index: usize) -> (RevalidationSt
                 "public, no-cache, max-age=10".into(),
             ),
             ("content-length".into(), LENGTH.to_string()),
+            ("etag".into(), r#""body""#.into()),
         ]),
         body: CachedBody::default(),
         body_len: LENGTH,
@@ -265,6 +266,7 @@ async fn foreground_304_returns_backpressured_bodies_before_cache_mutations() {
                     tasks.spawn(async move {
                         let mut response = Response::builder()
                             .status(304)
+                            .header(ETAG, r#""body""#)
                             .header(CACHE_CONTROL, control);
                         if let Some(vary) = vary {
                             response = response.header(VARY, vary);
@@ -370,6 +372,7 @@ async fn foreground_304_cancellation_and_invalid_streams_do_not_refresh() {
                     qpx_core::http_message::Response::from_http(
                         Response::builder()
                             .status(304)
+                            .header(ETAG, r#""body""#)
                             .header(CACHE_CONTROL, control)
                             .body(Body::empty())
                             .unwrap(),

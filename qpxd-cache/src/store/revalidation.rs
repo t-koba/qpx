@@ -40,10 +40,9 @@ pub async fn revalidate_not_modified_at<B>(
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
 ) -> Result<Response<Body>> {
     if !policy.enabled
-        || !state.same_uri
         || state.envelope.headers.targets_cdn_cache_control() != policy.target_cdn_cache_control
     {
-        // A 304 must not freshen a response for a different URI or target policy.
+        // A 304 must not freshen a response for a different target policy.
         return Ok(not_modified);
     }
     let request_method = request.method();
@@ -61,7 +60,7 @@ pub async fn revalidate_not_modified_at<B>(
         state.envelope.body_len,
         response_time_ms,
     )?;
-    let can_refresh = match validation(&state.envelope, not_modified.headers()) {
+    let can_refresh = match validation(&state, not_modified.headers()) {
         Validation::Refresh => true,
         Validation::ReplayOnly => false,
         Validation::Conflict => {

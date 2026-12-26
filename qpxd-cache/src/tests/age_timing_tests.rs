@@ -23,10 +23,10 @@ async fn delayed_cache() -> (Arc<MockBackend>, HashMap<String, Arc<dyn CacheBack
     let variant = crate::vary::representation_storage_key(&variant_storage_key(&primary, &[]));
     let envelope = CachedResponseEnvelope {
         status: 200,
-        headers: crate::types::CachedHeaders::from_pairs(vec![(
-            "cache-control".into(),
-            "max-age=4".into(),
-        )]),
+        headers: crate::types::CachedHeaders::from_pairs(vec![
+            ("cache-control".into(), "max-age=4".into()),
+            ("etag".into(), r#""body""#.into()),
+        ]),
         date_is_origin: false,
         body: CachedBody::default(),
         body_len: 4,
@@ -125,6 +125,7 @@ async fn revalidated_replay_age_includes_open_or_refresh_wait() {
                 );
                 let upstream = Response::builder()
                     .status(StatusCode::NOT_MODIFIED)
+                    .header(ETAG, r#""body""#)
                     .header(AGE, "3")
                     .header(CACHE_CONTROL, "max-age=60")
                     .body(Body::empty())
