@@ -25,7 +25,7 @@ pub(super) struct QpxH3UpstreamSessionKey {
     pub(super) connect_host: String,
     pub(super) connect_port: u16,
     pub(super) verify_upstream: bool,
-    pub(super) trust_key: Option<String>,
+    pub(super) trust_key: Option<qpx_core::tls::UpstreamTlsTrustKey>,
     pub(super) enable_datagram: bool,
 }
 

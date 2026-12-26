@@ -223,7 +223,7 @@ fn typed_pool_slot<K, V, Q>(
     init: impl FnOnce(&K) -> V,
 ) -> Arc<V>
 where
-    K: Eq + Hash + Clone + std::fmt::Debug,
+    K: Eq + Hash + Clone,
     Q: Hash + Equivalent<K> + Into<K>,
 {
     let shard = &pool[qpx_http::sharding::modulo(&lookup, DIRECT_ORIGIN_POOL_SHARDS)];
@@ -253,7 +253,7 @@ where
 
 fn evict_direct_origin_pool_slot<K, V>(guard: &mut HashMap<K, Arc<V>>)
 where
-    K: Eq + Hash + Clone + std::fmt::Debug,
+    K: Eq + Hash + Clone,
 {
     let Some(key) = guard
         .iter()
@@ -270,7 +270,6 @@ where
     let evictions = DIRECT_ORIGIN_POOL_EVICTIONS.fetch_add(1, Ordering::Relaxed) + 1;
     super::super::metrics::direct_origin_pool_eviction();
     warn!(
-        ?key,
         evicted_active,
         evictions,
         "direct origin connection pool evicted origin slot after reaching cardinality cap"

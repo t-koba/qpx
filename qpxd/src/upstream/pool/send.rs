@@ -25,7 +25,7 @@ pub(crate) async fn send_via_upstream_proxy(
     let hyper_req = crate::upstream::http1::into_http1_for_codec(req)?;
     let pool_key = upstream_proxy_pool_key(&endpoint, upstream.trust());
 
-    let slot = pool.slot_for(&pool_key).await;
+    let slot = pool.slot_for(pool_key).await;
 
     let _permit = slot
         .acquire()
@@ -135,11 +135,14 @@ pub(crate) async fn send_via_upstream_proxy(
 pub(super) fn upstream_proxy_pool_key(
     endpoint: &UpstreamProxyEndpoint,
     trust: Option<&CompiledUpstreamTlsTrust>,
-) -> String {
-    match trust {
-        Some(trust) => format!("{}|trust={}", endpoint.cache_key(), trust.pool_key()),
-        None => endpoint.cache_key(),
-    }
+) -> super::sender_pool::ProxyPoolKey {
+    // Discovery can map distinct verified names to the same dial authority.
+    let tls_name = (endpoint.scheme == UpstreamProxyScheme::Https).then(|| endpoint.host.clone());
+    (
+        endpoint.cache_key(),
+        tls_name,
+        trust.map(CompiledUpstreamTlsTrust::pool_key),
+    )
 }
 
 pub(crate) async fn send_via_upstream_proxy_with_interim(

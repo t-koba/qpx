@@ -33,40 +33,27 @@ fn cluster_skips_ejected_endpoint() {
 #[test]
 fn upstream_proxy_pool_key_includes_trust_policy() {
     let endpoint = parse_upstream_proxy_endpoint("https://proxy.example:8443").expect("endpoint");
-    let trust_a =
+    let key = |name: &str| {
         CompiledUpstreamTlsTrust::from_config(Some(&qpx_core::config::UpstreamTlsTrustConfig {
-            pin_sha256: vec![
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-            ],
-            issuer: Vec::new(),
-            san_dns: Vec::new(),
-            san_uri: Vec::new(),
-            client_cert: None,
-            client_key: None,
+            san_dns: vec![name.to_owned()],
+            ..Default::default()
         }))
-        .expect("compile trust a")
-        .expect("trust a");
-    let trust_b =
-        CompiledUpstreamTlsTrust::from_config(Some(&qpx_core::config::UpstreamTlsTrustConfig {
-            pin_sha256: vec![
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-            ],
-            issuer: Vec::new(),
-            san_dns: Vec::new(),
-            san_uri: Vec::new(),
-            client_cert: None,
-            client_key: None,
-        }))
-        .expect("compile trust b")
-        .expect("trust b");
-    assert_ne!(
-        upstream_proxy_pool_key(&endpoint, Some(&trust_a)),
-        upstream_proxy_pool_key(&endpoint, Some(&trust_b))
-    );
+        .unwrap()
+        .unwrap()
+    };
+    let trust = key("a.example");
+    let original = upstream_proxy_pool_key(&endpoint, Some(&trust));
     assert_eq!(
-        upstream_proxy_pool_key(&endpoint, Some(&trust_a)),
-        upstream_proxy_pool_key(&endpoint, Some(&trust_a))
+        original,
+        upstream_proxy_pool_key(&endpoint, Some(&key("a.example")))
     );
+    assert_ne!(
+        original,
+        upstream_proxy_pool_key(&endpoint, Some(&key("b.example")))
+    );
+    let mut other = endpoint.clone();
+    other.host = "other.example".into();
+    assert_ne!(original, upstream_proxy_pool_key(&other, Some(&trust)));
 }
 
 #[test]
@@ -664,14 +651,14 @@ fn cluster_adaptive_failure_rate_ejects_endpoint() {
 async fn existing_endpoint_slot_adopts_increased_concurrency_limit() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(1);
-    let initial = pool.slot_for("existing").await;
+    let initial = pool.slot_for(("existing".into(), None, None)).await;
     let first = initial.try_acquire().expect("initial permit");
     assert!(initial.try_acquire().is_err());
 
     pool.set_max_concurrent_per_endpoint(2);
-    let existing = pool.slot_for("existing").await;
+    let existing = pool.slot_for(("existing".into(), None, None)).await;
     assert!(Arc::ptr_eq(&initial, &existing));
-    let fresh = pool.slot_for("fresh").await;
+    let fresh = pool.slot_for(("fresh".into(), None, None)).await;
     let fresh_first = fresh.try_acquire().expect("fresh first permit");
     let fresh_second = fresh.try_acquire().expect("fresh second permit");
     assert!(fresh.try_acquire().is_err());
@@ -688,14 +675,14 @@ async fn existing_endpoint_slot_adopts_increased_concurrency_limit() {
 async fn existing_endpoint_slot_adopts_decreased_concurrency_limit_with_held_permits() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(4);
-    let initial = pool.slot_for("shrinking").await;
+    let initial = pool.slot_for(("shrinking".into(), None, None)).await;
     let mut held: Vec<_> = (0..4)
         .map(|_| initial.try_acquire().expect("initial permit"))
         .collect();
     assert_eq!(initial.semaphore.available_permits(), 0);
 
     pool.set_max_concurrent_per_endpoint(1);
-    let slot = pool.slot_for("shrinking").await;
+    let slot = pool.slot_for(("shrinking".into(), None, None)).await;
     assert!(slot.try_acquire().is_err());
     assert_eq!(slot.semaphore.available_permits(), 0);
 
@@ -717,15 +704,15 @@ async fn existing_endpoint_slot_adopts_decreased_concurrency_limit_with_held_per
 async fn repeated_limit_reloads_do_not_overshoot_or_panic() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(4);
-    let slot = pool.slot_for("reloads").await;
+    let slot = pool.slot_for(("reloads".into(), None, None)).await;
     let mut held: Vec<_> = (0..4)
         .map(|_| slot.try_acquire().expect("initial permit"))
         .collect();
 
     pool.set_max_concurrent_per_endpoint(1);
-    let _ = pool.slot_for("reloads").await;
+    let _ = pool.slot_for(("reloads".into(), None, None)).await;
     pool.set_max_concurrent_per_endpoint(3);
-    let _ = pool.slot_for("reloads").await;
+    let _ = pool.slot_for(("reloads".into(), None, None)).await;
     drop(held.remove(0));
     assert_eq!(slot.semaphore.available_permits(), 0);
     drop(held);

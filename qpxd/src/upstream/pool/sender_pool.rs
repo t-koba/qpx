@@ -143,10 +143,16 @@ impl UpstreamProxySlot {
 
 type UpstreamProxySlotHandle = Arc<UpstreamProxySlot>;
 
+pub(super) type ProxyPoolKey = (
+    String,
+    Option<String>,
+    Option<qpx_core::tls::UpstreamTlsTrustKey>,
+);
+
 /// Per-runtime pool of reusable HTTP/1 upstream-proxy senders, keyed by endpoint.
 /// Owned by [`crate::pool::PoolRegistry`] (formerly a process-global `OnceLock`).
 pub(crate) struct UpstreamProxyPool {
-    shards: qpx_http::sharding::AsyncShardMap<String, UpstreamProxySlotHandle>,
+    shards: qpx_http::sharding::AsyncShardMap<ProxyPoolKey, UpstreamProxySlotHandle>,
     max_concurrent_per_endpoint: AtomicUsize,
 }
 
@@ -176,11 +182,11 @@ impl UpstreamProxyPool {
             .max(1)
     }
 
-    pub(crate) async fn slot_for(&self, key: &str) -> UpstreamProxySlotHandle {
-        let mut guard = self.shards.lock(key).await;
+    pub(super) async fn slot_for(&self, key: ProxyPoolKey) -> UpstreamProxySlotHandle {
+        let mut guard = self.shards.lock(&key).await;
         let limit = self.max_concurrent_per_endpoint();
         let slot = guard
-            .entry(key.to_string())
+            .entry(key)
             .or_insert_with(|| Arc::new(UpstreamProxySlot::new(limit)));
         slot.reconcile_limit(limit);
         slot.clone()

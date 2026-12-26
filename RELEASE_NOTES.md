@@ -103,6 +103,9 @@
   serve a request without assigning a new strong tag to old bytes. Legacy formats rebuild on demand;
   shared disk caches reject decimal stripe pins, so stop writers and restart with a fresh cache
   root. Lookup failures fall back to a cache miss.
+- HTTPS proxy connections are kept separate by verified server name even when
+  discovery returns the same address. Pool eviction warnings no longer include
+  trust policies or client certificate paths.
 - TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside classical compatibility.
   ACME follows the CA's Renewal Information when available, requires an explicit `directory_url`
   when enabled, and no longer has a `staging` flag. Certificate compression and bounded DNS hooks

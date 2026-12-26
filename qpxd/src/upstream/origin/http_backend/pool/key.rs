@@ -20,7 +20,7 @@ pub(crate) struct HttpsOriginPoolKey {
     pub(super) pins: Option<Arc<[SocketAddr]>>,
     pub(super) server_name: Arc<str>,
     pub(super) verify_upstream_cert: bool,
-    pub(super) trust_key: Option<Arc<str>>,
+    pub(super) trust_key: Option<qpx_core::tls::UpstreamTlsTrustKey>,
 }
 
 #[derive(Hash)]
@@ -62,6 +62,6 @@ pub(crate) fn https_origin_pool_key(
         pins: pins.map(Arc::from),
         server_name: Arc::from(server_name),
         verify_upstream_cert,
-        trust_key: trust.map(|value| Arc::<str>::from(value.pool_key())),
+        trust_key: trust.map(CompiledUpstreamTlsTrust::pool_key),
     }
 }

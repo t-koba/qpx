@@ -8,11 +8,11 @@ use anyhow::anyhow;
 use globset::GlobSet;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::ffi::OsString;
 #[cfg(feature = "tls-rustls")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Compiled upstream TLS trust policy.
 #[derive(Debug, Clone)]
@@ -22,6 +22,26 @@ pub struct CompiledUpstreamTlsTrust {
     san_dns: PatternSet,
     san_uri: PatternSet,
     client_auth: Option<UpstreamTlsClientAuth>,
+    pool_key: OnceLock<UpstreamTlsTrustKey>,
+}
+
+/// Opaque connection-pool identity of an upstream trust policy.
+#[derive(Clone, Eq, PartialEq, Hash)]
+pub struct UpstreamTlsTrustKey(Arc<TrustIdentity>);
+
+impl std::fmt::Debug for UpstreamTlsTrustKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UpstreamTlsTrustKey(..)")
+    }
+}
+
+#[derive(Eq, PartialEq, Hash)]
+struct TrustIdentity {
+    pins: Vec<String>,
+    // Issuer, DNS and URI, each separated by matcher category.
+    patterns: [[Vec<String>; 4]; 3],
+    // Preserve exact native spelling, without Path's component normalization.
+    client_auth: Option<(OsString, OsString)>,
 }
 
 /// Upstream mTLS client certificate/key paths.
@@ -47,6 +67,7 @@ impl CompiledUpstreamTlsTrust {
             return Ok(None);
         };
         let compiled = Self {
+            pool_key: OnceLock::new(),
             pin_sha256: raw
                 .pin_sha256
                 .iter()
@@ -154,37 +175,23 @@ impl CompiledUpstreamTlsTrust {
                 .unwrap_or(true)
     }
 
-    /// Stable key used to separate connection pools by trust policy.
-    ///
-    /// Version 1 uses byte-length-prefixed fields in fixed order: pins, issuer,
-    /// SAN DNS, SAN URI, then an explicit client-auth presence flag and both paths.
-    /// Pattern categories and lists are independently framed, so delimiters in
-    /// configured values cannot change field or alternative boundaries.
-    pub fn pool_key(&self) -> String {
-        let mut key = String::from("upstream-tls-v1:");
-        for field in [
-            sorted_list_key(self.pin_sha256.iter().map(String::as_str)),
-            self.issuer.pool_key(),
-            self.san_dns.pool_key(),
-            self.san_uri.pool_key(),
-        ] {
-            push_key_field(&mut key, &field);
-        }
-        match &self.client_auth {
-            None => key.push('0'),
-            Some(auth) => {
-                key.push('1');
-                for path in [&auth.cert, &auth.key] {
-                    // Preserve path bytes rather than using a lossy UTF-8 conversion.
-                    let mut encoded = String::new();
-                    for byte in path.as_os_str().as_encoded_bytes() {
-                        let _ = write!(&mut encoded, "{byte:02x}");
-                    }
-                    push_key_field(&mut key, &encoded);
-                }
-            }
-        }
-        key
+    /// Share one normalized identity across all pools using this immutable policy.
+    pub fn pool_key(&self) -> UpstreamTlsTrustKey {
+        self.pool_key
+            .get_or_init(|| {
+                UpstreamTlsTrustKey(Arc::new(TrustIdentity {
+                    pins: sorted(self.pin_sha256.iter().cloned()),
+                    patterns: [&self.issuer, &self.san_dns, &self.san_uri]
+                        .map(PatternSet::pool_key),
+                    client_auth: self.client_auth.as_ref().map(|auth| {
+                        (
+                            auth.cert.as_os_str().to_owned(),
+                            auth.key.as_os_str().to_owned(),
+                        )
+                    }),
+                }))
+            })
+            .clone()
     }
 }
 
@@ -337,35 +344,20 @@ impl PatternSet {
             && self.regex.is_empty()
     }
 
-    fn pool_key(&self) -> String {
-        let mut key = String::new();
-        // Fixed category order: exact, suffix, glob, regex.
-        for category in [
-            sorted_list_key(self.exact.iter().map(String::as_str)),
-            sorted_list_key(self.suffix.iter().map(String::as_str)),
-            sorted_list_key(self.glob_patterns.iter().map(String::as_str)),
-            sorted_list_key(self.regex.iter().map(Regex::as_str)),
-        ] {
-            push_key_field(&mut key, &category);
-        }
-        key
+    fn pool_key(&self) -> [Vec<String>; 4] {
+        [
+            sorted(self.exact.iter().cloned()),
+            sorted(self.suffix.iter().cloned()),
+            sorted(self.glob_patterns.iter().cloned()),
+            sorted(self.regex.iter().map(|r| r.as_str().to_owned())),
+        ]
     }
 }
 
-fn push_key_field(key: &mut String, value: &str) {
-    let _ = write!(key, "{}:", value.len());
-    key.push_str(value);
-}
-
-fn sorted_list_key<'a>(values: impl Iterator<Item = &'a str>) -> String {
-    let mut values = values.collect::<Vec<_>>();
+fn sorted(values: impl Iterator<Item = String>) -> Vec<String> {
+    let mut values: Vec<_> = values.collect();
     values.sort_unstable();
-    let mut key = String::new();
-    let _ = write!(&mut key, "{}:", values.len());
-    for value in values {
-        push_key_field(&mut key, value);
-    }
-    key
+    values
 }
 
 fn normalize_text(value: &str) -> Option<String> {

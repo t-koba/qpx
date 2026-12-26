@@ -95,21 +95,18 @@ fn h3_upstream_origin_key_keeps_authority_and_tls_name_distinct() {
 
 #[test]
 fn h3_upstream_origin_key_keeps_trust_policy_distinct() {
-    let a = OriginKey {
-        connect_authority: "127.0.0.1:443".to_string(),
-        connect_addrs: None,
-        server_name: "a.example".to_string(),
-        trust_key: Some("pin=a".to_string()),
-        verify_upstream_cert: true,
+    let origin = OriginEndpoint::direct("https://a.example:443");
+    let key = |name: &str| {
+        let trust = CompiledUpstreamTlsTrust::from_config(Some(
+            &qpx_core::config::UpstreamTlsTrustConfig {
+                san_dns: vec![name.to_owned()],
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        origin_key(&origin, trust.as_deref(), true).unwrap()
     };
-    let b = OriginKey {
-        connect_authority: "127.0.0.1:443".to_string(),
-        connect_addrs: None,
-        server_name: "a.example".to_string(),
-        trust_key: Some("pin=b".to_string()),
-        verify_upstream_cert: true,
-    };
-    assert_ne!(a, b);
+    assert_ne!(key("a.example"), key("b.example"));
 }
 
 #[tokio::test(start_paused = true)]

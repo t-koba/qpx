@@ -24,7 +24,7 @@ pub use config::{
 };
 #[cfg(feature = "tls-rustls")]
 pub use resolver::{DynamicCertResolver, MitmConfig};
-pub use trust::{CompiledUpstreamTlsTrust, UpstreamTlsClientAuth};
+pub use trust::{CompiledUpstreamTlsTrust, UpstreamTlsClientAuth, UpstreamTlsTrustKey};
 
 #[cfg(feature = "tls-rustls")]
 /// Result type used by rustls-backed TLS helpers.

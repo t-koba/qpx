@@ -64,7 +64,7 @@ struct OriginKey {
     connect_authority: String,
     connect_addrs: Option<std::sync::Arc<[std::net::SocketAddr]>>,
     server_name: String,
-    trust_key: Option<String>,
+    trust_key: Option<qpx_core::tls::UpstreamTlsTrustKey>,
     verify_upstream_cert: bool,
 }
 
