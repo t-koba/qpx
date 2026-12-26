@@ -17,7 +17,8 @@
   pending packet handling instead of waiting for policy, pacing or upstream I/O.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
-  DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
+  DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates. HTTPS records
+  validate `no-default-alpn` and its required `alpn` list.
   Successful HTTP/3 CONNECT tunnels omit `Content-Length` and ignore it from
   upstreams, so a stray zero length no longer cuts off tunnel data.
   Failed CONNECT responses still enforce it. Invalid HTTP/3 frame sequences,

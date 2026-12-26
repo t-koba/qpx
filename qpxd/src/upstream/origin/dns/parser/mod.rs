@@ -203,6 +203,9 @@ pub(super) fn parse_https_records(response: &[u8]) -> Result<Vec<DnsHttpsRecord>
         if offset != answer.rdata.len() {
             return Err(anyhow!("HTTPS DNS SvcParam truncated"));
         }
+        if record.svc_param_keys.contains(&2) && !record.svc_param_keys.contains(&1) {
+            return Err(anyhow!("HTTPS DNS no-default-alpn requires alpn"));
+        }
         if record.mandatory.iter().any(|key| {
             *key == 0 || !is_supported_https_svc_param(*key) || !record.svc_param_keys.contains(key)
         }) {
@@ -250,6 +253,12 @@ fn parse_https_svc_param(key: u16, value: &[u8], record: &mut DnsHttpsRecord) ->
                 offset = end;
             }
         }
+        // H3 selection uses only explicit ALPN IDs, so no-default-alpn needs validation but no stored flag.
+        2 => {
+            if !value.is_empty() {
+                return Err(anyhow!("HTTPS DNS no-default-alpn value must be empty"));
+            }
+        }
         3 => {
             if value.len() != 2 {
                 return Err(anyhow!("HTTPS DNS port SvcParam malformed"));
@@ -280,7 +289,7 @@ fn parse_https_svc_param(key: u16, value: &[u8], record: &mut DnsHttpsRecord) ->
 }
 
 fn is_supported_https_svc_param(key: u16) -> bool {
-    matches!(key, 0 | 1 | 3 | 4 | 6)
+    matches!(key, 0 | 1 | 2 | 3 | 4 | 6)
 }
 
 struct AnswerRecord<'a> {

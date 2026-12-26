@@ -567,14 +567,16 @@ async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
     let mut answers = service_a_answers();
     answers.insert(
         ("service.example".to_string(), DNS_TYPE_HTTPS),
-        vec![TestDnsRecord::Https {
+        vec![TestDnsRecord::HttpsRaw {
             priority: 1,
             target: String::new(),
-            alpn: vec!["h3".to_string(), "h2".to_string()],
-            port: Some(9443),
-            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
-            ipv6_hints: Vec::new(),
-            mandatory: Vec::new(),
+            params: vec![
+                (0, 2u16.to_be_bytes().to_vec()),
+                (1, vec![2, b'h', b'3', 2, b'h', b'2']),
+                (2, Vec::new()),
+                (3, 9443u16.to_be_bytes().to_vec()),
+                (4, Ipv4Addr::new(127, 0, 0, 12).octets().to_vec()),
+            ],
             ttl_secs: 5,
         }],
     );

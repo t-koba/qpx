@@ -80,6 +80,39 @@ fn https_parser_accepts_valid_port_and_ignores_unknown_keys() -> Result<()> {
 }
 
 #[test]
+fn https_parser_validates_no_default_alpn() -> Result<()> {
+    let alpn = alpn_h3_value();
+    let mandatory = 2u16.to_be_bytes();
+    let empty: &[u8] = &[];
+    for (params, expected_mandatory) in [
+        (vec![(1, alpn.as_slice()), (2, empty)], Vec::new()),
+        (
+            vec![(0, mandatory.as_slice()), (1, alpn.as_slice()), (2, empty)],
+            vec![2],
+        ),
+    ] {
+        let rdata = https_rdata(1, &params, &[]);
+        let records =
+            parse_https_records(response_with_https_rdatalist(vec![(30, rdata)]).as_slice())?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].alpn, vec![b"h3".to_vec()]);
+        assert!(records[0].svc_param_keys.contains(&2));
+        assert_eq!(records[0].mandatory, expected_mandatory);
+    }
+
+    for malformed in [
+        https_rdata(1, &[(1, &alpn_h3_value()), (2, &[1])], &[]),
+        https_rdata(1, &[(2, &[])], &[]),
+    ] {
+        assert!(
+            parse_https_records(response_with_https_rdatalist(vec![(30, malformed)]).as_slice())
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn https_parser_keeps_h3_alongside_non_utf8_alpn_id() -> Result<()> {
     let alpn = [1, 0xff, 2, b'h', b'3'];
     let rdata = https_rdata(1, &[(1, &alpn)], &[]);
