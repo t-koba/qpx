@@ -381,13 +381,14 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
             let mut server_connection = h2::server::handshake(server_io).await?;
             let (mut request, mut respond) =
                 server_connection.accept().await.expect("accept request")?;
-            let mut request_data = Box::pin(request.body_mut().data());
-
             // Read without releasing flow-control capacity: the origin
             // withholds WINDOW_UPDATE, so the client must stall inside its
             // initial window instead of buffering the whole body.
+            // Recreate the data future each round: a completed `data()`
+            // future must never be polled again.
             let mut stalled_at = 0usize;
             loop {
+                let mut request_data = Box::pin(request.body_mut().data());
                 let next = timeout(
                     Duration::from_secs(1),
                     poll_fn(|cx| {
@@ -397,7 +398,7 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
                         match server_connection.poll_closed(cx) {
                             Poll::Ready(Ok(())) => Poll::Ready(None),
                             Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
-                            Poll::Pending => request_data.as_mut().poll(cx),
+                            Poll::Pending => Poll::Pending,
                         }
                     }),
                 )
@@ -415,7 +416,6 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
             );
             stalled.store(true, Ordering::Release);
             release_gate.notified().await;
-            drop(request_data);
             request
                 .body_mut()
                 .flow_control()
@@ -435,7 +435,7 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
                         match server_connection.poll_closed(cx) {
                             Poll::Ready(Ok(())) => Poll::Ready(None),
                             Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
-                            Poll::Pending => data.as_mut().poll(cx),
+                            Poll::Pending => Poll::Pending,
                         }
                     })
                     .await
