@@ -356,6 +356,11 @@ pub(crate) fn prepare_request_for_fixed_authority_in_place(
     prepare_request_headers_in_place(request, proxy_name, None, false, false);
 }
 
+// Hop cleanup consumes Trailer before the origin protocol is selected. Keep
+// only valid end-to-end names for HTTP/1.1 framing, not the client field.
+#[derive(Clone)]
+pub(crate) struct AnnouncedRequestTrailers(pub http::HeaderValue);
+
 fn prepare_request_headers_in_place(
     request: &mut Request<Body>,
     proxy_name: &str,
@@ -368,11 +373,30 @@ fn prepare_request_headers_in_place(
         .extensions_mut()
         .remove::<ModuleRequestBodyReplaced>()
         .is_some();
-    let validate_trailers = module_body_replaced
-        || request_version == http::Version::HTTP_2
-        || request.headers().contains_key(
-            &OrdinaryHeaderName::try_from(http::header::TRAILER).expect("ordinary field"),
-        );
+    let trailer = OrdinaryHeaderName::try_from(http::header::TRAILER).expect("ordinary field");
+    let announced = request.headers().contains_key(&trailer);
+    let validate_trailers =
+        module_body_replaced || request_version == http::Version::HTTP_2 || announced;
+    if announced
+        && matches!(
+            request_version,
+            http::Version::HTTP_2 | http::Version::HTTP_3
+        )
+    {
+        let names = qpx_core::http_token::value_members(request.headers().get_all(&trailer))
+            .filter_map(|name| http::HeaderName::from_bytes(name.as_bytes()).ok())
+            .filter(|name| !qpx_http::protocol::semantics::is_prohibited_trailer_name(name))
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !names.is_empty()
+            && let Ok(value) = http::HeaderValue::from_str(&names)
+        {
+            request
+                .extensions_mut()
+                .insert(AnnouncedRequestTrailers(value));
+        }
+    }
     qpx_http::protocol::semantics::sanitize_request_hop_by_hop_headers(
         request.headers_mut(),
         preserve_upgrade,

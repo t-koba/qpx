@@ -45,13 +45,15 @@ where
         } else {
             None
         };
-    let use_chunked = declared_length.is_none()
+    let announcement = parts
+        .extensions
+        .get::<crate::http::protocol::l7::AnnouncedRequestTrailers>();
+    // Keep fixed-length uploads compatible with origins requiring a length
+    // unless the sender signaled trailers before hop-header cleanup.
+    let use_chunked = (declared_length.is_none() || announcement.is_some())
         && (first_chunk.is_some()
             || first_trailers.is_some()
             || !http_body::Body::is_end_stream(&body));
-    let announced_trailers = first_trailers
-        .as_ref()
-        .and_then(announced_request_trailer_names);
 
     if parts.method == Method::CONNECT {
         headers.insert(CONNECTION, HeaderValue::from_static("close"));
@@ -64,8 +66,11 @@ where
     if use_chunked {
         headers.remove(CONTENT_LENGTH);
         headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        if let Some(names) = announced_trailers.as_deref()
-            && let Ok(value) = HeaderValue::from_str(names)
+        if let Some(value) = first_trailers
+            .as_ref()
+            .and_then(announced_request_trailer_names)
+            .and_then(|names| HeaderValue::from_str(&names).ok())
+            .or_else(|| announcement.map(|names| names.0.clone()))
         {
             headers.insert(TRAILER, value);
         }
@@ -105,21 +110,20 @@ where
     .await?;
     qpx_http::header_pool::recycle(headers);
 
-    match declared_length {
-        Some(length) => {
-            write_content_length_body(stream, &mut body, length, write_idle_timeout).await?
-        }
-        None if use_chunked => {
-            write_chunked_body(
-                stream,
-                &mut body,
-                first_chunk,
-                first_trailers,
-                write_idle_timeout,
-            )
-            .await?
-        }
-        None => {}
+    if let Some(chunk) = first_chunk {
+        // Only unknown-length bodies are polled before writing the head.
+        write_chunk(stream, &chunk, write_idle_timeout).await?;
+    }
+    if use_chunked || declared_length.is_some() {
+        write_request_body(
+            stream,
+            &mut body,
+            declared_length,
+            use_chunked,
+            first_trailers,
+            write_idle_timeout,
+        )
+        .await?;
     }
     flush_with_idle_timeout(stream, write_idle_timeout).await?;
     Ok(())
@@ -223,10 +227,12 @@ fn append_http1_request_target(
     }
 }
 
-async fn write_content_length_body<S>(
+async fn write_request_body<S>(
     stream: &mut S,
     body: &mut Body,
-    mut remaining: u64,
+    mut remaining: Option<u64>,
+    chunked: bool,
+    first_trailers: Option<HeaderMap>,
     write_idle_timeout: Duration,
 ) -> Result<()>
 where
@@ -234,11 +240,14 @@ where
 {
     while let Some(chunk) = body.data().await {
         let chunk = chunk?;
-        let chunk_len = chunk.len() as u64;
-        if chunk_len > remaining {
-            return Err(anyhow!("request body exceeded declared content-length"));
+        if let Some(left) = &mut remaining {
+            *left = left
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| anyhow!("request body exceeded declared content-length"))?;
         }
-        if !chunk.is_empty() {
+        if chunked {
+            write_chunk(stream, &chunk, write_idle_timeout).await?;
+        } else if !chunk.is_empty() {
             write_all_with_idle_timeout(
                 stream,
                 &chunk,
@@ -247,41 +256,24 @@ where
             )
             .await?;
         }
-        remaining -= chunk_len;
     }
-    if remaining != 0 {
+    if remaining.is_some_and(|left| left != 0) {
         return Err(anyhow!(
             "request body ended before declared content-length was satisfied"
         ));
-    }
-    if body.trailers().await?.is_some() {
-        return Err(anyhow!(
-            "request trailers require chunked transfer-encoding"
-        ));
-    }
-    Ok(())
-}
-
-async fn write_chunked_body<S>(
-    stream: &mut S,
-    body: &mut Body,
-    first_chunk: Option<Bytes>,
-    first_trailers: Option<HeaderMap>,
-    write_idle_timeout: Duration,
-) -> Result<()>
-where
-    S: AsyncWrite + Unpin,
-{
-    if let Some(chunk) = first_chunk {
-        write_chunk(stream, &chunk, write_idle_timeout).await?;
-    }
-    while let Some(chunk) = body.data().await {
-        write_chunk(stream, &chunk?, write_idle_timeout).await?;
     }
     let trailers = match first_trailers {
         Some(trailers) => Some(trailers),
         None => body.trailers().await?,
     };
+    if !chunked {
+        if trailers.is_some() {
+            return Err(anyhow!(
+                "request trailers require chunked transfer-encoding"
+            ));
+        }
+        return Ok(());
+    }
     write_all_with_idle_timeout(
         stream,
         b"0\r\n",

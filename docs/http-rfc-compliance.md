@@ -123,6 +123,12 @@ recipient cannot frame the same bytes by a different boundary. Evidence:
 `h1_chunked_response_drops_conflicting_content_length`, and the existing CL+TE
 and bare-LF trailer regressions in the H1 codec tests.
 
+For HTTP/2 or HTTP/3 uploads to HTTP/1.1 origins, announce trailer names in
+`Trailer` when sending `Content-Length`. qpx then uses chunked encoding and
+still enforces the declared byte count. Without an announcement, qpx keeps
+fixed-length framing for origins that require it and cannot forward late
+trailers after committing the request head.
+
 ## Methods, status codes, and fields
 
 | RFC | Classification | Implemented contract | Evidence |

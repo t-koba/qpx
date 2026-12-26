@@ -125,55 +125,66 @@ async fn write_http1_request_writes_one_canonical_content_length_line() {
 
 #[tokio::test]
 async fn write_http1_request_announces_chunked_request_trailers() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("accept");
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 1024];
-        loop {
-            let n = stream.read(&mut buf).await.expect("read");
-            if n == 0 {
-                break;
-            }
-            raw.extend_from_slice(&buf[..n]);
-            if raw
-                .windows(b"x-checksum: abc123\r\n\r\n".len())
-                .any(|w| w == b"x-checksum: abc123\r\n\r\n")
-            {
-                break;
-            }
+    for (version, declared, payload) in [
+        (Version::HTTP_11, None, ""),
+        (Version::HTTP_2, Some(0), ""),
+        (Version::HTTP_3, Some(2), "ok"),
+        (Version::HTTP_2, Some(1), "ok"),
+        (Version::HTTP_3, Some(3), "ok"),
+    ] {
+        let mut trailers = HeaderMap::new();
+        trailers.insert(
+            HeaderName::from_static("x-checksum"),
+            HeaderValue::from_static("abc123"),
+        );
+        let mut request = Request::builder()
+            .version(version)
+            .method(Method::POST)
+            .uri("/trailers");
+        if let Some(length) = declared {
+            request = request
+                .header(CONTENT_LENGTH, length.to_string())
+                .header("trailer", "Content-Length, X-Checksum");
         }
-        stream
-            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
-            .await
-            .expect("response");
-        raw
-    });
-
-    let stream = TcpStream::connect(addr).await.expect("connect");
-    let mut trailers = HeaderMap::new();
-    trailers.insert(
-        HeaderName::from_static("x-checksum"),
-        HeaderValue::from_static("abc123"),
-    );
-    let body = Body::replay(Bytes::new(), Some(trailers));
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri("/trailers")
-        .header("host", "origin.test")
-        .body(body)
-        .expect("request");
-    let _ = send_http1_request_with_interim(
-        MAX_HEADER_BYTES,
-        stream,
-        request,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-    )
-    .await;
-    let raw = server.await.expect("server");
-    let text = String::from_utf8(raw).expect("utf8");
-    assert!(text.contains("trailer: x-checksum\r\n"));
-    assert!(text.contains("x-checksum: abc123\r\n"));
+        let request = request
+            .body(Body::replay(
+                Bytes::from_static(payload.as_bytes()),
+                Some(trailers),
+            ))
+            .unwrap();
+        let prepared = crate::upstream::origin::prepare_proxy_http1_request(
+            qpx_core::http_message::Request::from_http(request),
+            "origin.test",
+            "qpx",
+        )
+        .unwrap();
+        let request = crate::upstream::http1::into_http1_for_codec(prepared).unwrap();
+        let mut raw = Vec::new();
+        let result = super::super::request::write_http1_request(
+            &mut raw,
+            request,
+            &mut BytesMut::new(),
+            Duration::from_secs(1),
+        )
+        .await;
+        let text = String::from_utf8(raw).unwrap();
+        assert!(text.contains("transfer-encoding: chunked\r\n"), "{text}");
+        assert!(!text.contains("content-length:"), "{text}");
+        assert!(text.contains("trailer: x-checksum\r\n"), "{text}");
+        if declared.is_some_and(|length| length != payload.len()) {
+            assert!(result.is_err());
+            assert!(!text.contains("x-checksum: abc123"));
+        } else {
+            result.unwrap();
+            let data = if payload.is_empty() {
+                ""
+            } else {
+                "2\r\nok\r\n"
+            };
+            assert!(
+                text.ends_with(&format!("\r\n\r\n{data}0\r\nx-checksum: abc123\r\n\r\n")),
+                "{text}"
+            );
+        }
+    }
 }

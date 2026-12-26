@@ -13,21 +13,16 @@ async fn write_and_collect_content_length_body(
     mut body: Body,
     declared_length: u64,
 ) -> (anyhow::Result<()>, Vec<u8>) {
-    let (mut upstream, mut downstream) = tokio::io::duplex(64);
-    let result = super::write_content_length_body(
-        &mut upstream,
+    let mut sent = Vec::new();
+    let result = super::write_request_body(
+        &mut sent,
         &mut body,
-        declared_length,
+        Some(declared_length),
+        false,
+        None,
         Duration::from_secs(1),
     )
     .await;
-    drop(upstream);
-
-    let mut sent = Vec::new();
-    downstream
-        .read_to_end(&mut sent)
-        .await
-        .expect("read request body");
     (result, sent)
 }
 
