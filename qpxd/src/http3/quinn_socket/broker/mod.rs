@@ -143,15 +143,7 @@ async fn receive_datagrams(
             })
             .await;
         match received {
-            // Like Quinn, ignore UDP resets: they do not terminate a QUIC listener.
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    ErrorKind::ConnectionReset | ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
+            Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
             Err(err) => return err,
             Ok(0) => continue,
             Ok(_) => {

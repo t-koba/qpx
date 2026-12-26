@@ -1,10 +1,9 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
 
 use crate::relay_task::RelayTask;
 use tokio::net::UdpSocket;
-use tokio::sync::watch;
 
 use crate::http3::cid_index::CidState;
 
@@ -12,8 +11,7 @@ const TOUCH_COALESCE_MS: u64 = 1_000;
 
 pub(in crate::reverse::h3::passthrough) struct PassthroughSession {
     pub(in crate::reverse::h3::passthrough) socket: Arc<UdpSocket>,
-    client_addr_tx: watch::Sender<SocketAddr>,
-    client_addr: StdMutex<SocketAddr>,
+    pub(in crate::reverse::h3::passthrough) client_addr: SocketAddr,
     last_seen_ms: AtomicU64,
     touch_queued_ms: AtomicU64,
     bytes_in: AtomicU64,
@@ -26,15 +24,13 @@ impl PassthroughSession {
     pub(in crate::reverse::h3::passthrough) fn new(
         socket: Arc<UdpSocket>,
         client_addr: SocketAddr,
-        client_addr_tx: watch::Sender<SocketAddr>,
         seen_ms: u64,
         bytes_in: u64,
         bytes_out: u64,
     ) -> Self {
         Self {
             socket,
-            client_addr_tx,
-            client_addr: StdMutex::new(client_addr),
+            client_addr,
             last_seen_ms: AtomicU64::new(seen_ms),
             touch_queued_ms: AtomicU64::new(0),
             bytes_in: AtomicU64::new(bytes_in),
@@ -42,30 +38,6 @@ impl PassthroughSession {
             cid_state: CidState::new(),
             relay_task: RelayTask::default(),
         }
-    }
-
-    pub(in crate::reverse::h3::passthrough) fn current_client_addr(&self) -> SocketAddr {
-        *self
-            .client_addr
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(in crate::reverse::h3::passthrough) fn update_client_addr(
-        &self,
-        client_addr: SocketAddr,
-    ) -> Option<SocketAddr> {
-        let mut guard = self
-            .client_addr
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *guard == client_addr {
-            return None;
-        }
-        let old = *guard;
-        *guard = client_addr;
-        let _ = self.client_addr_tx.send(client_addr);
-        Some(old)
     }
 
     pub(in crate::reverse::h3::passthrough) fn mark_client_seen(&self, seen_ms: u64, bytes: u64) {

@@ -11,15 +11,7 @@ fn test_quic_long_header() -> Vec<u8> {
 async fn cid_lookup_does_not_migrate_reverse_h3_session() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let original = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
-    let (client_addr_tx, _client_addr_rx) = watch::channel(original);
-    let session = Arc::new(PassthroughSession::new(
-        socket,
-        original,
-        client_addr_tx,
-        0,
-        1200,
-        0,
-    ));
+    let session = Arc::new(PassthroughSession::new(socket, original, 0, 1200, 0));
     let index = SharedSessionIndex::new();
     index.insert_new(1, session);
     let packet = test_quic_long_header();
@@ -44,16 +36,7 @@ async fn cid_lookup_does_not_migrate_reverse_h3_session() {
 async fn passthrough_session_index_maintenance_paths() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let client = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40011);
-    let updated = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40012);
-    let (client_addr_tx, _client_addr_rx) = watch::channel(client);
-    let session = Arc::new(PassthroughSession::new(
-        socket,
-        client,
-        client_addr_tx,
-        10,
-        1200,
-        0,
-    ));
+    let session = Arc::new(PassthroughSession::new(socket, client, 10, 1200, 0));
     let index = SharedSessionIndex::new();
     index.insert_restored(9, session.clone(), Vec::new());
     assert!(index.session(9).is_some());
@@ -62,10 +45,9 @@ async fn passthrough_session_index_maintenance_paths() {
     index.observe_upstream_packet(9, &packet);
     let _ = index.client_packet_needs_index_update(9, session.as_ref(), &packet);
     let _ = index.upstream_packet_needs_index_update(9, session.as_ref(), &packet);
-    index.update_client_address(9, updated);
     assert_eq!(
         index
-            .find_session_for_client_packet(updated, &packet)
+            .find_session_for_client_packet(client, &packet)
             .map(|(id, _)| id),
         Some(9)
     );
@@ -80,15 +62,7 @@ async fn passthrough_session_index_maintenance_paths() {
     assert!(index.evict_oldest().is_some());
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let (client_addr_tx, _client_addr_rx) = watch::channel(client);
-    let session = Arc::new(PassthroughSession::new(
-        socket,
-        client,
-        client_addr_tx,
-        10,
-        1200,
-        0,
-    ));
+    let session = Arc::new(PassthroughSession::new(socket, client, 10, 1200, 0));
     index.insert_restored(10, session, Vec::new());
     assert_eq!(index.evict_expired(1_000, 1).len(), 1);
     assert!(index.drain_all().is_empty());
@@ -105,36 +79,44 @@ fn session_touches_are_coalesced_per_session() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn drain_releases_listener_before_first_relay_poll() {
+async fn failed_datagram_allows_new_session_and_immediate_drain() {
     let listener = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let addr = listener.local_addr().unwrap();
     let socket = Arc::downgrade(&listener);
     let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let (tx, client_addr_rx) = watch::channel(addr);
-    let session = Arc::new(PassthroughSession::new(
-        upstream.clone(),
-        addr,
-        tx,
-        0,
-        1200,
-        0,
-    ));
     let sessions = Arc::new(SharedSessionIndex::new());
-    sessions.insert_new(1, session.clone());
     let run_started = Instant::now();
-    session
-        .relay_task
-        .attach(spawn_passthrough_upstream_relay(PassthroughRelayContext {
-            listener,
-            sessions: sessions.clone(),
-            session_id: 1,
-            upstream,
-            client_addr_rx,
-            touch_tx: mpsc::channel(1).0,
-            idle_timeout: Duration::from_secs(30),
-            run_started,
-            max_amplification: 3,
-        }));
+    let (touch_tx, touch_rx) = mpsc::channel(4);
+    let mut ctx = PassthroughPacketContext {
+        listener,
+        sessions: sessions.clone(),
+        touch_tx,
+        touch_rx,
+        upstream_addrs: vec![upstream.local_addr().unwrap()],
+        rr_counter: 0,
+        max_sessions: 1,
+        idle_timeout: Duration::from_secs(30),
+        max_new_per_sec: 2,
+        min_client_bytes: 1200,
+        max_amplification: 3,
+        run_started,
+        new_window_start: run_started,
+        new_sessions_in_window: 0,
+        next_session_id: 1,
+    };
+    // A datagram that fits IPv6 but not the IPv4 backend must not admit a
+    // session or prevent a subsequent normal datagram from starting one.
+    assert!(
+        handle_client_packet(&mut ctx, addr, &vec![0; 65508])
+            .await
+            .is_err()
+    );
+    assert_eq!(sessions.session_count(), 0);
+    handle_client_packet(&mut ctx, addr, &[0; 1200])
+        .await
+        .unwrap();
+    assert_eq!(sessions.session_count(), 1);
+    drop(ctx);
     tokio::time::timeout(
         Duration::from_secs(1),
         drain_passthrough_sessions(

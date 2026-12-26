@@ -23,6 +23,17 @@ const ENV_INHERITED_UDP_BINDINGS: &str = "QPX_INHERITED_UDP_BINDINGS";
 
 mod handoff;
 
+// A reset can report an ICMP response to an earlier datagram on Windows.
+// It belongs to one peer, not the shared listener.
+#[cfg(feature = "http3")]
+pub(crate) fn retry_listener_receive(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        err.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::Interrupted
+    )
+}
+
 pub(crate) struct UdpBindings {
     #[cfg(feature = "http3")]
     listener_udp: HashMap<String, UdpSocket>,

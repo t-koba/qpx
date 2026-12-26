@@ -94,7 +94,7 @@ pub(super) async fn run_transparent_udp_listener(
     }
     let mut buf = vec![0u8; 65535];
 
-    loop {
+    let stopped = loop {
         tokio::select! {
             changed = shutdown.changed() => {
                 let stop_mode = if changed.is_err() {
@@ -103,16 +103,7 @@ pub(super) async fn run_transparent_udp_listener(
                     *shutdown.borrow()
                 };
                 if stop_mode.should_stop() {
-                    drain_transparent_udp_sessions(
-                        listener_name.as_str(),
-                        listen_addr,
-                        sessions.clone(),
-                        run_started,
-                        stop_mode.should_export(),
-                        export_sink.as_ref(),
-                    )
-                    .await?;
-                    break;
+                    break Ok(stop_mode.should_export());
                 }
             }
             _ = cleanup.tick() => {
@@ -124,7 +115,11 @@ pub(super) async fn run_transparent_udp_listener(
             }
             recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {
                 let started = std::time::Instant::now();
-                let (n, client_addr, original_target) = recv?;
+                let (n, client_addr, original_target) = match recv {
+                    Ok(packet) => packet,
+                    Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
+                    Err(err) => break Err(err),
+                };
                 let packet = &buf[..n];
                 let target_key = original_target
                     .filter(|target| Some(*target) != socket.local_addr().ok())
@@ -216,7 +211,17 @@ pub(super) async fn run_transparent_udp_listener(
                 );
             }
         }
-    }
+    };
+    drain_transparent_udp_sessions(
+        listener_name.as_str(),
+        listen_addr,
+        sessions,
+        run_started,
+        matches!(stopped, Ok(true)),
+        export_sink.as_ref(),
+    )
+    .await?;
+    stopped?;
     Ok(())
 }
 

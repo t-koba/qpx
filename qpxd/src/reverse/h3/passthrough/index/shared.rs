@@ -74,11 +74,11 @@ impl SharedSessionIndex {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&session_id)?;
-        self.addr_shard(session.current_client_addr())
+        self.addr_shard(session.client_addr)
             .by_addr
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&session.current_client_addr());
+            .remove(&session.client_addr);
         self.cid_index
             .forget_session(session_id, &session.cid_state.snapshot_cids());
         Some(session)
@@ -99,11 +99,11 @@ impl SharedSessionIndex {
         session_id: u64,
         session: Arc<PassthroughSession>,
     ) {
-        self.addr_shard(session.current_client_addr())
+        self.addr_shard(session.client_addr)
             .by_addr
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(session.current_client_addr(), session_id);
+            .insert(session.client_addr, session_id);
         self.session_shard(session_id)
             .sessions
             .write()
@@ -179,7 +179,7 @@ impl SharedSessionIndex {
         if let Some(long) = parse_quic_long_header(packet) {
             for cid in [long.dcid, long.scid].into_iter().flatten() {
                 if let Some((id, session)) = self.session_by_cid(cid)
-                    && session.current_client_addr() == client_addr
+                    && session.client_addr == client_addr
                 {
                     return Some((id, session));
                 }
@@ -190,7 +190,7 @@ impl SharedSessionIndex {
         if (first & 0x80) == 0 {
             return self.cid_index.find_by_known_server_cid_len(packet, |cid| {
                 let (id, session) = self.session_by_cid(cid)?;
-                (session.current_client_addr() == client_addr).then_some((id, session))
+                (session.client_addr == client_addr).then_some((id, session))
             });
         }
         None
@@ -199,28 +199,6 @@ impl SharedSessionIndex {
     fn session_by_cid(&self, cid: QuicConnectionId) -> Option<(u64, Arc<PassthroughSession>)> {
         let id = self.cid_index.owner(cid)?;
         self.session(id).map(|session| (id, session))
-    }
-
-    pub(in crate::reverse::h3::passthrough) fn update_client_address(
-        &self,
-        session_id: u64,
-        client_addr: SocketAddr,
-    ) {
-        let Some(session) = self.session(session_id) else {
-            return;
-        };
-        if let Some(old_addr) = session.update_client_addr(client_addr) {
-            self.addr_shard(old_addr)
-                .by_addr
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&old_addr);
-            self.addr_shard(client_addr)
-                .by_addr
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(client_addr, session_id);
-        }
     }
 
     pub(in crate::reverse::h3::passthrough) fn client_packet_needs_index_update(

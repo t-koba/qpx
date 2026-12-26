@@ -10,7 +10,6 @@ use crate::udp_socket_handoff::duplicate_tokio_udp_socket;
 use anyhow::{Result, anyhow};
 use qpx_core::config::ReverseHttp3Config;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
@@ -38,7 +37,7 @@ struct PassthroughRelayContext {
     sessions: Arc<SharedSessionIndex>,
     session_id: u64,
     upstream: Arc<UdpSocket>,
-    client_addr_rx: watch::Receiver<SocketAddr>,
+    client_addr: SocketAddr,
     touch_tx: mpsc::Sender<SessionTouch>,
     idle_timeout: Duration,
     run_started: Instant,
@@ -95,21 +94,17 @@ pub(crate) async fn run_http3_passthrough(
             "reverse HTTP/3 passthrough requires at least one upstream"
         ));
     }
-    let upstream_addrs = Arc::new(upstream_addrs);
-    let rr_counter = Arc::new(AtomicUsize::new(0));
     listener_socket.set_nonblocking(true)?;
     let listener = Arc::new(UdpSocket::from_std(listener_socket)?);
     let sessions = Arc::new(SharedSessionIndex::new());
     let max_sessions = cfg.passthrough_max_sessions.max(1);
-    let (touch_tx, mut touch_rx) =
+    let (touch_tx, touch_rx) =
         mpsc::channel::<SessionTouch>(max_sessions.saturating_mul(2).max(64));
     let idle_timeout = Duration::from_secs(cfg.passthrough_idle_timeout_secs.max(1));
     let idle_timeout_ms = idle_timeout.as_millis() as u64;
     let max_new_per_sec = cfg.passthrough_max_new_sessions_per_sec.max(1);
     let min_client_bytes = cfg.passthrough_min_client_bytes.max(1);
     let max_amplification = cfg.passthrough_max_amplification.max(1) as u64;
-    let mut new_window_start = Instant::now();
-    let mut new_sessions_in_window = 0u64;
     let mut next_session_id = 1u64;
     let run_started = restore
         .as_ref()
@@ -132,7 +127,24 @@ pub(crate) async fn run_http3_passthrough(
         )
         .await?;
     }
-    loop {
+    let mut ctx = PassthroughPacketContext {
+        listener: listener.clone(),
+        sessions: sessions.clone(),
+        touch_tx,
+        touch_rx,
+        upstream_addrs,
+        rr_counter: 0,
+        max_sessions,
+        idle_timeout,
+        max_new_per_sec,
+        min_client_bytes,
+        max_amplification,
+        run_started,
+        new_window_start: Instant::now(),
+        new_sessions_in_window: 0,
+        next_session_id,
+    };
+    let stopped = loop {
         tokio::select! {
             biased;
             changed = shutdown.changed() => {
@@ -142,176 +154,120 @@ pub(crate) async fn run_http3_passthrough(
                     *shutdown.borrow()
                 };
                 if stop_mode.should_stop() {
-                    drain_passthrough_sessions(
-                        reverse.name.as_ref(),
-                        listen_addr,
-                        sessions.clone(),
-                        run_started,
-                        stop_mode.should_export(),
-                        export_sink.as_ref(),
-                    )
-                    .await?;
-                    break;
+                    break Ok(stop_mode.should_export());
                 }
             },
             _ = cleanup.tick() => {
-                cleanup_sessions(sessions.clone(), &mut touch_rx, run_started, idle_timeout_ms)?;
+                cleanup_sessions(&sessions, &mut ctx.touch_rx, run_started, idle_timeout_ms);
             },
             recv = listener.recv_from(&mut buf) => {
-                let (n, client_addr) = recv?;
-                handle_client_packet(PassthroughPacketContext {
-                    reverse: &reverse,
-                    listen_addr,
-                    listener: listener.clone(),
-                    sessions: sessions.clone(),
-                    touch_tx: touch_tx.clone(),
-                    touch_rx: &mut touch_rx,
-                    upstream_addrs: upstream_addrs.as_slice(),
-                    rr_counter: rr_counter.clone(),
-                    max_sessions,
-                    idle_timeout,
-                    max_new_per_sec,
-                    min_client_bytes,
-                    max_amplification,
-                    run_started,
-                    new_window_start: &mut new_window_start,
-                    new_sessions_in_window: &mut new_sessions_in_window,
-                    next_session_id: &mut next_session_id,
-                }, client_addr, &buf[..n]).await?;
+                let (n, client_addr) = match recv {
+                    Ok(packet) => packet,
+                    Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
+                    Err(err) => break Err(err),
+                };
+                let payload = &buf[..n];
+                if let Some((stage, matched_rule, sni)) = reverse_quic_connection_filter_match(
+                    &reverse, client_addr, listen_addr.port(), payload,
+                ) {
+                    record_reverse_connection_filter_block(
+                        &reverse, client_addr, listen_addr.port(), stage,
+                        matched_rule.as_str(), sni.as_deref(),
+                    );
+                    continue;
+                }
+                if let Err(err) = handle_client_packet(&mut ctx, client_addr, payload).await {
+                    tracing::debug!(error = %err, "reverse QUIC upstream datagram failed");
+                }
             },
         }
-    }
+    };
+    drain_passthrough_sessions(
+        reverse.name.as_ref(),
+        listen_addr,
+        sessions,
+        run_started,
+        matches!(stopped, Ok(true)),
+        export_sink.as_ref(),
+    )
+    .await?;
+    stopped?;
     Ok(())
 }
 
 fn cleanup_sessions(
-    sessions: Arc<SharedSessionIndex>,
+    sessions: &SharedSessionIndex,
     touch_rx: &mut mpsc::Receiver<SessionTouch>,
     run_started: Instant,
     idle_timeout_ms: u64,
-) -> Result<()> {
+) {
     let now_ms = instant_to_millis(run_started, Instant::now());
     sessions.drain_session_touches(touch_rx);
     let expired = sessions.evict_expired(now_ms, idle_timeout_ms);
     for session in expired {
         session.relay_task.abort();
     }
-    Ok(())
 }
 
-struct PassthroughPacketContext<'a> {
-    reverse: &'a ReloadableReverse,
-    listen_addr: SocketAddr,
+struct PassthroughPacketContext {
     listener: Arc<UdpSocket>,
     sessions: Arc<SharedSessionIndex>,
     touch_tx: mpsc::Sender<SessionTouch>,
-    touch_rx: &'a mut mpsc::Receiver<SessionTouch>,
-    upstream_addrs: &'a [SocketAddr],
-    rr_counter: Arc<AtomicUsize>,
+    touch_rx: mpsc::Receiver<SessionTouch>,
+    upstream_addrs: Vec<SocketAddr>,
+    rr_counter: usize,
     max_sessions: usize,
     idle_timeout: Duration,
     max_new_per_sec: u64,
     min_client_bytes: usize,
     max_amplification: u64,
     run_started: Instant,
-    new_window_start: &'a mut Instant,
-    new_sessions_in_window: &'a mut u64,
-    next_session_id: &'a mut u64,
+    new_window_start: Instant,
+    new_sessions_in_window: u64,
+    next_session_id: u64,
 }
 
 async fn handle_client_packet(
-    mut ctx: PassthroughPacketContext<'_>,
+    ctx: &mut PassthroughPacketContext,
     client_addr: SocketAddr,
     payload: &[u8],
-) -> Result<()> {
-    if let Some((stage, matched_rule, sni)) = reverse_quic_connection_filter_match(
-        ctx.reverse,
-        client_addr,
-        ctx.listen_addr.port(),
-        payload,
-    ) {
-        record_reverse_connection_filter_block(
-            ctx.reverse,
-            client_addr,
-            ctx.listen_addr.port(),
-            stage,
-            matched_rule.as_str(),
-            sni.as_deref(),
-        );
-        return Ok(());
-    }
-
+) -> std::io::Result<()> {
     let now = Instant::now();
     let now_ms = instant_to_millis(ctx.run_started, now);
-    if let Some((session_id, socket)) =
-        existing_passthrough_session_socket(&ctx, client_addr, payload, now_ms)?
+    if let Some((id, session)) = ctx
+        .sessions
+        .find_session_for_client_packet(client_addr, payload)
     {
-        if let Err(err) = socket.send(payload).await {
-            cleanup_passthrough_session(ctx.sessions.as_ref(), session_id);
-            return Err(err.into());
+        session.mark_client_seen(now_ms, payload.len() as u64);
+        queue_session_touch(&ctx.touch_tx, id, session.as_ref(), now_ms);
+        if ctx
+            .sessions
+            .client_packet_needs_index_update(id, session.as_ref(), payload)
+        {
+            ctx.sessions.observe_client_packet(id, payload);
+        }
+        if let Err(err) = session.socket.send(payload).await {
+            if let Some(removed) = ctx.sessions.remove_session(id) {
+                removed.relay_task.abort();
+            }
+            return Err(err);
         }
         return Ok(());
     }
-    if let Some((session_id, socket)) =
-        create_passthrough_session(&mut ctx, client_addr, payload, now, now_ms).await?
-        && let Err(err) = socket.send(payload).await
-    {
-        cleanup_passthrough_session(ctx.sessions.as_ref(), session_id);
-        return Err(err.into());
-    }
-    Ok(())
-}
-
-fn existing_passthrough_session_socket(
-    ctx: &PassthroughPacketContext<'_>,
-    client_addr: SocketAddr,
-    payload: &[u8],
-    now_ms: u64,
-) -> Result<Option<(u64, Arc<UdpSocket>)>> {
-    let (id, session, needs_index_update) = {
-        let Some((id, session)) = ctx
-            .sessions
-            .find_session_for_client_packet(client_addr, payload)
-        else {
-            return Ok(None);
-        };
-        let needs_index_update =
-            ctx.sessions
-                .client_packet_needs_index_update(id, session.as_ref(), payload);
-        (id, session, needs_index_update)
-    };
-    session.mark_client_seen(now_ms, payload.len() as u64);
-    queue_session_touch(&ctx.touch_tx, id, session.as_ref(), now_ms);
-    let upstream_socket = session.socket.clone();
-    if session.current_client_addr() != client_addr || needs_index_update {
-        ctx.sessions.update_client_address(id, client_addr);
-        if needs_index_update {
-            ctx.sessions.observe_client_packet(id, payload);
-        }
-    }
-    Ok(Some((id, upstream_socket)))
-}
-
-async fn create_passthrough_session(
-    ctx: &mut PassthroughPacketContext<'_>,
-    client_addr: SocketAddr,
-    payload: &[u8],
-    now: Instant,
-    now_ms: u64,
-) -> Result<Option<(u64, Arc<UdpSocket>)>> {
     if payload.len() < ctx.min_client_bytes {
-        return Ok(None);
+        return Ok(());
     }
-    if now.duration_since(*ctx.new_window_start) >= Duration::from_secs(1) {
-        *ctx.new_window_start = now;
-        *ctx.new_sessions_in_window = 0;
+    if now.duration_since(ctx.new_window_start) >= Duration::from_secs(1) {
+        ctx.new_window_start = now;
+        ctx.new_sessions_in_window = 0;
     }
-    if *ctx.new_sessions_in_window >= ctx.max_new_per_sec {
-        return Ok(None);
+    if ctx.new_sessions_in_window >= ctx.max_new_per_sec {
+        return Ok(());
     }
-
-    let idx = ctx.rr_counter.fetch_add(1, Ordering::Relaxed);
-    let upstream_addr = ctx.upstream_addrs[idx % ctx.upstream_addrs.len()];
+    // Charge attempts even if the backend is unreachable.
+    ctx.new_sessions_in_window += 1;
+    let upstream_addr = ctx.upstream_addrs[ctx.rr_counter];
+    ctx.rr_counter = (ctx.rr_counter + 1) % ctx.upstream_addrs.len();
     let bind_addr = if upstream_addr.is_ipv4() {
         UNSPECIFIED_V4
     } else {
@@ -319,64 +275,41 @@ async fn create_passthrough_session(
     };
     let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
     socket.connect(upstream_addr).await?;
-    let (client_addr_tx, client_addr_rx) = watch::channel(client_addr);
-    let session_id = *ctx.next_session_id;
-    *ctx.next_session_id = ctx.next_session_id.wrapping_add(1);
-
-    let mut created = false;
-    let (socket_session_id, socket) = {
-        ctx.sessions.drain_session_touches(ctx.touch_rx);
-        while ctx.sessions.session_count() >= ctx.max_sessions {
-            let Some(evicted) = ctx.sessions.evict_oldest() else {
-                break;
-            };
-            evicted.relay_task.abort();
-        }
-        if let Some((existing_id, existing)) = ctx
-            .sessions
-            .find_session_for_client_packet(client_addr, payload)
-        {
-            (existing_id, existing.socket.clone())
-        } else {
-            let session = Arc::new(PassthroughSession::new(
-                socket.clone(),
-                client_addr,
-                client_addr_tx,
-                now_ms,
-                payload.len() as u64,
-                0,
-            ));
-            ctx.sessions.insert_new(session_id, session);
-            created = true;
-            ctx.sessions.observe_client_packet(session_id, payload);
-            (session_id, socket)
-        }
-    };
-
-    if created {
-        *ctx.new_sessions_in_window = ctx.new_sessions_in_window.saturating_add(1);
-        if let Some(session) = ctx.sessions.session(session_id) {
-            let relay_task = spawn_passthrough_upstream_relay(PassthroughRelayContext {
-                listener: ctx.listener.clone(),
-                sessions: ctx.sessions.clone(),
-                session_id,
-                upstream: socket.clone(),
-                client_addr_rx,
-                touch_tx: ctx.touch_tx.clone(),
-                idle_timeout: ctx.idle_timeout,
-                run_started: ctx.run_started,
-                max_amplification: ctx.max_amplification,
-            });
-            session.relay_task.attach(relay_task);
-        }
+    // Only this loop admits sessions. Don't evict a live peer or start a
+    // reply task until the first datagram has been accepted by the socket.
+    socket.send(payload).await?;
+    ctx.sessions.drain_session_touches(&mut ctx.touch_rx);
+    while ctx.sessions.session_count() >= ctx.max_sessions {
+        let Some(evicted) = ctx.sessions.evict_oldest() else {
+            break;
+        };
+        evicted.relay_task.abort();
     }
-    Ok(Some((socket_session_id, socket)))
-}
-
-fn cleanup_passthrough_session(sessions: &SharedSessionIndex, session_id: u64) {
-    if let Some(session) = sessions.remove_session(session_id) {
-        session.relay_task.abort();
-    }
+    let session_id = ctx.next_session_id;
+    ctx.next_session_id = ctx.next_session_id.wrapping_add(1);
+    let session = Arc::new(PassthroughSession::new(
+        socket.clone(),
+        client_addr,
+        now_ms,
+        payload.len() as u64,
+        0,
+    ));
+    ctx.sessions.insert_new(session_id, session.clone());
+    ctx.sessions.observe_client_packet(session_id, payload);
+    session
+        .relay_task
+        .attach(spawn_passthrough_upstream_relay(PassthroughRelayContext {
+            listener: ctx.listener.clone(),
+            sessions: ctx.sessions.clone(),
+            session_id,
+            upstream: socket,
+            client_addr,
+            touch_tx: ctx.touch_tx.clone(),
+            idle_timeout: ctx.idle_timeout,
+            run_started: ctx.run_started,
+            max_amplification: ctx.max_amplification,
+        }));
+    Ok(())
 }
 
 fn run_started_from_exported_elapsed(exported_elapsed_ms: u64) -> Instant {
@@ -419,7 +352,7 @@ async fn drain_passthrough_sessions(
                     .peer_addr()
                     .map_err(|err| anyhow!("failed to resolve passthrough peer addr: {err}"))?,
                 socket: duplicate_tokio_udp_socket(session.socket.as_ref())?,
-                client_addr: session.current_client_addr(),
+                client_addr: session.client_addr,
                 last_seen_ms: session.last_seen_ms(),
                 bytes_in: session.bytes_in(),
                 bytes_out: session.bytes_out(),
@@ -469,11 +402,9 @@ async fn restore_passthrough_sessions(
             UdpSocket::from_std(restored.socket)
                 .map_err(|err| anyhow!("failed to adopt restored passthrough session: {err}"))?,
         );
-        let (client_addr_tx, client_addr_rx) = watch::channel(restored.client_addr);
         let session = Arc::new(PassthroughSession::new(
             socket.clone(),
             restored.client_addr,
-            client_addr_tx,
             restored.last_seen_ms,
             restored.bytes_in,
             restored.bytes_out,
@@ -498,7 +429,7 @@ async fn restore_passthrough_sessions(
             sessions: sessions.clone(),
             session_id: restored.session_id,
             upstream: socket,
-            client_addr_rx,
+            client_addr: restored.client_addr,
             touch_tx: touch_tx.clone(),
             idle_timeout,
             run_started,
@@ -516,7 +447,7 @@ fn spawn_passthrough_upstream_relay(ctx: PassthroughRelayContext) -> JoinHandle<
         sessions,
         session_id,
         upstream,
-        client_addr_rx,
+        client_addr,
         touch_tx,
         idle_timeout,
         run_started,
@@ -554,7 +485,6 @@ fn spawn_passthrough_upstream_relay(ctx: PassthroughRelayContext) -> JoinHandle<
             if needs_index_update {
                 sessions.observe_upstream_packet(session_id, &recv_buf[..n]);
             }
-            let client_addr = *client_addr_rx.borrow();
             if listener.send_to(&recv_buf[..n], client_addr).await.is_err() {
                 break;
             }
