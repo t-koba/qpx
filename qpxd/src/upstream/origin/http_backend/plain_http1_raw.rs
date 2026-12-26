@@ -89,18 +89,11 @@ pub(super) async fn proxy_bodyless_plain_http1_raw_response_with_interim(
         }
         break Some(connection);
     };
-    let (mut connection, reused) = match pooled {
-        Some(connection) => (connection, true),
-        None => (
-            open_plain_http_origin_stream(None, connect_authority).await?,
-            false,
-        ),
+    let mut reused = pooled.is_some();
+    let mut connection = match pooled {
+        Some(connection) => connection,
+        None => open_plain_http_origin_stream(None, connect_authority).await?,
     };
-    let recycler = plain_http1_recycler(
-        Arc::clone(&slot),
-        local_target.as_ref().map(Arc::clone),
-        connection.birth,
-    );
     let request_method = serialize_bodyless_http1_request(req, &mut connection.write_buf)?;
     let response_context = RawHttp1ResponseContext::new(
         &request_method,
@@ -108,32 +101,28 @@ pub(super) async fn proxy_bodyless_plain_http1_raw_response_with_interim(
         proxy_name,
         slot.max_header_bytes(),
     );
-    let response = send_serialized_http1_head_with_interim_reusable_raw_response(
-        connection.stream,
-        connection.read_buf,
-        connection.write_buf,
-        response_context,
-        recycler.clone(),
-    )
-    .await;
-    let mut relay = match response {
-        Ok(relay) => relay,
-        Err(first_error) => {
-            let (first_error, request_head) = first_error.into_parts();
-            if !reused || !is_transport_error(&first_error) {
-                return Err(first_error);
+    let mut relay = loop {
+        let recycler =
+            plain_http1_recycler(Arc::clone(&slot), local_target.clone(), connection.birth);
+        match send_serialized_http1_head_with_interim_reusable_raw_response(
+            connection.stream,
+            connection.read_buf,
+            connection.write_buf,
+            response_context,
+            recycler,
+        )
+        .await
+        {
+            Ok(relay) => break relay,
+            Err(error) => {
+                let (error, request_head) = error.into_parts();
+                if !reused || !is_transport_error(&error) {
+                    return Err(error);
+                }
+                reused = false;
+                connection = open_plain_http_origin_stream(None, connect_authority).await?;
+                connection.write_buf = request_head;
             }
-            let mut connection = open_plain_http_origin_stream(None, connect_authority).await?;
-            connection.write_buf = request_head;
-            send_serialized_http1_head_with_interim_reusable_raw_response(
-                connection.stream,
-                connection.read_buf,
-                connection.write_buf,
-                response_context,
-                recycler,
-            )
-            .await
-            .map_err(|error| error.into_parts().0)?
         }
     };
     relay.active_permit = Some(active_permit);
@@ -164,22 +153,20 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
     let stashed = session.take_connection().filter(|connection| {
         !pool::connection_birth_expired(connection.birth, origin.slot.max_connection_age())
     });
-    let (connection, reused) = match stashed.or_else(|| origin.slot.pop_idle()) {
-        Some(connection) => (connection, true),
-        None => (
-            open_plain_http_origin_stream(None, origin.connect_authority.as_ref()).await?,
-            false,
-        ),
-    };
-    session.set_pending_birth(connection.birth);
+    let mut pooled = stashed.or_else(|| origin.slot.pop_idle());
     let response_context = RawHttp1ResponseContext::new(
         request_method,
         request_version,
         proxy_name,
         origin.slot.max_header_bytes(),
     );
-    let response =
-        send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
+    loop {
+        let reused = pooled.is_some();
+        let connection = match pooled.take() {
+            Some(connection) => connection,
+            None => open_plain_http_origin_stream(None, origin.connect_authority.as_ref()).await?,
+        };
+        match send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
             connection.stream,
             connection.read_buf,
             connection.write_buf,
@@ -188,29 +175,20 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
             None,
             interim_sink.as_mut(),
         )
-        .await;
-    let first_error = match response {
-        Ok(relay) => return Ok(relay),
-        Err(error) => error,
-    };
-    if !reused || !is_transport_error(&first_error) {
-        return Err(first_error);
+        .await
+        {
+            Ok(relay) => {
+                session.set_pending_birth(connection.birth);
+                return Ok(relay);
+            }
+            Err(error) if reused && is_transport_error(&error) => {
+                if let Some(sink) = &mut interim_sink {
+                    sink.retry();
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
-
-    if let Some(sink) = &mut interim_sink {
-        sink.retry();
-    }
-    let connection = open_plain_http_origin_stream(None, origin.connect_authority.as_ref()).await?;
-    send_prepared_http1_head_with_interim_reusable_raw_response_under_external_deadline(
-        connection.stream,
-        connection.read_buf,
-        connection.write_buf,
-        request_head,
-        response_context,
-        None,
-        interim_sink.as_mut(),
-    )
-    .await
 }
 
 pub(crate) fn prepare_plain_http1_origin(

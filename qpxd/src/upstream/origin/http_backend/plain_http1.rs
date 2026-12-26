@@ -133,12 +133,8 @@ impl PreparedPlainHttp1Session {
         debug_assert!(response.recycler.is_none());
         let slot = Arc::clone(&target.slot);
         let birth = target.pending_birth.unwrap_or_else(std::time::Instant::now);
-        response.recycler = Some(Http1ConnectionRecycler::new(
-            move |stream, read_buf, write_buf| {
-                slot.recycle_idle(pool::PlainHttp1OriginConnection::recycled(
-                    stream, read_buf, write_buf, birth,
-                ));
-            },
+        response.recycler = Some(super::direct_plain_http1::plain_http1_recycler_for_slot(
+            slot, birth,
         ));
     }
 }

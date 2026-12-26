@@ -246,43 +246,16 @@ where
     }
 }
 
-pub(crate) trait Http1RecycleTarget<S>: Send + Sync {
-    fn recycle(&self, stream: S, read_buf: BytesMut, write_buf: BytesMut);
-}
-
-impl<S, F> Http1RecycleTarget<S> for F
-where
-    F: Fn(S, BytesMut, BytesMut) + Send + Sync,
-{
-    fn recycle(&self, stream: S, read_buf: BytesMut, write_buf: BytesMut) {
-        self(stream, read_buf, write_buf);
-    }
-}
-
-pub(crate) struct Http1ConnectionRecycler<S> {
-    target: Arc<dyn Http1RecycleTarget<S>>,
-}
-
-impl<S> Clone for Http1ConnectionRecycler<S> {
-    fn clone(&self) -> Self {
-        Self {
-            target: Arc::clone(&self.target),
-        }
-    }
-}
+/// One recycler belongs to one checked-out connection, including its age.
+pub(crate) struct Http1ConnectionRecycler<S>(Box<dyn FnOnce(S, BytesMut, BytesMut) + Send + Sync>);
 
 impl<S> Http1ConnectionRecycler<S> {
-    pub(crate) fn new<F>(recycle: F) -> Self
-    where
-        F: Fn(S, BytesMut, BytesMut) + Send + Sync + 'static,
-    {
-        Self {
-            target: Arc::new(recycle),
-        }
+    pub(crate) fn new(recycle: impl FnOnce(S, BytesMut, BytesMut) + Send + Sync + 'static) -> Self {
+        Self(Box::new(recycle))
     }
 
-    pub(crate) fn recycle(&self, stream: S, read_buf: BytesMut, write_buf: BytesMut) {
-        self.target.recycle(stream, read_buf, write_buf);
+    pub(crate) fn recycle(self, stream: S, read_buf: BytesMut, write_buf: BytesMut) {
+        (self.0)(stream, read_buf, write_buf);
     }
 }
 

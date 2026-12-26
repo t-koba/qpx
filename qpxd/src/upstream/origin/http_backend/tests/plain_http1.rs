@@ -515,6 +515,16 @@ async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<
         }
     }
 
+    // Give the stale socket a distinct age without depending on wall-clock sleeps.
+    let slot = pools.direct_origin.plain_slot_for(
+        connect_authority.as_ref(),
+        host_authority.as_ref(),
+        None,
+    );
+    let mut stale = slot.pop_idle().expect("first connection was pooled");
+    stale.birth -= std::time::Duration::from_secs(10);
+    slot.recycle_idle(stale);
+
     let second = prepare_proxy_http1_request(
         OwnerRequest::from_http(
             Request::builder()
@@ -564,5 +574,12 @@ async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<
     );
 
     assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    pools
+        .direct_origin
+        .set_max_connection_age(Some(std::time::Duration::from_secs(5)));
+    assert!(
+        slot.pop_idle().is_some(),
+        "replacement must not inherit the stale connection's age"
+    );
     Ok(())
 }
