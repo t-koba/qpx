@@ -81,6 +81,12 @@ async fn alt_svc_discovery_selects_only_supported_alpn_and_honors_clear() {
         selected.connect_authority(443).unwrap(),
         "[2001:db8::1]:9443"
     );
+    // Alt-Svc may change the connection endpoint, not the origin identity
+    // the server certificate must prove (RFC 7838 §2.1).
+    assert_eq!(
+        selected.tls_server_name().unwrap(),
+        origin.tls_server_name().unwrap()
+    );
     tokio::time::advance(MAX_H3_ALT_SVC_MAX_AGE).await;
     assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 
