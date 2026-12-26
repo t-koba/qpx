@@ -30,7 +30,7 @@ use bytes::Bytes;
 use qpx_core::config::{ActionConfig, ActionKind};
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_core::http_message::{Headers, Request as OwnerRequest};
-use qpx_http::body::Body;
+use qpx_http::body::{Body, BodyError};
 #[cfg(feature = "mitm")]
 use qpx_observability::access_log::{AccessLogContext, AccessLogService};
 #[cfg(feature = "mitm")]
@@ -39,6 +39,7 @@ use qpx_observability::handler_fn;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::time::{Duration, timeout};
 use tracing::warn;
 
@@ -106,11 +107,27 @@ pub(super) async fn tunnel_connect(
             // Reading request DATA remains demand-driven by the tunnel relay.
             let frame_size = crate::http::codec::h2::h2_upstream_response_frame_size();
             let (writer, mut reader) = tokio::io::duplex(frame_size);
-            let input = futures_util::stream::try_unfold(body, |mut body| async {
-                match body.data().await {
-                    Some(Ok(bytes)) => Ok(Some((bytes, body))),
-                    Some(Err(err)) => Err(std::io::Error::other(err)),
-                    None => Ok(None),
+            let protocol_error_seen = Arc::new(AtomicBool::new(false));
+            let input_protocol_error_seen = Arc::clone(&protocol_error_seen);
+            let input = futures_util::stream::try_unfold(body, move |mut body| {
+                let protocol_error_seen = Arc::clone(&input_protocol_error_seen);
+                async move {
+                    match body.data().await {
+                        Some(Ok(bytes)) => Ok(Some((bytes, body))),
+                        Some(Err(err)) => Err(std::io::Error::other(err)),
+                        // `Body::data` consumes and caches trailers as EOF. Connected H2
+                        // streams allow DATA and stream management, not trailing HEADERS.
+                        None => match body.trailers().await {
+                            Ok(Some(_)) => {
+                                protocol_error_seen.store(true, Ordering::SeqCst);
+                                Err(std::io::Error::other(
+                                    BodyError::http2_stream_protocol_error(),
+                                ))
+                            }
+                            Ok(None) => Ok(None),
+                            Err(err) => Err(std::io::Error::other(err)),
+                        },
+                    }
                 }
             });
             let io = tokio::io::join(tokio_util::io::StreamReader::new(Box::pin(input)), writer);
@@ -135,10 +152,15 @@ pub(super) async fn tunnel_connect(
                 Ok(())
             };
             let result = tokio::try_join!(tunnel_connect_io(io, server, runtime, ctx), download,);
+            let h2_protocol_error = protocol_error_seen.load(Ordering::SeqCst);
             if result.is_err()
                 && let Some(sender) = sender.as_mut()
             {
-                sender.abort();
+                if h2_protocol_error {
+                    sender.abort_with(BodyError::http2_stream_protocol_error());
+                } else {
+                    sender.abort();
+                }
             }
             result.map(|_| ())
         }

@@ -232,3 +232,39 @@ async fn classic_h2_connect_reset_and_idle_timeout_release_upstream() {
         .expect("reset or tunnel idle timeout must release the TCP tunnel");
     }
 }
+
+#[tokio::test]
+async fn classic_h2_connect_rejects_trailing_headers_after_handshake() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let (mut client, drivers) = classic_h2_client(5_000, None).await;
+        let request = http::Request::builder()
+            .method("CONNECT")
+            .uri(target.to_string())
+            .body(())
+            .unwrap();
+        let (response, mut upload) = client.send_request(request, false).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut download = response.into_body();
+        let (_upstream, _) = listener.accept().await.unwrap();
+
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-forbidden", "value".parse().unwrap());
+        let _ = upload.send_trailers(trailers);
+
+        let reset = tokio::time::timeout(Duration::from_secs(1), download.data())
+            .await
+            .expect("connected stream should reject trailing HEADERS")
+            .expect("response stream should reset")
+            .expect_err("trailing HEADERS must not be treated as tunnel EOF");
+        assert!(reset.is_reset(), "{reset}");
+        assert_eq!(reset.reason(), Some(h2::Reason::PROTOCOL_ERROR));
+        for driver in drivers {
+            driver.abort();
+        }
+    })
+    .await
+    .expect("classic CONNECT trailing HEADERS check must complete");
+}

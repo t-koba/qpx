@@ -22,7 +22,8 @@
   Successful HTTP/3 CONNECT tunnels omit `Content-Length` and ignore it from
   upstreams, so a stray zero length no longer cuts off tunnel data.
   Failed CONNECT responses still enforce it. Invalid HTTP/3 frame sequences,
-  including trailers on established tunnels, now close the connection.
+  including trailers on established tunnels, now close the connection. HTTP/2
+  classic CONNECT tunnels also reject trailing HEADERS with a stream reset.
   HTTP/3 detects a clean stream end partway through a frame header, rejects 101 responses, and reports request streams that end before initial headers as incomplete.
   HTTP/3 preserves the representation length on 304 responses without sending a body.
   HTTP/3 avoids extra header copies when receiving and streaming responses.

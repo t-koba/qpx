@@ -16,17 +16,24 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BodyErrorKind {
+    General,
+    ConnectProtocol,
+    Http2StreamProtocol,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BodyError {
     message: std::sync::Arc<str>,
-    connect_protocol: bool,
+    kind: BodyErrorKind,
 }
 
 impl BodyError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: std::sync::Arc::<str>::from(message.into()),
-            connect_protocol: false,
+            kind: BodyErrorKind::General,
         }
     }
 
@@ -40,13 +47,26 @@ impl BodyError {
     pub fn connect_protocol_error() -> Self {
         Self {
             message: std::sync::Arc::<str>::from("CONNECT-TCP capsule protocol error"),
-            connect_protocol: true,
+            kind: BodyErrorKind::ConnectProtocol,
         }
     }
 
     /// Whether this error must reset the tunnel with `CONNECT_ERROR`.
     pub fn is_connect_protocol_error(&self) -> bool {
-        self.connect_protocol
+        self.kind == BodyErrorKind::ConnectProtocol
+    }
+
+    /// HTTP/2 reset required for a malformed frame sequence on a tunnel stream.
+    pub fn http2_stream_protocol_error() -> Self {
+        Self {
+            message: std::sync::Arc::<str>::from("HTTP/2 CONNECT tunnel received trailing HEADERS"),
+            kind: BodyErrorKind::Http2StreamProtocol,
+        }
+    }
+
+    /// Whether this error requires an HTTP/2 `PROTOCOL_ERROR` reset.
+    pub fn is_http2_stream_protocol_error(&self) -> bool {
+        self.kind == BodyErrorKind::Http2StreamProtocol
     }
 }
 
