@@ -793,6 +793,7 @@ async fn foreground_304_replays_persisted_body() -> Result<()> {
             };
             let not_modified = Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
+                .header(ETAG, r#""v1""#)
                 .header(CACHE_CONTROL, control)
                 .header("content-length", "999")
                 .header("x-refreshed", "yes")
@@ -855,10 +856,15 @@ async fn foreground_304_replays_persisted_body() -> Result<()> {
 #[tokio::test]
 async fn foreground_304_vary_changes_evict_incoherent_selectors() -> Result<()> {
     for case in backend_cases("foreground-304-vary") {
-        for (index, (updated_vary, expect_hit)) in
-            [("accept-language", true), ("x-region", false), ("*", false)]
-                .into_iter()
-                .enumerate()
+        for (index, (updated_vary, echo_validator, expect_hit)) in [
+            ("accept-language", true, true),
+            // A conditional 304 without validators allows replay, not a freshness extension.
+            ("accept-language", false, false),
+            ("x-region", true, false),
+            ("*", true, false),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let path = format!("/foreground-304-vary/{index}");
             let mut req = request(&path);
@@ -890,8 +896,13 @@ async fn foreground_304_vary_changes_evict_incoherent_selectors() -> Result<()> 
             let not_modified = Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
                 .header(CACHE_CONTROL, "public, max-age=300")
-                .header(VARY, updated_vary)
-                .body(Body::empty())?;
+                .header(VARY, updated_vary);
+            let not_modified = if echo_validator {
+                not_modified.header(ETAG, r#""vary-v1""#)
+            } else {
+                not_modified
+            }
+            .body(Body::empty())?;
             let mut refreshed = revalidate_not_modified(
                 &req,
                 &case.policy,
@@ -1012,6 +1023,7 @@ async fn foreground_304_rejects_missing_or_invalid_body() -> Result<()> {
         }
         let not_modified = Response::builder()
             .status(StatusCode::NOT_MODIFIED)
+            .header(ETAG, r#""v1""#)
             .header(CACHE_CONTROL, "public, max-age=300")
             .body(Body::empty())?;
         assert!(
