@@ -221,16 +221,15 @@ impl Lookup<'_> {
             .filter_map(|(variant, envelope)| Some((key, variant, envelope.as_deref()?)));
         if index.variants.len() > 1 {
             let mut exact: Vec<_> = exact.collect();
-            // RFC 9111 §§4 and 4.1 prefer the newest matching response. Use
-            // receipt time for missing or invalid Dates (RFC 9110 §6.6.1),
-            // and keep index order when effective Dates tie.
+            // RFC 9111 §4.1 prefers a matching Vary over a default that
+            // omitted it. Rank each group by Date, using receipt time for
+            // absent or invalid Dates (RFC 9110 §6.6.1). Preserve index ties.
             exact.sort_by_cached_key(|(_, _, envelope)| {
-                Reverse(
-                    envelope
-                        .date()
-                        .and_then(parse_http_date_secs)
-                        .unwrap_or(envelope.stored_at_ms / 1000),
-                )
+                let date = envelope
+                    .date()
+                    .and_then(parse_http_date_secs)
+                    .unwrap_or(envelope.stored_at_ms / 1000);
+                (envelope.vary_headers.is_empty(), Reverse(date))
             });
             self.evaluate(exact.into_iter()).await
         } else {
@@ -286,7 +285,7 @@ impl Lookup<'_> {
                 revalidations: revalidations.clone(),
             };
             if matches!(disposition, CacheEntryDisposition::RequiresRevalidation) {
-                // Exact candidates are newest first. Keep the first fallback
+                // Exact candidates are in preference order. Keep the first fallback
                 // while still looking for a candidate that can be served.
                 if !req.only_if_cached && (!same_uri || revalidation.is_none()) {
                     revalidation = Some(state());

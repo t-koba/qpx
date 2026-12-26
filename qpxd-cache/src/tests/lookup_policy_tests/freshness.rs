@@ -307,59 +307,65 @@ async fn vary_controls_cache_hits() {
     let key = CacheRequestKey::for_lookup(&req, "http")
         .expect("key")
         .expect("some key");
-    let mut response = make_response(StatusCode::OK, "max-age=60", "hello");
-    response
-        .headers_mut()
-        .insert(VARY, http::HeaderValue::from_static("accept-language"));
+    let default_req = make_get_request("/vary");
     let backends = backend_map();
-
-    let stored = store_and_drain(
-        &req,
-        &key,
-        &policy(),
-        response,
-        CacheStoreTiming {
-            response_delay_secs: 0,
-            body_read_timeout: Duration::from_secs(1),
-            request_collapse_guard: None,
-        },
-        &backends,
-    )
-    .await
-    .expect("store");
-    assert_eq!(
-        stored
-            .headers()
-            .get(CACHE_HEADER)
-            .and_then(|v| v.to_str().ok()),
-        Some("qpx; fwd=miss")
-    );
-
-    let out = lookup(&req, &key, &policy(), &backends, &test_revalidations())
+    let now = std::time::SystemTime::now();
+    for (request, body, negotiated) in [(&req, "ja", true), (&default_req, "default", false)] {
+        let age = if negotiated { 10 } else { 0 };
+        let mut response = make_response(StatusCode::OK, "max-age=60", body);
+        response.headers_mut().insert(
+            DATE,
+            http::HeaderValue::from_str(&httpdate::fmt_http_date(now - Duration::from_secs(age)))
+                .unwrap(),
+        );
+        if negotiated {
+            response
+                .headers_mut()
+                .insert(VARY, http::HeaderValue::from_static("accept-language"));
+        }
+        let stored = store_and_drain(
+            request,
+            &key,
+            &policy(),
+            response,
+            CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(1),
+                request_collapse_guard: None,
+            },
+            &backends,
+        )
         .await
-        .expect("lookup");
-    if !matches!(out, LookupOutcome::Hit(_)) {
-        eprintln!("OUTCOME_DEBUG {:?}", out);
+        .expect("store");
+        assert_eq!(stored.headers().get(CACHE_HEADER).unwrap(), "qpx; fwd=miss");
+        if negotiated {
+            let out = lookup(
+                &default_req,
+                &key,
+                &policy(),
+                &backends,
+                &test_revalidations(),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(out, LookupOutcome::Miss));
+        }
     }
-    assert!(matches!(out, LookupOutcome::Hit(_)));
-
-    let mut miss_req = make_get_request("/vary");
-    miss_req
-        .headers_mut()
-        .insert(ord("accept-language"), http::HeaderValue::from_static("en"));
-    let miss_key = CacheRequestKey::for_lookup(&miss_req, "http")
-        .expect("key")
-        .expect("some key");
-    let out = lookup(
-        &miss_req,
-        &miss_key,
-        &policy(),
-        &backends,
-        &test_revalidations(),
-    )
-    .await
-    .expect("lookup");
-    assert!(matches!(out, LookupOutcome::Miss));
+    // A newer default must not hide a matching negotiated representation.
+    for (request, expected) in [(&req, "ja"), (&default_req, "default")] {
+        let out = lookup(request, &key, &policy(), &backends, &test_revalidations())
+            .await
+            .unwrap();
+        let LookupOutcome::Hit(response) = out else {
+            panic!("expected hit: {out:?}")
+        };
+        assert_eq!(
+            qpx_http::body::to_bytes(response.into_head_and_body().1)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
