@@ -90,6 +90,7 @@ async fn age_header_controls_stored_response_freshness() {
         (Some(b"18446744073709551616"), false), // u64 overflow
         (Some(b"18446744073709551615"), false), // u64::MAX
         (Some(b"10"), true),
+        (Some(b"10, 999"), true), // RFC 9111 §5.1: use the first list member
         (Some(b" 10 "), true),
         (Some(b"0"), true),
         (None, true),

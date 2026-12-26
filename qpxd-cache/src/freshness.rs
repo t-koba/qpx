@@ -41,9 +41,11 @@ pub fn parse_delta_seconds(value: &str) -> DeltaSeconds {
     }
 }
 
-/// `Age` policy: invalid or overflowing delta-seconds must not imply youth.
+/// `Age` policy: use the first list member per RFC 9111 §5.1; an invalid or
+/// overflowing first member must not imply youth.
 fn parse_age_delta_seconds(value: &str) -> u64 {
-    match parse_delta_seconds(value) {
+    let first_member = value.split_once(',').map_or(value, |(first, _)| first);
+    match parse_delta_seconds(first_member) {
         DeltaSeconds::Value(seconds) => seconds,
         DeltaSeconds::Overflow | DeltaSeconds::Malformed => u64::MAX,
     }
