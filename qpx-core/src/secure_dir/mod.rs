@@ -4,9 +4,9 @@
 //! directory owned by root or the current user and is not writable by another
 //! local user. Callers that keep sensitive material in a directory (MITM CA
 //! state, ACME material, shared memory rings, capture files, logs) use
-//! [`ensure_private_dir`], and callers that only need a trusted
+//! `ensure_private_dir`, and callers that only need a trusted
 //! parent (socket directories, shared runtime bases) use
-//! [`ensure_trusted_dir`], so one implementation owns those checks and
+//! `ensure_trusted_dir`, so one implementation owns those checks and
 //! their error vocabulary.
 
 use std::fs;
