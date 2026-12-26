@@ -26,7 +26,7 @@ pub(super) use errors::FieldDecodeError;
 pub(crate) use errors::HeaderDecodeError;
 
 #[cfg(test)]
-use crate::qpack_fields::{append_header, validate_h3_response_field, validate_h3_trailer_field};
+use crate::qpack_fields::{validate_h3_response_field, validate_h3_trailer_field};
 #[cfg(test)]
 use codec::{encode_header_prefix, encode_prefixed_int, encode_string};
 #[cfg(test)]

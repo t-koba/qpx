@@ -159,7 +159,9 @@ impl http_body::Body for H2RecvBody {
                 H2RecvBodyState::Trailers => match poll_h2_trailers(this, cx) {
                     Poll::Ready(Ok(Some(mut trailers))) => {
                         this.state = H2RecvBodyState::Done;
-                        if let Err(err) = crate::http::codec::join_cookie_fields(&mut trailers) {
+                        if let Err(err) =
+                            qpx_http::protocol::semantics::join_cookie_fields(&mut trailers)
+                        {
                             return Poll::Ready(Some(Err(Self::error(err.to_string()))));
                         }
                         if matches!(this.kind, H2RecvBodyKind::Request { .. })

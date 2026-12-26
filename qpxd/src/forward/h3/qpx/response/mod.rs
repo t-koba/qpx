@@ -1,5 +1,5 @@
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
-use crate::forward::h3::connect_response_body::define_upstream_error_response_body;
+use crate::forward::h3::connect_response_body::body_from_upstream_qpx_stream;
 use crate::http::protocol::l7::finalize_response_for_request;
 use crate::runtime::{ExecutionPlan, RuntimeState};
 use anyhow::Result;
@@ -147,19 +147,13 @@ fn owner_qpx_connect_error_response(mut response: http::Response<()>) -> Result<
         response.status(),
         "QPX HTTP/3 extended CONNECT response",
     )?;
-    crate::http::codec::join_cookie_fields(response.headers_mut())?;
+    qpx_http::protocol::semantics::join_cookie_fields(response.headers_mut())?;
     let mut response = OwnerResponse::from_http(response);
     *response.status_mut() = status;
     *response.version_mut() = http::Version::HTTP_11;
     response.extensions_mut().clear();
     Ok(response)
 }
-
-define_upstream_error_response_body!(
-    body_from_upstream_qpx_stream,
-    qpx_h3::RequestStream,
-    |chunk| chunk,
-);
 
 #[cfg(test)]
 mod tests;

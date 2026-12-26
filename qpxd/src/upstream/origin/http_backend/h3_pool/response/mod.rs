@@ -1,11 +1,11 @@
 use super::{H3PooledConnection, UploadTaskAbort};
-use crate::http::codec::join_cookie_fields;
 use crate::upstream::raw_http1::InterimResponseHead;
 use anyhow::{Result, anyhow};
 use hyper::{Method, StatusCode};
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_h3::RequestRecvStream;
 use qpx_http::body::{Body, BodyError, Sender};
+use qpx_http::protocol::semantics::join_cookie_fields;
 use qpx_http::protocol::semantics::response_status_has_no_body;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -191,15 +191,9 @@ async fn relay_h3_response_body(
         result = timeout(timeout_dur, upstream.recv_trailers()) => result,
     };
     match trailers {
-        Ok(Ok(Some(mut trailers))) => match join_cookie_fields(&mut trailers) {
-            Ok(()) => {
-                let _ = sender.send_trailers(trailers).await;
-            }
-            Err(err) => {
-                warn!(error = ?err, "HTTP/3 upstream trailers were invalid");
-                sender.abort_with(BodyError::new(err.to_string()));
-            }
-        },
+        Ok(Ok(Some(trailers))) => {
+            let _ = sender.send_trailers(trailers).await;
+        }
         Ok(Ok(None)) => {}
         Ok(Err(err)) => {
             warn!(error = ?err, "HTTP/3 upstream trailers failed");

@@ -1,7 +1,7 @@
 use super::errors::HeaderDecodeError;
 use super::{DecodedRequestHead, DecodedResponseHead, HEADER_ENTRY_OVERHEAD};
 use crate::qpack_fields::{
-    append_header, validate_h3_regular_field, validate_h3_response_field, validate_h3_trailer_field,
+    validate_h3_regular_field, validate_h3_response_field, validate_h3_trailer_field,
 };
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -54,6 +54,20 @@ impl DecodedField {
             value,
             sensitive: false,
         }
+    }
+
+    fn append_to(
+        self,
+        headers: &mut HeaderMap,
+        name: http::HeaderName,
+    ) -> Result<(), HeaderDecodeError> {
+        let mut value = HeaderValue::from_bytes(&self.value)
+            .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
+        value.set_sensitive(self.sensitive);
+        headers
+            .try_append(name, value)
+            .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
+        Ok(())
     }
 
     pub(super) fn with_sensitive(mut self, sensitive: bool) -> Self {
@@ -155,10 +169,7 @@ impl FieldSink for RequestHeadSink {
                 let name = validate_h3_regular_field(name, field.value.as_ref())?;
                 // Keep every decoded occurrence until application policy has run;
                 // in particular, do not coalesce Cookie at QPACK ingress.
-                let mut value = HeaderValue::from_bytes(field.value.as_ref())
-                    .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
-                value.set_sensitive(field.sensitive);
-                self.headers.append(name, value);
+                field.append_to(&mut self.headers, name)?;
             }
         }
         Ok(())
@@ -253,13 +264,7 @@ impl FieldSink for ResponseHeadSink {
             _ => {
                 self.regular_seen = true;
                 let name = validate_h3_response_field(name, field.value.as_ref())?;
-                append_header(
-                    &mut self.headers,
-                    name,
-                    field.value.as_ref(),
-                    field.sensitive,
-                )
-                .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
+                field.append_to(&mut self.headers, name)?;
             }
         }
         Ok(())
@@ -274,6 +279,8 @@ impl FieldSink for ResponseHeadSink {
             .body(())
             .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
         *response.headers_mut() = self.headers;
+        qpx_http::protocol::semantics::join_cookie_fields(response.headers_mut())
+            .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
         Ok(DecodedResponseHead { response })
     }
 }
@@ -294,14 +301,7 @@ impl FieldSink for TrailerSink {
             ));
         }
         let name = validate_h3_trailer_field(name, field.value.as_ref())?;
-        append_header(
-            &mut self.trailers,
-            name,
-            field.value.as_ref(),
-            field.sensitive,
-        )
-        .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
-        Ok(())
+        field.append_to(&mut self.trailers, name)
     }
 
     fn finish(self) -> std::result::Result<Self::Output, HeaderDecodeError> {

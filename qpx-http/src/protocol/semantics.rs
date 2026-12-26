@@ -424,6 +424,26 @@ pub fn sanitize_response_trailers(trailers: &mut HeaderMap) -> usize {
     removed.len()
 }
 
+/// RFC 9113 §8.2.3 and RFC 9114 §4.2.1: delimit field lines, even empty ones.
+pub fn join_cookie_fields(headers: &mut HeaderMap) -> Result<(), http::header::InvalidHeaderValue> {
+    use http::header::COOKIE;
+    let mut values = headers.get_all(COOKIE).iter();
+    let (Some(first), Some(second)) = (values.next(), values.next()) else {
+        return Ok(());
+    };
+    let mut bytes = first.as_bytes().to_vec();
+    let mut sensitive = first.is_sensitive();
+    for value in std::iter::once(second).chain(values) {
+        bytes.extend_from_slice(b"; ");
+        bytes.extend_from_slice(value.as_bytes());
+        sensitive |= value.is_sensitive();
+    }
+    let mut merged = HeaderValue::from_maybe_shared(bytes::Bytes::from(bytes))?;
+    merged.set_sensitive(sensitive);
+    headers.insert(COOKIE, merged);
+    Ok(())
+}
+
 /// Whether a trailer field name is prohibited by the shared HTTP trailer policy.
 ///
 /// The `HeaderName` input is already lowercase, so this is the narrow owner-side

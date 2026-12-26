@@ -20,6 +20,7 @@
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
   HTTP/3 avoids extra header copies when receiving and streaming responses.
   HTTP/2 and HTTP/3 preserve empty leading fields when joining split `Cookie` values.
+  HTTP/3 joins them once per response instead of rebuilding the value for each field.
   Connection reuse skips checks on unrelated origins, including for extended
   CONNECT. Low request limits no longer block HTTP/3 control or QPACK streams.
   Concurrent extended CONNECT requests respect the per-connection stream

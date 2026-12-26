@@ -134,7 +134,7 @@ pub(super) fn finalize_h3_connect_head_response(
     let (parts, _) = response.into_parts();
     let status = validate_http_status_class(parts.status, status_context)?;
     let mut headers = parts.headers;
-    crate::http::codec::join_cookie_fields(&mut headers)?;
+    qpx_http::protocol::semantics::join_cookie_fields(&mut headers)?;
     let mut raw_downstream = http::Response::new(Body::empty());
     *raw_downstream.status_mut() = status;
     *raw_downstream.headers_mut() = headers;

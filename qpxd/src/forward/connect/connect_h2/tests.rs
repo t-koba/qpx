@@ -95,7 +95,7 @@ fn websocket_response_validation_does_not_need_cookie_normalization() {
             &offered,
         );
         let mut normalized = response.headers().clone();
-        crate::http::codec::join_cookie_fields(&mut normalized).unwrap();
+        qpx_http::protocol::semantics::join_cookie_fields(&mut normalized).unwrap();
         let prior = crate::http::protocol::websocket::validate_extended_connect_websocket_response(
             response.status(),
             &normalized,

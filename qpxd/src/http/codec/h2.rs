@@ -208,7 +208,7 @@ pub(crate) fn own_h2_response<B>(
     mut response: ::http::Response<B>,
     status_context: &str,
 ) -> Result<OwnerResponse<B>> {
-    super::join_cookie_fields(response.headers_mut())?;
+    qpx_http::protocol::semantics::join_cookie_fields(response.headers_mut())?;
     let mut response = OwnerResponse::from_http(response);
     *response.status_mut() = qpx_http::protocol::semantics::validate_http_status_class(
         response.status(),

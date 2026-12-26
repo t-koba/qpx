@@ -1,6 +1,6 @@
 use super::{
     DEFAULT_DYNAMIC_TABLE_CAPACITY, DEFAULT_MAX_BLOCKED_STREAMS, DecoderState, FieldDecodeError,
-    STATIC_TABLE, append_header, decode_field_section_prefix, decode_request_head_from_fields,
+    STATIC_TABLE, decode_field_section_prefix, decode_request_head_from_fields,
     decode_required_insert_count, decode_response_status, encode_header_prefix,
     encode_prefixed_int, encode_request_head, encode_response_head, encode_string, encode_trailers,
     fuzz_qpack_decoder, static_field, validate_h3_regular_field, validate_h3_response_field,
@@ -611,16 +611,18 @@ fn static_table_layout_is_stable() {
 
 #[test]
 fn cookie_fields_are_merged_for_generic_context() {
-    let mut headers = http::HeaderMap::new();
-    append_header(&mut headers, http::header::COOKIE, b"a=1", true).expect("first cookie");
-    append_header(&mut headers, http::header::COOKIE, b"b=2", false).expect("second cookie");
-
+    use super::fields::{DecodedField, FieldSink, ResponseHeadSink};
+    let mut sink = ResponseHeadSink::default();
+    sink.push(DecodedField::static_field(":status", "200"))
+        .unwrap();
+    for (value, sensitive) in [("", false), ("a=1", true), ("b=2", false)] {
+        sink.push(DecodedField::static_field("cookie", value).with_sensitive(sensitive))
+            .unwrap();
+    }
+    let response = sink.finish().unwrap().response;
+    let headers = response.headers();
     assert!(headers[http::header::COOKIE].is_sensitive());
-    let cookie = headers
-        .get(http::header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .expect("cookie header");
-    assert_eq!(cookie, "a=1; b=2");
+    assert_eq!(headers[http::header::COOKIE], "; a=1; b=2");
     assert_eq!(headers.get_all(http::header::COOKIE).iter().count(), 1);
 }
 
