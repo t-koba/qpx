@@ -1,4 +1,4 @@
-use super::OriginEndpoint;
+use super::{HttpOriginOptions, OriginEndpoint, UploadTaskAbort};
 use crate::http::codec::h2::parse_declared_content_length;
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use crate::http3::codec::http_headers_to_h1;
@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::net::lookup_host;
 use tokio::sync::{Mutex, Notify};
-use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, timeout};
 
 mod alt_svc;
@@ -31,10 +30,7 @@ pub(super) use self::alt_svc::{
     request_can_use_alt_svc_h3,
 };
 
-use self::response::{
-    InflightStreamGuard, abort_h3_request_relay, h3_response_to_owner, join_h3_request_relay,
-    recv_h3_response_with_interim,
-};
+use self::response::{InflightStreamGuard, h3_response_to_owner, recv_h3_response_with_interim};
 
 const DEFAULT_MAX_CONNECTIONS_PER_ORIGIN: usize = 4;
 const DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION: usize = 128;
@@ -43,7 +39,6 @@ const MAX_H3_ORIGIN_POOL_KEYS: usize = 1024;
 
 type H3ClientRequestStream = ClientRequestStream;
 type H3ClientSendStream = RequestSendStream;
-type H3RequestRelayJoin = JoinHandle<Result<()>>;
 
 pub(crate) struct H3OriginPool {
     shards: Vec<H3OriginPoolShard>,
@@ -217,8 +212,9 @@ pub(super) async fn proxy_h3_origin(
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
     verify_upstream_cert: bool,
-    timeout_dur: Duration,
+    options: HttpOriginOptions<'_>,
 ) -> Result<crate::upstream::raw_http1::Http1ResponseWithInterim> {
+    let timeout_dur = options.timeout;
     let request_method = req.method().clone();
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority(default_port)?;
@@ -238,31 +234,25 @@ pub(super) async fn proxy_h3_origin(
         prepare_h3_origin_request(req, host_authority.as_str(), proxy_name)?;
     let req_stream = pooled.open_request(request, timeout_dur).await?;
     let (mut req_send, mut req_recv) = req_stream.request_stream.split();
-    let mut request_relay = Some(tokio::spawn(async move {
+    let upload = tokio::spawn(async move {
         stream_h3_request_body(&mut req_send, body, declared_request_length, timeout_dur).await
-    }));
-    let (interim, response) = match recv_h3_response_with_interim(&mut req_recv, timeout_dur).await
-    {
-        Ok(response) => response,
-        Err(err) => {
-            abort_h3_request_relay(request_relay.take());
-            return Err(err);
-        }
-    };
-    if request_relay
-        .as_ref()
-        .is_some_and(tokio::task::JoinHandle::is_finished)
-        && let Some(relay) = request_relay.take()
-    {
-        join_h3_request_relay(relay).await?;
+    });
+    // An outer attempt deadline can cancel any await. Transfer ownership
+    // to the response relay only after a valid final head arrives.
+    let upload_abort = UploadTaskAbort(upload.abort_handle());
+    let (interim, response) = recv_h3_response_with_interim(&mut req_recv, timeout_dur).await?;
+    if upload.is_finished() {
+        upload
+            .await
+            .map_err(|err| anyhow!("HTTP/3 upstream request body relay task failed: {err}"))??;
     }
     let response = h3_response_to_owner(
         response,
         &request_method,
         req_recv,
         inflight_guard,
-        timeout_dur,
-        request_relay,
+        options.response_body_read_timeout,
+        upload_abort,
     )?;
     Ok(crate::upstream::raw_http1::Http1ResponseWithInterim {
         interim,

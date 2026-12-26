@@ -1,4 +1,4 @@
-use super::{H3PooledConnection, H3RequestRelayJoin};
+use super::{H3PooledConnection, UploadTaskAbort};
 use crate::http3::codec::h1_headers_to_http;
 use crate::upstream::raw_http1::InterimResponseHead;
 use anyhow::{Result, anyhow};
@@ -35,7 +35,7 @@ pub(super) fn h3_response_to_owner(
     upstream: RequestRecvStream,
     inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    request_relay: Option<H3RequestRelayJoin>,
+    upload: UploadTaskAbort,
 ) -> Result<OwnerResponse<Body>> {
     let (response, declared_length) = own_h3_response_head(response, request_method)?;
     Ok(response.map_body(|()| {
@@ -43,7 +43,7 @@ pub(super) fn h3_response_to_owner(
             upstream,
             inflight_guard,
             timeout_dur,
-            request_relay,
+            upload,
             declared_length,
         )
     }))
@@ -100,7 +100,7 @@ fn body_from_h3_stream(
     upstream: RequestRecvStream,
     inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    request_relay: Option<H3RequestRelayJoin>,
+    upload: UploadTaskAbort,
     declared_content_length: Option<u64>,
 ) -> Body {
     let (sender, body) = Body::channel();
@@ -108,7 +108,7 @@ fn body_from_h3_stream(
         upstream,
         inflight_guard,
         timeout_dur,
-        request_relay,
+        upload,
         declared_content_length,
         sender,
     ));
@@ -119,25 +119,27 @@ async fn relay_h3_response_body(
     mut upstream: RequestRecvStream,
     _inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    mut request_relay: Option<H3RequestRelayJoin>,
+    _upload: UploadTaskAbort,
     declared_content_length: Option<u64>,
     mut sender: Sender,
 ) {
     let mut received_body_bytes = 0u64;
     loop {
-        if sender.is_closed() {
-            upstream.abort_message_stream();
-            abort_h3_request_relay(request_relay.take());
-            return;
-        }
-        let data = match timeout(timeout_dur, upstream.recv_data()).await {
+        let read = tokio::select! {
+            biased;
+            _ = sender.closed() => {
+                upstream.abort_message_stream();
+                return;
+            }
+            result = timeout(timeout_dur, upstream.recv_data()) => result,
+        };
+        let data = match read {
             Ok(Ok(data)) => data,
             Ok(Err(err)) => {
                 warn!(error = ?err, "HTTP/3 upstream response body failed");
                 fail_h3_response_body(
                     &mut sender,
                     &mut upstream,
-                    request_relay.take(),
                     format!("HTTP/3 upstream response body failed: {err}"),
                 );
                 return;
@@ -147,7 +149,6 @@ async fn relay_h3_response_body(
                 fail_h3_response_body(
                     &mut sender,
                     &mut upstream,
-                    request_relay.take(),
                     "HTTP/3 upstream response body timed out".to_string(),
                 );
                 return;
@@ -163,17 +164,11 @@ async fn relay_h3_response_body(
             "response",
         ) {
             warn!(error = ?err, "HTTP/3 upstream response body length mismatch");
-            fail_h3_response_body(
-                &mut sender,
-                &mut upstream,
-                request_relay.take(),
-                err.to_string(),
-            );
+            fail_h3_response_body(&mut sender, &mut upstream, err.to_string());
             return;
         }
         if sender.send_data(chunk).await.is_err() {
             upstream.abort_message_stream();
-            abort_h3_request_relay(request_relay.take());
             return;
         }
     }
@@ -183,15 +178,17 @@ async fn relay_h3_response_body(
         "response",
     ) {
         warn!(error = ?err, "HTTP/3 upstream response body length mismatch");
-        fail_h3_response_body(
-            &mut sender,
-            &mut upstream,
-            request_relay.take(),
-            err.to_string(),
-        );
+        fail_h3_response_body(&mut sender, &mut upstream, err.to_string());
         return;
     }
-    match timeout(timeout_dur, upstream.recv_trailers()).await {
+    let trailers = tokio::select! {
+        _ = sender.closed() => {
+            upstream.abort_message_stream();
+            return;
+        }
+        result = timeout(timeout_dur, upstream.recv_trailers()) => result,
+    };
+    match trailers {
         Ok(Ok(Some(trailers))) => match h1_headers_to_http(&trailers) {
             Ok(trailers) => {
                 let _ = sender.send_trailers(trailers).await;
@@ -207,32 +204,21 @@ async fn relay_h3_response_body(
             fail_h3_response_body(
                 &mut sender,
                 &mut upstream,
-                request_relay.take(),
                 format!("HTTP/3 upstream trailers failed: {err}"),
             );
-            return;
         }
         Err(_) => {
             warn!("HTTP/3 upstream response trailers timed out");
             fail_h3_response_body(
                 &mut sender,
                 &mut upstream,
-                request_relay.take(),
                 "HTTP/3 upstream response trailers timed out".to_string(),
             );
-            return;
         }
     }
-    complete_h3_request_relay(&mut request_relay);
 }
 
-fn fail_h3_response_body(
-    sender: &mut Sender,
-    upstream: &mut RequestRecvStream,
-    request_relay: Option<H3RequestRelayJoin>,
-    message: String,
-) {
-    abort_h3_request_relay(request_relay);
+fn fail_h3_response_body(sender: &mut Sender, upstream: &mut RequestRecvStream, message: String) {
     upstream.abort_message_stream();
     sender.abort_with(BodyError::new(message));
 }
@@ -270,29 +256,6 @@ pub(super) fn enforce_h3_body_content_length_complete(
         ));
     }
     Ok(())
-}
-
-pub(super) async fn join_h3_request_relay(relay: H3RequestRelayJoin) -> Result<()> {
-    relay
-        .await
-        .map_err(|err| anyhow!("HTTP/3 upstream request body relay task failed: {err}"))?
-}
-
-pub(super) fn abort_h3_request_relay(relay: Option<H3RequestRelayJoin>) {
-    if let Some(relay) = relay {
-        relay.abort();
-    }
-}
-
-fn complete_h3_request_relay(request_relay: &mut Option<H3RequestRelayJoin>) {
-    if request_relay
-        .as_ref()
-        .is_some_and(|relay| !relay.is_finished())
-    {
-        abort_h3_request_relay(request_relay.take());
-        return;
-    }
-    request_relay.take();
 }
 
 pub(super) struct InflightStreamGuard(Option<Arc<H3PooledConnection>>);

@@ -694,8 +694,15 @@ mod e2e {
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+    fn options() -> HttpOriginOptions<'static> {
+        HttpOriginOptions {
+            timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
     #[derive(Clone)]
-    struct EchoHandler;
+    struct EchoHandler(Arc<Notify>);
 
     impl RequestHandler for EchoHandler {
         fn settings(&self) -> Settings {
@@ -713,6 +720,7 @@ mod e2e {
         ) -> H3Result<()> {
             let mut received = 0usize;
             while let Some(chunk) = stream.recv_data().await? {
+                self.0.notify_one();
                 received += chunk.len();
             }
             let response = http::Response::builder()
@@ -753,7 +761,9 @@ mod e2e {
     }
 
     #[derive(Clone)]
-    struct EarlyResponseHandler;
+    struct EarlyResponseHandler {
+        withhold_body: bool,
+    }
 
     impl RequestHandler for EarlyResponseHandler {
         fn settings(&self) -> Settings {
@@ -773,6 +783,9 @@ mod e2e {
                 .status(http::StatusCode::PAYLOAD_TOO_LARGE)
                 .body(())?;
             stream.send_response_head(&response).await?;
+            if self.withhold_body {
+                tokio::time::sleep(TEST_TIMEOUT).await;
+            }
             stream.send_data(Bytes::from_static(b"too large")).await?;
             stream.finish().await
         }
@@ -862,7 +875,7 @@ mod e2e {
                 "qpx",
                 Some(&trust),
                 false,
-                TEST_TIMEOUT,
+                options(),
             ),
         )
         .await??;
@@ -883,7 +896,10 @@ mod e2e {
 
     #[tokio::test]
     async fn h3_origin_early_final_response_is_not_delayed_by_open_upload() -> Result<()> {
-        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler).await?;
+        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
+            withhold_body: false,
+        })
+        .await?;
         let pool = H3OriginPool::new();
         let (mut body_sender, body) = Body::channel_with_capacity(1);
         body_sender
@@ -903,7 +919,7 @@ mod e2e {
                 "qpx",
                 Some(&trust),
                 false,
-                TEST_TIMEOUT,
+                options(),
             ),
         )
         .await??;
@@ -922,8 +938,63 @@ mod e2e {
     }
 
     #[tokio::test]
+    async fn quiet_h3_response_observes_body_timeout_and_cancellation() -> Result<()> {
+        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
+            withhold_body: true,
+        })
+        .await?;
+        let pool = H3OriginPool::new();
+        for cancel in [false, true] {
+            let (sender, body) = Body::channel();
+            let mut request = OwnerRequest::new(body);
+            *request.method_mut() = hyper::Method::POST;
+            *request.uri_mut() = "/quiet".parse()?;
+            let mut opts = options();
+            if !cancel {
+                opts.response_body_read_timeout = Duration::from_millis(50);
+            }
+            let proxied =
+                proxy_h3_origin(&pool, request, &origin, "qpx", Some(&trust), false, opts).await?;
+            let (_, body) = proxied.response.into_head_and_body();
+            if cancel {
+                tokio::task::yield_now().await;
+                drop(body);
+            } else {
+                let err = timeout(Duration::from_secs(2), to_bytes(body))
+                    .await?
+                    .unwrap_err();
+                assert!(err.to_string().contains("timed out"), "{err}");
+            }
+            timeout(Duration::from_secs(2), sender.closed()).await?;
+        }
+        drop(pool);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_h3_attempt_stops_upload_before_response_head() -> Result<()> {
+        let received = Arc::new(Notify::new());
+        let (origin, trust, server) = start_h3_origin(EchoHandler(received.clone())).await?;
+        let pool = H3OriginPool::new();
+        let (mut sender, body) = Body::channel();
+        sender.send_data(Bytes::from_static(b"partial")).await?;
+        let mut request = OwnerRequest::new(body);
+        *request.method_mut() = hyper::Method::POST;
+        *request.uri_mut() = "/cancel".parse()?;
+        tokio::select! {
+            _ = proxy_h3_origin(&pool, request, &origin, "qpx", Some(&trust), false, options()) => panic!("origin waits for EOF"),
+            ready = timeout(TEST_TIMEOUT, received.notified()) => ready?,
+        }
+        timeout(Duration::from_secs(2), sender.closed()).await?;
+        drop(pool);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn h3_origin_relays_request_and_response_bodies() -> Result<()> {
-        let (origin, trust, server) = start_h3_origin(EchoHandler).await?;
+        let (origin, trust, server) = start_h3_origin(EchoHandler(Arc::default())).await?;
         let pool = H3OriginPool::new();
         let mut request = OwnerRequest::new(Body::from(Bytes::from_static(b"hello")));
         *request.method_mut() = hyper::Method::POST;
@@ -935,7 +1006,7 @@ mod e2e {
             "qpx",
             Some(&trust),
             false,
-            TEST_TIMEOUT,
+            options(),
         )
         .await?;
         assert_eq!(proxied.response.status(), hyper::StatusCode::OK);

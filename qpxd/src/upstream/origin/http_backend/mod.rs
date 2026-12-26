@@ -189,7 +189,7 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             )
             .await
         }
-        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options.timeout).await,
+        OriginScheme::H3 => proxy_h3(pools, req, origin, proxy_name, trust, options).await,
         OriginScheme::Ipc | OriginScheme::IpcUnix => {
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
@@ -238,13 +238,21 @@ pub(crate) async fn complete_http_response(
     (proxied, receipt)
 }
 
+struct UploadTaskAbort(tokio::task::AbortHandle);
+
+impl Drop for UploadTaskAbort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn proxy_h3(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,
     origin: &OriginEndpoint,
     proxy_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
-    timeout_dur: Duration,
+    options: HttpOriginOptions<'_>,
 ) -> Result<Http1ResponseWithInterim> {
     #[cfg(feature = "http3")]
     {
@@ -255,13 +263,13 @@ async fn proxy_h3(
             proxy_name,
             trust,
             true,
-            timeout_dur,
+            options,
         )
         .await
     }
     #[cfg(not(feature = "http3"))]
     {
-        let _ = (pools, req, origin, proxy_name, trust, timeout_dur);
+        let _ = (pools, req, origin, proxy_name, trust, options);
         Err(anyhow::anyhow!(
             "h3 upstream origins require the http3 feature"
         ))
@@ -335,7 +343,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
             proxy_name,
             None,
             true,
-            options.timeout,
+            options,
         )
         .await
         {

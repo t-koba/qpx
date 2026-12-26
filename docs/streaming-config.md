@@ -77,7 +77,9 @@ edges:
 ## Protocol Guidance
 
 General HTTP usually works with the defaults. `body_read_timeout_ms` is an
-idle timeout for each body read, not a total request-body duration. Non-gRPC
+idle timeout for each body read, not a total request-body duration. It also
+applies to upstream response reads over HTTP/3 (including Alt-Svc), independently
+of the timeout for receiving the response head. Non-gRPC
 HTTP/3 qpx ingress also applies an absolute request-body deadline: forward uses
 `runtime.upstream_http_timeout_ms`, while reverse uses the selected route's
 timeout (or the runtime timeout when body-dependent policy has not selected a

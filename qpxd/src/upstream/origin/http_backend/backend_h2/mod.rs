@@ -1,3 +1,4 @@
+use super::UploadTaskAbort;
 use crate::http::codec::h2::{
     H2_BODY_IDLE_TIMEOUT, InflightCounterGuard, h2_response_to_owner_with_inflight_and_timeout,
     http_uri_to_http1_uri, parse_declared_content_length,
@@ -35,14 +36,6 @@ pub(super) fn prepare_h2_request(
         prepare_request_with_headers_in_place(&mut req, proxy_name, None, false);
     }
     super::prepare_origin_request_head(req, scheme, authority, http::Version::HTTP_2)
-}
-
-struct UploadTaskAbort(tokio::task::AbortHandle);
-
-impl Drop for UploadTaskAbort {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 pub(super) async fn send_h2_request_with_sender(
