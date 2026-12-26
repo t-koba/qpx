@@ -113,7 +113,9 @@
 ## Caching, TLS, and integrations
 
 - Caching adds reusable partial responses, origin-declared `No-Vary-Search`, opt-in Cache Groups,
-  configurable writeback concurrency, and improved revalidation. Background refreshes
+  configurable writeback concurrency, and improved revalidation. Requests with
+  `min-fresh` no longer receive stale responses during refresh or on upstream errors.
+  Background refreshes
   keep the selected route and cache across reloads and no longer buffer
   entire responses just to discard them. Stored and revalidated response
   fields keep non-ASCII bytes and never-index markings. Conditional requests and range lookups

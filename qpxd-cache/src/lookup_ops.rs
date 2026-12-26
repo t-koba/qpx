@@ -499,13 +499,12 @@ pub fn build_only_if_cached_miss_response(message: &str) -> Response<Body> {
     response
 }
 
-/// Whether a request permits a stored response of the given staleness.
-///
-/// RFC 9111 §5.2.1.1: max-age without max-stale means the client does not
-/// want a stale response. §5.2.1.2: max-stale permits staleness only up to
-/// its stated limit. Shared by the freshness classifier and the stale-on-error
-/// fallback so a request preference cannot be bypassed by either path.
+/// RFC 9111 §5.2.1.1–3: stale responses cannot provide remaining freshness.
+/// An explicit max-stale can relax max-age, but only within its own bound.
 fn request_allows_stale(req: &RequestDirectives, staleness: u64) -> bool {
+    if req.min_fresh.is_some() || req.no_cache {
+        return false;
+    }
     match req.max_stale {
         Some(Some(limit)) => staleness <= limit,
         Some(None) => true,
@@ -517,10 +516,7 @@ pub async fn maybe_build_stale_if_error_response(
     state: &RevalidationState,
 ) -> Option<Response<Body>> {
     let directives = state.envelope.response_directives();
-    // RFC 9111 §5.2.1.4: a request asking for successful validation must not
-    // be answered with a stale fallback after that validation fails. The other
-    // stale paths already reject this; the error fallback must do the same.
-    if state.request_directives.no_cache || directives.forbids_stale_reuse() {
+    if directives.forbids_stale_reuse() {
         return None;
     }
     let limit = state.stale_if_error_secs?;
@@ -568,58 +564,38 @@ pub fn classify_for_request(
     let resp = envelope.response_directives();
     let age = current_age_secs(envelope, now_ms);
     let freshness = envelope.freshness_lifetime_secs;
-    // RFC 9111 §4.2: response_is_fresh = (freshness_lifetime > current_age).
-    // At age == freshness the entry is stale, so max-age=0 and exactly
-    // expired must-revalidate entries revalidate instead of serving fresh.
-    // Request max-age/min-fresh keep their own comparison semantics below.
-    let fresh_by_age = age < freshness;
-    let fresh_by_req = match req.max_age {
-        Some(max_age) => age <= max_age,
-        None => true,
-    };
-    let fresh_by_min_fresh = match req.min_fresh {
-        Some(min_fresh) => age.saturating_add(min_fresh) <= freshness,
-        None => true,
-    };
-    let fresh = fresh_by_age && fresh_by_req && fresh_by_min_fresh;
-
-    if fresh && !req.no_cache && !resp.no_cache {
-        return CacheEntryDisposition::ServeFresh;
+    if req.no_cache || resp.no_cache {
+        return CacheEntryDisposition::RequiresRevalidation;
     }
-
-    if !fresh {
-        let staleness = age.saturating_sub(freshness);
-        let can_serve_stale = !req.no_cache
-            && !resp.no_cache
-            && !resp.forbids_stale_reuse()
-            && match req.max_stale {
-                Some(None) => true,
-                Some(Some(limit)) => staleness <= limit,
-                None => false,
-            };
-        if can_serve_stale {
-            return CacheEntryDisposition::ServeStale;
-        }
-
-        // Staleness 0 (the exact expiry second) is inside the window: the
-        // entry is stale per the strict boundary and RFC 5861 §3 permits
-        // serving it while revalidating. The request-side stale gate still
-        // applies, including a bounded max-stale limit.
-        if let Some(swr) = resp.stale_while_revalidate
-            && request_allows_stale(req, staleness)
-            && !req.no_cache
-            && !resp.forbids_stale_reuse()
-            && staleness <= swr
+    // RFC 9111 §4.2: only origin expiry makes an entry stale. A fresh
+    // entry outside the client's constraints needs validation instead.
+    if age < freshness {
+        return if req.max_age.is_none_or(|limit| age <= limit)
+            && req.min_fresh.is_none_or(|min| freshness - age >= min)
         {
-            // RFC 5861: allow serving stale for SWR window. For only-if-cached, do not
-            // trigger background network activity.
-            return if req.only_if_cached {
-                CacheEntryDisposition::ServeStale
-            } else {
-                CacheEntryDisposition::ServeStaleWhileRevalidate
-            };
-        }
+            CacheEntryDisposition::ServeFresh
+        } else {
+            CacheEntryDisposition::RequiresRevalidation
+        };
     }
 
+    let staleness = age - freshness;
+    if resp.forbids_stale_reuse() || !request_allows_stale(req, staleness) {
+        return CacheEntryDisposition::RequiresRevalidation;
+    }
+    if req.max_stale.is_some() {
+        return CacheEntryDisposition::ServeStale;
+    }
+    if resp
+        .stale_while_revalidate
+        .is_some_and(|window| staleness <= window)
+    {
+        // only-if-cached must not start a background network request.
+        return if req.only_if_cached {
+            CacheEntryDisposition::ServeStale
+        } else {
+            CacheEntryDisposition::ServeStaleWhileRevalidate
+        };
+    }
     CacheEntryDisposition::RequiresRevalidation
 }

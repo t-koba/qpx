@@ -673,6 +673,28 @@ fn request_max_age_zero_still_permits_fresh_response() {
 }
 
 #[test]
+fn min_fresh_prevents_stale_while_revalidate_from_bypassing_the_request() {
+    let req = RequestDirectives {
+        min_fresh: Some(10),
+        ..Default::default()
+    };
+    let envelope = s_maxage_envelope("max-age=60, stale-while-revalidate=60", 60);
+    assert!(matches!(
+        classify_for_request(&req, &envelope, 50_000),
+        CacheEntryDisposition::ServeFresh
+    ));
+    for now in [51_000, 60_000, 65_000] {
+        assert!(
+            matches!(
+                classify_for_request(&req, &envelope, now),
+                CacheEntryDisposition::RequiresRevalidation
+            ),
+            "at {now} ms"
+        );
+    }
+}
+
+#[test]
 fn request_max_age_blocks_stale_while_revalidate() {
     // RFC 9111 §5.2.1.1: with max-age and no max-stale the client does not
     // want a stale response; SWR must not bypass that request preference.
@@ -801,7 +823,7 @@ async fn stale_if_error_serves_at_exact_expiry() {
 }
 
 #[tokio::test]
-async fn stale_if_error_respects_request_max_age() {
+async fn stale_if_error_respects_request_freshness_constraints() {
     let now = super::util::now_millis();
     let backend = Arc::new(MockBackend::new());
     backend
@@ -813,7 +835,7 @@ async fn stale_if_error_respects_request_max_age() {
         )
         .await
         .expect("put body");
-    let state = RevalidationState {
+    let mut state = RevalidationState {
         backend,
         namespace: "ns".to_string(),
 
@@ -829,47 +851,16 @@ async fn stale_if_error_respects_request_max_age() {
         envelope: s_maxage_envelope("max-age=60, stale-if-error=60", 60),
         revalidations: test_revalidations(),
     };
-    let mut state = state;
     state.envelope.stored_at_ms = now.saturating_sub(65_000);
     state.envelope.body_len = 5;
     assert!(maybe_build_stale_if_error_response(&state).await.is_none());
-}
-
-#[tokio::test]
-async fn stale_if_error_allows_explicit_unbounded_max_stale() {
-    // Control: an explicit stale allowance restores the error fallback.
-    let now = super::util::now_millis();
-    let backend = Arc::new(MockBackend::new());
-    backend
-        .put(
-            "ns",
-            cache_body_storage_key("obj:stale_err:max_stale").as_str(),
-            b"hello",
-            60,
-        )
-        .await
-        .expect("put body");
-    let state = RevalidationState {
-        backend,
-        namespace: "ns".to_string(),
-
-        stored_key: key_for_test_revalidation(),
-        same_uri: true,
-        variant_key: "obj:stale_err:max_stale".to_string(),
-        request_method: Method::GET,
-        request_directives: RequestDirectives {
-            max_age: Some(0),
-            max_stale: Some(None),
-            ..RequestDirectives::default()
-        },
-        stale_if_error_secs: Some(60),
-        envelope: s_maxage_envelope("max-age=60, stale-if-error=60", 60),
-        revalidations: test_revalidations(),
-    };
-    let mut state = state;
-    state.envelope.stored_at_ms = now.saturating_sub(65_000);
-    state.envelope.body_len = 5;
+    state.request_directives.max_stale = Some(None);
     assert!(maybe_build_stale_if_error_response(&state).await.is_some());
+    state.request_directives = RequestDirectives {
+        min_fresh: Some(10),
+        ..Default::default()
+    };
+    assert!(maybe_build_stale_if_error_response(&state).await.is_none());
 }
 
 #[tokio::test]
