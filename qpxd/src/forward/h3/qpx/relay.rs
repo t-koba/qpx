@@ -169,7 +169,9 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 };
                 downstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = downstream_capsules.take_next()? {
-                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy, &upstream_policy)?;
+                    if !forward_ip_capsule(capsule_type, &payload, &downstream_policy, &upstream_policy)? {
+                        continue;
+                    }
                     let header = encode_capsule_header(capsule_type, payload.len())?;
                     send_tunnel_data(&mut upstream_send, deadline.deadline(), [header, payload]).await?;
                 }
@@ -194,7 +196,9 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 };
                 upstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = upstream_capsules.take_next()? {
-                    validate_connect_ip_capsule(capsule_type, &payload, &upstream_policy, &downstream_policy)?;
+                    if !forward_ip_capsule(capsule_type, &payload, &upstream_policy, &downstream_policy)? {
+                        continue;
+                    }
                     let header = encode_capsule_header(capsule_type, payload.len())?;
                     send_tunnel_data(&mut downstream_send, deadline.deadline(), [header, payload]).await?;
                 }
@@ -211,7 +215,9 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 if upstream_send_finished {
                     continue;
                 }
-                validate_connect_ip_datagram(&payload, &downstream_policy)?;
+                if ip_packet(&payload, &downstream_policy)?.is_none() {
+                    continue;
+                }
                 if let Some(datagrams) = upstream_datagrams.as_mut() {
                     datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut upstream_scratch)?;
                 } else {
@@ -230,7 +236,9 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 if downstream_send_finished {
                     continue;
                 }
-                validate_connect_ip_datagram(&payload, &upstream_policy)?;
+                if ip_packet(&payload, &upstream_policy)?.is_none() {
+                    continue;
+                }
                 if let Some(datagrams) = downstream_datagrams.as_mut() {
                     datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut downstream_scratch)?;
                 } else {
@@ -293,12 +301,10 @@ pub(super) async fn relay_qpx_connect_ip_device(
                         send_tunnel_data(&mut req_send, deadline.deadline(), [header, Bytes::from(payload)]).await?;
                         continue;
                     }
-                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy, &upstream_policy)?;
                     if capsule_type == 0 {
-                        let (_, offset) = decode_quic_varint(&payload)
-                            .ok_or_else(|| anyhow!("CONNECT-IP capsule context is invalid"))?;
-                        tokio::time::timeout_at(deadline.deadline(), device.send_packet(&payload[offset..])).await
-                            .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
+                        deliver_ip_packet(&mut device, &payload, &downstream_policy, deadline.deadline()).await?;
+                    } else {
+                        validate_ip_control(capsule_type, &payload, &downstream_policy, &upstream_policy)?;
                     }
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -313,11 +319,9 @@ pub(super) async fn relay_qpx_connect_ip_device(
                 if req_eof {
                     continue;
                 }
-                validate_connect_ip_datagram(&payload, &downstream_policy)?;
-                let (_, offset) = decode_quic_varint(&payload)
-                    .ok_or_else(|| anyhow!("CONNECT-IP datagram context is invalid"))?;
-                tokio::time::timeout_at(deadline.deadline(), device.send_packet(&payload[offset..])).await
-                    .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
+                if !deliver_ip_packet(&mut device, &payload, &downstream_policy, deadline.deadline()).await? {
+                    continue;
+                }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
             read = device.recv_packet(&mut packet), if !device_eof => {
@@ -327,7 +331,9 @@ pub(super) async fn relay_qpx_connect_ip_device(
                     let _ = req_send.finish().await;
                     continue;
                 }
-                upstream_policy.validate(&packet[..read])?;
+                if upstream_policy.validate(&packet[..read]).is_err() {
+                    continue;
+                }
                 let mut payload = BytesMut::with_capacity(read + 1);
                 payload.extend_from_slice(&[0]);
                 payload.extend_from_slice(&packet[..read]);
@@ -355,14 +361,41 @@ pub(super) async fn relay_qpx_connect_ip_device(
     Ok(())
 }
 
-fn validate_connect_ip_datagram(payload: &[u8], policy: &ConnectIpPacketPolicy) -> Result<()> {
-    let (context_id, offset) = decode_quic_varint(payload)
+// RFC 9484 §§6–7: a missing Context ID is malformed, but an unknown
+// context or a packet failing forwarding checks only loses that datagram.
+fn ip_packet<'a>(payload: &'a [u8], policy: &ConnectIpPacketPolicy) -> Result<Option<&'a [u8]>> {
+    let (context, offset) = decode_quic_varint(payload)
         .ok_or_else(|| anyhow!("CONNECT-IP datagram has an invalid context ID"))?;
-    if context_id != 0 || offset >= payload.len() {
-        return Err(anyhow!("CONNECT-IP datagram context must be zero"));
+    let packet = &payload[offset..];
+    Ok((context == 0 && policy.validate(packet).is_ok()).then_some(packet))
+}
+
+async fn deliver_ip_packet(
+    device: &mut crate::connect_ip::SystemIpDevice,
+    payload: &[u8],
+    policy: &ConnectIpPacketPolicy,
+    deadline: tokio::time::Instant,
+) -> Result<bool> {
+    let Some(packet) = ip_packet(payload, policy)? else {
+        return Ok(false);
+    };
+    tokio::time::timeout_at(deadline, device.send_packet(packet))
+        .await
+        .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
+    Ok(true)
+}
+
+fn forward_ip_capsule(
+    capsule_type: u64,
+    payload: &[u8],
+    sender: &ConnectIpPacketPolicy,
+    recipient: &ConnectIpPacketPolicy,
+) -> Result<bool> {
+    if capsule_type == 0 {
+        return Ok(ip_packet(payload, sender)?.is_some());
     }
-    policy.validate(&payload[offset..])?;
-    Ok(())
+    validate_ip_control(capsule_type, payload, sender, recipient)?;
+    Ok(true)
 }
 
 fn host_prefix(address: std::net::IpAddr) -> u8 {
@@ -387,7 +420,7 @@ fn local_address_assignment(payload: &[u8], policy: &ConnectIpPacketPolicy) -> R
     Ok(qpx_http::connect_ip::encode_ip_prefix_records(&records)?)
 }
 
-fn validate_connect_ip_capsule(
+fn validate_ip_control(
     capsule_type: u64,
     payload: &[u8],
     sender: &ConnectIpPacketPolicy,
@@ -395,7 +428,6 @@ fn validate_connect_ip_capsule(
 ) -> Result<()> {
     // Assignments and routes describe packets the recipient can originate.
     match capsule_type {
-        0 => validate_connect_ip_datagram(payload, sender),
         ADDRESS_ASSIGN_CAPSULE | ADDRESS_REQUEST_CAPSULE => {
             let request = capsule_type == ADDRESS_REQUEST_CAPSULE;
             let policy = if request { sender } else { recipient };
@@ -449,9 +481,9 @@ mod connect_ip_tests {
     fn connect_ip_relay_validates_datagram_packet_policy() {
         let mut payload = vec![0, 0x45, 0, 0, 20, 0, 0, 0, 0, 64, 1, 0, 0];
         payload.extend_from_slice(&[192, 0, 2, 1, 198, 51, 100, 2]);
-        assert!(validate_connect_ip_datagram(&payload, &policy()).is_ok());
+        assert!(ip_packet(&payload, &policy()).unwrap().is_some());
         payload[18] = 113;
-        assert!(validate_connect_ip_datagram(&payload, &policy()).is_err());
+        assert!(ip_packet(&payload, &policy()).unwrap().is_none());
     }
 
     #[test]
@@ -464,7 +496,7 @@ mod connect_ip_tests {
         .unwrap();
         let client = policy();
         let accepts =
-            |kind, data: &[u8]| validate_connect_ip_capsule(kind, data, &reverse, &client).is_ok();
+            |kind, data: &[u8]| validate_ip_control(kind, data, &reverse, &client).is_ok();
         // Explicit permitted prefix, wildcard, and out-of-policy preference.
         let requested = [
             1, 4, 192, 0, 2, 0, 24, 2, 4, 0, 0, 0, 0, 24, 3, 4, 203, 0, 113, 0, 24,
@@ -477,13 +509,8 @@ mod connect_ip_tests {
             ]
         );
         assert!(
-            validate_connect_ip_capsule(
-                ADDRESS_REQUEST_CAPSULE,
-                &requested[..14],
-                &client,
-                &reverse
-            )
-            .is_ok()
+            validate_ip_control(ADDRESS_REQUEST_CAPSULE, &requested[..14], &client, &reverse)
+                .is_ok()
         );
         assert!(accepts(ADDRESS_ASSIGN_CAPSULE, &reply));
         assert!(!accepts(ADDRESS_ASSIGN_CAPSULE, &requested[7..14]));

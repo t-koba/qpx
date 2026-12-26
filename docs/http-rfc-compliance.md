@@ -275,7 +275,8 @@ such floor for CONNECT-IP.
 
 CONNECT-IP control messages and every relayed IP packet are checked against the
 configured address families, source/destination CIDRs, range containment, and
-MTU. A prefix or route that merely has an allowed endpoint but escapes the
+MTU. Unknown datagram contexts and packets that fail validation are dropped
+without closing the tunnel, whether carried by QUIC or capsules. A prefix or route that merely has an allowed endpoint but escapes the
 configured CIDR is rejected. Assignments and route advertisements apply to the
 recipient's source and destination CIDRs respectively. Local devices confirm
 explicit permitted prefixes only; wildcard requests and denied prefixes receive

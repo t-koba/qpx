@@ -432,7 +432,9 @@ async fn connect_ip_chained_capsule_after_peer_fin_is_forwarded() -> Result<()> 
     downstream.request_stream.finish().await?;
     // Only the upstream send half gets FIN: the upstream receive leg stays live.
     assert_completion(&mut upstream_peer, false).await?;
-    send_fragmented(&mut upstream_peer, &[37, 1, 99]).await?;
+    // Unknown context, then a bad IP packet: neither should reach the
+    // client or prevent the following capsule from passing through.
+    send_fragmented(&mut upstream_peer, &[0, 1, 2, 0, 2, 0, 0xff, 37, 1, 99]).await?;
     let mut forwarded = Vec::new();
     while forwarded.len() < 3 {
         forwarded.extend_from_slice(
