@@ -1,8 +1,6 @@
 use super::super::{H3OriginPool, H3PooledConnection, OriginKey, h3_connection_expired};
-use super::{H3OriginEntry, prune_expired_h3_connections};
 use qpx_core::tls::UpstreamCertificateInfo;
 use qpx_h3::{ClientSession, Settings};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
@@ -63,37 +61,16 @@ async fn h3_prune_expired_connections_removes_aged_out_and_keeps_fresh() {
     let key = test_origin_key();
     let expired = dummy_h3_connection(&mut tasks, Duration::from_secs(60)).await;
     let fresh = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
-    let mut connections: HashMap<OriginKey, H3OriginEntry> = HashMap::new();
-    connections.insert(
-        key.clone(),
-        H3OriginEntry {
-            connections: vec![expired, fresh.clone()],
-            cursor: 0,
-        },
-    );
-
-    assert_eq!(
-        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_millis(50))),
-        1
-    );
-
-    let entry = connections.get(&key).expect("fresh connection survives");
-    assert_eq!(entry.connections.len(), 1);
-    assert!(Arc::ptr_eq(&entry.connections[0], &fresh));
-
-    // A generous cap keeps the fresh connection.
-    assert_eq!(
-        prune_expired_h3_connections(&mut connections, &key, Some(Duration::from_secs(60))),
-        0
-    );
-    assert_eq!(
-        connections
-            .get(&key)
-            .expect("entry survives")
-            .connections
-            .len(),
-        1
-    );
+    let pool = H3OriginPool::new();
+    pool.set_max_connection_age(Some(Duration::from_secs(30)));
+    insert_h3_test_connection(&pool, &key, expired).await;
+    insert_h3_test_connection(&pool, &key, fresh.clone()).await;
+    let acquired = pool
+        .acquire(key, None, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&acquired.0, &fresh));
+    assert_eq!(pool.pooled_connection_count.load(Ordering::Relaxed), 1);
     tasks.abort_all();
 }
 

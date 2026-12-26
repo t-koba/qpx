@@ -79,11 +79,6 @@ struct H3PooledConnection {
 /// Sentinel for "no upstream pooled-connection age cap" (`None`).
 pub(super) const H3_MAX_CONNECTION_AGE_UNSET_MILLIS: u64 = u64::MAX;
 
-pub(super) fn h3_max_connection_age(pool: &H3OriginPool) -> Option<Duration> {
-    let millis = pool.max_connection_age_ms.load(Ordering::Relaxed);
-    (millis != H3_MAX_CONNECTION_AGE_UNSET_MILLIS).then(|| Duration::from_millis(millis))
-}
-
 pub(super) fn h3_connection_expired(created_at: Instant, max_age: Option<Duration>) -> bool {
     max_age.is_some_and(|max| created_at.elapsed() >= max)
 }
@@ -121,7 +116,8 @@ impl H3OriginPool {
     }
 
     pub(crate) fn max_connection_age(&self) -> Option<Duration> {
-        h3_max_connection_age(self)
+        let millis = self.max_connection_age_ms.load(Ordering::Relaxed);
+        (millis != H3_MAX_CONNECTION_AGE_UNSET_MILLIS).then(|| Duration::from_millis(millis))
     }
 
     pub(crate) fn max_connections_per_origin(&self) -> usize {
