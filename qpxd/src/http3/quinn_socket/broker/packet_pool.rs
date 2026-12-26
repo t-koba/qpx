@@ -70,22 +70,18 @@ impl PacketBufferPool {
         }
     }
 
-    pub(super) fn take(&self, capacity: usize) -> Vec<u8> {
+    fn take(&self, capacity: usize) -> Vec<u8> {
         let bucket = PacketBucket::for_capacity(capacity);
-        let mut shard = self
+        let recycled = self
             .shard()
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(mut buf) = shard.stack_mut(bucket).pop() {
-            record_pool_event("hit", bucket);
-            if buf.capacity() < capacity {
-                buf.reserve(capacity - buf.capacity());
-            }
-            buf.clear();
-            return buf;
-        }
-        record_pool_event("miss", bucket);
-        Vec::with_capacity(capacity)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stack_mut(bucket)
+            .pop();
+        // Recycled vectors are empty. extend_from_slice grows them if needed
+        // outside the shard lock.
+        record_pool_event(if recycled.is_some() { "hit" } else { "miss" }, bucket);
+        recycled.unwrap_or_else(|| Vec::with_capacity(capacity))
     }
 
     fn recycle(&self, mut buf: Vec<u8>) {
@@ -132,38 +128,19 @@ fn record_packet_copy(payload_len: usize, bucket: PacketBucket) {
 
 struct PooledPacketBytes {
     pool: Arc<PacketBufferPool>,
-    buf: Option<Vec<u8>>,
-    len: usize,
+    buf: Vec<u8>,
 }
 
 impl AsRef<[u8]> for PooledPacketBytes {
     fn as_ref(&self) -> &[u8] {
-        match self.buf.as_ref() {
-            Some(buf) => &buf[..self.len],
-            None => &[],
-        }
+        &self.buf
     }
 }
 
 impl Drop for PooledPacketBytes {
     fn drop(&mut self) {
-        if let Some(buf) = self.buf.take() {
-            self.pool.recycle(buf);
-        }
+        self.pool.recycle(std::mem::take(&mut self.buf));
     }
-}
-
-pub(super) fn pooled_bytes_from_vec(
-    pool: Arc<PacketBufferPool>,
-    mut buf: Vec<u8>,
-    len: usize,
-) -> Bytes {
-    buf.truncate(len);
-    Bytes::from_owner(PooledPacketBytes {
-        pool,
-        buf: Some(buf),
-        len,
-    })
 }
 
 pub(super) fn pooled_bytes_from_slice(pool: Arc<PacketBufferPool>, payload: &[u8]) -> Bytes {
@@ -171,7 +148,7 @@ pub(super) fn pooled_bytes_from_slice(pool: Arc<PacketBufferPool>, payload: &[u8
     record_packet_copy(payload.len(), bucket);
     let mut buf = pool.take(payload.len());
     buf.extend_from_slice(payload);
-    pooled_bytes_from_vec(pool, buf, payload.len())
+    Bytes::from_owner(PooledPacketBytes { pool, buf })
 }
 
 #[cfg(test)]

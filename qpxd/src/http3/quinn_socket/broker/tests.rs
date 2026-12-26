@@ -266,3 +266,40 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
         RouteDecision::Local
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn segmented_udp_reaches_ingress_as_separate_datagrams() -> std::io::Result<()> {
+    use quinn::udp::{Transmit, UdpSocketState};
+    use tokio::net::UdpSocket;
+
+    let rx = UdpSocket::bind("127.0.0.1:0").await?;
+    let tx = UdpSocket::bind("127.0.0.1:0").await?;
+    let sender = UdpSocketState::new((&tx).into())?;
+    let receiver = UdpSocketState::new((&rx).into())?;
+    if sender.max_gso_segments() < 2 {
+        return Ok(());
+    }
+    sender.try_send(
+        (&tx).into(),
+        &Transmit {
+            destination: rx.local_addr()?,
+            ecn: None,
+            contents: &[1; 2100],
+            segment_size: Some(1200),
+            src_ip: None,
+        },
+    )?;
+    let (sizes, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let receive = super::receive_datagrams(&rx, &receiver, |_, packet| {
+        sizes.send(packet.len()).unwrap();
+    });
+    tokio::select! {
+        _ = receive => panic!("receive loop stopped"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => panic!("missing segment"),
+        _ = async {
+            assert_eq!(observed.recv().await, Some(1200));
+            assert_eq!(observed.recv().await, Some(900));
+        } => Ok(()),
+    }
+}

@@ -15,7 +15,7 @@ use super::tasks::{
 use anyhow::{Context, Result, anyhow};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
-use packet_pool::{PacketBufferPool, pooled_bytes_from_slice, pooled_bytes_from_vec};
+use packet_pool::{PacketBufferPool, pooled_bytes_from_slice};
 use poller::{SocketPoller, poll_injected_packets};
 use queue::{
     EnqueueFailure, allow_source_datagram, enqueue_broker_frame, enqueue_injected_packet,
@@ -101,6 +101,34 @@ pub(super) fn new_remote_broker_socket(
     Ok(QuinnEndpointSocket::new(socket))
 }
 
+// UdpSocketState can enable GRO. recv_from would discard the stride and
+// present multiple datagrams as one to the ingress filter and QUIC router.
+async fn receive_datagrams(
+    io: &UdpSocket,
+    state: &quinn::udp::UdpSocketState,
+    mut handle: impl FnMut(SocketAddr, &[u8]),
+) {
+    let mut scratch = vec![0; u16::MAX as usize];
+    loop {
+        let mut meta = [quinn::udp::RecvMeta::default()];
+        let received = io
+            .async_io(Interest::READABLE, || {
+                state.recv(io.into(), &mut [IoSliceMut::new(&mut scratch)], &mut meta)
+            })
+            .await;
+        match received {
+            Err(_) => return,
+            Ok(0) => continue,
+            Ok(_) => {
+                let [packet] = meta;
+                for segment in scratch[..packet.len].chunks(packet.stride.max(1)) {
+                    handle(packet.addr, segment);
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct LocalBrokerSocket {
     io: Arc<UdpSocket>,
     inner: quinn::udp::UdpSocketState,
@@ -145,65 +173,50 @@ impl LocalBrokerSocket {
     fn start_recv_loop(self: &Arc<Self>) {
         let this = self.clone();
         tokio::spawn(async move {
-            loop {
-                let mut buf = this.packet_pool.take(65_535);
-                buf.resize(65_535, 0);
-                let recv = this.io.recv_from(buf.as_mut()).await;
-                let (n, addr) = match recv {
-                    Ok(value) => value,
-                    Err(_) => break,
-                };
-                let payload = pooled_bytes_from_vec(this.packet_pool.clone(), buf, n);
-                if !this.filter.allow(addr, payload.as_ref()) {
-                    continue;
+            receive_datagrams(&this.io, &this.inner, |addr, packet| {
+                if !this.filter.allow(addr, packet) {
+                    return;
                 }
                 // Established 1-RTT traffic bypasses the per-source handshake
                 // flood cap; handshakes and unknown peers stay limited below.
                 // Bounded queues and QUIC flow control still bound bypassed flows.
-                if !this.bypass_source_limiter(addr, payload.as_ref())
+                if !this.bypass_source_limiter(addr, packet)
                     && !allow_source_datagram(&this.source_limiter, addr, "local")
                 {
-                    continue;
+                    return;
                 }
-                match this.route_inbound(addr, payload.as_ref()) {
-                    RouteDecision::Local => {
-                        this.observe_local_inbound(addr, payload.as_ref());
-                        this.enqueue_packet(packet_from_bytes(addr, payload), "local_endpoint");
-                    }
+                match this.route_inbound(addr, packet) {
+                    RouteDecision::Drop => return,
+                    RouteDecision::Local => {}
                     RouteDecision::Remote => {
-                        this.observe_remote_inbound(addr, payload.as_ref());
+                        this.observe_remote_inbound(addr, packet);
                         if let Some(writer) = this.remote_writer.load_full() {
                             if writer.capacity() == 0 {
                                 record_broker_drop("remote_broker", "queue_full");
-                                continue;
+                                return;
                             }
+                            let payload = pooled_bytes_from_slice(this.packet_pool.clone(), packet);
                             match enqueue_broker_frame(
                                 &writer,
-                                BrokerFrame::InboundDatagram(packet_from_bytes(
-                                    addr,
-                                    payload.clone(),
-                                )),
+                                BrokerFrame::InboundDatagram(packet_from_bytes(addr, payload)),
                                 "remote_broker",
                             ) {
-                                Ok(()) => {}
-                                Err(EnqueueFailure::Full) => {}
-                                Err(EnqueueFailure::Closed) => {
-                                    this.detach_remote();
-                                    this.observe_local_inbound(addr, payload.as_ref());
-                                    this.enqueue_packet(
-                                        packet_from_bytes(addr, payload),
-                                        "local_endpoint",
-                                    );
-                                }
+                                Ok(()) | Err(EnqueueFailure::Full) => return,
+                                Err(EnqueueFailure::Closed) => this.detach_remote(),
                             }
-                        } else {
-                            this.observe_local_inbound(addr, payload.as_ref());
-                            this.enqueue_packet(packet_from_bytes(addr, payload), "local_endpoint");
                         }
                     }
-                    RouteDecision::Drop => {}
                 }
-            }
+                this.observe_local_inbound(addr, packet);
+                enqueue_received(
+                    &this.recv_tx,
+                    &this.packet_pool,
+                    addr,
+                    packet,
+                    "local_endpoint",
+                );
+            })
+            .await;
         });
     }
 
@@ -358,26 +371,25 @@ impl RemoteBrokerSocket {
         self.outbound_writer.store(None);
         let this = self.clone();
         tokio::spawn(async move {
-            loop {
-                let mut buf = this.packet_pool.take(65_535);
-                buf.resize(65_535, 0);
-                let recv = this.io.recv_from(buf.as_mut()).await;
-                let (n, addr) = match recv {
-                    Ok(value) => value,
-                    Err(_) => break,
-                };
-                let payload = pooled_bytes_from_vec(this.packet_pool.clone(), buf, n);
-                if !this.filter.allow(addr, payload.as_ref()) {
-                    continue;
+            receive_datagrams(&this.io, &this.inner, |addr, packet| {
+                if !this.filter.allow(addr, packet) {
+                    return;
                 }
                 // Fail-closed: direct mode has no route state to distinguish
                 // established peers, so the per-source handshake cap still
                 // applies to every datagram here.
                 if !allow_source_datagram(&this.source_limiter, addr, "remote_direct") {
-                    continue;
+                    return;
                 }
-                this.enqueue_payload_bytes(addr, payload, "remote_endpoint");
-            }
+                enqueue_received(
+                    &this.recv_tx,
+                    &this.packet_pool,
+                    addr,
+                    packet,
+                    "remote_endpoint",
+                );
+            })
+            .await;
         });
     }
 
@@ -583,25 +595,24 @@ impl LocalBrokerSocket {
             packet,
         )
     }
+}
 
-    fn enqueue_packet(&self, packet: InjectedPacket, queue: &'static str) {
-        if self.recv_tx.capacity() == 0 {
-            record_broker_drop(queue, "queue_full");
-            return;
-        }
-        enqueue_injected_packet(&self.recv_tx, packet, queue);
+fn enqueue_received(
+    tx: &mpsc::Sender<InjectedPacket>,
+    pool: &Arc<PacketBufferPool>,
+    addr: SocketAddr,
+    packet: &[u8],
+    queue: &'static str,
+) {
+    if tx.capacity() == 0 {
+        record_broker_drop(queue, "queue_full");
+        return;
     }
+    let payload = pooled_bytes_from_slice(pool.clone(), packet);
+    enqueue_injected_packet(tx, packet_from_bytes(addr, payload), queue);
 }
 
 impl RemoteBrokerSocket {
-    fn enqueue_payload_bytes(&self, addr: SocketAddr, payload: Bytes, queue: &'static str) {
-        if self.recv_tx.capacity() == 0 {
-            record_broker_drop(queue, "queue_full");
-            return;
-        }
-        enqueue_injected_packet(&self.recv_tx, packet_from_bytes(addr, payload), queue);
-    }
-
     fn owned_transmit_contents(&self, payload: &[u8]) -> Bytes {
         pooled_bytes_from_slice(self.packet_pool.clone(), payload)
     }

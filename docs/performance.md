@@ -870,7 +870,8 @@ Key cost signals:
 - `qpx_tunnel_*`
 
 These broker signals describe socket-broker drops, packet copies and pool
-events; they do not measure HTTP/3 stream-payload totals or receive-channel
+events. Copies include individual inbound datagrams separated after UDP receive
+offload. These signals do not measure HTTP/3 stream-payload totals or receive-channel
 utilization. The separate `qpx_datagram_*` metrics in
 `docs/http3-streaming.md` measure stream payloads and sampled channel
 utilization, not exact queue depth.
