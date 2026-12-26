@@ -25,6 +25,8 @@
   HTTP/3 detects a clean stream end partway through a frame header, rejects 101 responses, and reports request streams that end before initial headers as incomplete.
   HTTP/3 preserves the representation length on 304 responses without sending a body.
   HTTP/3 avoids extra header copies when receiving and streaming responses.
+  Since qpx does not send server pushes, it now rejects every CANCEL_PUSH for
+  an unpromised push ID with the required HTTP/3 connection error.
   HTTP/2 and HTTP/3 preserve empty leading fields when joining split `Cookie` values.
   HTTP/3 joins them once per response instead of rebuilding the value for each field.
   Connection reuse skips checks on unrelated origins, including for extended

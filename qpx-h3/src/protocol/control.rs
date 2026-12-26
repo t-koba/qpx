@@ -345,7 +345,7 @@ impl PeerControlState {
         match frame_ty {
             FRAME_CANCEL_PUSH => {
                 let push_id = parse_single_varint_payload(payload, "CANCEL_PUSH")?;
-                self.apply_cancel_push(push_id).await
+                self.apply_cancel_push(push_id)
             }
             FRAME_GOAWAY => {
                 let goaway_id = parse_single_varint_payload(payload, "GOAWAY")?;
@@ -403,7 +403,7 @@ impl PeerControlState {
                 let push_id =
                     read_single_varint_control_payload(reader, &mut remaining, "CANCEL_PUSH")
                         .await?;
-                self.apply_cancel_push(push_id).await
+                self.apply_cancel_push(push_id)
             }
             FRAME_GOAWAY => {
                 let goaway_id =
@@ -425,23 +425,14 @@ impl PeerControlState {
         }
     }
 
-    async fn apply_cancel_push(&self, push_id: u64) -> std::result::Result<(), ConnectionClose> {
-        let inner = self.inner.lock().await;
-        let Some(max_push_id) = inner.max_push_id else {
-            return Err(ConnectionClose::new(
-                H3_ID_ERROR,
-                "received CANCEL_PUSH before MAX_PUSH_ID established push space",
-            ));
-        };
-        if push_id > max_push_id {
-            return Err(ConnectionClose::new(
-                H3_ID_ERROR,
-                format!(
-                    "received CANCEL_PUSH for push id {push_id} beyond MAX_PUSH_ID {max_push_id}"
-                ),
-            ));
-        }
-        Ok(())
+    fn apply_cancel_push(&self, push_id: u64) -> std::result::Result<(), ConnectionClose> {
+        // qpx-h3 never sends PUSH_PROMISE, so no push ID can be cancelled.
+        // MAX_PUSH_ID only grants a range; it does not establish that a push
+        // within that range was promised.
+        Err(ConnectionClose::new(
+            H3_ID_ERROR,
+            format!("received CANCEL_PUSH for unpromised push id {push_id}"),
+        ))
     }
 
     async fn apply_goaway(

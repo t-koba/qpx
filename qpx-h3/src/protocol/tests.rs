@@ -218,6 +218,32 @@ async fn control_state_enforces_max_push_id_monotonicity() {
     assert_eq!(err.code, H3_ID_ERROR);
 }
 
+#[tokio::test]
+async fn control_state_rejects_cancel_push_for_unpromised_id() {
+    let state = PeerControlState::default();
+    state
+        .handle_control_frame(FRAME_MAX_PUSH_ID, &[0x05], false)
+        .await
+        .unwrap();
+
+    // qpx never sends PUSH_PROMISE, so the client's grant does not make a
+    // cancellation refer to a push that exists.
+    let mut payload = &[0x04][..];
+    let err = state
+        .handle_control_frame_from_reader(&mut payload, FRAME_CANCEL_PUSH, 1, 128, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, H3_ID_ERROR);
+
+    // The frame still must contain exactly one varint before semantic checks.
+    let mut payload = &[0x04, 0x00][..];
+    let err = state
+        .handle_control_frame_from_reader(&mut payload, FRAME_CANCEL_PUSH, 2, 128, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, H3_FRAME_ERROR);
+}
+
 #[test]
 fn parse_priority_fields_combines_repeated_field_lines() {
     assert_eq!(parse_priority_fields(&http::HeaderMap::new()), None);
