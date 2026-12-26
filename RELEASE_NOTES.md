@@ -1,6 +1,6 @@
 ## HTTP proxying and traffic handling
 
-- HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including HTTPS/SVCB discovery and
+- HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   Address-pinned subrequests ignore Alt-Svc and reuse connections only for matching address lists.
   Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout. Cancelling an

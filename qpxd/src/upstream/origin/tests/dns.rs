@@ -627,7 +627,7 @@ async fn dns_discovery_follows_https_alias_mode_for_h3_endpoints() -> Result<()>
 }
 
 #[tokio::test]
-async fn dns_discovery_resolves_alias_service_mode_dot_owner_without_hints() -> Result<()> {
+async fn dns_discovery_orders_hints_and_resolves_dot_owner_after_alias() -> Result<()> {
     let mut answers = service_a_answers();
     answers.insert(
         ("service.example".to_string(), DNS_TYPE_HTTPS),
@@ -639,74 +639,64 @@ async fn dns_discovery_resolves_alias_service_mode_dot_owner_without_hints() -> 
             ipv4_hints: Vec::new(),
             ipv6_hints: Vec::new(),
             mandatory: Vec::new(),
-            ttl_secs: 2,
+            ttl_secs: 20,
         }],
     );
     answers.insert(
         ("alias.example".to_string(), DNS_TYPE_HTTPS),
-        vec![TestDnsRecord::Https {
-            priority: 1,
-            target: String::new(),
-            alpn: vec!["h3".to_string()],
-            port: Some(9443),
-            ipv4_hints: Vec::new(),
-            ipv6_hints: Vec::new(),
-            mandatory: Vec::new(),
-            ttl_secs: 4,
-        }],
-    );
-    answers.insert(
-        ("alias.example".to_string(), DNS_TYPE_A),
-        vec![TestDnsRecord::A {
-            addr: Ipv4Addr::new(127, 0, 0, 13),
-            ttl_secs: 30,
-        }],
-    );
-    answers.insert(("alias.example".to_string(), DNS_TYPE_AAAA), Vec::new());
-
-    let (endpoints, delay) = discover_with_h3(answers).await?;
-
-    assert_eq!(delay, Duration::from_secs(2));
-    assert_eq!(endpoints.len(), 2);
-    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.13:9443");
-    assert_eq!(endpoints[1].tls_server_name()?, "service.example");
-    Ok(())
-}
-
-#[tokio::test]
-async fn dns_discovery_orders_https_service_mode_by_priority() -> Result<()> {
-    let mut answers = service_a_answers();
-    answers.insert(
-        ("service.example".to_string(), DNS_TYPE_HTTPS),
         vec![
             TestDnsRecord::Https {
-                priority: 20,
-                target: String::new(),
-                alpn: vec!["h3".to_string()],
-                port: None,
-                ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 20)],
-                ipv6_hints: Vec::new(),
+                priority: 2,
+                target: "hinted.example".into(),
+                alpn: vec!["h3".into()],
+                port: Some(8443),
+                ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
+                ipv6_hints: vec!["2001:db8::12".parse()?],
                 mandatory: Vec::new(),
-                ttl_secs: 5,
+                ttl_secs: 10,
             },
             TestDnsRecord::Https {
                 priority: 1,
                 target: String::new(),
                 alpn: vec!["h3".to_string()],
-                port: None,
-                ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 11)],
+                port: Some(9443),
+                ipv4_hints: Vec::new(),
                 ipv6_hints: Vec::new(),
                 mandatory: Vec::new(),
-                ttl_secs: 5,
+                ttl_secs: 4,
             },
         ],
     );
+    answers.insert(
+        ("alias.example".to_string(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::new(127, 0, 0, 13),
+            ttl_secs: 3,
+        }],
+    );
+    answers.insert(
+        ("alias.example".to_string(), DNS_TYPE_AAAA),
+        vec![TestDnsRecord::Aaaa {
+            addr: "2001:db8::13".parse()?,
+            ttl_secs: 5,
+        }],
+    );
 
-    let (endpoints, _delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3(answers).await?;
 
-    assert_eq!(endpoints.len(), 3);
-    assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.11:443");
-    assert_eq!(endpoints[2].connect_authority(443)?, "127.0.0.20:443");
+    // The resolved dot owner's A record expires before either service or alias.
+    assert_eq!(delay, Duration::from_secs(3));
+    assert_eq!(endpoints.len(), 5);
+    for (endpoint, authority) in endpoints[1..].iter().zip([
+        "127.0.0.13:9443",
+        "[2001:db8::13]:9443",
+        "127.0.0.12:8443",
+        "[2001:db8::12]:8443",
+    ]) {
+        assert_eq!(endpoint.connect_authority(443)?, authority);
+        assert_eq!(endpoint.host_header_authority(443)?, "service.example:443");
+        assert_eq!(endpoint.tls_server_name()?, "service.example");
+    }
     Ok(())
 }
 
@@ -716,7 +706,7 @@ async fn dns_discovery_skips_https_rrs_with_unusable_mandatory_params() -> Resul
     // Unsupported key 65000, a mandatorily-required key that is absent (3),
     // and a self-reference (0) must each cause their record to be skipped;
     // the record mandating only the supported, present alpn key survives.
-    let hint = |last: u8, port: Option<u16>, mandatory: Vec<u16>| TestDnsRecord::Https {
+    let hint = |last: u8, port: Option<u16>, mandatory: Vec<u16>, ttl_secs| TestDnsRecord::Https {
         priority: 1,
         target: String::new(),
         alpn: vec!["h3".to_string()],
@@ -724,20 +714,21 @@ async fn dns_discovery_skips_https_rrs_with_unusable_mandatory_params() -> Resul
         ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, last)],
         ipv6_hints: Vec::new(),
         mandatory,
-        ttl_secs: 5,
+        ttl_secs,
     };
     answers.insert(
         ("service.example".to_string(), DNS_TYPE_HTTPS),
         vec![
-            hint(12, Some(9443), vec![65000]),
-            hint(13, None, vec![3]),
-            hint(14, Some(9443), vec![0]),
-            hint(15, Some(9443), vec![1]),
+            hint(12, Some(9443), vec![65000], 1),
+            hint(13, None, vec![3], 1),
+            hint(14, Some(9443), vec![0], 1),
+            hint(15, Some(9443), vec![1], 5),
         ],
     );
 
-    let (endpoints, _delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3(answers).await?;
 
+    assert_eq!(delay, Duration::from_secs(5)); // Skipped records cannot shorten the TTL.
     assert_eq!(endpoints.len(), 2);
     assert_eq!(endpoints[0].connect_authority(443)?, "127.0.0.10:443");
     assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.15:9443");
