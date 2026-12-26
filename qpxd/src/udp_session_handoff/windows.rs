@@ -64,7 +64,6 @@ pub(super) fn prepare_handoff(
                 .iter()
                 .map(|session| {
                     Ok(WindowsReversePassthroughSessionRestore {
-                        session_id: session.session_id,
                         socket: session.socket.try_clone().context(
                             "failed to clone reverse_edge passthrough udp session socket",
                         )?,
@@ -74,9 +73,6 @@ pub(super) fn prepare_handoff(
                         last_seen_ms: session.last_seen_ms,
                         bytes_in: session.bytes_in,
                         bytes_out: session.bytes_out,
-                        client_cid_len: session.client_cid_len,
-                        server_cid_len: session.server_cid_len,
-                        cids: session.cids.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -156,7 +152,6 @@ pub(super) fn finalize_handoff_for_child(
                 .iter()
                 .map(|session| {
                     Ok(PersistedReversePassthroughSessionRestore {
-                        session_id: session.session_id,
                         socket: duplicate_std_udp_socket_for_child(&session.socket, child_pid)?,
                         upstream_local_addr: session.upstream_local_addr,
                         upstream_peer_addr: session.upstream_peer_addr,
@@ -164,9 +159,6 @@ pub(super) fn finalize_handoff_for_child(
                         last_seen_ms: session.last_seen_ms,
                         bytes_in: session.bytes_in,
                         bytes_out: session.bytes_out,
-                        client_cid_len: session.client_cid_len,
-                        server_cid_len: session.server_cid_len,
-                        cids: session.cids.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

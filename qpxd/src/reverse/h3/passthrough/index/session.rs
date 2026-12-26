@@ -1,28 +1,21 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::relay_task::RelayTask;
 use tokio::net::UdpSocket;
 
-use crate::http3::cid_index::CidState;
-
-const TOUCH_COALESCE_MS: u64 = 1_000;
-
 pub(in crate::reverse::h3::passthrough) struct PassthroughSession {
-    pub(in crate::reverse::h3::passthrough) socket: Arc<UdpSocket>,
+    pub(in crate::reverse::h3::passthrough) socket: UdpSocket,
     pub(in crate::reverse::h3::passthrough) client_addr: SocketAddr,
     last_seen_ms: AtomicU64,
-    touch_queued_ms: AtomicU64,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
-    pub(in crate::reverse::h3::passthrough) cid_state: CidState,
     pub(in crate::reverse::h3::passthrough) relay_task: RelayTask,
 }
 
 impl PassthroughSession {
     pub(in crate::reverse::h3::passthrough) fn new(
-        socket: Arc<UdpSocket>,
+        socket: UdpSocket,
         client_addr: SocketAddr,
         seen_ms: u64,
         bytes_in: u64,
@@ -32,10 +25,8 @@ impl PassthroughSession {
             socket,
             client_addr,
             last_seen_ms: AtomicU64::new(seen_ms),
-            touch_queued_ms: AtomicU64::new(0),
             bytes_in: AtomicU64::new(bytes_in),
             bytes_out: AtomicU64::new(bytes_out),
-            cid_state: CidState::new(),
             relay_task: RelayTask::default(),
         }
     }
@@ -51,10 +42,6 @@ impl PassthroughSession {
 
     pub(in crate::reverse::h3::passthrough) fn last_seen_ms(&self) -> u64 {
         self.last_seen_ms.load(Ordering::Relaxed)
-    }
-
-    pub(in crate::reverse::h3::passthrough) fn should_queue_touch(&self, seen_ms: u64) -> bool {
-        should_queue_touch_at(&self.touch_queued_ms, seen_ms)
     }
 
     pub(in crate::reverse::h3::passthrough) fn try_reserve_upstream_bytes(
@@ -89,31 +76,4 @@ impl PassthroughSession {
     pub(in crate::reverse::h3::passthrough) fn bytes_out(&self) -> u64 {
         self.bytes_out.load(Ordering::Relaxed)
     }
-}
-
-pub(in crate::reverse::h3::passthrough) fn should_queue_touch_at(
-    touch_queued_ms: &AtomicU64,
-    seen_ms: u64,
-) -> bool {
-    let mut current = touch_queued_ms.load(Ordering::Relaxed);
-    loop {
-        if seen_ms <= current || seen_ms.saturating_sub(current) < TOUCH_COALESCE_MS {
-            return false;
-        }
-        match touch_queued_ms.compare_exchange(
-            current,
-            seen_ms,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return true,
-            Err(next) => current = next,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(in crate::reverse::h3::passthrough) struct SessionTouch {
-    pub(in crate::reverse::h3::passthrough) seen_ms: u64,
-    pub(in crate::reverse::h3::passthrough) session_id: u64,
 }

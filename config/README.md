@@ -49,6 +49,9 @@ without routes or TLS passthrough routes. `http3.passthrough_upstreams` accepts
 The relay resolves targets at startup and restarts on a target URL change.
 `passthrough_max_new_sessions_per_sec` counts setup attempts, including failed
 backend sends; a failed attempt does not evict an established session.
+Passthrough binds each upstream socket to one client address and port. A QUIC
+connection ID cannot move it to another address. `passthrough_idle_timeout_secs`
+counts inactivity in both directions.
 
 ### HTTP/3 response priority
 

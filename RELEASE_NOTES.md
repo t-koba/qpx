@@ -1,7 +1,10 @@
 ## HTTP proxying and traffic handling
 
 - HTTP/3 passthrough now relays to the configured named upstream URL, including after reload.
-  A backend UDP error no longer stops the listener. Failed session attempts count
+  Sessions stay bound to the client address and port, and client traffic keeps
+  them active even when the backend is silent. Upgrades can now transfer active
+  passthrough sockets on Windows. A backend UDP error no longer stops the listener.
+  Failed session attempts count
   toward the new-session rate limit. Use a dedicated edge with static upstreams; mixed routes and dynamic discovery are rejected.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
