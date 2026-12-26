@@ -19,6 +19,29 @@ use tracing::warn;
 mod connect_udp;
 pub(super) use connect_udp::*;
 
+// A capsule header and its payload share the relay's existing idle budget.
+// Never let Quinn implicitly finish a stream halfway through a capsule.
+async fn send_tunnel_data<const N: usize>(
+    send: &mut qpx_h3::RequestSendStream,
+    deadline: tokio::time::Instant,
+    parts: [Bytes; N],
+) -> Result<()> {
+    let write = async {
+        for part in parts {
+            if !part.is_empty() {
+                send.send_data(part).await?;
+            }
+        }
+        Ok(())
+    };
+    tokio::time::timeout_at(deadline, write)
+        .await
+        .unwrap_or_else(|_| {
+            send.abort_connect_stream();
+            Err(anyhow!("HTTP/3 tunnel DATA send timed out"))
+        })
+}
+
 pub(super) async fn relay_qpx_extended_connect_stream(
     downstream: qpx_h3::RequestStream,
     mut downstream_datagrams: Option<qpx_h3::StreamDatagrams>,
@@ -147,10 +170,8 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 downstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = downstream_capsules.take_next()? {
                     validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy)?;
-                    upstream_send.send_data(encode_capsule_header(capsule_type, payload.len())?).await?;
-                    if !payload.is_empty() {
-                        upstream_send.send_data(payload).await?;
-                    }
+                    let header = encode_capsule_header(capsule_type, payload.len())?;
+                    send_tunnel_data(&mut upstream_send, deadline.deadline(), [header, payload]).await?;
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
@@ -174,10 +195,8 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 upstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = upstream_capsules.take_next()? {
                     validate_connect_ip_capsule(capsule_type, &payload, &upstream_policy)?;
-                    downstream_send.send_data(encode_capsule_header(capsule_type, payload.len())?).await?;
-                    if !payload.is_empty() {
-                        downstream_send.send_data(payload).await?;
-                    }
+                    let header = encode_capsule_header(capsule_type, payload.len())?;
+                    send_tunnel_data(&mut downstream_send, deadline.deadline(), [header, payload]).await?;
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
@@ -197,8 +216,7 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                     datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut upstream_scratch)?;
                 } else {
                     let header = encode_datagram_capsule_header(payload.len())?;
-                    upstream_send.send_data(header).await?;
-                    upstream_send.send_data(payload).await?;
+                    send_tunnel_data(&mut upstream_send, deadline.deadline(), [header, payload]).await?;
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
@@ -217,8 +235,7 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                     datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut downstream_scratch)?;
                 } else {
                     let header = encode_datagram_capsule_header(payload.len())?;
-                    downstream_send.send_data(header).await?;
-                    downstream_send.send_data(payload).await?;
+                    send_tunnel_data(&mut downstream_send, deadline.deadline(), [header, payload]).await?;
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
@@ -274,17 +291,13 @@ pub(super) async fn relay_qpx_connect_ip_device(
                     if capsule_type == 0 {
                         let (_, offset) = decode_quic_varint(&payload)
                             .ok_or_else(|| anyhow!("CONNECT-IP capsule context is invalid"))?;
-                        device.send_packet(&payload[offset..]).await?;
+                        tokio::time::timeout_at(deadline.deadline(), device.send_packet(&payload[offset..])).await
+                            .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
                     } else if capsule_type == ADDRESS_REQUEST_CAPSULE {
                         let assignments = decode_ip_prefix_records(&payload, true)?;
                         let payload = qpx_http::connect_ip::encode_ip_prefix_records(&assignments)?;
-                        req_send
-                            .send_data(encode_capsule_header(
-                                ADDRESS_ASSIGN_CAPSULE,
-                                payload.len(),
-                            )?)
-                            .await?;
-                        req_send.send_data(Bytes::from(payload)).await?;
+                        let header = encode_capsule_header(ADDRESS_ASSIGN_CAPSULE, payload.len())?;
+                        send_tunnel_data(&mut req_send, deadline.deadline(), [header, Bytes::from(payload)]).await?;
                     }
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -302,7 +315,8 @@ pub(super) async fn relay_qpx_connect_ip_device(
                 validate_connect_ip_datagram(&payload, &downstream_policy)?;
                 let (_, offset) = decode_quic_varint(&payload)
                     .ok_or_else(|| anyhow!("CONNECT-IP datagram context is invalid"))?;
-                device.send_packet(&payload[offset..]).await?;
+                tokio::time::timeout_at(deadline.deadline(), device.send_packet(&payload[offset..])).await
+                    .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
             read = device.recv_packet(&mut packet), if !device_eof => {
@@ -327,8 +341,8 @@ pub(super) async fn relay_qpx_connect_ip_device(
                     sent = true;
                 }
                 if !sent {
-                    req_send.send_data(encode_datagram_capsule_header(payload.len())?).await?;
-                    req_send.send_data(payload).await?;
+                    let header = encode_datagram_capsule_header(payload.len())?;
+                    send_tunnel_data(&mut req_send, deadline.deadline(), [header, payload]).await?;
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }

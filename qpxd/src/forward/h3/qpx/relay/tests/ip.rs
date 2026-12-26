@@ -1,6 +1,52 @@
 use super::*;
 
 #[tokio::test]
+async fn connect_ip_stalled_capsule_write_resets_instead_of_finishing() -> Result<()> {
+    let (mut client, stream, _, server) = stream_pair().await?;
+    let (upstream, mut peer, _, upstream_server) = stream_pair().await?;
+    let send = async {
+        let payload = Bytes::from(vec![0; 8192]);
+        peer.send_data(encode_capsule_header(42, payload.len())?)
+            .await?;
+        peer.send_data(payload).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let relay = relay_qpx_connect_ip_stream_chained(ChainedConnectIpRelay {
+        downstream: stream,
+        downstream_datagrams: None,
+        upstream: upstream.request_stream,
+        upstream_datagrams: None,
+        downstream_policy: policy(),
+        upstream_policy: policy(),
+        max_capsule_buffer_bytes: 16384,
+        idle_timeout: RELAY_IDLE,
+    });
+    let (result, sent) = timeout(WAIT, async { tokio::join!(relay, send) }).await?;
+    sent?;
+    assert!(result.is_err());
+    // A prefix may already be buffered, but a clean EOF is never valid.
+    timeout(WAIT, async {
+        loop {
+            let result = client.request_stream.recv_data().await;
+            if !matches!(result, Ok(Some(_))) {
+                assert_eq!(reset_code(result), 0x10f, "H3_CONNECT_ERROR");
+                break;
+            }
+        }
+    })
+    .await?;
+    server.abort();
+    upstream_server.abort();
+    if let Some(task) = client.driver {
+        task.abort();
+    }
+    if let Some(task) = upstream.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn connect_ip_chained_capsule_eof_both_directions() -> Result<()> {
     for from_upstream in [false, true] {
         for residue in [&[][..], &[0x40], &[0, 0x40], &[0, 3, 0, 42]] {

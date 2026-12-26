@@ -95,15 +95,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                 }
                 if !sent {
                     let header = encode_datagram_capsule_context_header(payload_len)?;
-                    timeout(idle_timeout, req_send.send_data(header))
-                        .await
-                        .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP capsule send timed out"))??;
-                    timeout(
-                        idle_timeout,
-                        req_send.send_data(stream_payload),
-                    )
-                    .await
-                    .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP capsule payload send timed out"))??;
+                    send_tunnel_data(&mut req_send, idle_deadline.deadline(), [header, stream_payload]).await?;
                 }
                 idle_deadline
                     .as_mut()
@@ -180,9 +172,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                             bytes.len(),
                         )
                         .await?;
-                        timeout(idle_timeout, upstream_send.send_data(bytes))
-                            .await
-                            .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP upstream DATA send timed out"))??;
+                        send_tunnel_data(&mut upstream_send, idle_deadline.deadline(), [bytes]).await?;
                         idle_deadline
                             .as_mut()
                             .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -205,9 +195,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                             bytes.len(),
                         )
                         .await?;
-                        timeout(idle_timeout, downstream_send.send_data(bytes))
-                            .await
-                            .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP downstream DATA send timed out"))??;
+                        send_tunnel_data(&mut downstream_send, idle_deadline.deadline(), [bytes]).await?;
                         idle_deadline
                             .as_mut()
                             .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -250,12 +238,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 }
                 if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
-                    timeout(idle_timeout, upstream_send.send_data(header))
-                        .await
-                        .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP upstream capsule send timed out"))??;
-                    timeout(idle_timeout, upstream_send.send_data(fallback))
-                        .await
-                        .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP upstream capsule payload send timed out"))??;
+                    send_tunnel_data(&mut upstream_send, idle_deadline.deadline(), [header, fallback]).await?;
                 }
                 idle_deadline
                     .as_mut()
@@ -289,12 +272,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 }
                 if !sent {
                     let header = encode_datagram_capsule_header(fallback.len())?;
-                    timeout(idle_timeout, downstream_send.send_data(header))
-                        .await
-                        .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP downstream capsule send timed out"))??;
-                    timeout(idle_timeout, downstream_send.send_data(fallback))
-                        .await
-                        .map_err(|_| anyhow!("qpx-h3 CONNECT-UDP downstream capsule payload send timed out"))??;
+                    send_tunnel_data(&mut downstream_send, idle_deadline.deadline(), [header, fallback]).await?;
                 }
                 idle_deadline
                     .as_mut()

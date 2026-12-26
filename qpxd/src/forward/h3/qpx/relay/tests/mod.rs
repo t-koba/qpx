@@ -110,9 +110,12 @@ async fn stream_pair() -> Result<(
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(tls)?,
-    )));
+    let mut client_config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    // Keep backpressure tests small: an unread 8 KiB capsule cannot fit.
+    let mut transport = quinn::TransportConfig::default();
+    transport.stream_receive_window(4096u32.into());
+    client_config.transport_config(Arc::new(transport));
+    endpoint.set_default_client_config(client_config);
     let conn = timeout(WAIT, endpoint.connect(addr, "localhost")?).await??;
     let client = timeout(
         WAIT,
@@ -160,24 +163,33 @@ async fn send_fragmented(stream: &mut qpx_h3::RequestStream, bytes: &[u8]) -> Re
     Ok(())
 }
 
+fn reset_code(result: qpx_h3::H3Result<Option<Bytes>>) -> u64 {
+    let code = match result {
+        Err(qpx_h3::H3Error::Backend(err)) => match err.downcast_ref::<quinn::ReadError>() {
+            Some(quinn::ReadError::Reset(code)) => *code,
+            other => panic!("expected QUIC reset, got {other:?}"),
+        },
+        Err(qpx_h3::H3Error::Io(err)) => match err
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<quinn::ReadError>())
+        {
+            Some(quinn::ReadError::Reset(code)) => *code,
+            other => panic!("expected QUIC reset, got {other:?}"),
+        },
+        Err(qpx_h3::H3Error::Read(quinn::ReadError::Reset(code))) => code,
+        Err(qpx_h3::H3Error::ReadExact(quinn::ReadExactError::ReadError(
+            quinn::ReadError::Reset(code),
+        ))) => code,
+        other => panic!("expected stream reset, got {other:?}"),
+    };
+    u64::from(code)
+}
+
 async fn assert_completion(stream: &mut qpx_h3::RequestStream, malformed: bool) -> Result<()> {
     let result = timeout(WAIT, stream.recv_data()).await?;
     if malformed {
-        let code = match result {
-            Err(qpx_h3::H3Error::Io(err)) => match err
-                .get_ref()
-                .and_then(|e| e.downcast_ref::<quinn::ReadError>())
-            {
-                Some(quinn::ReadError::Reset(code)) => *code,
-                other => panic!("expected QUIC reset, got {other:?}"),
-            },
-            Err(qpx_h3::H3Error::Read(quinn::ReadError::Reset(code))) => code,
-            Err(qpx_h3::H3Error::ReadExact(quinn::ReadExactError::ReadError(
-                quinn::ReadError::Reset(code),
-            ))) => code,
-            other => panic!("expected stream reset, got {other:?}"),
-        };
-        assert_eq!(u64::from(code), 0x10e, "H3_MESSAGE_ERROR");
+        let code = reset_code(result);
+        assert_eq!(code, 0x10e, "H3_MESSAGE_ERROR");
     } else {
         assert!(result?.is_none());
     }
