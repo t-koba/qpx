@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn http_uri_to_http1_uri_preserves_absolute_request_target() {
-    let uri = "https://example.test/path?q=1"
-        .parse::<::http::Uri>()
-        .expect("valid URI");
-    let converted =
-        http_uri_to_http1_uri(&uri, "test URI").expect("valid HTTP/2 URI converts to HTTP/1 URI");
-    assert_eq!(converted, uri);
-}
-
-#[test]
 fn send_slice_cap_fair_shares_connection_window_and_preserves_single_stream_throughput() {
     // Fair-share slice cap, not a queue-ahead allowance: each stream reserves
     // at most this much window-backed capacity per slice.
