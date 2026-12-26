@@ -222,31 +222,32 @@ async fn module_absolute_requests_use_runtime_request_and_body_idle_timeouts() {
     }
 
     let runtime_config = RuntimeConfig {
-        upstream_http_timeout_ms: 250,
+        upstream_http_timeout_ms: 500,
         ..RuntimeConfig::default()
     };
     let context = module_test_context_for_runtime(
         module_test_runtime_with_config(runtime_config),
         Some("alice"),
     );
+    // Leave 200 ms per idle interval for cross-platform scheduling jitter.
     let bound = Duration::from_secs(2);
     for (head_delay, after_first, after_second, outcome) in [
         (
-            Duration::from_millis(400),
+            Duration::from_millis(700),
             Duration::ZERO,
             Duration::ZERO,
             Outcome::RequestTimeout,
         ),
         (
             Duration::ZERO,
-            Duration::from_millis(400),
+            Duration::from_millis(700),
             Duration::ZERO,
             Outcome::BodyIdleTimeout,
         ),
         (
             Duration::ZERO,
-            Duration::from_millis(150),
-            Duration::from_millis(150),
+            Duration::from_millis(300),
+            Duration::from_millis(300),
             Outcome::BodyOutlivesIdleLimit,
         ),
     ] {
