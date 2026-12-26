@@ -13,6 +13,7 @@
   Tunnel relays preserve fragmented HTTP/3 frames while reverse traffic or datagrams flow.
   Linux TUN and macOS utun tunnels wait for device readiness instead of failing on an idle read.
   CONNECT-IP and CONNECT-UDP capsule writes now share the tunnel idle deadline.
+  Windows Wintun waits no longer leave packet readers running after a tunnel closes.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1

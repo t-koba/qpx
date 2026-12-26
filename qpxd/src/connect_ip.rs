@@ -53,7 +53,9 @@ impl SystemIpDevice {
         set_nonblocking(&file)?;
         Ok(Self {
             name,
-            file: AsyncFd::new(file)?,
+            // SAFETY: AsyncFd owns this File exclusively. Its descriptor stays
+            // open and unchanged for the entire registration.
+            file: unsafe { AsyncFd::register(file) }.map_err(std::io::Error::from)?,
             read_frame: Vec::new(),
             framing,
         })
@@ -245,6 +247,11 @@ mod wintun {
     use super::*;
     use std::ffi::{c_char, c_void};
     use std::sync::Arc;
+    use tokio::sync::Notify;
+    use windows_sys::Win32::System::Threading::{
+        CloseThreadpoolWait, CreateThreadpoolWait, PTP_CALLBACK_INSTANCE, PTP_WAIT,
+        SetThreadpoolWait, WaitForThreadpoolWaitCallbacks,
+    };
 
     type Adapter = *mut c_void;
     type Session = *mut c_void;
@@ -267,14 +274,11 @@ mod wintun {
         fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
         fn FreeLibrary(module: Handle) -> i32;
         fn GetLastError() -> u32;
-        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     }
 
     const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
     const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
     const ERROR_NO_MORE_ITEMS: u32 = 259;
-    const WAIT_OBJECT_0: u32 = 0;
-    const INFINITE: u32 = u32::MAX;
 
     struct Api {
         module: Handle,
@@ -289,11 +293,6 @@ mod wintun {
         allocate_send_packet: AllocateSendPacket,
         send_packet: SendPacket,
     }
-
-    // SAFETY: Api contains an immutable module handle and function pointers from that module.
-    unsafe impl Send for Api {}
-    // SAFETY: Wintun documents these entry points as callable across threads.
-    unsafe impl Sync for Api {}
 
     impl Api {
         fn load(path: &str) -> Result<Self> {
@@ -346,10 +345,9 @@ mod wintun {
         session: Session,
     }
 
-    // SAFETY: Wintun adapter and session handles support concurrent reader/writer access.
+    // SAFETY: Wintun handles may move between threads. Only the owning
+    // device performs ring I/O, and the wait callback never accesses Inner.
     unsafe impl Send for Inner {}
-    // SAFETY: lifetime is synchronized by Arc and destruction occurs after the final reference.
-    unsafe impl Sync for Inner {}
 
     impl Drop for Inner {
         fn drop(&mut self) {
@@ -362,15 +360,88 @@ mod wintun {
         }
     }
 
+    // One reusable wait per device. A cancelled select arm leaves
+    // the registration and any notification intact, not a detached reader.
+    struct ReadWait {
+        wait: PTP_WAIT,
+        ready: Arc<Notify>,
+        armed: bool,
+    }
+
+    impl ReadWait {
+        fn new() -> Result<Self> {
+            unsafe extern "system" fn wake(
+                _: PTP_CALLBACK_INSTANCE,
+                context: *mut c_void,
+                _: PTP_WAIT,
+                _: u32,
+            ) {
+                // SAFETY: Drop drains all callbacks before releasing the Arc.
+                unsafe { &*context.cast::<Notify>() }.notify_one();
+            }
+            let ready = Arc::new(Notify::new());
+            // SAFETY: the callback borrows the stable Notify allocation and
+            // uses the default Windows thread pool.
+            let wait = unsafe {
+                CreateThreadpoolWait(
+                    Some(wake),
+                    Arc::as_ptr(&ready).cast_mut().cast(),
+                    std::ptr::null(),
+                )
+            };
+            if wait == 0 {
+                return Err(std::io::Error::last_os_error()).context("create Wintun read wait");
+            }
+            Ok(Self {
+                wait,
+                ready,
+                armed: false,
+            })
+        }
+
+        // SAFETY: the event must remain live until this wait is dropped.
+        unsafe fn arm(&mut self, event: Handle) -> Result<()> {
+            if event.is_null() {
+                return Err(std::io::Error::last_os_error()).context("get Wintun read event");
+            }
+            if !self.armed {
+                // SAFETY: the session owns this event until after ReadWait is dropped.
+                unsafe { SetThreadpoolWait(self.wait, event, std::ptr::null()) };
+                self.armed = true;
+            }
+            Ok(())
+        }
+
+        async fn notified(&mut self) {
+            self.ready.notified().await;
+            self.armed = false;
+        }
+    }
+
+    impl Drop for ReadWait {
+        fn drop(&mut self) {
+            // SAFETY: disarm, cancel pending callbacks and join running ones
+            // before releasing either the callback context or the session.
+            unsafe {
+                SetThreadpoolWait(self.wait, std::ptr::null_mut(), std::ptr::null());
+                WaitForThreadpoolWaitCallbacks(self.wait, 1);
+                CloseThreadpoolWait(self.wait);
+            }
+        }
+    }
+
     pub(crate) struct SystemIpDevice {
         name: String,
-        inner: Arc<Inner>,
+        // Field order: stop waiting before Wintun closes the event.
+        read: ReadWait,
+        inner: Inner,
     }
 
     impl SystemIpDevice {
         pub(crate) fn open(name: Option<&str>, dll: Option<&str>) -> Result<Self> {
             let name = name.ok_or_else(|| anyhow!("Wintun adapter name is required"))?;
             let dll = dll.ok_or_else(|| anyhow!("absolute wintun_dll path is required"))?;
+            let read = ReadWait::new()?;
             let api = Api::load(dll)?;
             let wide_name = wide(name);
             // SAFETY: wide_name is NUL-terminated and api remains loaded for the call.
@@ -399,11 +470,12 @@ mod wintun {
             }
             Ok(Self {
                 name: name.to_owned(),
-                inner: Arc::new(Inner {
+                read,
+                inner: Inner {
                     api,
                     adapter,
                     session,
-                }),
+                },
             })
         }
 
@@ -412,46 +484,47 @@ mod wintun {
         }
 
         pub(crate) async fn recv_packet(&mut self, output: &mut [u8]) -> Result<usize> {
-            let inner = self.inner.clone();
-            let packet = tokio::task::spawn_blocking(move || receive(&inner)).await??;
-            if packet.len() > output.len() {
-                return Err(anyhow!("Wintun packet exceeds receive buffer"));
+            loop {
+                if let Some(len) = receive(&self.inner, output)? {
+                    return Ok(len);
+                }
+                // SAFETY: the session owns the event and outlives the wait.
+                unsafe {
+                    self.read
+                        .arm((self.inner.api.get_read_wait_event)(self.inner.session))?;
+                }
+                self.read.notified().await;
             }
-            output[..packet.len()].copy_from_slice(&packet);
-            Ok(packet.len())
         }
 
         pub(crate) async fn send_packet(&mut self, packet: &[u8]) -> Result<()> {
-            let inner = self.inner.clone();
-            let packet = packet.to_vec();
-            tokio::task::spawn_blocking(move || send(&inner, &packet)).await??;
-            Ok(())
+            // Wintun allocates from a ring and reports overflow without waiting.
+            send(&self.inner, packet)
         }
     }
 
-    fn receive(inner: &Inner) -> Result<Vec<u8>> {
-        loop {
-            let mut size = 0u32;
-            // SAFETY: session is live and size points to writable storage for the packet length.
-            let packet = unsafe { (inner.api.receive_packet)(inner.session, &mut size) };
-            if !packet.is_null() {
-                // SAFETY: Wintun returned packet with exactly size readable bytes.
-                let bytes = unsafe { std::slice::from_raw_parts(packet, size as usize) }.to_vec();
-                // SAFETY: packet belongs to this session and is released exactly once after copying.
-                unsafe { (inner.api.release_receive_packet)(inner.session, packet) };
-                return Ok(bytes);
+    fn receive(inner: &Inner, output: &mut [u8]) -> Result<Option<usize>> {
+        let mut size = 0u32;
+        // SAFETY: session is live and size points to writable storage.
+        let packet = unsafe { (inner.api.receive_packet)(inner.session, &mut size) };
+        if packet.is_null() {
+            // SAFETY: GetLastError is read immediately after failure.
+            if unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS {
+                return Ok(None);
             }
-            // SAFETY: GetLastError has no pointer preconditions and is read immediately after failure.
-            if unsafe { GetLastError() } != ERROR_NO_MORE_ITEMS {
-                return Err(std::io::Error::last_os_error()).context("receive Wintun packet");
-            }
-            // SAFETY: session is live and owns its read-wait event.
-            let event = unsafe { (inner.api.get_read_wait_event)(inner.session) };
-            // SAFETY: non-null event remains live while the session Arc is held.
-            if event.is_null() || unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
-                return Err(std::io::Error::last_os_error()).context("wait for Wintun packet");
-            }
+            return Err(std::io::Error::last_os_error()).context("receive Wintun packet");
         }
+        let size = size as usize;
+        let result = if let Some(dst) = output.get_mut(..size) {
+            // SAFETY: packet has size readable bytes until released below.
+            dst.copy_from_slice(unsafe { std::slice::from_raw_parts(packet, size) });
+            Ok(Some(size))
+        } else {
+            Err(anyhow!("Wintun packet exceeds receive buffer"))
+        };
+        // SAFETY: release this session's packet exactly once, including on overflow.
+        unsafe { (inner.api.release_receive_packet)(inner.session, packet) };
+        result
     }
 
     fn send(inner: &Inner, packet: &[u8]) -> Result<()> {
@@ -466,6 +539,36 @@ mod wintun {
             std::ptr::copy_nonoverlapping(packet.as_ptr(), target, packet.len());
             (inner.api.send_packet)(inner.session, target);
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn read_wait_survives_cancelled_select_and_rearms() -> Result<()> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+
+        // SAFETY: unnamed auto-reset event, initially unsignalled.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!event.is_null());
+        // SAFETY: ownership transfers once, and the event outlives read.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let mut read = ReadWait::new()?;
+        for _ in 0..2 {
+            // SAFETY: the event is held until after the wait is dropped.
+            unsafe {
+                read.arm(event.as_raw_handle())?;
+            }
+            assert!(futures_util::FutureExt::now_or_never(read.notified()).is_none());
+            // SAFETY: the event is live and writable.
+            assert_ne!(unsafe { SetEvent(event.as_raw_handle()) }, 0);
+            tokio::time::timeout(std::time::Duration::from_secs(5), read.notified()).await?;
+        }
+        // SAFETY: exercise shutdown with an outstanding unsignalled wait.
+        unsafe {
+            read.arm(event.as_raw_handle())?;
+        }
+        drop(read);
         Ok(())
     }
 
