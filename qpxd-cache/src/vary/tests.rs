@@ -234,9 +234,34 @@ fn content_length_obs_text_in_any_occurrence_refuses_store_and_hit() {
 }
 
 #[test]
-fn persisted_selectors_keep_wire_format_keys_and_matching_after_restart() {
+fn persisted_metadata_never_contains_literal_vary_values() {
     use crate::types::{decode_cached_response_metadata, encode_cached_response_metadata};
-    use sha2::Digest as _;
+    const SECRET: &str = "Bearer super-secret-token-value";
+    let headers = header_map(&[("authorization", vec![SECRET.as_bytes().to_vec()])]);
+    let fields = vec!["authorization".to_string()];
+    let selectors = vary_values_from_request_headers(headers.view(), &fields).unwrap();
+    let mut envelope = envelope_with(selectors.clone());
+    envelope.vary_headers = fields;
+    let wire = encode_cached_response_metadata(&envelope).unwrap();
+    let wire_text = String::from_utf8_lossy(&wire);
+    assert!(
+        !wire_text.contains(SECRET),
+        "persisted metadata leaked a literal Vary value"
+    );
+    let restarted = decode_cached_response_metadata(wire.into()).unwrap();
+    assert_eq!(restarted.vary_values, selectors);
+    assert_eq!(
+        variant_storage_key("primary", &restarted.vary_values),
+        variant_storage_key("primary", &selectors)
+    );
+    assert!(matches_vary(headers.view(), None, &restarted));
+    let other = header_map(&[("authorization", vec![b"Bearer other-token".to_vec()])]);
+    assert!(!matches_vary(other.view(), None, &restarted));
+}
+
+#[test]
+fn persisted_selectors_keep_matching_and_variant_keys_after_restart() {
+    use crate::types::{decode_cached_response_metadata, encode_cached_response_metadata};
     for values in [
         vec![],
         vec![""],
@@ -256,51 +281,27 @@ fn persisted_selectors_keep_wire_format_keys_and_matching_after_restart() {
         selectors.push(("@query-content".to_owned(), "digest-a".to_owned().into()));
         let mut envelope = envelope_with(selectors.clone());
         envelope.vary_headers = fields;
-        let encoded = if values.is_empty() {
-            "\x00".to_owned()
-        } else {
-            format!(
-                "\x01{}",
-                values
-                    .iter()
-                    .map(|v| v.trim())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        };
-        // Historical storage is a list of pairs of plain strings, not a tagged token.
-        let legacy = vec![
-            ("content-length".to_owned(), encoded),
-            ("x-tenant".to_owned(), "\x01a=b|c".to_owned()),
-            ("@query-content".to_owned(), "digest-a".to_owned()),
-        ];
-        assert_eq!(
-            serde_json::to_vec(&selectors).unwrap(),
-            serde_json::to_vec(&legacy).unwrap()
-        );
-        let raw = legacy
-            .iter()
-            .map(|(name, value)| format!("{name}={value}|"))
-            .collect::<String>();
-        let legacy_key = format!(
-            "obj:primary:{}",
-            crate::hash::hex_lower(&sha2::Sha256::digest(raw.as_bytes()))
-        );
-        assert_eq!(variant_storage_key("primary", &selectors), legacy_key);
+        let key = variant_storage_key("primary", &selectors);
         let wire = encode_cached_response_metadata(&envelope).unwrap();
+        // Persisted selectors are digests: the literal selecting values,
+        // including the synthetic query digest text, never reach the wire.
+        let wire_text = String::from_utf8_lossy(&wire);
+        assert!(!wire_text.contains("a=b|c"), "literal Vary value persisted");
+        assert!(
+            !wire_text.contains("digest-a"),
+            "literal synthetic selector persisted"
+        );
         let restarted = decode_cached_response_metadata(wire.clone().into()).unwrap();
         assert_eq!(restarted.vary_values, selectors);
         assert_eq!(encode_cached_response_metadata(&restarted).unwrap(), wire);
-        assert_eq!(
-            variant_storage_key("primary", &restarted.vary_values),
-            legacy_key
-        );
+        assert_eq!(variant_storage_key("primary", &restarted.vary_values), key);
         assert!(matches_vary(headers.view(), Some("digest-a"), &restarted));
         assert!(!matches_vary(headers.view(), Some("digest-b"), &restarted));
         assert!(!matches_vary(headers.view(), None, &restarted));
     }
     assert_eq!(variant_storage_key("primary", &[]), "obj:primary:default");
-    // Historical unsentinelled empty selectors must still miss, not mean absence.
+    // An unsentinelled empty selector hashes differently from absence and
+    // must still miss, never mean "absent".
     let legacy_empty = envelope_with(vec![("content-length".to_owned(), String::new().into())]);
     assert!(!matches_vary(
         qpx_core::http_message::Headers::new().view(),

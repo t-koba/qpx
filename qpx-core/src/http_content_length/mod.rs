@@ -298,19 +298,24 @@ pub enum HeaderTextSelection {
     Present(String),
 }
 
-/// An opaque, literal `Vary` selector, including for Content-Length.
+/// An opaque `Vary` selector, including for Content-Length.
 ///
-/// Equality uses the existing cache encoding: absence is `\x00`, presence is
-/// `\x01` followed by individually trimmed, comma-joined occurrences. This is
-/// deliberately not the numeric framing interpretation (`05` differs from `5`).
-/// All fields use this type so deserializing a persisted Content-Length selector
-/// cannot accidentally restore it as an ordinary, publicly readable string.
+/// The canonical selection text — absence `\x00`, presence `\x01` followed by
+/// individually trimmed, comma-joined occurrences — is immediately reduced to its
+/// SHA-256 hex digest, and only that digest is retained, compared, serialized, or
+/// hashed into variant keys. Persisting a selector never persists the selecting
+/// request value, whatever field an origin varied on, including a credential-bearing
+/// one. Equality is therefore equality of the canonical text under a fixed digest,
+/// and remains deliberately not the numeric framing interpretation (`05` differs
+/// from `5`), because the canonical text still distinguishes them before hashing.
 ///
-/// Serde is the explicit persistence boundary and retains the historical string
-/// wire format. Ordinary consumers can clone, compare and derive a variant digest,
-/// but cannot read the text. Debug is redacted, and there is deliberately no Hash
-/// implementation: a caller-supplied hasher could observe the input bytes.
-/// This only encapsulates Vary selection, not other HeaderView policy APIs.
+/// Serde is the explicit persistence boundary and carries only the digest string.
+/// Deserialization restores a stored digest verbatim; text not produced by a
+/// constructor will not match any constructed selector. Ordinary consumers can
+/// clone, compare and derive a variant digest, but cannot read the text. Debug is
+/// redacted, and there is deliberately no Hash implementation: a caller-supplied
+/// hasher could observe the input bytes. This only encapsulates Vary selection,
+/// not other HeaderView policy APIs.
 ///
 /// External consumers (including the cache crate) cannot access the field:
 /// ```compile_fail,E0616
@@ -344,18 +349,33 @@ impl std::fmt::Debug for VarySelector {
     }
 }
 
-/// Accept caller-owned text (for example a synthetic selector or a persistence
-/// fixture) without providing the reverse conversion.
+/// Accept caller-owned canonical selector text (for example a synthetic selector
+/// or a persistence fixture) and immediately reduce it to its SHA-256 hex digest,
+/// without providing the reverse conversion. The canonical text is the same
+/// selection encoding [`HeaderView::vary_selector`] builds, so a fixture written
+/// with a leading `\x01` for presence matches the corresponding request selection.
 impl From<String> for VarySelector {
     fn from(value: String) -> Self {
-        Self(value)
+        Self(selector_digest(value.as_bytes()))
     }
 }
 
+/// The one reduction every selector construction shares: fixed SHA-256, hex form.
+fn selector_digest(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
 impl VarySelector {
-    /// Hash the historical `name=value|` stream with a fixed SHA-256 algorithm.
-    /// The digest, not a caller-supplied hasher, crosses the ownership boundary.
-    /// Keeping the original stream preserves existing variant storage keys.
+    /// Hash the `name=value|` stream with a fixed SHA-256 algorithm. Every value
+    /// is already a fixed-length digest, so field boundaries in the stream are
+    /// unambiguous. The digest, not a caller-supplied hasher, crosses the
+    /// ownership boundary.
     pub fn variant_digest(values: &[(String, Self)]) -> [u8; 32] {
         use sha2::Digest as _;
         let mut hasher = sha2::Sha256::new();
@@ -394,8 +414,8 @@ impl<'a> HeaderView<'a> {
     pub fn vary_selector(&self, name: &str) -> Option<VarySelector> {
         match self.joined_text_inner(name) {
             HeaderTextSelection::Unrepresentable => None,
-            HeaderTextSelection::Absent => Some(VarySelector("\x00".to_owned())),
-            HeaderTextSelection::Present(value) => Some(VarySelector(format!("\x01{value}"))),
+            HeaderTextSelection::Absent => Some(VarySelector::from("\x00".to_owned())),
+            HeaderTextSelection::Present(value) => Some(VarySelector::from(format!("\x01{value}"))),
         }
     }
 

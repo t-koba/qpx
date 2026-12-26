@@ -226,7 +226,7 @@ struct CachedResponseMetadata {
     ignore_cdn_cache_control: bool,
 }
 
-pub(crate) const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x03";
+pub(crate) const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x04";
 
 pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Result<Vec<u8>> {
     let metadata = CachedResponseMetadata {

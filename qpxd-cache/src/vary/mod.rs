@@ -51,11 +51,11 @@ pub fn vary_values_from_request_headers(
 /// fail-closed: no store and no hit.
 ///
 /// The encoding distinguishes absence from any present value (including
-/// present-empty), per RFC 9111 section 4.1: absence encodes as a lone
-/// `\x00`, while any present value list encodes as `\x01` followed by the
-/// comma-joined trimmed values. `\x00`/`\x01` never appear in `to_str`
-/// output (visible ASCII only), so the sentinel cannot collide with a real
-/// value, nor with legacy `""` entries (which now safely miss).
+/// present-empty), per RFC 9111 section 4.1: the canonical text is `\x00` for
+/// absence and `\x01` followed by the comma-joined trimmed values for presence,
+/// immediately reduced to a SHA-256 digest by `VarySelector` construction. Only
+/// that digest is ever retained or persisted, so a varied-on credential field
+/// never writes its literal value into cache metadata.
 pub fn request_header_values(headers: OwnedHeaderView<'_>, name: &str) -> Option<VarySelector> {
     headers.vary_selector(name)
 }

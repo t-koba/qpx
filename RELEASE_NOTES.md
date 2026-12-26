@@ -9,7 +9,7 @@
 
 ## Caching, routing, and TLS
 
-- The cache supports reusable partial responses, origin-declared `No-Vary-Search`, and opt-in Cache Groups. Revalidation, range and conditional requests, stale fallbacks, and list-valued `Age` fields follow HTTP freshness semantics more consistently.
+- The cache supports reusable partial responses, origin-declared `No-Vary-Search`, and opt-in Cache Groups. Revalidation, range and conditional requests, stale fallbacks, and list-valued `Age` fields follow HTTP freshness semantics more consistently. Request fields an origin varies on are matched by digest only, so cached metadata never stores their literal values.
 - Reverse routing adds configurable load balancing, gradual slow start, bounded retries, and optional peer-relative ejection. HTTP readiness checks can probe HTTP/3 origins; connection lifetimes, DNS staleness, and pool capacity are configurable.
 - TLS 1.3 clients offer hybrid X25519 and ML-KEM-768 key exchange alongside classical compatibility. ACME follows renewal information from the CA, certificate compression and bounded DNS hooks are available, and `qpxf` supports nonpersistent FastCGI.
 
@@ -23,5 +23,6 @@
 
 - When ACME is enabled, set `acme.directory_url` to the intended CA directory; the `staging` setting is no longer supported.
 - For a shared disk cache, stop all writers and restart against a fresh cache root; legacy decimal stripe pins are rejected.
+- Cache entries written by earlier versions are ignored after upgrade and refill normally; no cache migration is needed.
 
 See `config/README.md` and the topic guides in `docs/` for configuration details and protocol behavior.

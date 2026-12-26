@@ -24,16 +24,17 @@ fn content_length_vary_selection_is_opaque_and_generic_text_is_closed() {
         for name in ["content-length", "Content-Length", "CoNtEnT-LeNgTh"] {
             assert_eq!(view.joined_text(name), HeaderTextSelection::Unrepresentable);
             let selector = view.vary_selector(name).unwrap();
-            assert_eq!(selector.0, expected);
+            // Only the digest of the canonical text is retained: the same
+            // canonical input through the constructor selects identically,
+            // and the stored form is a 64-hex-digit digest, never the text.
+            assert_eq!(selector, VarySelector::from(expected.clone()));
+            assert_eq!(selector.0.len(), 64);
+            assert!(selector.0.bytes().all(|b| b.is_ascii_hexdigit()));
             assert_eq!(format!("{selector:?}"), "VarySelector([redacted])");
-            // Serde is intentionally the persistence escape, not a text accessor.
+            // Serde carries only that digest and restores it verbatim.
+            let wire = serde_json::to_string(&selector).unwrap();
             assert_eq!(
-                serde_json::to_string(&selector).unwrap(),
-                serde_json::to_string(&expected).unwrap()
-            );
-            assert_eq!(
-                serde_json::from_str::<VarySelector>(&serde_json::to_string(&expected).unwrap())
-                    .unwrap(),
+                serde_json::from_str::<VarySelector>(&wire).unwrap(),
                 selector
             );
         }
