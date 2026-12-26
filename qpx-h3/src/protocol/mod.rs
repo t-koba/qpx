@@ -22,7 +22,7 @@ pub use control::{PriorityUpdates, StreamPriority};
 #[cfg(test)]
 pub(crate) use settings::decode_settings_frame;
 pub(crate) use settings::{PeerSettings, decode_settings_frame_from_reader};
-pub(crate) use uni_stream::{UniStreamLimits, consume_peer_uni_stream, stop_recv_with_code};
+pub(crate) use uni_stream::spawn_uni_driver;
 
 /// Opens the three HTTP/3 critical unidirectional streams and sends SETTINGS.
 pub(crate) async fn open_critical_streams(

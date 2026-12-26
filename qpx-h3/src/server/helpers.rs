@@ -1,18 +1,12 @@
 use super::{Protocol, Settings};
 use crate::H3Result as Result;
-use crate::protocol::{ConnectionClose, FRAME_DATA, FRAME_HEADERS, read_varint, write_frame};
+use crate::protocol::{FRAME_DATA, FRAME_HEADERS, read_varint, write_frame};
 use crate::qpack::encode_response_head;
 use crate::transport::RequestStreamConfig;
 use anyhow::anyhow;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
-use tracing::warn;
-
-pub(super) fn close_connection(conn: &quinn::Connection, close: ConnectionClose) {
-    warn!(code = close.code, message = %close.message, "qpx-h3 closing connection");
-    crate::protocol::close_quic_connection(conn, &close);
-}
 
 pub(super) async fn read_known_frame_len(
     recv: &mut quinn::RecvStream,

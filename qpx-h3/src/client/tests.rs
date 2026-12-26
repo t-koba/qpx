@@ -62,14 +62,10 @@ async fn raw_response_session(
             .await
             .ok_or_else(|| anyhow!("raw HTTP/3 peer closed before accepting"))?;
         let connection = incoming.await?;
-        let mut control = connection.open_uni().await?;
+        // The peer may open both QPACK streams before sending SETTINGS,
+        // even when the client allows only one concurrent request.
         let mut stream_type = Vec::new();
-        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_CONTROL);
-        control.write_all(&stream_type).await?;
-        write_frame(&mut control, FRAME_SETTINGS, &[]).await?;
-
         let mut encoder = connection.open_uni().await?;
-        stream_type.clear();
         crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_ENCODER);
         encoder.write_all(&stream_type).await?;
 
@@ -77,6 +73,12 @@ async fn raw_response_session(
         stream_type.clear();
         crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_DECODER);
         decoder.write_all(&stream_type).await?;
+
+        let mut control = connection.open_uni().await?;
+        stream_type.clear();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_CONTROL);
+        control.write_all(&stream_type).await?;
+        write_frame(&mut control, FRAME_SETTINGS, &[]).await?;
 
         let (mut send, _recv) = connection.accept_bi().await?;
         send.write_all(&response_frames).await?;
@@ -91,7 +93,11 @@ async fn raw_response_session(
     let session = ClientSession::new(
         client,
         connection.clone(),
-        Settings::default(),
+        Settings {
+            max_concurrent_streams_per_connection: 1,
+            max_concurrent_uni_streams: 3,
+            ..Default::default()
+        },
         TEST_TIMEOUT,
     )
     .await?;

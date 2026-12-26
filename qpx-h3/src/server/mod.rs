@@ -13,15 +13,13 @@ use connection::{
 use scheduler::AdmissionQueue;
 
 use crate::H3Result as Result;
-use crate::protocol::{
-    PeerControlState, PriorityUpdates, UniStreamLimits, consume_peer_uni_stream,
-};
+use crate::protocol::{PeerControlState, PriorityUpdates, spawn_uni_driver};
 use crate::qpack::{
     DEFAULT_DYNAMIC_TABLE_CAPACITY, DEFAULT_ENCODER_STREAM_BUFFER_BYTES,
     DEFAULT_MAX_BLOCKED_STREAMS, QpackConnection,
 };
 use crate::transport::{DatagramDispatch, RequestStream, StreamDatagrams};
-use helpers::{close_connection, extract_peer_certificates, extract_tls_sni, send_simple_response};
+use helpers::{extract_peer_certificates, extract_tls_sni, send_simple_response};
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -84,7 +82,7 @@ pub struct Settings {
     pub max_request_body_bytes: usize,
     /// Maximum concurrent request streams.
     pub max_concurrent_streams_per_connection: usize,
-    /// Maximum concurrent unidirectional streams accepted from the peer.
+    /// Maximum concurrent unidirectional streams accepted from the peer (minimum three).
     pub max_concurrent_uni_streams: usize,
     /// Read timeout.
     pub read_timeout: Duration,
@@ -101,10 +99,6 @@ pub struct Settings {
     /// Opt-in total downstream connection lifetime. `None` (default) leaves
     /// behavior unchanged: no timers are armed.
     pub max_connection_duration: Option<Duration>,
-}
-
-fn uni_stream_capacity(settings: &Settings) -> usize {
-    settings.max_concurrent_uni_streams.max(1)
 }
 
 impl Default for Settings {
@@ -245,39 +239,13 @@ pub async fn serve_connection<H: RequestHandler>(
         });
     }
 
-    let uni_conn = connection.clone();
-    let uni_qpack = qpack.clone();
-    let uni_control_state = control_state.clone();
-    let max_control_frame_payload_bytes = settings.max_control_frame_payload_bytes;
-    let uni_read_timeout = settings.read_timeout;
-    let uni_stream_semaphore = Arc::new(Semaphore::new(uni_stream_capacity(&settings)));
-    tokio::spawn(async move {
-        loop {
-            let recv = match uni_conn.accept_uni().await {
-                Ok(recv) => recv,
-                Err(_) => break,
-            };
-            let permit = match uni_stream_semaphore.clone().acquire_owned().await {
-                Ok(permit) => permit,
-                Err(_) => break,
-            };
-            let qpack = uni_qpack.clone();
-            let conn = uni_conn.clone();
-            let control_state = uni_control_state.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                let limits = UniStreamLimits {
-                    max_control_frame_payload_bytes,
-                    read_timeout: uni_read_timeout,
-                };
-                if let Err(err) =
-                    consume_peer_uni_stream(recv, qpack, control_state, limits, false).await
-                {
-                    close_connection(&conn, err);
-                }
-            });
-        }
-    });
+    spawn_uni_driver(
+        connection.clone(),
+        qpack.clone(),
+        control_state.clone(),
+        &settings,
+        false,
+    );
 
     let max_streams = settings.max_concurrent_streams_per_connection.max(1);
     let request_semaphore = Arc::new(Semaphore::new(max_streams));

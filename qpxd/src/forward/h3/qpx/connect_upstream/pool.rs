@@ -120,14 +120,7 @@ impl QpxH3UpstreamSessionPool {
         };
 
         let max_inflight_streams_per_session = limits.max_inflight_streams_per_connection();
-        let session = match connect_qpx_h3_upstream_session(
-            key,
-            trust,
-            timeout_dur,
-            deadline,
-            max_inflight_streams_per_session,
-        )
-        .await
+        let session = match connect_qpx_h3_upstream_session(key, trust, timeout_dur, deadline).await
         {
             Ok(session) => session,
             Err(err) => {
@@ -184,7 +177,6 @@ async fn connect_qpx_h3_upstream_session(
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
     deadline: Instant,
-    max_inflight_streams_per_session: usize,
 ) -> Result<qpx_h3::ClientSession> {
     let addresses: Vec<std::net::SocketAddr> = if let Some(address) = key.address {
         vec![address]
@@ -217,7 +209,7 @@ async fn connect_qpx_h3_upstream_session(
     qpx_h3::ClientSession::new(
         endpoint,
         connection,
-        qpx_h3_upstream_session_settings(key, timeout_dur, max_inflight_streams_per_session),
+        qpx_h3_upstream_session_settings(key, timeout_dur),
         timeout_dur,
     )
     .await
@@ -227,13 +219,11 @@ async fn connect_qpx_h3_upstream_session(
 fn qpx_h3_upstream_session_settings(
     key: &QpxH3UpstreamSessionKey,
     timeout_dur: Duration,
-    max_inflight_streams_per_session: usize,
 ) -> qpx_h3::Settings {
     qpx_h3::Settings {
         enable_extended_connect: true,
         enable_datagram: key.enable_datagram,
         max_request_body_bytes: 16 * 1024 * 1024,
-        max_concurrent_streams_per_connection: max_inflight_streams_per_session,
         read_timeout: timeout_dur,
         ..Default::default()
     }

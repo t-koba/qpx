@@ -21,11 +21,52 @@ use crate::qpack::QpackConnection;
 
 /// Bounds one peer unidirectional stream handler.
 #[derive(Clone, Copy)]
-pub(crate) struct UniStreamLimits {
+struct UniStreamLimits {
     /// Largest control frame payload accepted from the peer.
-    pub(crate) max_control_frame_payload_bytes: usize,
+    max_control_frame_payload_bytes: usize,
     /// How long one read may take before the connection is closed.
-    pub(crate) read_timeout: Duration,
+    read_timeout: Duration,
+}
+
+/// Apply backpressure before accepting more peer streams, never rejecting
+/// a critical stream just because request concurrency is exhausted.
+pub(crate) fn spawn_uni_driver(
+    connection: quinn::Connection,
+    qpack: QpackConnection,
+    control_state: PeerControlState,
+    settings: &crate::Settings,
+    endpoint_is_client: bool,
+) -> tokio::task::JoinHandle<()> {
+    use tokio::sync::Semaphore;
+    // RFC 9114 §6.2: control, QPACK encoder and QPACK decoder.
+    let capacity = settings
+        .max_concurrent_uni_streams
+        .clamp(3, Semaphore::MAX_PERMITS);
+    let permits = std::sync::Arc::new(Semaphore::new(capacity));
+    let limits = UniStreamLimits {
+        max_control_frame_payload_bytes: settings.max_control_frame_payload_bytes,
+        read_timeout: settings.read_timeout,
+    };
+    tokio::spawn(async move {
+        while let Ok(permit) = permits.clone().acquire_owned().await {
+            let Ok(recv) = connection.accept_uni().await else {
+                break;
+            };
+            let qpack = qpack.clone();
+            let conn = connection.clone();
+            let control_state = control_state.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(err) =
+                    consume_peer_uni_stream(recv, qpack, control_state, limits, endpoint_is_client)
+                        .await
+                {
+                    tracing::warn!(code = err.code, message = %err.message, "qpx-h3 closing connection");
+                    super::close_quic_connection(&conn, &err);
+                }
+            });
+        }
+    })
 }
 
 /// Routes one peer-initiated unidirectional stream.
@@ -33,7 +74,7 @@ pub(crate) struct UniStreamLimits {
 /// `endpoint_is_client` says whether this endpoint is the client; the control
 /// state and the push refusal use it to apply the role's rules and to name the
 /// peer that sent the stream.
-pub(crate) async fn consume_peer_uni_stream(
+async fn consume_peer_uni_stream(
     mut recv: quinn::RecvStream,
     qpack: QpackConnection,
     control_state: PeerControlState,
@@ -203,7 +244,7 @@ async fn ignore_unknown_uni_stream(
 
 /// Stops a receive stream with the given HTTP/3 error code, ignoring a stream
 /// that is already closed.
-pub(crate) fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
+fn stop_recv_with_code(recv: &mut quinn::RecvStream, code: u64) {
     if let Ok(code) = quinn::VarInt::from_u64(code) {
         let _ = recv.stop(code);
     }

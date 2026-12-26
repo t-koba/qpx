@@ -4,11 +4,11 @@ mod driver;
 mod tests;
 
 use self::driver::{
-    fail_client_setup, open_critical_streams, recv_response_with_interim, spawn_client_driver,
+    fail_client_setup, open_critical_streams, recv_response_with_interim,
     validate_peer_settings_for_protocol,
 };
 use crate::H3Result as Result;
-use crate::protocol::{PeerControlState, PeerSettings};
+use crate::protocol::{PeerControlState, PeerSettings, spawn_uni_driver};
 use crate::qpack::{QpackConnection, encode_request_head};
 use crate::server::{Protocol, Settings};
 use crate::transport::{DatagramDispatch, RequestStream, RequestStreamConfig, StreamDatagrams};
@@ -204,11 +204,12 @@ impl ClientSession {
             let dispatch = dispatch.clone();
             tokio::spawn(async move { dispatch.run().await })
         });
-        let driver = spawn_client_driver(
+        let driver = spawn_uni_driver(
             connection.clone(),
             qpack.clone(),
             control_state.clone(),
             &settings,
+            true,
         );
         connection_use.set_abort_handles(&driver, datagram_task.as_ref());
         let peer_settings = match timeout(timeout_dur, control_state.wait_for_settings()).await {
@@ -346,11 +347,12 @@ pub async fn open_extended_connect_stream(
         tokio::spawn(async move { dispatch.run().await })
     });
 
-    let driver = spawn_client_driver(
+    let driver = spawn_uni_driver(
         connection.clone(),
         qpack.clone(),
         control_state.clone(),
         &settings,
+        true,
     );
     connection_use.set_abort_handles(&driver, datagram_task.as_ref());
 

@@ -19,7 +19,8 @@
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
   HTTP/3 connection reuse skips checks on unrelated origins, including for extended
-  CONNECT. Requests waiting for capacity can switch connections as soon as the
+  CONNECT. Low request limits no longer block HTTP/3 control or QPACK streams.
+  Requests waiting for capacity can switch connections as soon as the
   peer sends GOAWAY or disconnects, without waiting for active streams to finish.
   HTTP/2 reuse avoids allocating a sender list for each request. Reloads apply
   the upstream connection age limit to HTTP/1, HTTP/2 and HTTP/3 together.
