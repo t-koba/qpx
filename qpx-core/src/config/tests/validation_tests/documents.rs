@@ -44,6 +44,16 @@ fn load_config_rejects_invalid_documents() {
             "connection_filter rule bad-filter must not match host",
         ),
         (
+            "proxy-basic-ambiguous-user",
+            format!("{FORWARD_EDGE}\n  upstream_proxy: https://a%3Ab@proxy.test"),
+            "Basic user ID must not contain a colon",
+        ),
+        (
+            "proxy-basic-control",
+            format!("{FORWARD_EDGE}\nupstreams:\n- name: egress\n  url: https://a:%0D@proxy.test"),
+            "control character in upstream Basic credentials",
+        ),
+        (
             "unknown-upstream-ref",
             "edges:\n- kind: forward\n  name: forward\n  listen: 127.0.0.1:18080\n  default_action:\n    type: proxy\n  upstream_proxy: typo-egress\nupstreams:\n- name: corp-egress\n  url: http://proxy-a.local:3128".to_string(),
             "references unknown upstream",

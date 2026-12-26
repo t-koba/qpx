@@ -193,6 +193,10 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   waiting for admission does not count against the proxy's health. Discovery
   and reloads retain shared admission for overlapping endpoints; idle proxy
   senders retire with the last endpoint or request using that slot.
+  For HTTP/1 proxy chaining, qpx decodes URL userinfo once for Basic authentication.
+  Encode a literal percent sign as `%25`; `+` remains a plus. A colon is valid in
+  the password only, and neither field may contain ASCII controls. Use an HTTPS
+  proxy to protect the credentials in transit.
   The HTTP timeout also bounds each idle read of forward HTTP/1 response bodies
   from a direct origin, upstream proxy, or module subrequest (not their total
   lifetime), and the total lifetime of non-gRPC HTTP/3 qpx request-body relays

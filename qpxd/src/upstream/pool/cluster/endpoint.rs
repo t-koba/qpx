@@ -191,18 +191,3 @@ impl ManagedUpstreamEndpoint {
             });
     }
 }
-
-pub(crate) fn upstream_proxy_endpoint_identity(endpoint: &UpstreamProxyEndpoint) -> String {
-    let proxy_authorization = endpoint
-        .proxy_authorization
-        .as_ref()
-        .map(|value| String::from_utf8_lossy(value.as_bytes()))
-        .unwrap_or_default();
-    format!(
-        "{}|host={}|logical={}|auth={}",
-        endpoint.cache_key(),
-        endpoint.host,
-        endpoint.logical_authority.as_deref().unwrap_or_default(),
-        proxy_authorization
-    )
-}

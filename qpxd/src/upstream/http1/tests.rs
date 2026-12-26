@@ -3,6 +3,15 @@ use qpx_http::body::to_bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+#[test]
+fn proxy_basic_uses_decoded_userinfo_octets_once() {
+    let endpoint = parse_upstream_proxy_endpoint("https://a%40b:%25%32%30+%3A@proxy.test").unwrap();
+    let header = endpoint.proxy_authorization.unwrap();
+    assert!(header.is_sensitive());
+    let encoded = header.to_str().unwrap().strip_prefix("Basic ").unwrap();
+    assert_eq!(BASE64.decode(encoded).unwrap(), b"a@b:%20+:");
+}
+
 #[tokio::test]
 async fn h3_cookies_join_only_at_http1_upstream_boundary() {
     use tokio::io::AsyncWriteExt;

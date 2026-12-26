@@ -16,6 +16,37 @@ pub struct UpstreamConfig {
     pub resilience: Option<ResilienceConfig>,
 }
 
+impl UpstreamConfig {
+    /// Parse a named or literal upstream URL. Return the RFC 7617 user-pass
+    /// octets separately for HTTP proxy chaining. Neither output is log-safe.
+    pub fn parse_url(raw: &str) -> anyhow::Result<(url::Url, Option<Vec<u8>>)> {
+        use percent_encoding::percent_decode_str;
+
+        // URL parsing silently strips tabs and line breaks.
+        if raw.bytes().any(|b| b.is_ascii_control()) {
+            anyhow::bail!("control character in upstream URL");
+        }
+        let url = url::Url::parse(raw)?;
+        if url.username().is_empty() && url.password().is_none() {
+            return Ok((url, None));
+        }
+        if !matches!(url.scheme(), "http" | "https") {
+            anyhow::bail!("upstream URL includes userinfo but scheme is not http/https");
+        }
+        // URL components are serialized, not form encoded: '+' is literal.
+        let mut bytes: Vec<_> = percent_decode_str(url.username()).collect();
+        if bytes.contains(&b':') {
+            anyhow::bail!("upstream Basic user ID must not contain a colon");
+        }
+        bytes.push(b':');
+        bytes.extend(percent_decode_str(url.password().unwrap_or_default()));
+        if bytes.iter().any(u8::is_ascii_control) {
+            anyhow::bail!("control character in upstream Basic credentials");
+        }
+        Ok((url, Some(bytes)))
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamDiscoveryConfig {

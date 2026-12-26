@@ -144,14 +144,8 @@ pub(super) fn validate_upstream_configs(
         if upstream.url.trim().is_empty() {
             return Err(anyhow!("upstream {} url must not be empty", upstream.name));
         }
-        let url = url::Url::parse(upstream.url.as_str()).map_err(|e| {
-            anyhow!(
-                "upstream {} has invalid url {} ({})",
-                upstream.name,
-                upstream.url,
-                e
-            )
-        })?;
+        let (url, _) = UpstreamConfig::parse_url(&upstream.url)
+            .map_err(|e| anyhow!("upstream {} has invalid URL: {e}", upstream.name))?;
         let scheme = url.scheme();
         if !UPSTREAM_URL_SCHEMES
             .iter()
@@ -162,15 +156,6 @@ pub(super) fn validate_upstream_configs(
                 "upstream {} has unsupported url scheme: {}",
                 upstream.name,
                 scheme
-            ));
-        }
-        if (!url.username().is_empty() || url.password().is_some())
-            && !scheme.eq_ignore_ascii_case("http")
-            && !scheme.eq_ignore_ascii_case("https")
-        {
-            return Err(anyhow!(
-                "upstream {} url includes userinfo but scheme is not http/https",
-                upstream.name
             ));
         }
         if let Some(discovery) = upstream.discovery.as_ref() {
@@ -293,23 +278,20 @@ pub(super) fn validate_named_upstream_ref(
                 "{context} upstream authority must not include userinfo"
             ));
         }
-        upstream_ref.parse::<http::uri::Authority>().map_err(|_| {
-            anyhow!(
-                "{context} has invalid upstream authority reference: {}",
-                upstream_ref
-            )
-        })?;
+        upstream_ref
+            .parse::<http::uri::Authority>()
+            .map_err(|_| anyhow!("{context} has invalid upstream authority reference"))?;
+        if upstream_ref.contains('@') {
+            UpstreamConfig::parse_url(&format!("http://{upstream_ref}"))
+                .map_err(|e| anyhow!("{context} has invalid upstream authority: {e}"))?;
+        }
         return Ok(());
     }
 
     let url = if upstream_ref.contains("://") {
-        url::Url::parse(upstream_ref).map_err(|e| {
-            anyhow!(
-                "{context} has invalid upstream URL reference: {} ({})",
-                upstream_ref,
-                e
-            )
-        })?
+        UpstreamConfig::parse_url(upstream_ref)
+            .map_err(|e| anyhow!("{context} has invalid upstream URL reference: {e}"))?
+            .0
     } else {
         upstreams
             .get(upstream_ref)

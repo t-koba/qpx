@@ -107,7 +107,7 @@ pub(super) async fn refresh_dynamic_endpoints(
     discovery: &DynamicDiscovery,
 ) -> Result<(Vec<UpstreamProxyEndpoint>, Duration)> {
     let (origins, delay) = discover_origin_endpoints(
-        discovery.base_upstream.as_ref(),
+        &discovery.seed.cache_key(),
         &discovery.config,
         discovery.nameserver_ttl,
         discovery.query_timeout,
@@ -117,7 +117,7 @@ pub(super) async fn refresh_dynamic_endpoints(
     .await?;
     let endpoints = origins
         .iter()
-        .map(UpstreamProxyEndpoint::from_origin)
+        .map(|origin| discovery.seed.discovered(origin))
         .collect::<Result<Vec<_>>>()?;
     Ok((endpoints, delay))
 }
@@ -127,6 +127,6 @@ pub(crate) struct DynamicDiscovery {
     pub(super) nameserver_ttl: Duration,
     pub(super) query_timeout: Duration,
     pub(super) ttl_fallback: Duration,
-    pub(super) base_upstream: Arc<str>,
+    pub(super) seed: UpstreamProxyEndpoint,
     pub(super) config: qpx_core::config::UpstreamDiscoveryConfig,
 }

@@ -5,7 +5,6 @@ mod passive_health;
 use discovery_hold::*;
 pub(crate) use discovery_hold::{DiscoveryStaleHold, DynamicDiscovery};
 pub(super) use endpoint::ManagedUpstreamEndpoint;
-use endpoint::*;
 pub(super) use passive_health::PassiveHealthPolicy;
 
 use super::ConnectionPool;
@@ -52,7 +51,14 @@ impl UpstreamProxyCluster {
         let seed_endpoint = Arc::new(ManagedUpstreamEndpoint::new(parse_upstream_proxy_endpoint(
             cfg.url.as_str(),
         )?));
-        let static_endpoints = if cfg.discovery.is_some() {
+        let discovery = cfg.discovery.as_ref().map(|config| DynamicDiscovery {
+            nameserver_ttl,
+            query_timeout,
+            ttl_fallback,
+            seed: seed_endpoint.endpoint.clone(),
+            config: config.clone(),
+        });
+        let static_endpoints = if discovery.is_some() {
             Vec::new()
         } else {
             vec![seed_endpoint.clone()]
@@ -70,13 +76,7 @@ impl UpstreamProxyCluster {
             key: Arc::<str>::from(cfg.name.as_str()),
             static_endpoints: Arc::new(static_endpoints),
             endpoints: ArcSwap::from_pointee(seed_endpoints),
-            discovery: cfg.discovery.as_ref().map(|config| DynamicDiscovery {
-                nameserver_ttl,
-                query_timeout,
-                ttl_fallback,
-                base_upstream: Arc::<str>::from(cfg.url.as_str()),
-                config: config.clone(),
-            }),
+            discovery,
             trust: CompiledUpstreamTlsTrust::from_config(cfg.tls_trust.as_ref())?,
             discovery_started: AtomicBool::new(false),
             passive_health: PassiveHealthPolicy::from_resilience(cfg.resilience.as_ref()),
@@ -271,27 +271,18 @@ impl UpstreamProxyCluster {
         let static_keys = self
             .static_endpoints
             .iter()
-            .map(|endpoint| upstream_proxy_endpoint_identity(&endpoint.endpoint))
+            .map(|endpoint| &endpoint.endpoint)
             .collect::<std::collections::HashSet<_>>();
-        let mut reusable = self
-            .endpoints
-            .load_full()
+        let current = self.endpoints.load();
+        let mut reusable = current
             .iter()
-            .filter(|endpoint| {
-                !static_keys.contains(&upstream_proxy_endpoint_identity(&endpoint.endpoint))
-            })
-            .map(|endpoint| {
-                (
-                    upstream_proxy_endpoint_identity(&endpoint.endpoint),
-                    endpoint.clone(),
-                )
-            })
+            .filter(|endpoint| !static_keys.contains(&endpoint.endpoint))
+            .map(|endpoint| (&endpoint.endpoint, endpoint))
             .collect::<HashMap<_, _>>();
         let mut combined = self.static_endpoints.as_ref().clone();
         for endpoint in resolved {
-            let key = upstream_proxy_endpoint_identity(&endpoint);
-            if let Some(existing) = reusable.remove(&key) {
-                combined.push(existing);
+            if let Some(existing) = reusable.remove(&endpoint) {
+                combined.push(existing.clone());
             } else {
                 combined.push(Arc::new(ManagedUpstreamEndpoint::new(endpoint)));
             }

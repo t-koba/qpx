@@ -17,7 +17,6 @@ use qpx_http::tls::builder::connect_client_http1;
 use std::time::Duration;
 use tokio::time::timeout_at;
 use tracing::warn;
-use url::Url;
 
 pub struct WebsocketProxyConfig<'a> {
     pub upstream_proxy: Option<&'a crate::upstream::pool::ResolvedUpstreamProxy>,
@@ -52,9 +51,8 @@ impl UpstreamProxyEndpoint {
         format!("{}://{}", self.scheme.as_str(), self.authority)
     }
 
-    pub fn from_origin(origin: &OriginEndpoint) -> Result<Self> {
-        let parsed = parse_upstream_proxy_endpoint(origin.upstream.as_str())?;
-        let default_port = match parsed.scheme {
+    pub(crate) fn discovered(&self, origin: &OriginEndpoint) -> Result<Self> {
+        let default_port = match self.scheme {
             UpstreamProxyScheme::Http => 80,
             UpstreamProxyScheme::Https => 443,
         };
@@ -65,12 +63,12 @@ impl UpstreamProxyEndpoint {
             .filter(|logical| logical != &authority);
         let host = origin
             .tls_server_name()
-            .unwrap_or_else(|_| parsed.host.clone());
+            .unwrap_or_else(|_| self.host.clone());
         Ok(Self {
-            scheme: parsed.scheme,
+            scheme: self.scheme,
             authority,
             host,
-            proxy_authorization: parsed.proxy_authorization,
+            proxy_authorization: self.proxy_authorization.clone(),
             logical_authority,
         })
     }
@@ -205,7 +203,7 @@ pub(crate) fn ensure_host_header(req: &mut OwnerRequest<Body>, authority: &str) 
 
 pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamProxyEndpoint> {
     let (scheme, authority, host, proxy_authorization) = if upstream.contains("://") {
-        let url = Url::parse(upstream)?;
+        let (url, credentials) = qpx_core::config::UpstreamConfig::parse_url(upstream)?;
         let scheme = match url.scheme() {
             "http" => UpstreamProxyScheme::Http,
             "https" => UpstreamProxyScheme::Https,
@@ -222,11 +220,9 @@ pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamPr
             .ok_or_else(|| anyhow!("upstream proxy missing port"))?;
         let authority =
             qpx_http::protocol::address::format_authority_host_port(host.as_str(), port);
-        let proxy_authorization = if !url.username().is_empty() || url.password().is_some() {
-            let creds = format!("{}:{}", url.username(), url.password().unwrap_or(""));
-            let encoded = BASE64.encode(creds);
-            let value = HeaderValue::from_str(format!("Basic {}", encoded).as_str())
-                .map_err(|_| anyhow!("invalid upstream proxy credentials"))?;
+        let proxy_authorization = if let Some(bytes) = credentials {
+            let mut value = HeaderValue::from_str(&format!("Basic {}", BASE64.encode(bytes)))?;
+            value.set_sensitive(true);
             Some(value)
         } else {
             None
@@ -235,7 +231,7 @@ pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamPr
     } else {
         let (host, port) =
             qpx_http::protocol::address::parse_authority_host_port(upstream.trim(), 80)
-                .ok_or_else(|| anyhow!("invalid upstream proxy authority: {}", upstream))?;
+                .ok_or_else(|| anyhow!("invalid upstream proxy authority"))?;
         let authority =
             qpx_http::protocol::address::format_authority_host_port(host.as_str(), port);
         (
