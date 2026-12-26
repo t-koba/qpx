@@ -29,7 +29,8 @@
   configurable writeback concurrency, and improved revalidation. Stored and revalidated response
   fields keep non-ASCII bytes and never-index markings. Conditional requests and range lookups
   compare opaque ETags byte for byte. Cache-owned fetches reject unsolicited or conflicting
-  304 responses with 502 instead of replaying an unvalidated body. Legacy formats rebuild on demand;
+  304 responses with 502 instead of replaying an unvalidated body. Weak matches can still
+  serve a request without assigning a new strong tag to old bytes. Legacy formats rebuild on demand;
   shared disk caches reject decimal stripe pins, so stop writers and restart with a fresh cache
   root. Lookup failures fall back to a cache miss.
 - TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside classical compatibility.

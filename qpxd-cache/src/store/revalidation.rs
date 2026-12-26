@@ -55,20 +55,28 @@ pub async fn revalidate_not_modified_at<B>(
         response_time_ms,
         response_delay_secs,
     } = timing;
-    let (merged_headers, mut date_is_origin) = state.envelope.headers.merge_after_304(
-        not_modified.headers_mut(),
-        state.envelope.body_len,
-        response_time_ms,
-    )?;
+    // Connection-nominated fields cannot identify the representation or
+    // establish the origin Date.
+    qpx_http::protocol::semantics::sanitize_hop_by_hop_headers(not_modified.headers_mut(), false);
     let can_refresh = match validation(&state, not_modified.headers()) {
         Validation::Refresh => true,
-        Validation::ReplayOnly => false,
+        Validation::ReplayOnly => {
+            // No new byte identity for this body, even on the one-off replay.
+            not_modified.headers_mut().remove(&ord("etag"));
+            not_modified.headers_mut().remove(&ord("last-modified"));
+            false
+        }
         Validation::Conflict => {
             let mut response = Response::new(Body::empty());
             *response.status_mut() = StatusCode::BAD_GATEWAY;
             return Ok(response);
         }
     };
+    let (merged_headers, mut date_is_origin) = state.envelope.headers.merge_after_304(
+        not_modified.headers_mut(),
+        state.envelope.body_len,
+        response_time_ms,
+    )?;
     // The merge normalizes the received 304 in place. Age describes this
     // receipt, not any older Age field retained by the stored-header merge.
     let initial_age_secs = initial_age_secs(

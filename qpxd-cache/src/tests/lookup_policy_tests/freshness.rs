@@ -455,13 +455,13 @@ async fn cache_control_obs_text_survives_storage_and_304_revalidation() {
 }
 
 #[tokio::test]
-async fn stale_no_cache_entry_revalidates_and_updates() {
+async fn stale_no_cache_entry_replays_weak_match_without_promoting_tag() {
     let mut req = make_get_request("/reval");
     let key = CacheRequestKey::for_lookup(&req, "http")
         .expect("key")
         .expect("some key");
     let mut response = make_response(StatusCode::OK, "no-cache, max-age=60", "body-a");
-    let mut tag = http::HeaderValue::from_bytes(b"\"v\xff\"").unwrap();
+    let mut tag = http::HeaderValue::from_bytes(b"W/\"v\xff\"").unwrap();
     tag.set_sensitive(true);
     response.headers_mut().insert(ETAG, tag.clone());
 
@@ -520,7 +520,7 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
 
     let not_modified = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .header(ETAG, http::HeaderValue::from_bytes(b"W/\"v\xff\"").unwrap())
+        .header(ETAG, http::HeaderValue::from_bytes(b"\"v\xff\"").unwrap())
         .header(DATE, "Tue, 02 Jan 2024 00:00:00 GMT")
         .body(Body::empty())
         .expect("304");
@@ -534,6 +534,8 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
     )
     .await
     .expect("revalidate");
+    assert_eq!(refreshed.status(), StatusCode::OK);
+    assert_eq!(refreshed.headers().get(&ord("etag")), Some(&tag));
     assert_eq!(
         crate::tests::wire_headers(refreshed.headers())
             .get(CACHE_HEADER)

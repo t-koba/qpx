@@ -8,7 +8,6 @@ use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
 use qpx_http::digest_fields::CONTENT_DIGEST;
 use qpx_http::protocol::semantics::{
     ensure_date_header, http_date_header_value_at, is_hop_by_hop_header_name,
-    sanitize_hop_by_hop_headers,
 };
 use std::time::SystemTime;
 
@@ -85,10 +84,7 @@ impl CachedHeaders {
         stored_body_len: u64,
         response_time_ms: u64,
     ) -> Result<(Self, bool)> {
-        // RFC 9110 §6.6.1 supplies Date at receipt before the RFC 9111 §4.3.4
-        // update. Strip hop fields first so a nominated Date cannot survive
-        // as an origin validator or suppress the cache's own Date.
-        sanitize_hop_by_hop_headers(headers, false);
+        // Hop fields have already been removed before validator matching.
         let mut date_is_origin = true;
         ensure_date_header(
             headers,

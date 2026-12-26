@@ -436,13 +436,11 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
     );
     nm.append("x-repeat", http::HeaderValue::from_static("new-first"));
     nm.append("x-repeat", http::HeaderValue::from_static("new-second"));
+    let mut headers = crate::tests::owned_headers(&nm);
+    qpx_http::protocol::semantics::sanitize_hop_by_hop_headers(&mut headers, false);
     let (merged, _) = envelope
         .headers
-        .merge_after_304(
-            &mut crate::tests::owned_headers(&nm),
-            envelope.body_len,
-            2000,
-        )
+        .merge_after_304(&mut headers, envelope.body_len, 2000)
         .unwrap();
     assert_eq!(
         merged
