@@ -100,7 +100,9 @@ pub use self::security::{
     OAuth2ClientCredentialsConfig, PolicyContextConfig, SignedAssertionConfig,
     UpstreamTlsTrustConfig, UpstreamTlsTrustProfileConfig,
 };
-pub use self::upstream::{UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind};
+pub use self::upstream::{
+    UpstreamConfig, UpstreamDiscoveryConfig, UpstreamDiscoveryKind, UpstreamUrlError,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Config {

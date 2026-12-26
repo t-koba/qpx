@@ -71,7 +71,8 @@ pub use types::{
     TlsFingerprintMatchConfig, TlsInspectionConfig, TlsPassthroughMatchConfig, TrafficConfig,
     UnknownLengthExactSizePolicy, UntrustedForwardedChainPolicy, UpstreamConfig,
     UpstreamDiscoveryConfig, UpstreamDiscoveryKind, UpstreamTlsTrustConfig,
-    UpstreamTlsTrustProfileConfig, WebDavOriginConfig, XdpConfig, input_schema_value,
+    UpstreamTlsTrustProfileConfig, UpstreamUrlError, WebDavOriginConfig, XdpConfig,
+    input_schema_value,
 };
 
 #[cfg(test)]

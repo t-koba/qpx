@@ -16,32 +16,50 @@ pub struct UpstreamConfig {
     pub resilience: Option<ResilienceConfig>,
 }
 
+/// Error returned by [`UpstreamConfig::parse_url`]. Messages never include
+/// the URL or its userinfo, so they are safe to surface in diagnostics.
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamUrlError {
+    #[error("control character in upstream URL")]
+    ControlCharacter,
+    #[error(transparent)]
+    Url(#[from] url::ParseError),
+    #[error("upstream URL includes userinfo but scheme is not http/https")]
+    UserinfoScheme,
+    #[error("upstream Basic user ID must not contain a colon")]
+    ColonInUserId,
+    #[error("control character in upstream Basic credentials")]
+    ControlInCredentials,
+}
+
 impl UpstreamConfig {
     /// Parse a named or literal upstream URL. Return the RFC 7617 user-pass
     /// octets separately for HTTP proxy chaining. Neither output is log-safe.
-    pub fn parse_url(raw: &str) -> anyhow::Result<(url::Url, Option<Vec<u8>>)> {
+    pub fn parse_url(
+        raw: &str,
+    ) -> std::result::Result<(url::Url, Option<Vec<u8>>), UpstreamUrlError> {
         use percent_encoding::percent_decode_str;
 
         // URL parsing silently strips tabs and line breaks.
         if raw.bytes().any(|b| b.is_ascii_control()) {
-            anyhow::bail!("control character in upstream URL");
+            return Err(UpstreamUrlError::ControlCharacter);
         }
         let url = url::Url::parse(raw)?;
         if url.username().is_empty() && url.password().is_none() {
             return Ok((url, None));
         }
         if !matches!(url.scheme(), "http" | "https") {
-            anyhow::bail!("upstream URL includes userinfo but scheme is not http/https");
+            return Err(UpstreamUrlError::UserinfoScheme);
         }
         // URL components are serialized, not form encoded: '+' is literal.
         let mut bytes: Vec<_> = percent_decode_str(url.username()).collect();
         if bytes.contains(&b':') {
-            anyhow::bail!("upstream Basic user ID must not contain a colon");
+            return Err(UpstreamUrlError::ColonInUserId);
         }
         bytes.push(b':');
         bytes.extend(percent_decode_str(url.password().unwrap_or_default()));
         if bytes.iter().any(u8::is_ascii_control) {
-            anyhow::bail!("control character in upstream Basic credentials");
+            return Err(UpstreamUrlError::ControlInCredentials);
         }
         Ok((url, Some(bytes)))
     }
