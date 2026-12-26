@@ -701,8 +701,11 @@ mod e2e {
         }
     }
 
-    #[derive(Clone)]
-    struct EchoHandler(Arc<Notify>);
+    #[derive(Clone, Default)]
+    struct EchoHandler {
+        received: Arc<Notify>,
+        reset: Arc<Notify>,
+    }
 
     impl RequestHandler for EchoHandler {
         fn settings(&self) -> Settings {
@@ -719,8 +722,12 @@ mod e2e {
             mut stream: RequestStream,
         ) -> H3Result<()> {
             let mut received = 0usize;
-            while let Some(chunk) = stream.recv_data().await? {
-                self.0.notify_one();
+            while let Some(chunk) = stream
+                .recv_data()
+                .await
+                .inspect_err(|_| self.reset.notify_one())?
+            {
+                self.received.notify_one();
                 received += chunk.len();
             }
             let response = http::Response::builder()
@@ -974,8 +981,8 @@ mod e2e {
 
     #[tokio::test]
     async fn cancelling_h3_attempt_stops_upload_before_response_head() -> Result<()> {
-        let received = Arc::new(Notify::new());
-        let (origin, trust, server) = start_h3_origin(EchoHandler(received.clone())).await?;
+        let handler = EchoHandler::default();
+        let (origin, trust, server) = start_h3_origin(handler.clone()).await?;
         let pool = H3OriginPool::new();
         let (mut sender, body) = Body::channel();
         sender.send_data(Bytes::from_static(b"partial")).await?;
@@ -984,9 +991,10 @@ mod e2e {
         *request.uri_mut() = "/cancel".parse()?;
         tokio::select! {
             _ = proxy_h3_origin(&pool, request, &origin, "qpx", Some(&trust), false, options()) => panic!("origin waits for EOF"),
-            ready = timeout(TEST_TIMEOUT, received.notified()) => ready?,
+            ready = timeout(TEST_TIMEOUT, handler.received.notified()) => ready?,
         }
         timeout(Duration::from_secs(2), sender.closed()).await?;
+        timeout(Duration::from_secs(2), handler.reset.notified()).await?;
         drop(pool);
         server.abort();
         Ok(())
@@ -994,7 +1002,7 @@ mod e2e {
 
     #[tokio::test]
     async fn h3_origin_relays_request_and_response_bodies() -> Result<()> {
-        let (origin, trust, server) = start_h3_origin(EchoHandler(Arc::default())).await?;
+        let (origin, trust, server) = start_h3_origin(EchoHandler::default()).await?;
         let pool = H3OriginPool::new();
         let mut request = OwnerRequest::new(Body::from(Bytes::from_static(b"hello")));
         *request.method_mut() = hyper::Method::POST;

@@ -19,8 +19,7 @@ pub(crate) struct ServerResponseParams {
 
 /// Combined HTTP/3 request stream.
 pub struct RequestStream {
-    send: quinn::SendStream,
-    response_state: Option<ResponseSendState>,
+    send: RequestSendStream,
     recv: RequestRecvStream,
 }
 
@@ -35,8 +34,13 @@ impl RequestStream {
     ) -> Self {
         let stream_id = send.id().into();
         Self {
-            send,
-            response_state: None,
+            send: RequestSendStream {
+                send,
+                stream_id,
+                response_state: None,
+                cancel_on_drop: true,
+                _active_priority_guard: ActivePriorityGuard::default(),
+            },
             recv: RequestRecvStream {
                 recv,
                 connection,
@@ -72,15 +76,20 @@ impl RequestStream {
     ) -> Self {
         let stream_id = send.id().into();
         Self {
-            send,
-            response_state: Some(ResponseSendState {
-                response_started: false,
-                final_sent: false,
-                body_allowed: true,
-                head_request: params.request_method == http::Method::HEAD,
-                declared_content_length: None,
-                sent_body_bytes: 0,
-            }),
+            send: RequestSendStream {
+                send,
+                stream_id,
+                cancel_on_drop: false,
+                _active_priority_guard: params.priority_guard.clone(),
+                response_state: Some(ResponseSendState {
+                    response_started: false,
+                    final_sent: false,
+                    body_allowed: true,
+                    head_request: params.request_method == http::Method::HEAD,
+                    declared_content_length: None,
+                    sent_body_bytes: 0,
+                }),
+            },
             recv: RequestRecvStream {
                 recv,
                 connection,
@@ -112,12 +121,12 @@ impl RequestStream {
     }
 
     pub(crate) async fn send_headers(&mut self, payload: &[u8]) -> Result<()> {
-        super::send_headers(&mut self.send, payload).await
+        super::send_headers(&mut self.send.send, payload).await
     }
 
     /// Sends response headers.
     pub async fn send_response_head(&mut self, response: &http::Response<()>) -> Result<()> {
-        super::send_response_head(&mut self.send, &mut self.response_state, response).await
+        self.send.send_response_head(response).await
     }
 
     /// Sends a complete response.
@@ -139,48 +148,34 @@ impl RequestStream {
 
     /// Sends response trailers.
     pub async fn send_trailers(&mut self, trailers: &http::HeaderMap) -> Result<()> {
-        super::send_response_trailers(&mut self.send, &mut self.response_state, trailers).await
+        self.send.send_trailers(trailers).await
     }
 
     /// Sends one DATA frame.
     pub async fn send_data(&mut self, payload: Bytes) -> Result<()> {
-        super::send_response_data(&mut self.send, &mut self.response_state, payload).await
+        self.send.send_data(payload).await
     }
 
     /// Finishes the stream.
     pub async fn finish(&mut self) -> Result<()> {
-        super::finish_response(&mut self.send, &self.response_state).await
+        self.send.finish().await
     }
 
     /// Receives one DATA frame payload.
     pub async fn recv_data(&mut self) -> Result<Option<Bytes>> {
         let Self { send, recv, .. } = self;
-        recv.recv_data_inner(Some(send)).await
+        recv.recv_data_inner(Some(&mut send.send)).await
     }
 
     /// Receives trailers, if present.
     pub async fn recv_trailers(&mut self) -> Result<Option<http::HeaderMap>> {
         let Self { send, recv, .. } = self;
-        recv.recv_trailers_inner(Some(send)).await
+        recv.recv_trailers_inner(Some(&mut send.send)).await
     }
 
     /// Splits the stream into send and receive halves.
     pub fn split(self) -> (RequestSendStream, RequestRecvStream) {
-        let Self {
-            send,
-            response_state,
-            recv,
-            ..
-        } = self;
-        (
-            RequestSendStream {
-                send,
-                stream_id: recv.stream_id,
-                response_state,
-                _active_priority_guard: recv._active_priority_guard.clone(),
-            },
-            recv,
-        )
+        (self.send, self.recv)
     }
 
     /// Receives the next response head, if any.
@@ -202,17 +197,17 @@ impl RequestStream {
 
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
-        abort_bidi_stream(&mut self.send, &mut self.recv.recv, H3_MESSAGE_ERROR);
+        abort_bidi_stream(&mut self.send.send, &mut self.recv.recv, H3_MESSAGE_ERROR);
         self.recv.closed = true;
     }
 
     /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
     pub fn abort_connect_stream(&mut self) {
-        abort_bidi_stream(&mut self.send, &mut self.recv.recv, H3_CONNECT_ERROR);
+        abort_bidi_stream(&mut self.send.send, &mut self.recv.recv, H3_CONNECT_ERROR);
         self.recv.closed = true;
     }
 
     pub(crate) fn send_mut(&mut self) -> &mut quinn::SendStream {
-        &mut self.send
+        &mut self.send.send
     }
 }

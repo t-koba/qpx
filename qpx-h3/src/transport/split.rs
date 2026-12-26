@@ -15,11 +15,23 @@ use super::{
 };
 
 /// Send half of an HTTP/3 request stream.
+/// Dropping an unfinished client upload cancels it instead of sending FIN.
 pub struct RequestSendStream {
     pub(super) send: quinn::SendStream,
+    pub(super) cancel_on_drop: bool,
     pub(super) stream_id: u64,
     pub(super) response_state: Option<ResponseSendState>,
     pub(super) _active_priority_guard: ActivePriorityGuard,
+}
+
+impl Drop for RequestSendStream {
+    fn drop(&mut self) {
+        // Quinn otherwise sends FIN on drop, making a partial upload without
+        // Content-Length indistinguishable from a complete request.
+        if self.cancel_on_drop {
+            super::reset_send_stream(&mut self.send, H3_REQUEST_CANCELLED);
+        }
+    }
 }
 
 impl RequestSendStream {
@@ -43,16 +55,17 @@ impl RequestSendStream {
         super::send_response_trailers(&mut self.send, &mut self.response_state, trailers).await
     }
 
-    /// Finishes the response stream.
+    /// Finishes the send side of this stream.
     pub async fn finish(&mut self) -> Result<()> {
-        super::finish_response(&mut self.send, &self.response_state).await
+        super::finish_response(&mut self.send, &self.response_state).await?;
+        self.cancel_on_drop = false;
+        Ok(())
     }
 
     /// Aborts the message stream.
     pub fn abort_message_stream(&mut self) {
-        if let Ok(code) = quinn::VarInt::from_u64(H3_MESSAGE_ERROR) {
-            let _ = self.send.reset(code);
-        }
+        super::reset_send_stream(&mut self.send, H3_MESSAGE_ERROR);
+        self.cancel_on_drop = false;
     }
 
     /// Aborts the stream with `H3_CONNECT_ERROR` (draft-ietf-httpbis-connect-tcp-18).
@@ -61,9 +74,8 @@ impl RequestSendStream {
     /// closure, which the draft maps to `H3_CONNECT_ERROR` rather than
     /// `H3_MESSAGE_ERROR`.
     pub fn abort_connect_stream(&mut self) {
-        if let Ok(code) = quinn::VarInt::from_u64(H3_CONNECT_ERROR) {
-            let _ = self.send.reset(code);
-        }
+        super::reset_send_stream(&mut self.send, H3_CONNECT_ERROR);
+        self.cancel_on_drop = false;
     }
 }
 
