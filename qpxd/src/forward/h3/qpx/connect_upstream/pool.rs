@@ -91,6 +91,7 @@ impl QpxH3UpstreamSessionPool {
         key: QpxH3UpstreamSessionKey,
         trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
         timeout_dur: Duration,
+        deadline: Instant,
     ) -> Result<qpx_h3::ClientSession> {
         let connecting_guard = loop {
             let max_sessions_per_key = self.max_sessions_per_key.load(Ordering::Relaxed);
@@ -135,16 +136,7 @@ impl QpxH3UpstreamSessionPool {
 
             match self.shard_for(&key).connecting.join(&key).await {
                 crate::pool::FlightRole::Follower(notified) => {
-                    // Bounded wait (normalized with the HTTP/3 origin pool): wake on the
-                    // leader's completion or the connect timeout, then retry the lookup.
-                    let deadline = Instant::now() + timeout_dur;
-                    timeout_at(deadline, notified).await.map_err(|_| {
-                        anyhow!(
-                            "qpx-h3 upstream session pool connect wait timed out for {}:{}",
-                            key.connect_host,
-                            key.connect_port
-                        )
-                    })?;
+                    let _ = notified.await;
                     continue;
                 }
                 crate::pool::FlightRole::Leader(guard) => break guard,
@@ -159,6 +151,7 @@ impl QpxH3UpstreamSessionPool {
             &key,
             trust,
             timeout_dur,
+            deadline,
             max_inflight_streams_per_session,
         )
         .await
@@ -187,11 +180,6 @@ impl QpxH3UpstreamSessionPool {
         connecting_guard.finish().await;
         Ok(session)
     }
-
-    async fn forget(&self, key: &QpxH3UpstreamSessionKey) {
-        let shard = self.shard_for(key);
-        shard.sessions.lock().await.remove(key);
-    }
 }
 
 async fn connect_qpx_h3_upstream_at(
@@ -219,22 +207,15 @@ async fn connect_qpx_h3_upstream_session(
     key: &QpxH3UpstreamSessionKey,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
+    deadline: Instant,
     max_inflight_streams_per_session: usize,
 ) -> Result<qpx_h3::ClientSession> {
-    let deadline = Instant::now() + timeout_dur;
     let addresses: Vec<std::net::SocketAddr> = if let Some(address) = key.address {
         vec![address]
     } else {
-        match timeout_at(
-            deadline,
-            lookup_host((key.connect_host.as_str(), key.connect_port)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => addrs.collect(),
-            Ok(Err(err)) => return Err(anyhow!(err)),
-            Err(_) => return Err(anyhow!("qpx-h3 upstream resolution timed out")),
-        }
+        lookup_host((key.connect_host.as_str(), key.connect_port))
+            .await?
+            .collect()
     };
     if addresses.is_empty() {
         return Err(anyhow!("failed to resolve qpx-h3 upstream"));
@@ -327,26 +308,77 @@ pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
     protocol: Option<qpx_h3::Protocol>,
     timeout_dur: Duration,
 ) -> Result<qpx_h3::ExtendedConnectStream> {
-    let mut last_err = None;
-    for attempt in 0..2 {
-        let session = pool.acquire(key.clone(), trust, timeout_dur).await?;
-        match session
-            .open_extended_connect_stream(
-                request.clone().into_http_for_codec()?,
-                protocol.clone(),
-                timeout_dur,
-            )
-            .await
-        {
-            Ok(stream) => return Ok(stream),
-            Err(err) if attempt == 0 && (session.is_closed() || session.is_draining()) => {
-                pool.forget(&key).await;
-                last_err = Some(err);
+    // Setup has one budget across contention, QUIC, SETTINGS and response
+    // headers. Keep the configured read timeout for the established stream.
+    let timeout_dur = crate::runtime::clamp_timer_duration(timeout_dur);
+    let deadline = Instant::now() + timeout_dur;
+    timeout_at(deadline, async {
+        let mut retry = true;
+        loop {
+            let session = pool
+                .acquire(key.clone(), trust, timeout_dur, deadline)
+                .await?;
+            match session
+                .open_extended_connect_stream(
+                    request.clone().into_http_for_codec()?,
+                    protocol.clone(),
+                    timeout_dur,
+                )
+                .await
+            {
+                Ok(stream) => return Ok(stream),
+                // Acquire prunes the unusable session without discarding healthy siblings.
+                Err(_) if retry && (session.is_closed() || session.is_draining()) => retry = false,
+                Err(err) => return Err(err.into()),
             }
-            Err(err) => return Err(err.into()),
         }
+    })
+    .await
+    .map_err(|_| anyhow!("HTTP/3 extended CONNECT establishment timed out"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::FlightRole;
+
+    #[tokio::test(start_paused = true)]
+    async fn successive_connect_leaders_do_not_restart_the_open_timeout() {
+        let pool = QpxH3UpstreamSessionPool::new();
+        let key = QpxH3UpstreamSessionKey {
+            address: None,
+            connect_host: "proxy.invalid".into(),
+            connect_port: 443,
+            verify_upstream: true,
+            trust_key: None,
+            enable_datagram: true,
+        };
+        let connecting = &pool.shard_for(&key).connecting;
+        let FlightRole::Leader(first) = connecting.join(&key).await else {
+            panic!()
+        };
+        let open = open_pooled_qpx_h3_extended_connect_stream(
+            &pool,
+            key.clone(),
+            None,
+            qpx_core::http_message::Request::new(()),
+            Some(qpx_h3::Protocol::ConnectUdp),
+            Duration::from_secs(10),
+        );
+        tokio::pin!(open);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(7), &mut open)
+                .await
+                .is_err()
+        );
+        first.finish().await;
+        let FlightRole::Leader(second) = connecting.join(&key).await else {
+            panic!()
+        };
+        let result = tokio::time::timeout(Duration::from_secs(4), open)
+            .await
+            .expect("original deadline");
+        assert!(result.is_err());
+        second.finish().await;
     }
-    Err(last_err
-        .map(anyhow::Error::from)
-        .unwrap_or_else(|| anyhow!("failed to open qpx-h3 upstream stream")))
 }
