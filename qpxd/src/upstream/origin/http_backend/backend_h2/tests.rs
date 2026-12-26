@@ -404,9 +404,9 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
                 .await;
                 match next {
                     Err(_elapsed) => break,
-                    Ok(Ok(Some(chunk))) => stalled_at += chunk.len(),
-                    Ok(Ok(None)) => break,
-                    Ok(Err(err)) => return Err(err.into()),
+                    Ok(Some(Ok(chunk))) => stalled_at += chunk.len(),
+                    Ok(None) => break,
+                    Ok(Some(Err(err))) => return Err(err.into()),
                 }
             }
             assert!(
@@ -415,6 +415,7 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
             );
             stalled.store(true, Ordering::Release);
             release_gate.notified().await;
+            drop(request_data);
             request
                 .body_mut()
                 .flow_control()
@@ -422,27 +423,33 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
 
             let mut received = stalled_at;
             loop {
-                let chunk = poll_fn(|cx| {
-                    if let Poll::Ready(data) = request_data.as_mut().poll(cx) {
-                        return Poll::Ready(data);
-                    }
-                    match server_connection.poll_closed(cx) {
-                        Poll::Ready(Ok(())) => Poll::Ready(None),
-                        Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
-                        Poll::Pending => request_data.as_mut().poll(cx),
-                    }
-                })
-                .await
-                .expect("request stream stays open while draining")?;
+                // Recreate the data future each round: holding it would
+                // keep the mutable borrow of `request` that
+                // `release_capacity` needs between rounds.
+                let chunk = {
+                    let mut data = Box::pin(request.body_mut().data());
+                    poll_fn(|cx| {
+                        if let Poll::Ready(ready) = data.as_mut().poll(cx) {
+                            return Poll::Ready(ready);
+                        }
+                        match server_connection.poll_closed(cx) {
+                            Poll::Ready(Ok(())) => Poll::Ready(None),
+                            Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+                            Poll::Pending => data.as_mut().poll(cx),
+                        }
+                    })
+                    .await
+                };
                 match chunk {
                     None => break,
-                    Some(chunk) => {
+                    Some(Ok(chunk)) => {
                         received += chunk.len();
                         request
                             .body_mut()
                             .flow_control()
                             .release_capacity(chunk.len())?;
                     }
+                    Some(Err(err)) => return Err(err.into()),
                 }
             }
             assert_eq!(received, TOTAL, "origin must receive the whole upload");
