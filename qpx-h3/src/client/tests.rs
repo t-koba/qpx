@@ -147,6 +147,29 @@ async fn assert_peer_close(
 }
 
 #[tokio::test]
+async fn recv_response_head_rejects_101() -> anyhow::Result<()> {
+    let head = crate::qpack::encode_response_head(
+        &http::Response::builder()
+            .status(http::StatusCode::SWITCHING_PROTOCOLS)
+            .body(())?,
+    );
+    let mut frames = Vec::new();
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, head.len(), &head);
+    let (session, server_task) = raw_response_session(frames).await?;
+    let request = http::Request::builder()
+        .uri("https://localhost/switching-protocols")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    exchange.request_stream.finish().await?;
+    let result = timeout(TEST_TIMEOUT, exchange.request_stream.recv_response_head()).await?;
+    let err = result.expect_err("HTTP/3 has no 101 response");
+    assert!(err.to_string().contains("must not use 101"), "{err}");
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn truncated_response_headers_payload_closes_connection_with_h3_frame_error()
 -> anyhow::Result<()> {
     // A required insert count of one makes QPACK wait for dynamic state; frame

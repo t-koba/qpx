@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_FRAME_UNEXPECTED,
-    H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED, MessagePhase, close_quic_connection,
+    ActivePriorityGuard, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR, H3_MESSAGE_ERROR,
+    H3_NO_ERROR, H3_REQUEST_CANCELLED, MessagePhase, close_quic_connection,
     validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
@@ -171,10 +171,6 @@ impl RequestRecvStream {
                 .await?
                 .ok_or_else(|| anyhow!("response stream closed before headers"))?;
             if response.status().is_informational() {
-                if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
-                    stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
-                    return Err(anyhow!("HTTP/3 interim response must not use 101").into());
-                }
                 if let Err(err) = budget.charge_fields(response.headers()) {
                     stop_recv_stream(&mut self.recv, crate::protocol::H3_EXCESSIVE_LOAD);
                     return Err(err.into());
@@ -219,6 +215,10 @@ impl RequestRecvStream {
                     return Err(anyhow!(err.to_string()).into());
                 }
             };
+            if decoded.response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
+                stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
+                return Err(anyhow!("HTTP/3 response must not use 101").into());
+            }
             let method = self
                 .client_method
                 .as_ref()
