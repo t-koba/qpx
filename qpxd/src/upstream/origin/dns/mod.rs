@@ -161,6 +161,7 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                     logical_host.as_str(),
                     logical_port,
                     config.port,
+                    config.nameservers.is_some(),
                     nameservers,
                     query_timeout,
                     ttl_fallback,
@@ -380,6 +381,7 @@ async fn resolve_https_h3_endpoints(
     logical_host: &str,
     logical_port: u16,
     configured_port: Option<u16>,
+    pin_to_configured_nameservers: bool,
     nameservers: &[SocketAddr],
     query_timeout: Duration,
     ttl_fallback: Duration,
@@ -434,14 +436,18 @@ async fn resolve_https_h3_endpoints(
             None => Duration::from_secs(record.ttl_secs as u64),
         });
         let endpoint = |addr: std::net::IpAddr| {
-            OriginEndpoint::discovered(
+            let mut origin = OriginEndpoint::discovered(
                 h3_upstream.as_str(),
                 addr.to_string(),
                 connect_port,
                 logical_host.to_string(),
                 logical_port,
                 logical_host.to_string(),
-            )
+            );
+            if pin_to_configured_nameservers {
+                origin.connect_addrs = Some(Arc::from([SocketAddr::new(addr, connect_port)]));
+            }
+            origin
         };
         if record.ipv4_hints.is_empty() && record.ipv6_hints.is_empty() {
             let (addresses, address_delay) =

@@ -597,6 +597,54 @@ async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
 }
 
 #[tokio::test]
+async fn dns_discovery_pins_https_h3_endpoints_to_configured_nameservers() -> Result<()> {
+    let mut answers = service_a_answers();
+    answers.insert(
+        ("service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![TestDnsRecord::Https {
+            priority: 1,
+            target: String::new(),
+            alpn: vec!["h3".to_string()],
+            port: Some(9443),
+            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
+            ipv6_hints: Vec::new(),
+            mandatory: Vec::new(),
+            ttl_secs: 5,
+        }],
+    );
+    let (nameserver, server) = spawn_fake_dns_server(answers).await?;
+    let mut config = discovery_config(UpstreamDiscoveryKind::Dns);
+    config.nameservers = Some(vec![nameserver]);
+    let result = discover_origin_endpoints_with_nameservers(
+        "https://service.example",
+        &config,
+        &[nameserver],
+        test_dns_tuning().0,
+        test_dns_tuning().1,
+        true,
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+
+    let (endpoints, _) = result?;
+    let h3_endpoint = endpoints
+        .iter()
+        .find(|endpoint| endpoint.upstream.starts_with("h3://"))
+        .expect("h3 alternative endpoint");
+    assert_eq!(
+        h3_endpoint.connect_addrs(),
+        Some(
+            &[std::net::SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 12)),
+                9443,
+            )][..]
+        ),
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn dns_discovery_follows_https_alias_mode_for_h3_endpoints() -> Result<()> {
     let mut answers = service_a_answers();
     // A service record at the alias owner must not compete with the target.
