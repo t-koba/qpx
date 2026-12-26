@@ -6,7 +6,6 @@ use qpx_core::config::{
     ActionConfig, ActionKind, Config, Http3IngressEdgeConfig, IngressEdgeConfig, IngressEdgeMode,
     MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
 };
-use std::net::{IpAddr, Ipv4Addr};
 use tokio::time::Duration;
 
 fn runtime_for_quic_block(ja4: &str) -> Runtime {
@@ -75,29 +74,37 @@ fn runtime_for_quic_block(ja4: &str) -> Runtime {
 }
 
 #[tokio::test]
-async fn handle_new_udp_session_blocks_quic_by_fingerprint_rule() {
-    let listener_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let sessions = Arc::new(SharedSessionIndex::new());
+async fn transparent_udp_blocks_denied_fingerprint_and_self_forwarding_only() {
     let (packet, _) = client_initial("example.com", Some(b"h3"));
     let ja4 = extract_quic_client_hello_info(&packet)
         .and_then(|hello| hello.ja4)
         .expect("ja4");
     let runtime = runtime_for_quic_block(ja4.as_str());
-    let result = handle_new_udp_session(NewUdpSessionContext {
-        listener_socket,
-        sessions,
-        session_id: 1,
-        listener_name: "transparent",
-        runtime,
-        client_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44444),
-        original_target: None,
-        packet: &packet,
-        run_started: Instant::now(),
-        idle_timeout: Duration::from_secs(30),
-    })
-    .await
-    .expect("result");
-    assert_eq!(result, "blocked");
+    let listener = Arc::new(UdpSocket::bind("0.0.0.0:0").await.unwrap());
+    let backend = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let local = SocketAddr::from(([127, 0, 0, 1], listener.local_addr().unwrap().port()));
+    let sessions = Arc::new(SharedSessionIndex::new());
+    for (original_target, packet, expected) in [
+        (None, packet.as_slice(), "blocked"),
+        (Some(local), b"udp", "blocked"),
+        (Some(backend.local_addr().unwrap()), b"udp", "tunneled"),
+    ] {
+        let result = handle_new_udp_session(NewUdpSessionContext {
+            listener_socket: listener.clone(),
+            sessions: sessions.clone(),
+            session_id: 1,
+            listener_name: "transparent",
+            runtime: runtime.clone(),
+            client_addr: SocketAddr::from(([127, 0, 0, 1], 44444)),
+            original_target,
+            packet,
+            run_started: Instant::now(),
+            idle_timeout: Duration::from_secs(30),
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, expected);
+    }
 }
 
 #[tokio::test]

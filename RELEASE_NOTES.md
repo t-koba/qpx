@@ -9,7 +9,8 @@
   Clients can reuse the same QUIC connection IDs without interfering with each
   other when the kernel supplies no destination. Idle sessions expire based on
   activity in either direction, even while the relay waits for bandwidth.
-  On Linux, truncated datagrams or destination metadata are discarded.
+  Transparent listeners reject upstream connections back to themselves, including
+  on wildcard binds. Linux also discards packets with truncated payloads or metadata.
 - Windows upgrades can now transfer active transparent UDP and HTTP/3 passthrough
   sockets to the new process. On all platforms, stop and upgrade can interrupt
   pending packet handling instead of waiting for policy, pacing or upstream I/O.

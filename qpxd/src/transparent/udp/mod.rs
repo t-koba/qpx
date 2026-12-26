@@ -272,6 +272,9 @@ async fn restore_transparent_udp_sessions(
             .context("failed to set restored transparent UDP session nonblocking")?;
         let socket = UdpSocket::from_std(restored.socket)
             .context("failed to adopt restored transparent UDP session socket")?;
+        if dispatch::targets_listener(&listener_socket, &socket)? {
+            continue;
+        }
         let state = runtime.state();
         let selected_plan = state
             .plan
