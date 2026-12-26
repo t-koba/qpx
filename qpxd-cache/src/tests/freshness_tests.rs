@@ -986,6 +986,34 @@ fn envelope_with_hydrated_headers(headers: http::HeaderMap) -> CachedResponseEnv
 }
 
 #[test]
+fn if_modified_since_uses_the_best_available_cache_date() {
+    let earlier = http::HeaderValue::from_static("Tue, 02 Jan 2024 00:00:00 GMT");
+    let later = http::HeaderValue::from_static("Tue, 02 Jan 2024 00:00:01 GMT");
+    let mut request = http::HeaderMap::new();
+    let unchanged = |request: &http::HeaderMap, response| {
+        crate::freshness::conditional_not_modified(
+            &parse_request_directives(&owned_headers(request)),
+            &envelope_with_hydrated_headers(response),
+        )
+    };
+    let mut response = http::HeaderMap::new();
+    request.insert("if-modified-since", earlier.clone());
+    assert!(unchanged(&request, response.clone())); // receipt time
+    response.insert(DATE, later.clone());
+    assert!(!unchanged(&request, response.clone()));
+    request.insert("if-modified-since", later.clone());
+    assert!(unchanged(&request, response.clone()));
+    response.insert(LAST_MODIFIED, earlier.clone());
+    request.insert("if-modified-since", earlier);
+    assert!(unchanged(&request, response.clone()));
+    request.insert("if-none-match", http::HeaderValue::from_static("\"other\""));
+    assert!(!unchanged(&request, response.clone()));
+    request.remove("if-none-match");
+    request.append("if-modified-since", later);
+    assert!(!unchanged(&request, response));
+}
+
+#[test]
 fn obs_text_expires_is_already_expired() {
     use crate::freshness::freshness_lifetime_secs;
     use crate::types::ResponseDirectives;

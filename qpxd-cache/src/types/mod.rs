@@ -228,7 +228,6 @@ pub struct RequestDirectives {
     pub max_age: Option<u64>,
     pub max_stale: Option<Option<u64>>,
     pub min_fresh: Option<u64>,
-    pub has_conditional: bool,
     pub if_none_match: Vec<Vec<u8>>,
     pub if_modified_since: Option<u64>,
     pub if_range: Option<IfRangeCondition>,

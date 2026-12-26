@@ -4,7 +4,7 @@ use super::entry::{
     response_from_envelope_for_request_with_body,
 };
 use super::freshness::{
-    active_range, conditional_not_modified, current_age_secs, parse_http_date_secs,
+    active_range, conditional_not_modified, current_age_secs, effective_date_secs,
 };
 use super::no_vary_search;
 use super::types::{
@@ -224,11 +224,10 @@ impl Lookup<'_> {
             // omitted it. Rank each group by Date, using receipt time for
             // absent or invalid Dates (RFC 9110 §6.6.1). Preserve index ties.
             exact.sort_by_cached_key(|(_, _, envelope)| {
-                let date = envelope
-                    .date()
-                    .and_then(parse_http_date_secs)
-                    .unwrap_or(envelope.stored_at_ms / 1000);
-                (envelope.vary_headers.is_empty(), Reverse(date))
+                (
+                    envelope.vary_headers.is_empty(),
+                    Reverse(effective_date_secs(envelope)),
+                )
             });
             self.evaluate(exact.into_iter()).await
         } else {
@@ -333,7 +332,6 @@ impl Lookup<'_> {
 
 fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectives) -> bool {
     *request_method == Method::GET
-        && !req.has_conditional
         && req.if_none_match.is_empty()
         && req.if_modified_since.is_none()
         && req.if_range.is_none()

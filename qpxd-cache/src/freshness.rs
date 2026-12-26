@@ -113,7 +113,7 @@ pub fn conditional_not_modified(
     req: &RequestDirectives,
     envelope: &CachedResponseEnvelope,
 ) -> bool {
-    if !req.has_conditional || !preconditions_apply(envelope) {
+    if !preconditions_apply(envelope) {
         return false;
     }
 
@@ -133,15 +133,25 @@ pub fn conditional_not_modified(
         return false;
     }
 
-    if let (Some(if_modified_since), Some(last_modified)) = (
-        req.if_modified_since,
-        envelope.last_modified().and_then(parse_http_date_secs),
-    ) && last_modified <= if_modified_since
-    {
-        return true;
-    }
+    // RFC 9111 §4.3.2: absent Last-Modified, compare the stored Date
+    // (or receipt time). This does not make Date an If-Range validator.
+    req.if_modified_since.is_some_and(|since| {
+        match envelope.headers.get(http::header::LAST_MODIFIED) {
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(parse_http_date_secs)
+                .is_some_and(|modified| modified <= since),
+            None => effective_date_secs(envelope) <= since,
+        }
+    })
+}
 
-    false
+pub(crate) fn effective_date_secs(envelope: &CachedResponseEnvelope) -> u64 {
+    envelope
+        .date()
+        .and_then(parse_http_date_secs)
+        .unwrap_or(envelope.stored_at_ms / 1000)
 }
 
 pub fn active_range<'a>(

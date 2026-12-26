@@ -28,16 +28,18 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     }) {
         return RequestDirectives::default();
     }
-    let range = parse_single_range_header(headers);
-    let if_range = parse_if_range_header(headers);
+    let range = single_field(headers, "range").and_then(|v| parse_range_header(v.to_str().ok()?));
+    let if_range = single_field(headers, "if-range").and_then(parse_if_range_header);
+    // RFC 9110 §13.1.3: even an empty If-None-Match field takes precedence.
+    let if_modified_since = if headers.contains_key(&ord("if-none-match")) {
+        None
+    } else {
+        single_field(headers, "if-modified-since")
+            .and_then(|v| parse_http_date_secs(v.to_str().ok()?))
+    };
     let mut directives = RequestDirectives {
-        has_conditional: headers.contains_key(&ord("if-none-match"))
-            || headers.contains_key(&ord("if-modified-since")),
         if_none_match: parse_if_none_match(headers),
-        if_modified_since: headers
-            .get(&ord("if-modified-since"))
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_http_date_secs),
+        if_modified_since,
         // RFC 9111 §4.3.2 reserves these preconditions for the origin.
         has_unsupported_conditionals: headers.contains_key(&ord("if-match"))
             || headers.contains_key(&ord("if-unmodified-since"))
@@ -421,15 +423,10 @@ fn parse_cache_field_name_list(value: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-fn parse_single_range_header(headers: &OwnedHeaders) -> Option<ByteRangeSpec> {
-    let mut values = headers.get_all(&ord("range"));
-    let raw = values.next()?.to_str().ok()?;
-    // Multiple field lines combine as a range list; this cache only supports
-    // one byte range and must not silently use the first member.
-    if values.next().is_some() {
-        return None;
-    }
-    parse_range_header(raw)
+fn single_field<'a>(headers: &'a OwnedHeaders, name: &str) -> Option<&'a http::HeaderValue> {
+    let mut values = headers.get_all(&ord(name));
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
 }
 
 fn parse_range_header(raw: &str) -> Option<ByteRangeSpec> {
@@ -476,12 +473,8 @@ pub(crate) fn valid_entity_tag(value: &[u8]) -> bool {
             .all(|byte| matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff))
 }
 
-fn parse_if_range_header(headers: &OwnedHeaders) -> Option<IfRangeCondition> {
-    let mut values = headers.get_all(&ord("if-range"));
-    let raw = values.next()?.as_bytes().trim_ascii();
-    if raw.is_empty() || values.next().is_some() {
-        return None;
-    }
+fn parse_if_range_header(value: &http::HeaderValue) -> Option<IfRangeCondition> {
+    let raw = value.as_bytes().trim_ascii();
     if valid_entity_tag(raw) {
         return Some(IfRangeCondition::Etag(raw.to_vec()));
     }
