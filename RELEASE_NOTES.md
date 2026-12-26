@@ -16,4 +16,9 @@
 - Configuration validation reflects the runtime schema and bounds. HTTP/1 header limits and idle, handshake, DNS, metrics-I/O, and upgrade-drain timeouts are configurable; reloads follow symlink replacement, and upgrades drain accepted connections before closing listeners.
 - HTTP/3 metrics distinguish stream datagrams from broker packet handling and report origin-pool latency and saturation without per-origin labels. WebDAV ACLs inherit collection policies and filter search results.
 
+## Upgrade actions
+
+- When ACME is enabled, set `acme.directory_url` to the intended CA directory; the `staging` setting is no longer supported.
+- For a shared disk cache, stop all writers and restart against a fresh cache root; legacy decimal stripe pins are rejected.
+
 See `config/README.md` and the topic guides in `docs/` for configuration details and protocol behavior.
