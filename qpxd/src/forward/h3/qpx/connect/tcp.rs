@@ -18,6 +18,8 @@ use crate::forward::h3::connect::{H3ConnectAuditContext, build_h3_connect_succes
 use crate::forward::request::resolve_upstream;
 use crate::http::dispatch::DispatchOutcome;
 use crate::http::protocol::common::blocked_response as blocked;
+use crate::tunnel::TunnelHalf;
+use futures_util::TryStreamExt;
 
 use crate::rate_limit::TransportScope;
 use anyhow::{Result, anyhow};
@@ -253,120 +255,92 @@ async fn relay_qpx_connect_tcp_stream(
     let mut tcp_write_closed = false;
     let mut tcp_buf = vec![0u8; 16 * 1024];
 
-    // Draft-18 §4 violations and abrupt closures reset with H3_CONNECT_ERROR,
-    // never H3_MESSAGE_ERROR, and never as clean FIN.
-    let reset_stream = |req_send: &mut qpx_h3::RequestSendStream,
-                        req_recv: &mut qpx_h3::RequestRecvStream| {
+    let result = async {
+        let mut chunks = std::pin::pin!(req_recv.chunks());
+        loop {
+            if client_eof && server_eof {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(idle_deadline) => {
+                    return Err(anyhow!("CONNECT-TCP idle timeout"));
+                }
+                recv = chunks.try_next(), if !client_eof => {
+                    match recv? {
+                        Some(chunk) => {
+                            let feed = decoder.feed(chunk)?;
+                            let fin_completed = feed.fin_completed;
+                            with_connect_tcp_idle_deadline(idle_deadline, async {
+                                for data in feed.writes {
+                                    apply_tcp_bandwidth(
+                                        &rate_limit_ctx,
+                                        &request_limits,
+                                        data.len(),
+                                    )
+                                    .await?;
+                                    tcp_write.write_all(data.as_ref()).await?;
+                                }
+                                if fin_completed && !tcp_write_closed {
+                                    tcp_write.shutdown().await?;
+                                }
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await?;
+                            if fin_completed {
+                                tcp_write_closed = true;
+                            }
+                            idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
+                        }
+                        None => {
+                            // Clean H3 FIN: truncated header/payload or absence of
+                            // FINAL_DATA is abrupt closure (draft-18 §4).
+                            decoder.check_eof()?;
+                            client_eof = true;
+                            idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
+                        }
+                    }
+                }
+                read = tcp_read.read(&mut tcp_buf), if !server_eof => {
+                    match read {
+                        Ok(0) => {
+                            with_connect_tcp_idle_deadline(idle_deadline, async {
+                                let fin = encode_connect_tcp_final_data(&[])?;
+                                req_send.send_data(fin).await?;
+                                req_send.finish().await?;
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await?;
+                            server_eof = true;
+                            idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
+                        }
+                        Ok(n) => {
+                            with_connect_tcp_idle_deadline(idle_deadline, async {
+                                apply_tcp_bandwidth(&rate_limit_ctx, &request_limits, n).await?;
+                                let data = encode_connect_tcp_data(&tcp_buf[..n])?;
+                                req_send.send_data(data).await?;
+                                Ok::<(), anyhow::Error>(())
+                            })
+                            .await?;
+                            idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
+                        }
+                        Err(err) => {
+                            // Abrupt TCP closure maps to H3_CONNECT_ERROR, never clean FIN.
+                            return Err(err.into());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    // Draft-18 §4 violations and abrupt closures reset with H3_CONNECT_ERROR.
+    if result.is_err() {
         req_send.abort_connect_stream();
         req_recv.abort_connect_stream();
-    };
-
-    loop {
-        if client_eof && server_eof {
-            break;
-        }
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(idle_deadline) => {
-                reset_stream(&mut req_send, &mut req_recv);
-                return Err(anyhow!("CONNECT-TCP idle timeout"));
-            }
-            recv = req_recv.recv_data(), if !client_eof => {
-                let chunk = match recv {
-                    Ok(chunk) => chunk,
-                    Err(err) => {
-                        reset_stream(&mut req_send, &mut req_recv);
-                        return Err(anyhow!(err.to_string()));
-                    }
-                };
-                match chunk {
-                    Some(chunk) => {
-                        let feed = match decoder.feed(chunk) {
-                            Ok(feed) => feed,
-                            Err(err) => {
-                                reset_stream(&mut req_send, &mut req_recv);
-                                return Err(err);
-                            }
-                        };
-                        let fin_completed = feed.fin_completed;
-                        let result = with_connect_tcp_idle_deadline(idle_deadline, async {
-                            for data in feed.writes {
-                                apply_tcp_bandwidth(
-                                    &rate_limit_ctx,
-                                    &request_limits,
-                                    data.len(),
-                                )
-                                .await?;
-                                tcp_write.write_all(data.as_ref()).await?;
-                            }
-                            if fin_completed && !tcp_write_closed {
-                                tcp_write.shutdown().await?;
-                            }
-                            Ok::<(), anyhow::Error>(())
-                        })
-                        .await;
-                        if let Err(err) = result {
-                            reset_stream(&mut req_send, &mut req_recv);
-                            return Err(err);
-                        }
-                        if fin_completed {
-                            tcp_write_closed = true;
-                        }
-                        idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
-                    }
-                    None => {
-                        // Clean H3 FIN: truncated header/payload or absence of
-                        // FINAL_DATA is abrupt closure (draft-18 §4).
-                        if let Err(err) = decoder.check_eof() {
-                            reset_stream(&mut req_send, &mut req_recv);
-                            return Err(err);
-                        }
-                        client_eof = true;
-                        idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
-                    }
-                }
-            }
-            read = tcp_read.read(&mut tcp_buf), if !server_eof => {
-                match read {
-                    Ok(0) => {
-                        let result = with_connect_tcp_idle_deadline(idle_deadline, async {
-                            let fin = encode_connect_tcp_final_data(&[])?;
-                            req_send.send_data(fin).await?;
-                            req_send.finish().await?;
-                            Ok::<(), anyhow::Error>(())
-                        })
-                        .await;
-                        if let Err(err) = result {
-                            reset_stream(&mut req_send, &mut req_recv);
-                            return Err(err);
-                        }
-                        server_eof = true;
-                        idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
-                    }
-                    Ok(n) => {
-                        let result = with_connect_tcp_idle_deadline(idle_deadline, async {
-                            apply_tcp_bandwidth(&rate_limit_ctx, &request_limits, n).await?;
-                            let data = encode_connect_tcp_data(&tcp_buf[..n])?;
-                            req_send.send_data(data).await?;
-                            Ok::<(), anyhow::Error>(())
-                        })
-                        .await;
-                        if let Err(err) = result {
-                            reset_stream(&mut req_send, &mut req_recv);
-                            return Err(err);
-                        }
-                        idle_deadline = crate::runtime::tokio_deadline_after(idle_timeout);
-                    }
-                    Err(err) => {
-                        // Abrupt TCP closure maps to H3_CONNECT_ERROR, never clean FIN.
-                        reset_stream(&mut req_send, &mut req_recv);
-                        return Err(err.into());
-                    }
-                }
-            }
-        }
     }
-    Ok(())
+    result
 }
 
 async fn with_connect_tcp_idle_deadline<T>(

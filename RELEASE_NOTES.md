@@ -10,6 +10,7 @@
   HTTP/3 origins can stop an upload without losing their early response.
   Responses with trailers finish independently of upload draining, which now preserves
   partially read HTTP/3 frames when a handler stops consuming the body.
+  Tunnel relays preserve fragmented HTTP/3 frames while reverse traffic or datagrams flow.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1

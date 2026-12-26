@@ -11,6 +11,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
     request_limits: AppliedRateLimits,
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
+    let mut req_chunks = Box::pin(req_recv.chunks());
     let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
@@ -32,7 +33,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
             _ = &mut idle_deadline => {
                 break;
             }
-            recv = req_recv.recv_data(), if !req_eof => {
+            recv = req_chunks.try_next(), if !req_eof => {
                 match recv? {
                     Some(chunk) => {
                         capsule_buf.push(chunk, connect_udp_cfg.max_capsule_buffer_bytes)?;
@@ -44,7 +45,8 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                     None => {
                         if let Err(err) = capsule_buf.ensure_complete() {
                             req_send.abort_message_stream();
-                            req_recv.abort_message_stream();
+                            drop(req_chunks);
+                        req_recv.abort_message_stream();
                             return Err(err);
                         }
                         // The client FIN only closes its send direction: UDP
@@ -148,7 +150,9 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
     request_limits: AppliedRateLimits,
 ) -> Result<()> {
     let (mut downstream_send, mut downstream_recv) = downstream.split();
+    let mut downstream_chunks = std::pin::pin!(downstream_recv.chunks());
     let (mut upstream_send, mut upstream_recv) = upstream.split();
+    let mut upstream_chunks = std::pin::pin!(upstream_recv.chunks());
     let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
@@ -167,7 +171,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
             _ = &mut idle_deadline => {
                 break;
             }
-            recv = downstream_recv.recv_data(), if !downstream_eof => {
+            recv = downstream_chunks.try_next(), if !downstream_eof => {
                 match recv? {
                     Some(bytes) => {
                         apply_connect_udp_bandwidth_controls(
@@ -192,7 +196,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                     }
                 }
             }
-            recv = upstream_recv.recv_data(), if !upstream_eof => {
+            recv = upstream_chunks.try_next(), if !upstream_eof => {
                 match recv? {
                     Some(bytes) => {
                         apply_connect_udp_bandwidth_controls(

@@ -5,12 +5,18 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const TUNNEL_CHUNK_BYTES: usize = 16 * 1024;
 
-// async-trait emits `#[must_use]` on the boxed future, which is already `#[must_use]`;
-// newer clippy reports it as `double_must_use`.
-#[allow(clippy::double_must_use)]
-#[async_trait]
 pub(crate) trait TunnelHalf: Send {
-    async fn recv(&mut self) -> io::Result<Option<Bytes>>;
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    fn recv(&mut self) -> impl Future<Output = Result<Option<Bytes>, Self::Error>> + Send;
+
+    // Keep the receive future inside the stream: selecting another direction
+    // may drop try_next(), but must not discard a partially decoded H3 frame.
+    fn chunks(&mut self) -> impl futures_util::Stream<Item = Result<Bytes, Self::Error>> + Send {
+        futures_util::stream::try_unfold(self, |reader| async move {
+            Ok(reader.recv().await?.map(|chunk| (chunk, reader)))
+        })
+    }
 }
 
 // async-trait emits `#[must_use]` on the boxed future, which is already `#[must_use]`;
@@ -22,11 +28,12 @@ pub(crate) trait TunnelHalfWrite: Send {
     async fn shutdown(&mut self) -> io::Result<()>;
 }
 
-#[async_trait]
 impl<T> TunnelHalf for tokio::io::ReadHalf<T>
 where
     T: AsyncRead + Unpin + Send,
 {
+    type Error = io::Error;
+
     async fn recv(&mut self) -> io::Result<Option<Bytes>> {
         let mut buf = vec![0u8; TUNNEL_CHUNK_BYTES];
         let n = self.read(&mut buf).await?;
@@ -53,10 +60,11 @@ where
 }
 
 #[cfg(feature = "http3")]
-#[async_trait]
 impl TunnelHalf for qpx_h3::RequestRecvStream {
-    async fn recv(&mut self) -> io::Result<Option<Bytes>> {
-        qpx_result(self.recv_data().await)
+    type Error = qpx_h3::H3Error;
+
+    async fn recv(&mut self) -> qpx_h3::H3Result<Option<Bytes>> {
+        self.recv_data().await
     }
 }
 

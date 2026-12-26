@@ -2,6 +2,7 @@ use crate::exporter::ExportSession;
 use crate::tunnel::{TunnelHalf, TunnelHalfWrite};
 use crate::upstream::io_copy::BandwidthThrottle;
 use anyhow::Result;
+use futures_util::TryStreamExt;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,6 +155,8 @@ where
 
     let mut bytes_client_to_server = 0u64;
     let mut bytes_server_to_client = 0u64;
+    let mut client_chunks = std::pin::pin!(client_read.chunks());
+    let mut server_chunks = std::pin::pin!(server_read.chunks());
     let mut client_eof = false;
     let mut server_eof = false;
     let mut first_eof = None;
@@ -168,7 +171,7 @@ where
                 shutdown_quietly(&mut server_write, policy.io_timeout).await;
                 break TunnelCloseReason::IdleTimeout;
             }
-            recv = client_read.recv(), if !client_eof => {
+            recv = client_chunks.try_next(), if !client_eof => {
                 match recv? {
                     Some(chunk) => {
                         let next = match relay_chunk(
@@ -203,7 +206,7 @@ where
                     }
                 }
             }
-            recv = server_read.recv(), if !server_eof => {
+            recv = server_chunks.try_next(), if !server_eof => {
                 match recv? {
                     Some(chunk) => {
                         let next = match relay_chunk(

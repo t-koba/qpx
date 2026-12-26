@@ -106,6 +106,47 @@ async fn open_post(conn: &quinn::Connection) -> Result<(quinn::SendStream, quinn
 }
 
 #[tokio::test]
+async fn tunnel_preserves_partial_data_header_across_reverse_traffic() -> Result<()> {
+    use crate::tunnel::{TunnelPolicy, relay_tunnel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (_client, conn, mut rx) = qpx_loopback(&mut tasks, None).await?;
+        let mut control = conn.open_uni().await?;
+        control.write_all(&[0x00, 0x04, 0x00]).await?;
+        let (mut upload, mut response) = open_post(&conn).await?;
+        let (mut send, recv) = rx.recv().await.expect("captured request").split();
+        send.send_response_head(&Response::new(())).await?;
+        let (socket, mut peer) = tokio::io::duplex(64);
+        let (read, write) = tokio::io::split(socket);
+        let relay = relay_tunnel(
+            recv,
+            send,
+            read,
+            write,
+            TunnelPolicy::h3(None, "test", "test"),
+        );
+        let traffic = async {
+            // Leave the next frame waiting for its length. Make both a
+            // reverse write and a half-close win before supplying it.
+            upload.write_all(b"\x00\x01x\x00").await?;
+            assert_eq!(peer.read_u8().await?, b'x');
+            peer.write_all(b"reply").await?;
+            peer.shutdown().await?;
+            assert!(response.read_to_end(4096).await?.ends_with(b"reply"));
+            upload.write_all(b"\x01y").await?;
+            upload.finish()?;
+            assert_eq!(peer.read_u8().await?, b'y');
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(relay, traffic)?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn response_trailers_finish_while_upload_remains_open() -> Result<()> {
     timeout(Duration::from_secs(5), async {
         let mut tasks = tokio::task::JoinSet::new();

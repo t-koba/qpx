@@ -4,8 +4,10 @@ use crate::http3::capsule::{
     encode_datagram_capsule_context_header, encode_datagram_capsule_header,
 };
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
+use crate::tunnel::TunnelHalf;
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
+use futures_util::TryStreamExt;
 use qpx_core::config::ConnectUdpConfig;
 use qpx_http::connect_ip::{
     ADDRESS_ASSIGN_CAPSULE, ADDRESS_REQUEST_CAPSULE, ConnectIpPacketPolicy,
@@ -106,7 +108,9 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
         idle_timeout,
     } = input;
     let (mut downstream_send, mut downstream_recv) = downstream.split();
+    let mut downstream_chunks = Box::pin(downstream_recv.chunks());
     let (mut upstream_send, mut upstream_recv) = upstream.split();
+    let mut upstream_chunks = Box::pin(upstream_recv.chunks());
     let mut downstream_capsules = CapsuleBuffer::new();
     let mut upstream_capsules = CapsuleBuffer::new();
     let mut downstream_scratch = BytesMut::new();
@@ -123,11 +127,12 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
         }
         tokio::select! {
             _ = &mut deadline => break,
-            chunk = downstream_recv.recv_data(), if !downstream_eof => {
+            chunk = downstream_chunks.try_next(), if !downstream_eof => {
                 let Some(chunk) = chunk? else {
                     if let Err(err) = downstream_capsules.ensure_complete() {
                         // Reset the malformed leg and cancel reading the peer response.
                         downstream_send.abort_message_stream();
+                        drop((downstream_chunks, upstream_chunks));
                         downstream_recv.abort_message_stream();
                         upstream_recv.stop_receiving_request_body();
                         return Err(err);
@@ -149,11 +154,12 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
-            chunk = upstream_recv.recv_data(), if !upstream_eof => {
+            chunk = upstream_chunks.try_next(), if !upstream_eof => {
                 let Some(chunk) = chunk? else {
                     if let Err(err) = upstream_capsules.ensure_complete() {
                         // Reset the malformed leg and cancel reading the peer request.
                         upstream_send.abort_message_stream();
+                        drop((downstream_chunks, upstream_chunks));
                         upstream_recv.abort_message_stream();
                         downstream_recv.stop_receiving_request_body();
                         return Err(err);
@@ -237,6 +243,7 @@ pub(super) async fn relay_qpx_connect_ip_device(
     idle_timeout: Duration,
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
+    let mut req_chunks = Box::pin(req_recv.chunks());
     let (mut device_reader, mut device_writer) = device.split();
     let mut capsules = CapsuleBuffer::new();
     let mut datagram_scratch = BytesMut::new();
@@ -251,10 +258,11 @@ pub(super) async fn relay_qpx_connect_ip_device(
         }
         tokio::select! {
             _ = &mut deadline => break,
-            chunk = req_recv.recv_data(), if !req_eof => {
+            chunk = req_chunks.try_next(), if !req_eof => {
                 let Some(chunk) = chunk? else {
                     if let Err(err) = capsules.ensure_complete() {
                         req_send.abort_message_stream();
+                        drop(req_chunks);
                         req_recv.abort_message_stream();
                         return Err(err);
                     }
