@@ -7,7 +7,8 @@
   Use a dedicated edge with static upstreams; mixed routes and dynamic discovery are rejected.
 - Transparent UDP sessions now match the original destination as well as the client.
   Clients can reuse the same QUIC connection IDs without interfering with each
-  other when the kernel supplies no destination.
+  other when the kernel supplies no destination. Idle sessions expire based on
+  activity in either direction, even while the relay waits for bandwidth.
 - Windows upgrades can now transfer active transparent UDP and HTTP/3 passthrough
   sockets to the new process.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and

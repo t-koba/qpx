@@ -66,11 +66,7 @@ impl TransparentUdpSession {
         }
     }
 
-    pub(super) fn mark_client_seen(&self, seen_ms: u64) {
-        self.last_seen_ms.fetch_max(seen_ms, Ordering::Relaxed);
-    }
-
-    pub(super) fn mark_upstream_seen(&self, seen_ms: u64) {
+    pub(super) fn mark_seen(&self, seen_ms: u64) {
         self.last_seen_ms.fetch_max(seen_ms, Ordering::Relaxed);
     }
 

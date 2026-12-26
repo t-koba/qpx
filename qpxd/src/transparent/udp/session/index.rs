@@ -166,31 +166,6 @@ impl SharedSessionIndex {
             .find_map(lookup)
     }
 
-    pub(in crate::transparent::udp) fn evict_expired(
-        &self,
-        now_ms: u64,
-        idle_timeout_ms: u64,
-    ) -> Vec<Arc<TransparentUdpSession>> {
-        let mut expired = Vec::new();
-        for shard in &self.shards {
-            expired.extend(
-                shard
-                    .sessions
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .iter()
-                    .filter_map(|(session_id, session)| {
-                        (now_ms.saturating_sub(session.last_seen_ms()) > idle_timeout_ms)
-                            .then_some(*session_id)
-                    }),
-            );
-        }
-        expired
-            .into_iter()
-            .filter_map(|session_id| self.remove_session(session_id))
-            .collect()
-    }
-
     pub(in crate::transparent::udp) fn drain_all(&self) -> Vec<(u64, Arc<TransparentUdpSession>)> {
         let mut drained = Vec::new();
         for shard in &self.shards {
@@ -209,5 +184,21 @@ impl SharedSessionIndex {
         }
         self.cid_index.clear();
         drained
+    }
+}
+
+// Also stop relays if the listener is cancelled or restore fails midway.
+impl Drop for SharedSessionIndex {
+    fn drop(&mut self) {
+        for shard in &mut self.shards {
+            for session in shard
+                .sessions
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+            {
+                session.relay_task.abort();
+            }
+        }
     }
 }

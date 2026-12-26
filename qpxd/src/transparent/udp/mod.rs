@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
-use tokio::time::{Duration, Instant, MissedTickBehavior, timeout};
+use tokio::time::{Duration, Instant};
 use tracing::{info, warn};
 
 mod dispatch;
@@ -59,7 +59,6 @@ pub(super) async fn run_transparent_udp_listener(
             .tunnel_idle_timeout_ms
             .max(1),
     );
-    let idle_timeout_ms = idle_timeout.as_millis() as u64;
     let run_started = restore
         .as_ref()
         .map(|state| run_started_from_exported_elapsed(state.exported_elapsed_ms))
@@ -72,8 +71,6 @@ pub(super) async fn run_transparent_udp_listener(
         "transparent UDP/QUIC listener starting"
     );
 
-    let mut cleanup = tokio::time::interval(Duration::from_secs(1));
-    cleanup.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut next_session_id = 1u64;
     if let Some(restore) = restore {
         next_session_id = restore_transparent_udp_sessions(
@@ -101,13 +98,6 @@ pub(super) async fn run_transparent_udp_listener(
                     break Ok(stop_mode.should_export());
                 }
             }
-            _ = cleanup.tick() => {
-                let now_ms = run_started.elapsed().as_millis() as u64;
-                let expired = sessions.evict_expired(now_ms, idle_timeout_ms);
-                for session in expired {
-                    session.relay_task.abort();
-                }
-            }
             recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {
                 let started = std::time::Instant::now();
                 let (n, client_addr, original_target) = match recv {
@@ -120,7 +110,7 @@ pub(super) async fn run_transparent_udp_listener(
                     .find_session_for_client_packet(client_addr, original_target, packet);
                 let result = if let Some((session_id, session)) = existing {
                     let now_ms = run_started.elapsed().as_millis() as u64;
-                    session.mark_client_seen(now_ms);
+                    session.mark_seen(now_ms);
                     let bandwidth = apply_udp_bandwidth_controls(
                         &session.rate_limit_ctx,
                         &session.limits,
@@ -130,7 +120,9 @@ pub(super) async fn run_transparent_udp_listener(
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
-                        if let Err(err) = session.socket.send(packet).await {
+                        if !delay.is_zero() && sessions.session(session_id).is_none() {
+                            "blocked"
+                        } else if let Err(err) = session.socket.send(packet).await {
                             warn!(
                                 error = ?err,
                                 client = %client_addr,
@@ -330,12 +322,11 @@ async fn restore_transparent_udp_sessions(
         sessions.insert_restored(restored.session_id, session.clone(), cids);
         let relay_task = spawn_transparent_udp_relay(
             listener_socket.clone(),
-            sessions.clone(),
+            &sessions,
             restored.session_id,
             session.clone(),
             idle_timeout,
             run_started,
-            None,
         );
         session.relay_task.attach(relay_task);
         next_session_id = next_session_id.max(restored.session_id.wrapping_add(1));
@@ -345,59 +336,64 @@ async fn restore_transparent_udp_sessions(
 
 fn spawn_transparent_udp_relay(
     listener_socket: Arc<UdpSocket>,
-    sessions: Arc<SharedSessionIndex>,
+    sessions: &Arc<SharedSessionIndex>,
     session_id: u64,
     session: Arc<TransparentUdpSession>,
     idle_timeout: Duration,
     run_started: Instant,
-    mut timeout_observer: Option<tokio::sync::oneshot::Sender<bool>>,
 ) -> tokio::task::JoinHandle<()> {
+    let sessions = Arc::downgrade(sessions);
     tokio::spawn(async move {
-        let mut recv_buf = vec![0u8; 65535];
-        loop {
-            let n = match timeout(idle_timeout, session.socket.recv(&mut recv_buf)).await {
-                Ok(Ok(n)) => n,
-                Ok(Err(_)) => break,
-                // A silent upstream is not idle if the client is still
-                // sending: the shared timestamp is also used by the
-                // listener's expiry sweep.
-                Err(_) => {
-                    let now_ms = run_started.elapsed().as_millis() as u64;
-                    let expired = now_ms.saturating_sub(session.last_seen_ms())
-                        > idle_timeout.as_millis() as u64;
-                    if let Some(observer) = timeout_observer.take() {
-                        let _ = observer.send(expired);
-                    }
-                    if expired {
-                        break;
-                    }
-                    continue;
+        // One timer covers receive, pacing and send. Only recheck activity
+        // at the previous deadline, not on every packet.
+        let idle = async {
+            loop {
+                let age = run_started
+                    .elapsed()
+                    .saturating_sub(Duration::from_millis(session.last_seen_ms()));
+                if age >= idle_timeout {
+                    break;
                 }
-            };
-            let now_ms = run_started.elapsed().as_millis() as u64;
-            session.mark_upstream_seen(now_ms);
-            if let Ok(delay) =
-                apply_udp_bandwidth_controls(&session.rate_limit_ctx, &session.limits, n as u64)
-            {
+                tokio::time::sleep(idle_timeout - age).await;
+            }
+        };
+        let relay = async {
+            let mut buf = vec![0u8; 65535];
+            while let Ok(n) = session.socket.recv(&mut buf).await {
+                session.mark_seen(run_started.elapsed().as_millis() as u64);
+                let Ok(delay) = apply_udp_bandwidth_controls(
+                    &session.rate_limit_ctx,
+                    &session.limits,
+                    n as u64,
+                ) else {
+                    break;
+                };
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
-            } else {
-                break;
+                if session.original_target.is_none() {
+                    let Some(index) = sessions.upgrade() else {
+                        break;
+                    };
+                    index.observe_upstream_packet(session_id, &buf[..n]);
+                }
+                if listener_socket
+                    .send_to(&buf[..n], session.client_addr)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
-            if session.original_target.is_none() {
-                sessions.observe_upstream_packet(session_id, &recv_buf[..n]);
-            }
-            let client_addr = session.client_addr;
-            if listener_socket
-                .send_to(&recv_buf[..n], client_addr)
-                .await
-                .is_err()
-            {
-                break;
-            }
+        };
+        tokio::select! {
+            biased;
+            _ = idle => {},
+            _ = relay => {},
         }
-        let _ = sessions.remove_session(session_id);
+        if let Some(index) = sessions.upgrade() {
+            index.remove_session(session_id);
+        }
     })
 }
 

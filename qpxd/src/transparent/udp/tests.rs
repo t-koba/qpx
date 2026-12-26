@@ -158,69 +158,53 @@ async fn original_destination_and_cid_sessions_have_separate_owners() {
     index.remove_session(2);
     assert_eq!(lookup(client, target), Some(3));
     assert_eq!(lookup(client, None), Some(1));
-    assert_eq!(index.evict_expired(1000, 1).len(), 2);
+    index.remove_session(1);
+    index.remove_session(3);
     assert_eq!(lookup(client, target), None);
     assert_eq!(lookup(client, None), None);
 }
 
 #[tokio::test(start_paused = true)]
-async fn upstream_receive_timeout_keeps_recently_active_client_session() {
-    let listener_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("listener"));
-    let listen = listener_socket.local_addr().unwrap();
-    let upstream_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    upstream_socket.connect(listen).await.unwrap();
-    let local = upstream_socket.local_addr().unwrap();
-    let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42001);
-    let permits = AppliedRateLimits::default()
-        .acquire_concurrency(&RateLimitContext::default())
-        .expect("permits");
-    let run_started = Instant::now();
-    let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
-        socket: upstream_socket,
-        client_addr,
-        original_target: Some(listen),
-        matched_rule: None,
-        rate_limit_profile: None,
-        seen_ms: 0,
-        limits: AppliedRateLimits::default(),
-        rate_limit_ctx: RateLimitContext::default(),
-        concurrency_permits: permits,
-    }));
+async fn idle_relay_expires_while_active_client_survives_for_handoff() {
+    let listener = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let listen = listener.local_addr().unwrap();
     let sessions = Arc::new(SharedSessionIndex::new());
-    sessions.insert(7, session.clone());
-
-    let idle_timeout = Duration::from_millis(500);
-    let (timeout_tx, timeout_rx) = tokio::sync::oneshot::channel();
-    let relay = spawn_transparent_udp_relay(
-        listener_socket,
-        sessions.clone(),
-        7,
-        session.clone(),
-        idle_timeout,
-        run_started,
-        Some(timeout_tx),
-    );
-
-    // Auto-advance moves the paused clock only while every task is parked, so
-    // sleeping lets the spawned relay poll its receive and arm its first 500 ms
-    // receive deadline at virtual time zero before the clock moves. A bare
-    // yield_now() cannot guarantee the relay runs before the jump.
+    let run_started = Instant::now();
+    for id in [1, 2] {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(listen).await.unwrap();
+        let limits = AppliedRateLimits::default();
+        let rate_limit_ctx = RateLimitContext::default();
+        let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
+            socket,
+            client_addr: SocketAddr::from(([127, 0, 0, 1], 42000 + id as u16)),
+            original_target: Some(listen),
+            matched_rule: None,
+            rate_limit_profile: None,
+            seen_ms: 0,
+            concurrency_permits: limits.acquire_concurrency(&rate_limit_ctx).unwrap(),
+            limits,
+            rate_limit_ctx,
+        }));
+        sessions.insert(id, session.clone());
+        session.relay_task.attach(spawn_transparent_udp_relay(
+            listener.clone(),
+            &sessions,
+            id,
+            session.clone(),
+            Duration::from_millis(500),
+            run_started,
+        ));
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    session.mark_client_seen(run_started.elapsed().as_millis() as u64);
-    // Waiting on the observer drives auto-advance to the relay's first 500 ms
-    // timeout. Its value is the relay's decision and its delivery proves the
-    // timeout branch ran before we inspect the index.
-    let observed_decision = tokio::time::timeout(Duration::from_secs(5), timeout_rx)
-        .await
-        .expect("relay timeout observation")
-        .expect("relay timeout observer");
-    assert!(
-        !observed_decision,
-        "recent client activity must keep the session alive"
-    );
-    assert!(sessions.session(7).is_some());
-    session.relay_task.attach(relay);
+    let session = sessions.session(2).unwrap();
+    session.mark_seen(run_started.elapsed().as_millis() as u64);
+    let client_addr = session.client_addr;
+    let local = session.socket.local_addr().unwrap();
     drop(session);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(sessions.session(1).is_none());
+    assert!(sessions.session(2).is_some());
     let sink = Mutex::default();
     drain_transparent_udp_sessions("edge", listen, sessions, run_started, true, &sink)
         .await

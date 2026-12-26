@@ -275,12 +275,11 @@ async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
         .observe_client_packet(input.session_id, input.packet);
     let relay_task = spawn_transparent_udp_relay(
         input.listener_socket,
-        input.sessions.clone(),
+        &input.sessions,
         input.session_id,
         session.clone(),
         input.idle_timeout,
         input.run_started,
-        None,
     );
     session.relay_task.attach(relay_task);
     Ok(true)
