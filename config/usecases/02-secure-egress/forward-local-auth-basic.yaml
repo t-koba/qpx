@@ -1,3 +1,4 @@
+# Proxy-Authorization carries the Basic credential; keep this example on loopback.
 state_dir: "${QPX_STATE_DIR:-~/.local/share/qpx}"
 security:
   auth:

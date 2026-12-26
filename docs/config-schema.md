@@ -63,6 +63,20 @@ reverse-route-only and are validated before the runtime plan is built. See
 by default and requires the qpxd `auth-basic` build feature. qpx provides no
 Digest or LDAP authentication provider.
 
+### Protecting credentials in transit
+
+RFC 10095 explains that an HTTP-to-HTTPS redirect cannot protect credentials
+already sent on the initial cleartext request, and recommends a uniform 403 for
+credential-bearing requests received over an insecure channel. qpx can receive
+`Proxy-Authorization` for local Basic authentication and `Authorization`,
+`Cookie`, or configured token/assertion headers on edge routes. On a cleartext
+HTTP hop, those values can be observed before any response is returned. Use TLS
+for remotely reachable credential-bearing reverse routes; keep forward-proxy
+authentication on loopback or a trusted encrypted tunnel. The local Basic
+example below is intentionally bound to `127.0.0.1`. This is deployment
+guidance: qpx does not currently provide a general setting that rejects every
+credential-bearing request solely because the inbound transport is cleartext.
+
 ### Identity mapping for external decisions
 
 `security.identity_sources` defines explicit identity mappings; select them with
