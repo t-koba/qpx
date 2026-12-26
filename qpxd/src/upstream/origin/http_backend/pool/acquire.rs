@@ -19,11 +19,12 @@ use super::slot::{H2ConnectionReservation, HttpsOriginSlot};
 
 pub(super) enum HttpsCheckout<'a> {
     Dial(H2ConnectionReservation<'a>),
-    Reuse(HttpsConnectionAcquisition),
+    ReuseH1(TlsHttp1OriginConnection),
+    ReuseH2(H2Candidate),
 }
 
-struct H2Candidate {
-    shared: Arc<SharedTlsH2OriginConnection>,
+pub(super) struct H2Candidate {
+    pub(super) shared: Arc<SharedTlsH2OriginConnection>,
     ready: SharedOriginH2Sender,
     headroom: usize,
 }
@@ -86,10 +87,10 @@ pub(super) async fn checkout_https<'a>(
             {
                 return HttpsCheckout::Dial(reservation);
             }
-            return HttpsCheckout::Reuse(candidate.acquire());
+            return HttpsCheckout::ReuseH2(candidate);
         }
         if let Some(entry) = take_reusable_tls_http1_connection(slot).await {
-            return HttpsCheckout::Reuse(HttpsConnectionAcquisition::H1(entry));
+            return HttpsCheckout::ReuseH1(entry);
         }
         if let Some(reservation) = slot.try_reserve_h2_connection(false) {
             return HttpsCheckout::Dial(reservation);
@@ -125,7 +126,8 @@ pub(crate) async fn acquire_https_connection(
     h2_tuning: H2TransportTuning,
 ) -> Result<HttpsConnectionAcquisition> {
     let reservation = match checkout_https(slot, connect_authority).await {
-        HttpsCheckout::Reuse(connection) => return Ok(connection),
+        HttpsCheckout::ReuseH1(entry) => return Ok(HttpsConnectionAcquisition::H1(entry)),
+        HttpsCheckout::ReuseH2(candidate) => return Ok(candidate.acquire()),
         HttpsCheckout::Dial(reservation) => reservation,
     };
     let (tls, negotiated_h2, upstream_cert) = match open_https_origin_stream(

@@ -261,12 +261,10 @@ async fn dial(slot: &HttpsOriginSlot) -> H2ConnectionReservation<'_> {
 }
 
 async fn reuse(slot: &HttpsOriginSlot) -> Arc<SharedTlsH2OriginConnection> {
-    let HttpsCheckout::Reuse(HttpsConnectionAcquisition::H2Ready { shared, .. }) =
-        checkout_https(slot, "test").await
-    else {
+    let HttpsCheckout::ReuseH2(candidate) = checkout_https(slot, "test").await else {
         panic!("expected a pooled sender");
     };
-    shared
+    candidate.shared
 }
 
 #[tokio::test]
