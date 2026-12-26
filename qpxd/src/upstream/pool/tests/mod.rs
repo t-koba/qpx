@@ -1,8 +1,8 @@
 use super::cluster::{
     DiscoveryStaleHold, ManagedUpstreamEndpoint, PassiveHealthPolicy, UpstreamProxyCluster,
 };
-use super::send::upstream_proxy_pool_key;
 use super::sender_pool::UpstreamProxyPool;
+use super::sender_pool::upstream_proxy_pool_key;
 use crate::runtime::now_millis;
 use crate::upstream::health::LATENCY_P95_DEFAULT_MIN_SAMPLES;
 use crate::upstream::health::{PassiveFailureKind, SuccessRateCohort};

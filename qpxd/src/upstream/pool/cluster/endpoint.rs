@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug)]
 pub(crate) struct ManagedUpstreamEndpoint {
     pub(crate) endpoint: UpstreamProxyEndpoint,
+    pub(in crate::upstream::pool) proxy_slot:
+        std::sync::OnceLock<Arc<super::super::sender_pool::UpstreamProxySlot>>,
     pub(crate) health: EndpointHealthCore,
     pub(crate) inflight: AtomicUsize,
 }
@@ -11,6 +13,7 @@ impl ManagedUpstreamEndpoint {
     pub(crate) fn new(endpoint: UpstreamProxyEndpoint) -> Self {
         Self {
             endpoint,
+            proxy_slot: Default::default(),
             health: EndpointHealthCore::new(),
             inflight: AtomicUsize::new(0),
         }

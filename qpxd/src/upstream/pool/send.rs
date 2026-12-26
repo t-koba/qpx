@@ -1,30 +1,13 @@
 use super::resolved::ResolvedUpstreamProxy;
 use super::sender_pool::{UpstreamProxyPool, UpstreamProxySlot};
 use crate::http::protocol::header_control::set_proxy_authorization_header;
-use crate::upstream::http1::{
-    UpstreamProxyEndpoint, UpstreamProxyScheme, open_upstream_proxy_sender,
-    open_upstream_proxy_stream,
-};
+use crate::upstream::http1::{open_upstream_proxy_sender, open_upstream_proxy_stream};
 use crate::upstream::raw_http1::{Http1ResponseWithInterim, send_http1_request_with_interim};
 use anyhow::{Result, anyhow};
 use hyper::Response;
 use qpx_core::http_message::Request as OwnerRequest;
-use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use tokio::time::{Duration, Instant, timeout_at};
-
-pub(super) fn upstream_proxy_pool_key(
-    endpoint: &UpstreamProxyEndpoint,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-) -> super::sender_pool::ProxyPoolKey {
-    // Discovery can map distinct verified names to the same dial authority.
-    let tls_name = (endpoint.scheme == UpstreamProxyScheme::Https).then(|| endpoint.host.clone());
-    (
-        endpoint.cache_key(),
-        tls_name,
-        trust.map(CompiledUpstreamTlsTrust::pool_key),
-    )
-}
 
 async fn proxy_exchange<T, F>(
     mut req: OwnerRequest<Body>,
@@ -40,15 +23,11 @@ where
     let endpoint = upstream.endpoint();
     set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());
     let request = crate::upstream::http1::into_http1_for_codec(req)?;
-    let key = upstream_proxy_pool_key(endpoint, upstream.trust());
     // Local admission consumes request time but is not a peer health sample.
-    let (slot, _permit) = timeout_at(deadline, async {
-        let slot = pool.slot_for(key).await;
-        let permit = slot.acquire().await?;
-        Ok::<_, tokio::sync::AcquireError>((slot, permit))
-    })
-    .await
-    .map_err(|_| anyhow!("upstream proxy admission timed out"))??;
+    let slot = pool.checkout(upstream);
+    let _permit = timeout_at(deadline, slot.acquire())
+        .await
+        .map_err(|_| anyhow!("upstream proxy admission timed out"))??;
     let started = Instant::now();
     let (status, response) = timeout_at(deadline, send(request, slot))
         .await
@@ -173,9 +152,7 @@ async fn foreground_and_refresh_share_admission_and_request_deadline() -> Result
     let pool = &pools.upstream_proxy;
     pool.set_max_concurrent_per_endpoint(1);
     let upstream = ResolvedUpstreamProxy::direct("http://127.0.0.1:9")?;
-    let slot = pool
-        .slot_for(upstream_proxy_pool_key(upstream.endpoint(), None))
-        .await;
+    let slot = pool.checkout(&upstream);
     let held = slot.acquire().await?;
     let request = || {
         http::Request::get("http://origin.test/")

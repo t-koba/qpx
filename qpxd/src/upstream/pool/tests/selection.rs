@@ -647,18 +647,18 @@ fn cluster_adaptive_failure_rate_ejects_endpoint() {
     assert!(!endpoint.is_healthy(now_millis()));
 }
 
-#[tokio::test]
-async fn existing_endpoint_slot_adopts_increased_concurrency_limit() {
+#[test]
+fn existing_endpoint_slot_adopts_increased_concurrency_limit() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(1);
-    let initial = pool.slot_for(("existing".into(), None, None)).await;
+    let initial = pool.slot_for(("existing".into(), None, None));
     let first = initial.try_acquire().expect("initial permit");
     assert!(initial.try_acquire().is_err());
 
     pool.set_max_concurrent_per_endpoint(2);
-    let existing = pool.slot_for(("existing".into(), None, None)).await;
+    let existing = pool.slot_for(("existing".into(), None, None));
     assert!(Arc::ptr_eq(&initial, &existing));
-    let fresh = pool.slot_for(("fresh".into(), None, None)).await;
+    let fresh = pool.slot_for(("fresh".into(), None, None));
     let fresh_first = fresh.try_acquire().expect("fresh first permit");
     let fresh_second = fresh.try_acquire().expect("fresh second permit");
     assert!(fresh.try_acquire().is_err());
@@ -671,18 +671,18 @@ async fn existing_endpoint_slot_adopts_increased_concurrency_limit() {
     drop((first, existing_second, fresh_first, fresh_second));
 }
 
-#[tokio::test]
-async fn existing_endpoint_slot_adopts_decreased_concurrency_limit_with_held_permits() {
+#[test]
+fn existing_endpoint_slot_adopts_decreased_concurrency_limit_with_held_permits() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(4);
-    let initial = pool.slot_for(("shrinking".into(), None, None)).await;
+    let initial = pool.slot_for(("shrinking".into(), None, None));
     let mut held: Vec<_> = (0..4)
         .map(|_| initial.try_acquire().expect("initial permit"))
         .collect();
     assert_eq!(initial.semaphore.available_permits(), 0);
 
     pool.set_max_concurrent_per_endpoint(1);
-    let slot = pool.slot_for(("shrinking".into(), None, None)).await;
+    let slot = pool.slot_for(("shrinking".into(), None, None));
     assert!(slot.try_acquire().is_err());
     assert_eq!(slot.semaphore.available_permits(), 0);
 
@@ -700,19 +700,19 @@ async fn existing_endpoint_slot_adopts_decreased_concurrency_limit_with_held_per
     drop(only);
 }
 
-#[tokio::test]
-async fn repeated_limit_reloads_do_not_overshoot_or_panic() {
+#[test]
+fn repeated_limit_reloads_do_not_overshoot_or_panic() {
     let pool = UpstreamProxyPool::new();
     pool.set_max_concurrent_per_endpoint(4);
-    let slot = pool.slot_for(("reloads".into(), None, None)).await;
+    let slot = pool.slot_for(("reloads".into(), None, None));
     let mut held: Vec<_> = (0..4)
         .map(|_| slot.try_acquire().expect("initial permit"))
         .collect();
 
     pool.set_max_concurrent_per_endpoint(1);
-    let _ = pool.slot_for(("reloads".into(), None, None)).await;
+    let _ = pool.slot_for(("reloads".into(), None, None));
     pool.set_max_concurrent_per_endpoint(3);
-    let _ = pool.slot_for(("reloads".into(), None, None)).await;
+    let _ = pool.slot_for(("reloads".into(), None, None));
     drop(held.remove(0));
     assert_eq!(slot.semaphore.available_permits(), 0);
     drop(held);

@@ -1,5 +1,8 @@
-use std::sync::Arc;
+use crate::upstream::http1::{UpstreamProxyEndpoint, UpstreamProxyScheme};
+use qpx_core::tls::CompiledUpstreamTlsTrust;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::sync::{Mutex as StdMutex, MutexGuard as StdMutexGuard};
 #[cfg(test)]
 use tokio::sync::TryAcquireError;
@@ -17,10 +20,33 @@ struct UpstreamProxySlotLimiter {
     pending_shrink: usize,
 }
 
+type SlotIndex = Arc<StdMutex<HashMap<ProxyPoolKey, Weak<UpstreamProxySlot>>>>;
+
 pub(crate) struct UpstreamProxySlot {
+    index: SlotIndex,
+    key: ProxyPoolKey,
     pub(crate) senders: Mutex<Vec<UpstreamProxySender>>,
     pub(crate) semaphore: Arc<Semaphore>,
     limiter: StdMutex<UpstreamProxySlotLimiter>,
+}
+
+impl std::fmt::Debug for UpstreamProxySlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpstreamProxySlot").finish_non_exhaustive()
+    }
+}
+
+impl Drop for UpstreamProxySlot {
+    fn drop(&mut self) {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        // A checkout may already have replaced our expired weak reference.
+        if index
+            .get(&self.key)
+            .is_some_and(|slot| std::ptr::eq(slot.as_ptr(), self))
+        {
+            index.remove(&self.key);
+        }
+    }
 }
 
 /// A semaphore permit checked out from a slot. On release it settles one
@@ -65,8 +91,10 @@ impl Drop for UpstreamProxySlotPermit {
 }
 
 impl UpstreamProxySlot {
-    fn new(limit: usize) -> Self {
+    fn new(index: SlotIndex, key: ProxyPoolKey, limit: usize) -> Self {
         Self {
+            index,
+            key,
             senders: Mutex::new(Vec::new()),
             semaphore: Arc::new(Semaphore::new(limit)),
             limiter: StdMutex::new(UpstreamProxySlotLimiter {
@@ -101,8 +129,9 @@ impl UpstreamProxySlot {
 
     /// Applies the configured limit to this slot's semaphore without discarding
     /// the slot, its pooled senders, or permits already in flight.
-    fn reconcile_limit(&self, desired: usize) {
+    fn reconcile_limit(&self, pool: &UpstreamProxyPool) {
         let mut limiter = self.lock_limiter();
+        let desired = pool.max_concurrent_per_endpoint();
         if limiter.limit == desired {
             return;
         }
@@ -141,18 +170,29 @@ impl UpstreamProxySlot {
     }
 }
 
-type UpstreamProxySlotHandle = Arc<UpstreamProxySlot>;
-
 pub(super) type ProxyPoolKey = (
     String,
     Option<String>,
     Option<qpx_core::tls::UpstreamTlsTrustKey>,
 );
 
+pub(super) fn upstream_proxy_pool_key(
+    endpoint: &UpstreamProxyEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+) -> ProxyPoolKey {
+    // Discovery can map distinct verified names to the same dial authority.
+    let tls_name = (endpoint.scheme == UpstreamProxyScheme::Https).then(|| endpoint.host.clone());
+    (
+        endpoint.cache_key(),
+        tls_name,
+        trust.map(CompiledUpstreamTlsTrust::pool_key),
+    )
+}
+
 /// Per-runtime pool of reusable HTTP/1 upstream-proxy senders, keyed by endpoint.
 /// Owned by [`crate::pool::PoolRegistry`] (formerly a process-global `OnceLock`).
 pub(crate) struct UpstreamProxyPool {
-    shards: qpx_http::sharding::AsyncShardMap<ProxyPoolKey, UpstreamProxySlotHandle>,
+    index: SlotIndex,
     max_concurrent_per_endpoint: AtomicUsize,
 }
 
@@ -165,7 +205,7 @@ impl Default for UpstreamProxyPool {
 impl UpstreamProxyPool {
     pub(crate) fn new() -> Self {
         Self {
-            shards: qpx_http::sharding::AsyncShardMap::new(64),
+            index: SlotIndex::default(),
             max_concurrent_per_endpoint: AtomicUsize::new(DEFAULT_MAX_CONCURRENT_PER_ENDPOINT),
         }
     }
@@ -182,25 +222,73 @@ impl UpstreamProxyPool {
             .max(1)
     }
 
-    pub(super) async fn slot_for(&self, key: ProxyPoolKey) -> UpstreamProxySlotHandle {
-        let mut guard = self.shards.lock(&key).await;
-        let limit = self.max_concurrent_per_endpoint();
-        let slot = guard
-            .entry(key)
-            .or_insert_with(|| Arc::new(UpstreamProxySlot::new(limit)));
-        slot.reconcile_limit(limit);
+    // Only the first exchange on a managed endpoint consults the index.
+    // Cluster membership and outstanding requests (including queued ones)
+    // keep the slot alive; the index itself never pins idle connections.
+    pub(super) fn checkout(
+        &self,
+        upstream: &super::ResolvedUpstreamProxy,
+    ) -> Arc<UpstreamProxySlot> {
+        let lookup = || {
+            self.slot_for(upstream_proxy_pool_key(
+                upstream.endpoint(),
+                upstream.trust(),
+            ))
+        };
+        let slot = upstream.endpoint.proxy_slot.get_or_init(lookup);
+        // Authority belongs to the endpoint; pool and trust come from the caller.
+        if !Arc::ptr_eq(&slot.index, &self.index)
+            || slot.key.2 != upstream.trust().map(CompiledUpstreamTlsTrust::pool_key)
+        {
+            return lookup();
+        }
+        slot.reconcile_limit(self);
         slot.clone()
+    }
+
+    pub(super) fn slot_for(&self, key: ProxyPoolKey) -> Arc<UpstreamProxySlot> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = index.get(&key).and_then(Weak::upgrade) {
+            drop(index);
+            slot.reconcile_limit(self);
+            return slot;
+        }
+        let slot = Arc::new(UpstreamProxySlot::new(
+            self.index.clone(),
+            key.clone(),
+            self.max_concurrent_per_endpoint(),
+        ));
+        index.insert(key, Arc::downgrade(&slot));
+        slot
     }
 }
 
 #[cfg(test)]
-mod shrink_tests {
+mod tests {
     use super::*;
     use std::sync::Mutex;
 
     #[test]
+    fn endpoint_replacement_preserves_admission_until_last_owner_leaves() {
+        let pool = UpstreamProxyPool::new();
+        pool.set_max_concurrent_per_endpoint(1);
+        let endpoint = || super::super::ResolvedUpstreamProxy::direct("http://proxy.test").unwrap();
+        let old = endpoint();
+        let held = pool.checkout(&old).try_acquire().unwrap();
+        drop(old);
+        let new = endpoint();
+        assert!(pool.checkout(&new).try_acquire().is_err());
+        drop(held);
+        assert_eq!(pool.index.lock().unwrap().len(), 1);
+        drop(new);
+        assert!(pool.index.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn release_racing_shrink_cannot_readmit_above_new_cap() {
-        let slot = Arc::new(UpstreamProxySlot::new(2));
+        let pool = UpstreamProxyPool::new();
+        pool.set_max_concurrent_per_endpoint(2);
+        let slot = pool.slot_for(("race".into(), None, None));
         let mut released = slot.try_acquire().expect("first permit");
         let still_active = slot.try_acquire().expect("second permit");
         let observer = slot.clone();
@@ -216,7 +304,8 @@ mod shrink_tests {
                 "returned permit must be visible before reconciliation can observe the slot"
             );
         });
-        slot.reconcile_limit(1);
+        pool.set_max_concurrent_per_endpoint(1);
+        slot.reconcile_limit(&pool);
 
         assert_eq!(
             slot.semaphore.available_permits(),
@@ -232,7 +321,9 @@ mod shrink_tests {
 
     #[test]
     fn shrink_accounts_for_permits_stolen_after_availability_read() {
-        let slot = Arc::new(UpstreamProxySlot::new(4));
+        let pool = UpstreamProxyPool::new();
+        pool.set_max_concurrent_per_endpoint(4);
+        let slot = pool.slot_for(("shrink".into(), None, None));
         let stolen = Mutex::new(Vec::new());
         let mut limiter = slot.lock_limiter();
 
