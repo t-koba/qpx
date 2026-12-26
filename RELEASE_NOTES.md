@@ -11,6 +11,7 @@
   cap. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
   Content-Length. HTTP/1.1 origins can receive announced HTTP/2 and HTTP/3 upload trailers even
   with a declared length. HTTP/1 requests and responses omit trailers named by `Connection`.
+  HTTP/3 preserves never-index markings on ordinary headers and trailers.
   HTTP/3 rejects truncated frames, content-length mismatches and `Proxy-Authentication-Info`
   in incoming trailers, and strips that field from outgoing trailers.
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body

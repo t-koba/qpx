@@ -612,9 +612,10 @@ fn static_table_layout_is_stable() {
 #[test]
 fn cookie_fields_are_merged_for_generic_context() {
     let mut headers = http::HeaderMap::new();
-    append_header(&mut headers, http::header::COOKIE, b"a=1").expect("first cookie");
-    append_header(&mut headers, http::header::COOKIE, b"b=2").expect("second cookie");
+    append_header(&mut headers, http::header::COOKIE, b"a=1", true).expect("first cookie");
+    append_header(&mut headers, http::header::COOKIE, b"b=2", false).expect("second cookie");
 
+    assert!(headers[http::header::COOKIE].is_sensitive());
     let cookie = headers
         .get(http::header::COOKIE)
         .and_then(|value| value.to_str().ok())
@@ -624,15 +625,43 @@ fn cookie_fields_are_merged_for_generic_context() {
 }
 
 #[test]
-fn regular_field_values_preserve_non_utf8_bytes() {
-    let mut headers = http::HeaderMap::new();
-    append_header(
-        &mut headers,
-        http::HeaderName::from_static("x-obs"),
-        b"\xff",
-    )
-    .expect("obs-text value");
-    assert_eq!(headers["x-obs"].as_bytes(), b"\xff");
+fn never_index_survives_response_and_trailer_relay() {
+    use super::fields::{DecodedField, FieldSink, ResponseHeadSink, TrailerSink};
+    let mut response = ResponseHeadSink::default();
+    response
+        .push(DecodedField::owned(
+            ":status".into(),
+            bytes::Bytes::from_static(b"200"),
+        ))
+        .unwrap();
+    // Age: 0 has an exact static match. Only the second occurrence is sensitive.
+    for sensitive in [false, true] {
+        response
+            .push(
+                DecodedField::owned("age".into(), bytes::Bytes::from_static(b"0"))
+                    .with_sensitive(sensitive),
+            )
+            .unwrap();
+    }
+    let response = response.finish().unwrap().response;
+    assert!(encode_response_head(&response).ends_with(&[0xc2, 0x72, 1, b'0']));
+
+    let mut trailers = TrailerSink::default();
+    trailers
+        .push(
+            DecodedField::owned("x-obs".into(), bytes::Bytes::from_static(b"\xff"))
+                .with_sensitive(true),
+        )
+        .unwrap();
+    let trailers = trailers.finish().unwrap();
+    assert_eq!(encode_trailers(&trailers), b"\0\0\x35x-obs\x01\xff");
+    let mut request = http::Request::new(());
+    *request.headers_mut() = trailers;
+    assert!(
+        encode_request_head(&request, None)
+            .unwrap()
+            .ends_with(b"\x35x-obs\x01\xff")
+    );
 }
 
 #[test]

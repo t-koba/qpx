@@ -253,8 +253,13 @@ impl FieldSink for ResponseHeadSink {
             _ => {
                 self.regular_seen = true;
                 let name = validate_h3_response_field(name, field.value.as_ref())?;
-                append_header(&mut self.headers, name, field.value.as_ref())
-                    .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
+                append_header(
+                    &mut self.headers,
+                    name,
+                    field.value.as_ref(),
+                    field.sensitive,
+                )
+                .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
             }
         }
         Ok(())
@@ -289,8 +294,13 @@ impl FieldSink for TrailerSink {
             ));
         }
         let name = validate_h3_trailer_field(name, field.value.as_ref())?;
-        append_header(&mut self.trailers, name, field.value.as_ref())
-            .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
+        append_header(
+            &mut self.trailers,
+            name,
+            field.value.as_ref(),
+            field.sensitive,
+        )
+        .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
         Ok(())
     }
 

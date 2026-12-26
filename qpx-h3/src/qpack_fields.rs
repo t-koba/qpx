@@ -50,19 +50,24 @@ pub(crate) fn validate_h3_trailer_field(
     Ok(header_name)
 }
 
-pub(crate) fn append_header(headers: &mut HeaderMap, name: HeaderName, value: &[u8]) -> Result<()> {
-    let value = HeaderValue::from_bytes(value)?;
+pub(crate) fn append_header(
+    headers: &mut HeaderMap,
+    name: HeaderName,
+    value: &[u8],
+    sensitive: bool,
+) -> Result<()> {
+    let mut value = HeaderValue::from_bytes(value)?;
+    value.set_sensitive(sensitive);
     if name == http::header::COOKIE
-        && let Some(existing) = headers.get(http::header::COOKIE).cloned()
+        && let Some(existing) = headers.get(http::header::COOKIE)
     {
         let mut merged = Vec::with_capacity(existing.as_bytes().len() + 2 + value.as_bytes().len());
         merged.extend_from_slice(existing.as_bytes());
         merged.extend_from_slice(b"; ");
         merged.extend_from_slice(value.as_bytes());
-        headers.insert(
-            http::header::COOKIE,
-            HeaderValue::from_bytes(merged.as_slice())?,
-        );
+        let mut merged = HeaderValue::from_bytes(&merged)?;
+        merged.set_sensitive(existing.is_sensitive() || sensitive);
+        headers.insert(http::header::COOKIE, merged);
         return Ok(());
     }
     headers.append(name, value);
