@@ -201,8 +201,20 @@ async fn idle_relay_expires_while_active_client_survives_for_handoff() {
     session.mark_seen(run_started.elapsed().as_millis() as u64);
     let client_addr = session.client_addr;
     let local = session.socket.local_addr().unwrap();
-    drop(session);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // A paced datagram still holds the active socket when the upgrade starts.
+    let (tx, rx) = watch::channel(SidecarControl::Running);
+    let stopped = SidecarControl::run_udp_until_stop(rx, async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        tx.send(SidecarControl::ExportForUpgrade).unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        panic!(
+            "upgrade waited for the paced send to {}",
+            session.client_addr
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(stopped, SidecarControl::ExportForUpgrade);
     assert!(sessions.session(1).is_none());
     assert!(sessions.session(2).is_some());
     let sink = Mutex::default();

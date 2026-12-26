@@ -38,8 +38,19 @@ impl SidecarControl {
         !matches!(self, Self::Running)
     }
 
+    /// Race the whole datagram loop, including policy and pacing waits.
+    /// Drop its in-flight packet and session references before draining sockets.
     #[cfg(feature = "http3")]
-    pub(crate) fn should_export(self) -> bool {
-        matches!(self, Self::ExportForUpgrade)
+    pub(crate) async fn run_udp_until_stop(
+        mut shutdown: tokio::sync::watch::Receiver<Self>,
+        packets: impl Future<Output = std::io::Error>,
+    ) -> std::io::Result<Self> {
+        tokio::select! {
+            biased;
+            mode = shutdown.wait_for(|mode| mode.should_stop()) => {
+                Ok(mode.map(|mode| *mode).unwrap_or(Self::Stop))
+            }
+            error = packets => Err(error),
+        }
     }
 }

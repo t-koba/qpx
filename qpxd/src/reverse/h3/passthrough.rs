@@ -39,7 +39,7 @@ pub(crate) async fn run_http3_passthrough(
     let Http3PassthroughRuntime {
         reverse,
         upstream_resolve_timeout,
-        mut shutdown,
+        shutdown,
         listener_socket,
         restore,
         export_sink,
@@ -114,51 +114,44 @@ pub(crate) async fn run_http3_passthrough(
         new_window_start: Instant::now(),
         new_sessions_in_window: 0,
     };
-    let stopped = loop {
-        tokio::select! {
-            biased;
-            changed = shutdown.changed() => {
-                let stop_mode = if changed.is_err() {
-                    SidecarControl::Stop
-                } else {
-                    *shutdown.borrow()
-                };
-                if stop_mode.should_stop() {
-                    break Ok(stop_mode.should_export());
-                }
-            },
-            _ = cleanup.tick() => {
-                let now = run_started.elapsed().as_millis() as u64;
-                sessions.evict(max_sessions, now.saturating_sub(idle_timeout_ms));
-            },
-            recv = listener.recv_from(&mut buf) => {
-                let (n, client_addr) = match recv {
-                    Ok(packet) => packet,
-                    Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
-                    Err(err) => break Err(err),
-                };
-                let payload = &buf[..n];
-                if let Some((stage, matched_rule, sni)) = reverse_quic_connection_filter_match(
-                    &reverse, client_addr, listen_addr.port(), payload,
-                ) {
-                    record_reverse_connection_filter_block(
-                        &reverse, client_addr, listen_addr.port(), stage,
-                        matched_rule.as_str(), sni.as_deref(),
-                    );
-                    continue;
-                }
-                if let Err(err) = handle_client_packet(&mut ctx, client_addr, payload).await {
-                    tracing::debug!(error = %err, "reverse QUIC upstream datagram failed");
-                }
-            },
+    let stopped = SidecarControl::run_udp_until_stop(shutdown, async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cleanup.tick() => {
+                    let now = run_started.elapsed().as_millis() as u64;
+                    sessions.evict(max_sessions, now.saturating_sub(idle_timeout_ms));
+                },
+                recv = listener.recv_from(&mut buf) => {
+                    let (n, client_addr) = match recv {
+                        Ok(packet) => packet,
+                        Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
+                        Err(err) => return err,
+                    };
+                    let payload = &buf[..n];
+                    if let Some((stage, matched_rule, sni)) = reverse_quic_connection_filter_match(
+                        &reverse, client_addr, listen_addr.port(), payload,
+                    ) {
+                        record_reverse_connection_filter_block(
+                            &reverse, client_addr, listen_addr.port(), stage,
+                            matched_rule.as_str(), sni.as_deref(),
+                        );
+                        continue;
+                    }
+                    if let Err(err) = handle_client_packet(&mut ctx, client_addr, payload).await {
+                        tracing::debug!(error = %err, "reverse QUIC upstream datagram failed");
+                    }
+                },
+            }
         }
-    };
+    })
+    .await;
     drain_passthrough_sessions(
         reverse.name.as_ref(),
         listen_addr,
         sessions,
         run_started,
-        matches!(stopped, Ok(true)),
+        matches!(stopped, Ok(SidecarControl::ExportForUpgrade)),
         export_sink.as_ref(),
     )
     .await?;

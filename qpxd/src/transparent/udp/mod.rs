@@ -28,7 +28,7 @@ const UNSPECIFIED_V6: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIF
 pub(super) async fn run_transparent_udp_listener(
     listener: IngressEdgeConfig,
     runtime: Runtime,
-    mut shutdown: watch::Receiver<SidecarControl>,
+    shutdown: watch::Receiver<SidecarControl>,
     inherited_socket: Option<std::net::UdpSocket>,
     restore: Option<TransparentUdpListenerRestore>,
     export_sink: Arc<Mutex<UdpSessionRestoreState>>,
@@ -86,101 +86,92 @@ pub(super) async fn run_transparent_udp_listener(
     }
     let mut buf = vec![0u8; 65535];
 
-    let stopped = loop {
-        tokio::select! {
-            changed = shutdown.changed() => {
-                let stop_mode = if changed.is_err() {
-                    SidecarControl::Stop
-                } else {
-                    *shutdown.borrow()
-                };
-                if stop_mode.should_stop() {
-                    break Ok(stop_mode.should_export());
-                }
-            }
-            recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {
-                let started = std::time::Instant::now();
-                let (n, client_addr, original_target) = match recv {
-                    Ok(packet) => packet,
-                    Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
-                    Err(err) => break Err(err),
-                };
-                let packet = &buf[..n];
-                let existing = sessions
-                    .find_session_for_client_packet(client_addr, original_target, packet);
-                let result = if let Some((session_id, session)) = existing {
-                    let now_ms = run_started.elapsed().as_millis() as u64;
-                    session.mark_seen(now_ms);
-                    let bandwidth = apply_udp_bandwidth_controls(
-                        &session.rate_limit_ctx,
-                        &session.limits,
-                        packet.len() as u64,
-                    );
-                    if let Ok(delay) = bandwidth {
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
-                        if !delay.is_zero() && sessions.session(session_id).is_none() {
-                            "blocked"
-                        } else if let Err(err) = session.socket.send(packet).await {
-                            warn!(
-                                error = ?err,
-                                client = %client_addr,
-                                target = ?session.socket.peer_addr().ok(),
-                                "transparent UDP upstream send failed"
-                            );
-                            if let Some(session) = sessions.remove_session(session_id) {
-                                session.relay_task.abort();
-                            }
-                            "error"
-                        } else {
-                            if original_target.is_none() {
-                                sessions.observe_client_packet(session_id, packet);
-                            }
-                            "tunneled"
-                        }
-                    } else {
-                        "blocked"
-                    }
-                } else {
-                    let session_id = next_session_id;
-                    next_session_id = next_session_id.wrapping_add(1);
-                    match handle_new_udp_session(NewUdpSessionContext {
-                        listener_socket: socket.clone(),
-                        sessions: sessions.clone(),
-                        session_id,
-                        listener_name: &listener_name,
-                        runtime: runtime.clone(),
-                        client_addr,
-                        original_target,
-                        packet,
-                        run_started,
-                        idle_timeout,
-                    })
-                    .await {
-                        Ok(result) => result,
-                        Err(err) => {
-                            warn!(error = ?err, "transparent UDP session setup failed");
-                            "error"
-                        }
-                    }
-                };
-
-                let state = runtime.state();
-                http_metrics::transparent_request(
-                    &state.observability.metric_names,
-                    result,
-                    started.elapsed(),
+    let stopped = SidecarControl::run_udp_until_stop(shutdown, async {
+        loop {
+            let recv = recv_transparent_datagram(socket.as_ref(), &mut buf).await;
+            let started = std::time::Instant::now();
+            let (n, client_addr, original_target) = match recv {
+                Ok(packet) => packet,
+                Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
+                Err(err) => return err,
+            };
+            let packet = &buf[..n];
+            let existing =
+                sessions.find_session_for_client_packet(client_addr, original_target, packet);
+            let result = if let Some((session_id, session)) = existing {
+                let now_ms = run_started.elapsed().as_millis() as u64;
+                session.mark_seen(now_ms);
+                let bandwidth = apply_udp_bandwidth_controls(
+                    &session.rate_limit_ctx,
+                    &session.limits,
+                    packet.len() as u64,
                 );
-            }
+                if let Ok(delay) = bandwidth {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if !delay.is_zero() && sessions.session(session_id).is_none() {
+                        "blocked"
+                    } else if let Err(err) = session.socket.send(packet).await {
+                        warn!(
+                            error = ?err,
+                            client = %client_addr,
+                            target = ?session.socket.peer_addr().ok(),
+                            "transparent UDP upstream send failed"
+                        );
+                        if let Some(session) = sessions.remove_session(session_id) {
+                            session.relay_task.abort();
+                        }
+                        "error"
+                    } else {
+                        if original_target.is_none() {
+                            sessions.observe_client_packet(session_id, packet);
+                        }
+                        "tunneled"
+                    }
+                } else {
+                    "blocked"
+                }
+            } else {
+                let session_id = next_session_id;
+                next_session_id = next_session_id.wrapping_add(1);
+                match handle_new_udp_session(NewUdpSessionContext {
+                    listener_socket: socket.clone(),
+                    sessions: sessions.clone(),
+                    session_id,
+                    listener_name: &listener_name,
+                    runtime: runtime.clone(),
+                    client_addr,
+                    original_target,
+                    packet,
+                    run_started,
+                    idle_timeout,
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(err) => {
+                        warn!(error = ?err, "transparent UDP session setup failed");
+                        "error"
+                    }
+                }
+            };
+
+            let state = runtime.state();
+            http_metrics::transparent_request(
+                &state.observability.metric_names,
+                result,
+                started.elapsed(),
+            );
         }
-    };
+    })
+    .await;
     drain_transparent_udp_sessions(
         listener_name.as_str(),
         listen_addr,
         sessions,
         run_started,
-        matches!(stopped, Ok(true)),
+        matches!(stopped, Ok(SidecarControl::ExportForUpgrade)),
         export_sink.as_ref(),
     )
     .await?;

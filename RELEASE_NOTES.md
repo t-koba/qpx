@@ -10,7 +10,8 @@
   other when the kernel supplies no destination. Idle sessions expire based on
   activity in either direction, even while the relay waits for bandwidth.
 - Windows upgrades can now transfer active transparent UDP and HTTP/3 passthrough
-  sockets to the new process.
+  sockets to the new process. On all platforms, stop and upgrade can interrupt
+  pending packet handling instead of waiting for policy, pacing or upstream I/O.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
