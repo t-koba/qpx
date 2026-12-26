@@ -313,6 +313,8 @@ pub(crate) async fn recv_h2_response_with_interim(
     http::Response<h2::RecvStream>,
 )> {
     let mut interim = Vec::new();
+    let mut budget =
+        qpx_http::protocol::semantics::InterimHeadBudget(super::H2_MAX_HEADER_LIST_SIZE as usize);
     loop {
         enum H2ResponseEvent {
             Informational(http::Response<()>),
@@ -344,6 +346,7 @@ pub(crate) async fn recv_h2_response_with_interim(
                 if status == http::StatusCode::SWITCHING_PROTOCOLS {
                     return Err(anyhow!("HTTP/2 upstream must not send 101"));
                 }
+                budget.charge_fields(response.headers())?;
                 let (parts, ()) = response.into_parts();
                 interim.push(crate::upstream::raw_http1::InterimResponseHead::new(
                     status,

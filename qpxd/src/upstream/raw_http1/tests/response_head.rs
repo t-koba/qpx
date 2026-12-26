@@ -6,35 +6,46 @@ async fn partial_upstream_response_heads_progress_and_stay_within_the_limit() {
         b"HTTP/1.1 200 OK\r\nX-Partial: segmented\r\nContent-Length: 4\r\n\r\nBODY",
     );
     let head_len = response_bytes.len() - 4;
-    for limit in [head_len, head_len - 1] {
-        let mut stream = RecordingStream::segmented(response_bytes.clone(), usize::MAX, false);
-        let result = read_finalized_raw_response_head_with_interim(
-            &mut stream,
-            BytesMut::new(),
-            super::super::RawHttp1ResponseContext::new(
+    let hints = "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(3);
+    let with_hints = Bytes::from(format!("{hints}HTTP/1.1 204 No Content\r\n\r\n"));
+    for (wire, required, single_head) in [
+        (response_bytes.clone(), head_len, true),
+        (with_hints, hints.len(), false),
+    ] {
+        for limit in [required, required - 1] {
+            let mut stream = RecordingStream::segmented(wire.clone(), usize::MAX, false);
+            let result = read_finalized_raw_response_head_with_interim(
+                &mut stream,
+                BytesMut::new(),
+                super::super::RawHttp1ResponseContext::new(
+                    &Method::GET,
+                    Version::HTTP_11,
+                    "bounded",
+                    limit,
+                ),
+                RawResponseHeadDeadline::CallerManaged,
+                None,
+            )
+            .await;
+            assert_eq!(result.is_ok(), limit == required);
+            if single_head {
+                assert_eq!(stream.offset, limit);
+            }
+            let mut stream = RecordingStream::segmented(wire.clone(), usize::MAX, false);
+            let result = read_response_head_with_interim(
+                &mut stream,
+                BytesMut::new(),
                 &Method::GET,
-                Version::HTTP_11,
-                "bounded",
+                RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
                 limit,
-            ),
-            RawResponseHeadDeadline::CallerManaged,
-            None,
-        )
-        .await;
-        assert_eq!(result.is_ok(), limit == head_len);
-        assert_eq!(stream.offset, limit);
-        let mut stream = RecordingStream::segmented(response_bytes.clone(), usize::MAX, false);
-        let result = read_response_head_with_interim(
-            &mut stream,
-            BytesMut::new(),
-            &Method::GET,
-            RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-            limit,
-            None,
-        )
-        .await;
-        assert_eq!(result.is_ok(), limit == head_len);
-        assert_eq!(stream.offset, limit);
+                None,
+            )
+            .await;
+            assert_eq!(result.is_ok(), limit == required);
+            if single_head {
+                assert_eq!(stream.offset, limit);
+            }
+        }
     }
     let mut parsed_reader = RecordingStream::segmented(response_bytes.clone(), 11, false);
     let (interim, parsed, remainder) = read_response_head_with_interim(

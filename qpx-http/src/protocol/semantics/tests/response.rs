@@ -116,3 +116,15 @@ fn normalize_upgrade_response_strips_transfer_encoding() {
     assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
     assert!(!resp.headers().contains_key(TRANSFER_ENCODING));
 }
+
+#[test]
+fn buffered_response_fields_count_each_status_and_repeated_value() {
+    let mut fields = HeaderMap::new();
+    fields.append("link", "<a>".parse().unwrap());
+    fields.append("link", "<b>".parse().unwrap());
+    // Two :status fields and two link fields, including field overhead.
+    let mut budget = InterimHeadBudget(2 * 42 + 2 * 39);
+    budget.charge_fields(&fields).unwrap();
+    budget.charge_fields(&HeaderMap::new()).unwrap();
+    assert!(budget.charge_bytes(1).is_err());
+}

@@ -26,6 +26,31 @@ pub(super) static WELL_KNOWN_HOP_HEADERS: [HeaderName; 8] = [
     HeaderName::from_static("transfer-encoding"),
 ];
 
+/// Aggregate allowance for 1xx heads retained until the final response.
+/// Streamed heads need no reservation; the final head has its own limit.
+pub struct InterimHeadBudget(pub usize);
+
+impl InterimHeadBudget {
+    /// Account for a complete HTTP/1 head, including its status line.
+    pub fn charge_bytes(&mut self, bytes: usize) -> anyhow::Result<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+            anyhow::anyhow!("buffered informational responses exceed header limit")
+        })?;
+        Ok(())
+    }
+
+    /// HTTP/2 and HTTP/3 use decoded field section sizes, including :status
+    /// and 32 bytes per field (RFC 9113 §6.5.2 and RFC 9114 §4.2.2).
+    pub fn charge_fields(&mut self, headers: &HeaderMap) -> anyhow::Result<()> {
+        const OVERHEAD: usize = 32;
+        self.charge_bytes(OVERHEAD + b":status".len() + 3)?;
+        for (name, value) in headers {
+            self.charge_bytes(OVERHEAD + name.as_str().len() + value.as_bytes().len())?;
+        }
+        Ok(())
+    }
+}
+
 pub fn validate_http_status_class(status: StatusCode, context: &str) -> anyhow::Result<StatusCode> {
     let code = status.as_u16();
     if !(100..=599).contains(&code) {

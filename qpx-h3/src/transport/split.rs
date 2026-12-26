@@ -136,6 +136,8 @@ impl RequestRecvStream {
         &mut self,
     ) -> Result<(Vec<http::Response<()>>, http::Response<()>)> {
         let mut interim = Vec::new();
+        let mut budget =
+            qpx_http::protocol::semantics::InterimHeadBudget(self.max_field_section_bytes);
         loop {
             let response = self
                 .recv_response_head()
@@ -145,6 +147,10 @@ impl RequestRecvStream {
                 if response.status() == http::StatusCode::SWITCHING_PROTOCOLS {
                     stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
                     return Err(anyhow!("HTTP/3 interim response must not use 101").into());
+                }
+                if let Err(err) = budget.charge_fields(response.headers()) {
+                    stop_recv_stream(&mut self.recv, crate::protocol::H3_EXCESSIVE_LOAD);
+                    return Err(err.into());
                 }
                 interim.push(response);
                 continue;

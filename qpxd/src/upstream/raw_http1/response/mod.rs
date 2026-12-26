@@ -57,6 +57,7 @@ pub(super) async fn read_response_head_with_interim(
     buf.reserve(INITIAL_READ_BUF_SIZE);
     let mut request_write_complete = request_write_complete;
     let mut interim = Vec::new();
+    let mut budget = qpx_http::protocol::semantics::InterimHeadBudget(max_header_bytes);
     loop {
         let parsed = loop {
             if buf.is_empty() {
@@ -90,6 +91,7 @@ pub(super) async fn read_response_head_with_interim(
         let (consumed, version, status, headers, body_kind) = parsed;
         buf.advance(consumed);
         if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
+            budget.charge_bytes(consumed)?;
             interim.push(InterimResponseHead::new(status, headers));
             continue;
         }
@@ -132,6 +134,7 @@ pub(super) async fn read_finalized_raw_response_head_with_interim(
     buf.clear();
     buf.reserve(INITIAL_READ_BUF_SIZE);
     let mut interim = Vec::new();
+    let mut budget = qpx_http::protocol::semantics::InterimHeadBudget(max_header_bytes);
     loop {
         let parsed = loop {
             if buf.is_empty() {
@@ -183,6 +186,7 @@ pub(super) async fn read_finalized_raw_response_head_with_interim(
             if let Some(sink) = interim_sink.as_deref_mut() {
                 sink.send(head).await?;
             } else {
+                budget.charge_bytes(consumed)?;
                 interim.push(head);
             }
             continue;

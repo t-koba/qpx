@@ -62,7 +62,8 @@
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
   flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing
-  cap. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
+  cap. Buffered informational responses now share a header limit instead of growing
+  without bound. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
   Content-Length. Such streams can use chunked framing, now also supported by the HTTP/1.1
   profiling client. HTTP/1.1 origins can receive announced HTTP/2 and HTTP/3 upload trailers even
   with a declared length. HTTP/1 requests and responses omit trailers named by `Connection`.
