@@ -2,6 +2,8 @@
 
 HTTP/3 request and response bodies are relayed as bounded streams. `Content-Length` is checked against transmitted body bytes on supported ingress and upstream paths. Responses with trailers close their send side immediately after the trailer fields, independently of any ongoing request drain. Response send failures are stage-aware: qpx can send fallback responses only before final response headers have been sent.
 
+Reverse `health_check.http` probes `h3://` endpoints with a fresh, certificate-verified HTTP/3 connection using the configured method, path, timeout and status policy. TCP-only checks skip QUIC endpoints.
+
 Request body drain is controlled by:
 
 ```yaml

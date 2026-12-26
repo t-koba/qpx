@@ -6,69 +6,57 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use qpx_http::tls::builder::connect_client_http1;
 use std::borrow::Cow;
-use url::Url;
 
-use super::HttpHealthCheckRuntime;
+use super::{HealthCheckRuntime, HttpHealthCheckRuntime};
 
 pub(in crate::reverse) async fn probe_upstream(
     origin: &OriginEndpoint,
-    http: Option<&HttpHealthCheckRuntime>,
+    policy: &HealthCheckRuntime,
     trust: Option<&CompiledUpstreamTlsTrust>,
     max_header_bytes: usize,
 ) -> Result<()> {
-    if let Some(cfg) = http {
-        let normalized = if origin.upstream.starts_with("ws://") {
-            origin.upstream.replacen("ws://", "http://", 1)
-        } else if origin.upstream.starts_with("wss://") {
-            origin.upstream.replacen("wss://", "https://", 1)
-        } else {
-            origin.upstream.clone()
+    if let Some(cfg) = policy.http.as_deref() {
+        let status = match origin.upstream.split_once("://").map(|(scheme, _)| scheme) {
+            Some("http" | "ws") => probe_http_plain(origin, cfg, max_header_bytes).await?,
+            Some("https" | "wss") => probe_http_tls(origin, cfg, trust, max_header_bytes).await?,
+            #[cfg(feature = "http3")]
+            Some("h3") => {
+                crate::upstream::origin::probe_h3_origin(
+                    origin,
+                    trust,
+                    cfg.method.clone(),
+                    &cfg.path,
+                    policy.timeout,
+                )
+                .await?
+            }
+            _ => return probe_tcp(origin).await,
         };
-        if normalized.starts_with("http://") || normalized.starts_with("https://") {
-            let mut normalized_origin = origin.clone();
-            normalized_origin.upstream = normalized;
-            return probe_http(&normalized_origin, cfg, trust, max_header_bytes).await;
-        }
+        return validate_probe_status(status, cfg);
     }
+    probe_tcp(origin).await
+}
+
+async fn probe_tcp(origin: &OriginEndpoint) -> Result<()> {
     let addr = tcp_probe_authority(origin)?;
     let _ = qpx_core::dial::connect_authority_staggered(addr.as_ref(), None).await?;
     Ok(())
 }
 
-/// Active probes speak TCP (with HTTP/1 or HTTP/2 over it). An h3 endpoint is a
-/// QUIC alternative to the same origin service: a TCP connect says nothing about
-/// whether it can serve, so its health follows the service's TCP endpoints and
-/// the h3 pool's passive reports instead of being ejected by a probe that cannot
-/// reach it.
-pub(in crate::reverse) fn probe_applies(origin: &OriginEndpoint) -> bool {
-    !origin.upstream.starts_with("h3://")
+// A bare TCP connect says nothing about a QUIC endpoint.
+pub(in crate::reverse) fn probe_applies(origin: &OriginEndpoint, http: bool) -> bool {
+    !origin.upstream.starts_with("h3://") || (cfg!(feature = "http3") && http)
 }
 
 fn tcp_probe_authority(origin: &OriginEndpoint) -> Result<Cow<'_, str>> {
     origin.connect_authority_ref(443)
 }
 
-async fn probe_http(
-    origin: &OriginEndpoint,
-    cfg: &HttpHealthCheckRuntime,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-    max_header_bytes: usize,
-) -> Result<()> {
-    let url = Url::parse(origin.upstream.as_str())?;
-    let scheme = url.scheme();
-    match scheme {
-        "http" => probe_http_plain(origin, &url, cfg, max_header_bytes).await,
-        "https" => probe_http_tls(origin, &url, cfg, trust, max_header_bytes).await,
-        other => Err(anyhow!("unsupported health check scheme: {}", other)),
-    }
-}
-
 async fn probe_http_plain(
     origin: &OriginEndpoint,
-    _url: &Url,
     cfg: &HttpHealthCheckRuntime,
     max_header_bytes: usize,
-) -> Result<()> {
+) -> Result<StatusCode> {
     let connect_authority = origin.connect_authority(80)?;
     let host_header = origin.host_header_authority(80)?;
     let mut sender = crate::upstream::http1::open_http1_sender(
@@ -85,16 +73,15 @@ async fn probe_http_plain(
         .header(HOST, host_header.as_str())
         .body(Body::empty())?;
     let resp = sender.send_request(req).await?;
-    validate_probe_status(resp.status(), cfg)
+    Ok(resp.status())
 }
 
 async fn probe_http_tls(
     origin: &OriginEndpoint,
-    _url: &Url,
     cfg: &HttpHealthCheckRuntime,
     trust: Option<&CompiledUpstreamTlsTrust>,
     max_header_bytes: usize,
-) -> Result<()> {
+) -> Result<StatusCode> {
     let authority = origin.host_header_authority(443)?;
     let addr = origin.connect_authority(443)?;
     let server_name = origin.tls_server_name()?;
@@ -114,7 +101,7 @@ async fn probe_http_tls(
         .header(HOST, authority.as_str())
         .body(Body::empty())?;
     let resp = sender.send_request(req).await?;
-    validate_probe_status(resp.status(), cfg)
+    Ok(resp.status())
 }
 
 fn validate_probe_status(status: StatusCode, cfg: &HttpHealthCheckRuntime) -> Result<()> {
@@ -143,12 +130,13 @@ mod tests {
 
     #[test]
     fn tcp_probe_does_not_apply_to_h3_origins() {
-        assert!(!probe_applies(&OriginEndpoint::direct(
-            "h3://origin.example"
-        )));
-        assert!(probe_applies(&OriginEndpoint::direct(
-            "https://origin.example"
-        )));
+        let h3 = OriginEndpoint::direct("h3://origin.example");
+        assert!(!probe_applies(&h3, false));
+        assert_eq!(probe_applies(&h3, true), cfg!(feature = "http3"));
+        assert!(probe_applies(
+            &OriginEndpoint::direct("https://origin.example"),
+            false
+        ));
     }
 
     #[test]

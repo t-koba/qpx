@@ -22,7 +22,7 @@
   in incoming trailers, and strips that field from outgoing trailers.
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
-  answers; downstream and pooled-origin connection lifetimes can be bounded.
+  answers. HTTP readiness checks now cover `h3://` endpoints over QUIC. Downstream and pooled-origin connection lifetimes can be bounded.
 - HTTP/3 resource limits, CONNECT-UDP destination allow-lists and QUIC migration are configurable,
   with optional strict response prioritization. Rate-limited CONNECT requests now carry consistent
   audit context across transports. WebDAV ACLs inherit stored collection policies and filter

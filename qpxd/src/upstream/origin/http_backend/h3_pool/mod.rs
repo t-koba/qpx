@@ -205,6 +205,57 @@ async fn wait_until_notified(notify: &Notify, mut ready: impl FnMut() -> bool) {
     }
 }
 
+fn origin_key(
+    origin: &OriginEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    verify_upstream_cert: bool,
+) -> Result<OriginKey> {
+    Ok(OriginKey {
+        connect_authority: origin.connect_authority(origin.default_port_hint())?,
+        connect_addrs: origin.connect_addrs().map(Arc::from),
+        server_name: origin.tls_server_name()?,
+        trust_key: trust.map(CompiledUpstreamTlsTrust::pool_key),
+        verify_upstream_cert,
+    })
+}
+
+/// Check fresh QUIC connectivity without consuming traffic pool capacity.
+pub(crate) async fn probe_h3_origin(
+    origin: &OriginEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+    method: http::Method,
+    path: &str,
+    budget: Duration,
+) -> Result<http::StatusCode> {
+    let key = origin_key(origin, trust, true)?;
+    let conn = connect_h3_origin(&key, trust, Instant::now() + budget).await?;
+    probe_status(&conn.session, origin, method, path, budget).await
+}
+
+async fn probe_status(
+    session: &ClientSession,
+    origin: &OriginEndpoint,
+    method: http::Method,
+    path: &str,
+    budget: Duration,
+) -> Result<http::StatusCode> {
+    let uri = http::Uri::builder()
+        .scheme("https")
+        .authority(origin.host_header_authority(origin.default_port_hint())?)
+        .path_and_query(path)
+        .build()?;
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .version(http::Version::HTTP_3)
+        .body(())?;
+    let stream = session.open_request_stream(request, budget).await?;
+    let (mut send, mut recv) = stream.request_stream.split();
+    send.finish().await?;
+    let (_, response) = recv.recv_response_with_interim().await?;
+    Ok(response.status())
+}
+
 pub(super) async fn proxy_h3_origin(
     pool: &H3OriginPool,
     req: OwnerRequest<Body>,
@@ -216,17 +267,8 @@ pub(super) async fn proxy_h3_origin(
 ) -> Result<crate::upstream::raw_http1::Http1ResponseWithInterim> {
     let timeout_dur = options.timeout;
     let request_method = req.method().clone();
-    let default_port = origin.default_port_hint();
-    let connect_authority = origin.connect_authority(default_port)?;
-    let host_authority = origin.host_header_authority(default_port)?;
-    let server_name = origin.tls_server_name()?;
-    let key = OriginKey {
-        connect_authority,
-        connect_addrs: origin.connect_addrs().map(std::sync::Arc::from),
-        server_name,
-        trust_key: trust.map(CompiledUpstreamTlsTrust::pool_key),
-        verify_upstream_cert,
-    };
+    let host_authority = origin.host_header_authority(origin.default_port_hint())?;
+    let key = origin_key(origin, trust, verify_upstream_cert)?;
     let pooled = pool.acquire(key, trust, timeout_dur).await?;
     let inflight_guard = InflightStreamGuard::new(pooled.clone());
 

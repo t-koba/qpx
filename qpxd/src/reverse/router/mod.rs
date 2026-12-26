@@ -463,7 +463,7 @@ impl ReverseRouter {
                         upstreams.extend(endpoints.iter().cloned());
                     }
                     for upstream in &upstreams {
-                        if !probe_applies(&upstream.origin) {
+                        if !probe_applies(&upstream.origin, policy.http.is_some()) {
                             continue;
                         }
                         let probe = upstream.active_probe(&lifecycle, passive.as_ref());
@@ -472,7 +472,7 @@ impl ReverseRouter {
                                 policy.timeout,
                                 probe_upstream(
                                     &upstream.origin,
-                                    policy.http.as_deref(),
+                                    &policy,
                                     trust.as_deref(),
                                     http1_max_header_bytes,
                                 )

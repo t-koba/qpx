@@ -62,7 +62,7 @@ use self::backend_h2::{
     prepare_proxy_h2_request, send_h2_request_with_sender_with_response_body_timeout,
 };
 #[cfg(feature = "http3")]
-pub(crate) use self::h3_pool::H3OriginPool;
+pub(crate) use self::h3_pool::{H3OriginPool, probe_h3_origin};
 pub(crate) use self::pool::DirectOriginPools;
 use self::pool::{HttpsConnectionAcquisition, acquire_https_connection, https_origin_pool_key};
 pub(crate) use self::shared::{

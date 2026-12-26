@@ -13,8 +13,6 @@ pub(crate) use dns::resolve_upstream_socket_addrs;
 pub(crate) use dns::{
     discover_origin_endpoints, dns_query_timeout, dns_ttl_fallback, nameserver_cache_ttl,
 };
-#[cfg(feature = "http3")]
-pub(crate) use http_backend::H3OriginPool;
 pub(crate) use http_backend::{
     DirectOriginPools, HttpOriginOptions, PreparedPlainHttp1ConnectionAffinity,
     PreparedPlainHttp1Origin, PreparedPlainHttp1Session, prepare_plain_http1_origin,
@@ -24,6 +22,8 @@ pub(crate) use http_backend::{
     proxy_prepared_plain_http1_head_raw_response_with_interim, shared_reverse_http_request,
     shared_reverse_https_request_with_trust,
 };
+#[cfg(feature = "http3")]
+pub(crate) use http_backend::{H3OriginPool, probe_h3_origin};
 pub(crate) use ws_backend::proxy_websocket;
 
 #[cfg(test)]

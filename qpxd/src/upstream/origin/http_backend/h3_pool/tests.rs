@@ -908,6 +908,32 @@ mod e2e {
     }
 
     #[tokio::test]
+    async fn h3_health_probe_returns_origin_status() -> Result<()> {
+        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
+            withhold_body: false,
+            wait_for_stop: None,
+        })
+        .await?;
+        let key = origin_key(&origin, Some(&trust), false)?;
+        let conn = connect_h3_origin(&key, Some(&trust), Instant::now() + TEST_TIMEOUT).await?;
+        let status = timeout(
+            TEST_TIMEOUT,
+            probe_status(
+                &conn.session,
+                &origin,
+                http::Method::GET,
+                "/ready",
+                TEST_TIMEOUT,
+            ),
+        )
+        .await??;
+        assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+        drop(conn);
+        timeout(TEST_TIMEOUT, server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn h3_origin_early_final_response_is_not_delayed_by_open_upload() -> Result<()> {
         for stop in [false, true] {
             let stopped = Arc::new(Notify::new());
