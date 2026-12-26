@@ -115,6 +115,8 @@
 - Caching adds reusable partial responses, origin-declared `No-Vary-Search`, opt-in Cache Groups,
   configurable writeback concurrency, and improved revalidation. Requests with
   `min-fresh` no longer receive stale responses during refresh or on upstream errors.
+  The cache leaves `If-Match` and `If-Unmodified-Since` to the origin instead
+  of returning a hit or a 412 based on a stored copy.
   A newer default response without `Vary` no longer hides a matching cached
   variant, such as a page in the requested language. On upstream errors,
   `No-Vary-Search` now keeps the preferred stale fallback instead of

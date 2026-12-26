@@ -33,17 +33,15 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     let mut directives = RequestDirectives {
         has_conditional: headers.contains_key(&ord("if-none-match"))
             || headers.contains_key(&ord("if-modified-since")),
-        if_match: parse_entity_tag_list(headers, "if-match"),
-        if_none_match: parse_entity_tag_list(headers, "if-none-match"),
+        if_none_match: parse_if_none_match(headers),
         if_modified_since: headers
             .get(&ord("if-modified-since"))
             .and_then(|v| v.to_str().ok())
             .and_then(parse_http_date_secs),
-        if_unmodified_since: headers
-            .get(&ord("if-unmodified-since"))
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_http_date_secs),
-        has_unsupported_conditionals: headers.contains_key(&ord("range")) && range.is_none()
+        // RFC 9111 §4.3.2 reserves these preconditions for the origin.
+        has_unsupported_conditionals: headers.contains_key(&ord("if-match"))
+            || headers.contains_key(&ord("if-unmodified-since"))
+            || headers.contains_key(&ord("range")) && range.is_none()
             || headers.contains_key(&ord("if-range")) && if_range.is_none(),
         if_range,
         range,
@@ -103,9 +101,9 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
 }
 
 // RFC 9110 §8.8.3: opaque tags can contain commas and obs-text.
-fn parse_entity_tag_list(headers: &OwnedHeaders, name: &str) -> Vec<Vec<u8>> {
+fn parse_if_none_match(headers: &OwnedHeaders) -> Vec<Vec<u8>> {
     let mut tags = Vec::new();
-    for value in headers.get_all(&ord(name)) {
+    for value in headers.get_all(&ord("if-none-match")) {
         let mut quoted = false;
         for token in value.as_bytes().split(|&byte| {
             if byte == b'"' {

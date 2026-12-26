@@ -1,11 +1,10 @@
 use super::directives::parse_request_directives;
 use super::entry::{
-    not_modified_from_envelope, precondition_failed_response, resolve_range,
-    response_from_envelope_for_request, response_from_envelope_for_request_with_body,
+    not_modified_from_envelope, resolve_range, response_from_envelope_for_request,
+    response_from_envelope_for_request_with_body,
 };
 use super::freshness::{
     active_range, conditional_not_modified, current_age_secs, parse_http_date_secs,
-    precondition_failed,
 };
 use super::no_vary_search;
 use super::types::{
@@ -292,11 +291,6 @@ impl Lookup<'_> {
                 }
                 continue;
             }
-            if precondition_failed(req, envelope) {
-                return Ok(Some(LookupOutcome::Hit(precondition_failed_response(
-                    "HIT",
-                )?)));
-            }
             let response = if conditional_not_modified(req, envelope) {
                 not_modified_from_envelope(request_method, envelope, now_millis(), "HIT")?
             } else if *request_method == Method::HEAD {
@@ -340,10 +334,8 @@ impl Lookup<'_> {
 fn can_use_hot_response_candidate(request_method: &Method, req: &RequestDirectives) -> bool {
     *request_method == Method::GET
         && !req.has_conditional
-        && req.if_match.is_empty()
         && req.if_none_match.is_empty()
         && req.if_modified_since.is_none()
-        && req.if_unmodified_since.is_none()
         && req.if_range.is_none()
         && req.range.is_none()
 }

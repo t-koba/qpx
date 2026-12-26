@@ -1,8 +1,6 @@
 use super::freshness::active_range;
 use super::freshness::current_age_secs;
-use super::types::{
-    ByteRangeSpec, CACHE_HEADER, CachedResponseEnvelope, RequestDirectives, cache_status_header,
-};
+use super::types::{ByteRangeSpec, CachedResponseEnvelope, RequestDirectives};
 use anyhow::Result;
 use http::header::{ACCEPT_RANGES, CONTENT_RANGE};
 use hyper::{Method, StatusCode};
@@ -120,15 +118,6 @@ pub fn response_from_envelope_for_request_with_body(
         content_length_override: content_length,
         content_range: content_range.as_deref(),
     })
-}
-
-pub fn precondition_failed_response(cache_state: &'static str) -> Result<Response<Body>> {
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = StatusCode::PRECONDITION_FAILED;
-    response
-        .headers_mut()
-        .insert(ord(CACHE_HEADER), cache_status_header(cache_state, None)?);
-    Ok(response)
 }
 
 pub fn not_modified_from_envelope(

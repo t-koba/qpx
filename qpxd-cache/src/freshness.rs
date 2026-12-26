@@ -144,26 +144,6 @@ pub fn conditional_not_modified(
     false
 }
 
-pub fn precondition_failed(req: &RequestDirectives, envelope: &CachedResponseEnvelope) -> bool {
-    if !preconditions_apply(envelope) {
-        return false;
-    }
-    // RFC 9110 §13.1.4: If-Match takes precedence over If-Unmodified-Since.
-    if !req.if_match.is_empty() {
-        return !if_match_succeeds(req, envelope);
-    }
-
-    if let (Some(if_unmodified_since), Some(last_modified)) = (
-        req.if_unmodified_since,
-        envelope.last_modified().and_then(parse_http_date_secs),
-    ) && last_modified > if_unmodified_since
-    {
-        return true;
-    }
-
-    false
-}
-
 pub fn active_range<'a>(
     req: &'a RequestDirectives,
     envelope: &CachedResponseEnvelope,
@@ -181,18 +161,6 @@ pub fn active_range<'a>(
         return None;
     }
     Some(range)
-}
-
-fn if_match_succeeds(req: &RequestDirectives, envelope: &CachedResponseEnvelope) -> bool {
-    if req.if_match.iter().any(|tag| tag == b"*") {
-        return true;
-    }
-    let Some(etag) = envelope.etag() else {
-        return false;
-    };
-    req.if_match
-        .iter()
-        .any(|candidate| strong_etag_eq(candidate, etag.as_bytes()))
 }
 
 fn weak_etag_eq(lhs: &[u8], rhs: &[u8]) -> bool {

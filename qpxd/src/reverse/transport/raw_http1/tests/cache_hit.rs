@@ -234,25 +234,17 @@ async fn raw_cache_hit_fast_path_matches_generic_lookup_responses() {
 
     // A warm cache entry still has to apply the generic chain's request
     // preconditions and cache directives regardless of field-name casing.
+    // The static origin returns 200 even for a nonmatching If-Match;
+    // a cache must not substitute its own 412.
     for (header_name, header_value, expected_status, expected_body) in [
         (
             "IF-NONE-MATCH",
             "\"v1\"",
             StatusCode::NOT_MODIFIED,
-            Some(&b""[..]),
+            &b""[..],
         ),
-        (
-            "iF-mAtCh",
-            "\"missing\"",
-            StatusCode::PRECONDITION_FAILED,
-            None,
-        ),
-        (
-            "cAcHe-CoNtRoL",
-            "no-cache",
-            StatusCode::OK,
-            Some(BODY.as_bytes()),
-        ),
+        ("iF-mAtCh", "\"missing\"", StatusCode::OK, BODY.as_bytes()),
+        ("cAcHe-CoNtRoL", "no-cache", StatusCode::OK, BODY.as_bytes()),
     ] {
         let raw_head = format!(
             "GET /bench-1 HTTP/1.1\r\nHost: bench.local\r\n{header_name}: {header_value}\r\n\r\n"
@@ -309,13 +301,11 @@ async fn raw_cache_hit_fast_path_matches_generic_lookup_responses() {
             }
         };
         assert_eq!(status, expected_status, "{header_name}: {header_value}");
-        if let Some(expected_body) = expected_body {
-            assert_eq!(
-                body.as_ref(),
-                expected_body,
-                "{header_name}: {header_value}"
-            );
-        }
+        assert_eq!(
+            body.as_ref(),
+            expected_body,
+            "{header_name}: {header_value}"
+        );
     }
 
     // Credentials must use the full lookup chain even for a warm Vary-less entry.
