@@ -277,10 +277,7 @@ impl OriginEndpoint {
 pub(super) fn parse_origin_target(upstream: &str) -> Result<ParsedOriginTarget> {
     if upstream.contains("://") {
         let url = url::Url::parse(upstream)?;
-        let host = url
-            .host_str()
-            .ok_or_else(|| anyhow!("origin missing host: {}", upstream))?
-            .to_string();
+        let host = crate::upstream::url_peer_host(&url)?;
         return Ok(ParsedOriginTarget {
             scheme: Some(url.scheme().to_string()),
             host,

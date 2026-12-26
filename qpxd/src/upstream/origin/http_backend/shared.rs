@@ -24,10 +24,7 @@ pub(crate) async fn shared_reverse_https_request_with_trust(
 ) -> Result<OwnerResponse<Body>> {
     let parsed = url::Url::parse(req.uri().to_string().as_str())?;
     let scheme = parsed.scheme().to_string();
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow!("absolute request URI missing host"))?
-        .to_string();
+    let host = crate::upstream::url_peer_host(&parsed)?;
     let port = parsed
         .port()
         .unwrap_or_else(|| super::super::dispatch::default_port_for_scheme(scheme.as_str()));
@@ -145,10 +142,7 @@ pub(crate) async fn shared_reverse_http_request(
 ) -> Result<OwnerResponse<Body>> {
     let mut req = req.into_http_for_codec()?;
     let parsed = url::Url::parse(req.uri().to_string().as_str())?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow!("absolute request URI missing host"))?
-        .to_string();
+    let host = crate::upstream::url_peer_host(&parsed)?;
     let port = parsed
         .port()
         .unwrap_or_else(|| super::super::dispatch::default_port_for_scheme(parsed.scheme()));

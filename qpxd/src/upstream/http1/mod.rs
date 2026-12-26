@@ -216,10 +216,7 @@ pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamPr
                 ));
             }
         };
-        let host = url
-            .host_str()
-            .ok_or_else(|| anyhow!("upstream proxy missing host"))?
-            .to_string();
+        let host = crate::upstream::url_peer_host(&url)?;
         let port = url
             .port_or_known_default()
             .ok_or_else(|| anyhow!("upstream proxy missing port"))?;

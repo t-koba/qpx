@@ -143,9 +143,9 @@ pub(crate) async fn handle_ftp(
         Ok(url) => url,
         Err(err) => return Ok(ftp_error(err)),
     };
-    let host = match url.host_str().map(ToOwned::to_owned) {
-        Some(host) => host,
-        None => return Ok(ftp_error(anyhow!("missing ftp host"))),
+    let host = match crate::upstream::url_peer_host(&url) {
+        Ok(host) => host,
+        Err(err) => return Ok(ftp_error(err)),
     };
     let port = url.port().unwrap_or(21);
     let FtpCredentials { user, pass } = credentials;

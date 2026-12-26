@@ -130,6 +130,7 @@ fn extended_connect_upstream_parser_preserves_url_and_authority_rules() {
     let request_uri: ::http::Uri = "https://r.test/path".parse().expect("uri");
     for (upstream, expected_host, expected_port) in [
         (Some("h3://u.test:8443/path"), "u.test", 8443),
+        (Some("h3://[::1]"), "::1", 443),
         (Some("https://u.test/path"), "u.test", 443),
         (Some("u.test:9443"), "u.test", 9443),
     ] {

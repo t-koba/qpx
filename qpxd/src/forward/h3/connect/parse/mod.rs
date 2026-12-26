@@ -133,11 +133,9 @@ pub(in crate::forward::h3) fn parse_extended_connect_upstream(
                 "https" | "h3" => {}
                 _ => return Err(anyhow!("extended CONNECT upstream requires https/h3 URL")),
             }
-            let host = parsed
-                .host_str()
-                .ok_or_else(|| anyhow!("extended CONNECT upstream host missing"))?;
+            let host = crate::upstream::url_peer_host(&parsed)?;
             let port = parsed.port().unwrap_or(443);
-            return Ok((host.to_string(), port));
+            return Ok((host, port));
         }
         return qpx_http::protocol::address::parse_authority_host_port(upstream, 443)
             .ok_or_else(|| anyhow!("invalid extended CONNECT upstream authority"));

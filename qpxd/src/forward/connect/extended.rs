@@ -257,13 +257,11 @@ fn parse_h2_extended_connect_upstream(
                 "http" | "ws" | "h2c" => false,
                 _ => return Err(anyhow!("unsupported extended CONNECT upstream scheme")),
             };
-            let host = parsed
-                .host_str()
-                .ok_or_else(|| anyhow!("extended CONNECT upstream host missing"))?;
+            let host = crate::upstream::url_peer_host(&parsed)?;
             let port = parsed
                 .port()
                 .unwrap_or_else(|| default_port_for_scheme(parsed.scheme()));
-            return Ok((host.to_string(), port, use_tls));
+            return Ok((host, port, use_tls));
         }
         let (host, port) = parse_authority_host_port(upstream, 80)
             .ok_or_else(|| anyhow!("invalid extended CONNECT upstream authority"))?;

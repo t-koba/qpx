@@ -17,8 +17,6 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
     target_host: &str,
     target_port: u16,
 ) -> Result<(String, u16, http::Uri)> {
-    let encoded_host = utf8_percent_encode(target_host, TARGET_HOST_ENCODE_SET).to_string();
-
     if upstream.contains('{') || upstream.contains('}') {
         let (scheme, authority, path_query_tmpl) = split_uri_template(upstream)?;
         match scheme {
@@ -46,82 +44,40 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
         return Ok((connect_host, connect_port, uri));
     }
 
-    if upstream.contains("://") {
+    let (host, port) = if upstream.contains("://") {
         let parsed = Url::parse(upstream)?;
-        match parsed.scheme() {
-            "https" | "h3" => {}
-            _ => {
-                return Err(anyhow!(
-                    "CONNECT-UDP upstream chain requires https/h3 proxy URL"
-                ));
-            }
+        if !matches!(parsed.scheme(), "https" | "h3") {
+            return Err(anyhow!(
+                "CONNECT-UDP upstream chain requires https/h3 proxy URL"
+            ));
         }
-        if parsed.path() != "/" || parsed.query().is_some() {
+        if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() {
             return Err(anyhow!(
                 "CONNECT-UDP upstream URL must be a URI template when it includes path/query"
             ));
         }
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| anyhow!("CONNECT-UDP upstream host missing"))?
-            .to_string();
-        let port = parsed.port().unwrap_or(443);
-        let authority = format_proxy_authority(host.as_str(), port);
-        let path_and_query = format!("/.well-known/masque/udp/{encoded_host}/{target_port}/");
-        let uri = http::Uri::builder()
-            .scheme("https")
-            .authority(authority.as_str())
-            .path_and_query(path_and_query.as_str())
-            .build()?;
-        return Ok((host, port, uri));
-    }
-
-    let (host, port) = qpx_http::protocol::address::parse_authority_host_port(upstream, 443)
-        .ok_or_else(|| anyhow!("invalid CONNECT-UDP upstream authority"))?;
-    let authority = format_proxy_authority(host.as_str(), port);
-    let path_and_query = format!("/.well-known/masque/udp/{encoded_host}/{target_port}/");
+        (
+            crate::upstream::url_peer_host(&parsed)?,
+            parsed.port().unwrap_or(443),
+        )
+    } else {
+        qpx_http::protocol::address::parse_authority_host_port(upstream, 443)
+            .ok_or_else(|| anyhow!("invalid CONNECT-UDP upstream authority"))?
+    };
+    let authority = if port == 443 && !host.contains(':') {
+        host.clone()
+    } else {
+        qpx_http::protocol::address::format_authority_host_port(&host, port)
+    };
+    let encoded_host = utf8_percent_encode(target_host, TARGET_HOST_ENCODE_SET);
     let uri = http::Uri::builder()
         .scheme("https")
-        .authority(authority.as_str())
-        .path_and_query(path_and_query.as_str())
+        .authority(authority)
+        .path_and_query(format!(
+            "/.well-known/masque/udp/{encoded_host}/{target_port}/"
+        ))
         .build()?;
     Ok((host, port, uri))
-}
-
-#[cfg(test)]
-pub(in crate::forward) fn parse_connect_udp_upstream(upstream: &str) -> Result<(String, u16)> {
-    if upstream.contains('{') || upstream.contains('}') {
-        let (scheme, authority, _path) = split_uri_template(upstream)?;
-        match scheme {
-            "https" | "h3" => {}
-            _ => {
-                return Err(anyhow!(
-                    "CONNECT-UDP upstream chain requires https/h3 proxy URL"
-                ));
-            }
-        }
-        return qpx_http::protocol::address::parse_authority_host_port(authority, 443)
-            .ok_or_else(|| anyhow!("invalid CONNECT-UDP upstream authority"));
-    }
-    if upstream.contains("://") {
-        let parsed = Url::parse(upstream)?;
-        match parsed.scheme() {
-            "https" | "h3" => {}
-            _ => {
-                return Err(anyhow!(
-                    "CONNECT-UDP upstream chain requires https/h3 proxy URL"
-                ));
-            }
-        }
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| anyhow!("CONNECT-UDP upstream host missing"))?;
-        let port = parsed.port().unwrap_or(443);
-        return Ok((host.to_string(), port));
-    }
-
-    qpx_http::protocol::address::parse_authority_host_port(upstream, 443)
-        .ok_or_else(|| anyhow!("invalid CONNECT-UDP upstream authority"))
 }
 
 fn split_uri_template(template: &str) -> Result<(&str, &str, &str)> {
@@ -144,23 +100,7 @@ fn split_uri_template(template: &str) -> Result<(&str, &str, &str)> {
             "CONNECT-UDP upstream URI template must not contain variables in authority"
         ));
     }
-    let path_query = &rest[slash..];
-    if !path_query.starts_with('/') {
-        return Err(anyhow!(
-            "CONNECT-UDP upstream URI template path must start with '/'"
-        ));
-    }
-    Ok((scheme, authority, path_query))
-}
-
-fn format_proxy_authority(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{}]:{}", host, port)
-    } else if port == 443 {
-        host.to_string()
-    } else {
-        format!("{}:{}", host, port)
-    }
+    Ok((scheme, authority, &rest[slash..]))
 }
 
 #[cfg(test)]
@@ -168,23 +108,32 @@ mod tests {
     use crate::forward::connect::udp_upstream::*;
 
     #[test]
-    fn parse_connect_udp_upstream_accepts_h3_variants() {
-        let (host, port) = parse_connect_udp_upstream("https://proxy.example:7443").expect("https");
-        assert_eq!(host, "proxy.example");
-        assert_eq!(port, 7443);
-
-        let (host, port) = parse_connect_udp_upstream("h3://proxy.example").expect("h3");
-        assert_eq!(host, "proxy.example");
-        assert_eq!(port, 443);
-
-        let (host, port) = parse_connect_udp_upstream("proxy.example:9443").expect("authority");
-        assert_eq!(host, "proxy.example");
-        assert_eq!(port, 9443);
-    }
-
-    #[test]
-    fn parse_connect_udp_upstream_rejects_http_scheme() {
-        assert!(parse_connect_udp_upstream("http://proxy.example:8080").is_err());
+    fn connect_udp_proxy_dial_host_and_request_authority() {
+        for (proxy, host, port, authority) in [
+            (
+                "https://[2001:db8::1]:7443",
+                "2001:db8::1",
+                7443,
+                "[2001:db8::1]:7443",
+            ),
+            ("h3://proxy.example", "proxy.example", 443, "proxy.example"),
+            (
+                "proxy.example:9443",
+                "proxy.example",
+                9443,
+                "proxy.example:9443",
+            ),
+        ] {
+            let (peer, peer_port, uri) = build_upstream_connect_udp_uri(proxy, "::1", 53).unwrap();
+            assert_eq!((peer.as_str(), peer_port), (host, port));
+            assert_eq!(
+                uri.to_string(),
+                format!("https://{authority}/.well-known/masque/udp/%3A%3A1/53/")
+            );
+        }
+        assert!(
+            build_upstream_connect_udp_uri("http://proxy.example:8080", "example.com", 53).is_err()
+        );
     }
 
     #[test]
