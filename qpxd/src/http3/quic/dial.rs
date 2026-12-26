@@ -68,7 +68,7 @@ pub(crate) async fn dial_h3_session(
     }
 }
 
-async fn h3_dial_phase<T, E: std::error::Error + Send + Sync + 'static>(
+pub(super) async fn h3_dial_phase<T, E: std::error::Error + Send + Sync + 'static>(
     deadline: Instant,
     timeout_message: &'static str,
     future: impl std::future::Future<Output = Result<T, E>>,
@@ -80,39 +80,4 @@ async fn h3_dial_phase<T, E: std::error::Error + Send + Sync + 'static>(
         .await
         .map_err(|_| anyhow!(timeout_message))?
         .map_err(anyhow::Error::from)
-}
-
-#[tokio::test(start_paused = true)]
-async fn h3_dial_phases_share_one_absolute_deadline() {
-    use std::time::Duration;
-    let started = Instant::now();
-    let deadline = started + Duration::from_millis(100);
-    // The DNS phase consumes 70ms of the shared deadline through the
-    // same helper the real dial uses.
-    h3_dial_phase(deadline, "dns timed out", async {
-        tokio::time::sleep(Duration::from_millis(70)).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect("dns phase within deadline");
-    assert_eq!(started.elapsed(), Duration::from_millis(70));
-    // The handshake phase needs 50ms but only the remaining 30ms is
-    // available: it must time out at the shared deadline, not run to
-    // 120ms on a fresh budget.
-    let err = h3_dial_phase(deadline, "connect timed out", async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect_err("handshake phase must share the remaining budget");
-    assert_eq!(err.to_string(), "connect timed out");
-    assert_eq!(started.elapsed(), Duration::from_millis(100));
-    // With the deadline spent, the setup phase fails immediately
-    // without running its future.
-    let err = h3_dial_phase(deadline, "setup timed out", async {
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect_err("setup phase must not start past the shared deadline");
-    assert_eq!(err.to_string(), "setup timed out");
 }

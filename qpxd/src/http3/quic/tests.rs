@@ -190,3 +190,39 @@ async fn upstream_dial_skips_a_quic_peer_that_never_sends_settings() -> Result<(
     assert_eq!(connection.remote_address(), addresses[1]);
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn h3_dial_phases_share_one_absolute_deadline() {
+    use super::dial::h3_dial_phase;
+    use tokio::time::{Duration, Instant};
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(100);
+    // The DNS phase consumes 70ms of the shared deadline through the
+    // same helper the real dial uses.
+    h3_dial_phase(deadline, "dns timed out", async {
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .expect("dns phase within deadline");
+    assert_eq!(started.elapsed(), Duration::from_millis(70));
+    // The handshake phase needs 50ms but only the remaining 30ms is
+    // available: it must time out at the shared deadline, not run to
+    // 120ms on a fresh budget.
+    let err = h3_dial_phase(deadline, "connect timed out", async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .expect_err("handshake phase must share the remaining budget");
+    assert_eq!(err.to_string(), "connect timed out");
+    assert_eq!(started.elapsed(), Duration::from_millis(100));
+    // With the deadline spent, the setup phase fails immediately
+    // without running its future.
+    let err = h3_dial_phase(deadline, "setup timed out", async {
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .expect_err("setup phase must not start past the shared deadline");
+    assert_eq!(err.to_string(), "setup timed out");
+}
