@@ -273,6 +273,10 @@ A stalled capsule write resets the sending direction rather than ending it with 
 RFC 9298's two-minute guidance applies only to CONNECT-UDP; RFC 9484 defines no
 such floor for CONNECT-IP.
 
+When forwarding QUIC DATAGRAM frames over another DATAGRAM-capable hop,
+qpx drops frames that exceed that hop's limit rather than converting them to
+reliable capsules (RFC 9297). Capsule-only hops still use capsules.
+
 CONNECT-IP control messages and every relayed IP packet are checked against the
 configured address families, source/destination CIDRs, range containment, and
 MTU. Unknown datagram contexts and packets that fail validation are dropped

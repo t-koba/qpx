@@ -220,26 +220,14 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 if upstream_send_finished {
                     continue;
                 }
-                let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
                     &request_limits,
-                    fallback.len(),
+                    payload.len(),
                 )
                 .await?;
-                let mut sent = false;
-                if let Some(datagrams) = upstream_datagrams.as_mut()
-                    && datagrams
-                        .sender
-                        .send_unprefixed_datagram_with_scratch(payload, &mut upstream_datagram_scratch)
-                        .is_ok()
-                {
-                    sent = true;
-                }
-                if !sent {
-                    let header = encode_datagram_capsule_header(fallback.len())?;
-                    send_tunnel_data(&mut upstream_send, idle_deadline.deadline(), [header, fallback]).await?;
-                }
+                relay_datagram(payload, &mut upstream_datagrams, &mut upstream_datagram_scratch,
+                    &mut upstream_send, idle_deadline.deadline()).await?;
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -254,26 +242,14 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 if downstream_send_finished {
                     continue;
                 }
-                let fallback = payload.clone();
                 apply_connect_udp_bandwidth_controls(
                     &rate_limit_ctx,
                     &request_limits,
-                    fallback.len(),
+                    payload.len(),
                 )
                 .await?;
-                let mut sent = false;
-                if let Some(datagrams) = downstream_datagrams.as_mut()
-                    && datagrams
-                        .sender
-                        .send_unprefixed_datagram_with_scratch(payload, &mut downstream_datagram_scratch)
-                        .is_ok()
-                {
-                    sent = true;
-                }
-                if !sent {
-                    let header = encode_datagram_capsule_header(fallback.len())?;
-                    send_tunnel_data(&mut downstream_send, idle_deadline.deadline(), [header, fallback]).await?;
-                }
+                relay_datagram(payload, &mut downstream_datagrams, &mut downstream_datagram_scratch,
+                    &mut downstream_send, idle_deadline.deadline()).await?;
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));

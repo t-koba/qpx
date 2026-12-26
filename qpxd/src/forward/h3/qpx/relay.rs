@@ -19,6 +19,35 @@ use tracing::warn;
 mod connect_udp;
 pub(super) use connect_udp::*;
 
+// RFC 9297: only convert an incoming QUIC DATAGRAM to a capsule on a
+// capsule-only hop. Reliable retries would hide path MTU loss from the peer.
+async fn relay_datagram(
+    payload: Bytes,
+    datagrams: &mut Option<qpx_h3::StreamDatagrams>,
+    scratch: &mut BytesMut,
+    send: &mut qpx_h3::RequestSendStream,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    let Some(datagrams) = datagrams else {
+        let header = encode_datagram_capsule_header(payload.len())?;
+        return send_tunnel_data(send, deadline, [header, payload]).await;
+    };
+    match datagrams
+        .sender
+        .send_unprefixed_datagram_with_scratch(payload, scratch)
+    {
+        Err(qpx_h3::H3Error::Backend(err))
+            if matches!(
+                err.downcast_ref::<quinn::SendDatagramError>(),
+                Some(quinn::SendDatagramError::TooLarge)
+            ) =>
+        {
+            Ok(())
+        }
+        result => result.map_err(Into::into),
+    }
+}
+
 // A capsule header and its payload share the relay's existing idle budget.
 // Never let Quinn implicitly finish a stream halfway through a capsule.
 async fn send_tunnel_data<const N: usize>(
@@ -218,12 +247,8 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 if ip_packet(&payload, &downstream_policy)?.is_none() {
                     continue;
                 }
-                if let Some(datagrams) = upstream_datagrams.as_mut() {
-                    datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut upstream_scratch)?;
-                } else {
-                    let header = encode_datagram_capsule_header(payload.len())?;
-                    send_tunnel_data(&mut upstream_send, deadline.deadline(), [header, payload]).await?;
-                }
+                relay_datagram(payload, &mut upstream_datagrams, &mut upstream_scratch,
+                    &mut upstream_send, deadline.deadline()).await?;
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
             payload = super::recv_stream_datagram(&mut upstream_datagrams) => {
@@ -239,12 +264,8 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 if ip_packet(&payload, &upstream_policy)?.is_none() {
                     continue;
                 }
-                if let Some(datagrams) = downstream_datagrams.as_mut() {
-                    datagrams.sender.send_unprefixed_datagram_with_scratch(payload, &mut downstream_scratch)?;
-                } else {
-                    let header = encode_datagram_capsule_header(payload.len())?;
-                    send_tunnel_data(&mut downstream_send, deadline.deadline(), [header, payload]).await?;
-                }
+                relay_datagram(payload, &mut downstream_datagrams, &mut downstream_scratch,
+                    &mut downstream_send, deadline.deadline()).await?;
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
         }

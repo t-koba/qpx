@@ -196,6 +196,28 @@ async fn assert_completion(stream: &mut qpx_h3::RequestStream, malformed: bool) 
     Ok(())
 }
 
+#[tokio::test]
+async fn oversized_forwarded_datagram_neither_closes_stream_nor_becomes_capsule() -> Result<()> {
+    let (mut client, stream, mut datagrams, server) = stream_pair().await?;
+    assert!(datagrams.is_some());
+    let (mut send, _recv) = stream.split();
+    relay_datagram(
+        Bytes::from(vec![0; 8192]),
+        &mut datagrams,
+        &mut BytesMut::new(),
+        &mut send,
+        tokio::time::Instant::now() + RELAY_IDLE,
+    )
+    .await?;
+    send.finish().await?;
+    assert_completion(&mut client.request_stream, false).await?;
+    server.abort();
+    if let Some(task) = client.driver {
+        task.abort();
+    }
+    Ok(())
+}
+
 fn udp_config() -> ConnectUdpConfig {
     ConnectUdpConfig {
         enabled: true,

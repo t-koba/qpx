@@ -1,7 +1,7 @@
 use crate::H3Result as Result;
 use crate::protocol::{H3_DATAGRAM_ERROR, encode_varint, read_varint_slice};
 use crate::transport::metrics;
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use arc_swap::ArcSwap;
 use bytes::{Bytes, BytesMut};
 use std::collections::HashMap;
@@ -34,7 +34,7 @@ impl DatagramSender {
     pub fn send_prefixed_datagram(&mut self, datagram: Bytes, payload_len: usize) -> Result<()> {
         self.conn
             .send_datagram(datagram)
-            .map_err(|err| anyhow!("failed to send QUIC datagram: {err}"))?;
+            .context("failed to send QUIC datagram")?;
         metrics::datagram_sent(payload_len);
         Ok(())
     }
@@ -50,12 +50,7 @@ impl DatagramSender {
         scratch.reserve(self.prefix.len() + payload.len());
         scratch.extend_from_slice(self.prefix.as_ref());
         scratch.extend_from_slice(payload.as_ref());
-        let datagram = scratch.split().freeze();
-        self.conn
-            .send_datagram(datagram)
-            .map_err(|err| anyhow!("failed to send QUIC datagram: {err}"))?;
-        metrics::datagram_sent(payload.len());
-        Ok(())
+        self.send_prefixed_datagram(scratch.split().freeze(), payload.len())
     }
 }
 

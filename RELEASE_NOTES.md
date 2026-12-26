@@ -16,6 +16,8 @@
   CONNECT-IP checks assignments and routes against the receiving peer’s policy. Local
   tunnels decline unavailable addresses individually. Unknown datagram contexts and
   invalid or denied IP packets no longer close the tunnel.
+  Chained tunnels drop datagrams too large for the next QUIC path instead of
+  closing the tunnel or retrying them on the reliable stream.
   Windows Wintun waits no longer leave packet readers running after a tunnel closes.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
