@@ -133,67 +133,37 @@ struct Drain {
     _permit: Option<OwnedSemaphorePermit>,
 }
 
-enum DrainAdmission {
-    Admitted(Drain),
-    // The stream was aborted at admission; the relay returns this byte count.
-    Finished(u64),
-}
-
-// Use the earlier drain or stream deadline to bound reads. Read errors during
-// an admitted drain are absorbed; only a stream-budget deadline that actually
-// wins the read race is propagated to the handler wrapper.
-fn drain_deadline_binding(drain: &Drain, stream_deadline: Option<Instant>) -> bool {
-    stream_deadline.is_none_or(|deadline| drain.deadline < deadline)
-}
-
 fn body_incomplete(declared_content_length: Option<u64>, bytes_read: usize) -> bool {
     declared_content_length.is_none_or(|declared| (bytes_read as u64) < declared)
 }
 
-// Decide the fate of an unread request body at the moment the handler
-// abandons it. Abort and exhausted-bounded stop the stream sending at once;
-// admitted modes drain-discarding until END_STREAM or the drain deadline.
 fn admit_drain(
-    req_stream: &mut qpx_h3::RequestRecvStream,
     mode: H3RequestBodyDrainMode,
     drain_timeout: Duration,
     semaphore: &Arc<Semaphore>,
     listener: &str,
-    bytes_read: usize,
-) -> DrainAdmission {
-    let timeout = drain_timeout.max(Duration::from_millis(1));
-    match mode {
+) -> Option<Drain> {
+    let permit = match mode {
         H3RequestBodyDrainMode::Abort => {
-            req_stream.stop_receiving_unneeded_request_body();
             metrics::h3_request_body_drain_aborted(listener, "abort_mode");
-            DrainAdmission::Finished(bytes_read as u64)
+            return None;
         }
         H3RequestBodyDrainMode::Bounded => match semaphore.clone().try_acquire_owned() {
-            Ok(permit) => {
-                metrics::h3_request_body_drain_started(listener);
-                let started = Instant::now();
-                DrainAdmission::Admitted(Drain {
-                    started,
-                    deadline: started + timeout,
-                    _permit: Some(permit),
-                })
-            }
+            Ok(permit) => Some(permit),
             Err(_) => {
-                req_stream.stop_receiving_unneeded_request_body();
                 metrics::h3_request_body_drain_limited(listener);
-                DrainAdmission::Finished(bytes_read as u64)
+                return None;
             }
         },
-        H3RequestBodyDrainMode::BestEffort => {
-            metrics::h3_request_body_drain_started(listener);
-            let started = Instant::now();
-            DrainAdmission::Admitted(Drain {
-                started,
-                deadline: started + timeout,
-                _permit: None,
-            })
-        }
-    }
+        H3RequestBodyDrainMode::BestEffort => None,
+    };
+    metrics::h3_request_body_drain_started(listener);
+    let started = Instant::now();
+    Some(Drain {
+        started,
+        deadline: started + drain_timeout.max(Duration::from_millis(1)),
+        _permit: permit,
+    })
 }
 
 const SEND_DEADLINE_ERROR: &str = "qpx-h3 request body duration exceeded configured limit";
@@ -256,53 +226,53 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
     let mut receiver_open = true;
     let mut drain: Option<Drain> = None;
     loop {
-        // The handler abandoned the body (its channel receiver closed) while
-        // bytes remain unread: decide its fate once, then discard under the
-        // drain deadline. Failures from here on cannot reset the response
-        // the handler already produced, so they finish the relay as Ok.
-        if !receiver_open
-            && drain.is_none()
-            && body_incomplete(options.declared_content_length, bytes_read)
-        {
-            match admit_drain(
-                req_stream,
-                options.drain_mode,
-                options.drain_timeout,
-                &options.drain_semaphore,
-                listener_label,
-                bytes_read,
-            ) {
-                DrainAdmission::Admitted(admitted) => drain = Some(admitted),
-                DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
-            }
-        }
-        let drain_deadline_is_binding = drain
-            .as_ref()
-            .is_some_and(|draining| drain_deadline_binding(draining, stream_deadline));
-        let (read_deadline, read_deadline_message) = match &drain {
-            Some(draining) if drain_deadline_is_binding => (
-                Some(draining.deadline),
-                "qpx-h3 request body drain timed out",
-            ),
-            _ => (stream_deadline, deadline_message),
-        };
-        let read = timeout_or_deadline(
-            req_stream.recv_data(),
-            options.read_timeout,
-            read_deadline,
-            "qpx-h3 request body read timed out",
-            read_deadline_message,
-        );
-        let chunk = if receiver_open {
-            tokio::select! {
-                _ = sender.closed() => {
-                    receiver_open = false;
-                    continue;
+        // A pending read can already have consumed part of a frame header
+        // or trailer block. Keep the decoder and its timers alive when the
+        // consumer closes; only abandon the read if we stop receiving.
+        let chunk = 'read: {
+            let read = timeout_or_deadline(
+                req_stream.recv_data(),
+                options.read_timeout,
+                stream_deadline,
+                "qpx-h3 request body read timed out",
+                deadline_message,
+            );
+            tokio::pin!(read);
+            if receiver_open {
+                tokio::select! {
+                    biased;
+                    _ = sender.closed() => receiver_open = false,
+                    chunk = &mut read => break 'read Some(chunk),
                 }
-                chunk = read => chunk,
             }
-        } else {
-            read.await
+            if drain.is_none() && body_incomplete(options.declared_content_length, bytes_read) {
+                drain = admit_drain(
+                    options.drain_mode,
+                    options.drain_timeout,
+                    &options.drain_semaphore,
+                    listener_label,
+                );
+                if drain.is_none() {
+                    break 'read None;
+                }
+            }
+            if let Some(draining) = &drain
+                && stream_deadline.is_none_or(|deadline| draining.deadline < deadline)
+            {
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(draining.deadline) => {
+                        metrics::h3_request_body_drain_aborted(listener_label, "timeout");
+                        break 'read None;
+                    }
+                    chunk = &mut read => break 'read Some(chunk),
+                }
+            }
+            Some(read.await)
+        };
+        let Some(chunk) = chunk else {
+            req_stream.stop_receiving_unneeded_request_body();
+            return Ok((bytes_read as u64, None));
         };
         let chunk = match chunk {
             Ok(Ok(chunk)) => chunk,
@@ -318,12 +288,7 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
             }
             Err(err) => {
                 sender.abort();
-                let drain_timeout_ended = drain.is_some()
-                    && match &err {
-                        TimeoutOrDeadlineError::OperationTimeout(_) => true,
-                        TimeoutOrDeadlineError::Deadline(_) => drain_deadline_is_binding,
-                    };
-                if drain_timeout_ended {
+                if drain.is_some() && matches!(err, TimeoutOrDeadlineError::OperationTimeout(_)) {
                     req_stream.stop_receiving_unneeded_request_body();
                     metrics::h3_request_body_drain_aborted(listener_label, "timeout");
                     return Ok((bytes_read as u64, None));
@@ -427,71 +392,10 @@ pub(crate) async fn relay_qpx_request_body_observed_from_recv(
         ));
     }
 
-    // The handler may abandon the body after the last data frame but before
-    // trailers: the same admission decides here, with no data left to read.
-    if !receiver_open
-        && drain.is_none()
-        && body_incomplete(options.declared_content_length, bytes_read)
-    {
-        match admit_drain(
-            req_stream,
-            options.drain_mode,
-            options.drain_timeout,
-            &options.drain_semaphore,
-            listener_label,
-            bytes_read,
-        ) {
-            DrainAdmission::Admitted(admitted) => drain = Some(admitted),
-            DrainAdmission::Finished(bytes) => return Ok((bytes, None)),
-        }
-    }
-    let drain_deadline_is_binding = drain
-        .as_ref()
-        .is_some_and(|draining| drain_deadline_binding(draining, stream_deadline));
-    let (trailer_deadline, trailer_deadline_message) = match &drain {
-        Some(draining) if drain_deadline_is_binding => (
-            Some(draining.deadline),
-            "qpx-h3 request body drain timed out",
-        ),
-        _ => (stream_deadline, deadline_message),
-    };
-    let trailers = timeout_or_deadline(
-        req_stream.recv_trailers(),
-        options.read_timeout,
-        trailer_deadline,
-        "qpx-h3 request trailers read timed out",
-        trailer_deadline_message,
-    )
-    .await;
+    // recv_data returns EOF only after FIN and decoding any trailers.
+    // This takes the buffered fields without another transport read.
     receiver_open &= !sender.is_closed();
-    let trailers = match trailers {
-        Ok(Ok(trailers)) => trailers,
-        Ok(Err(err)) => {
-            sender.abort();
-            if drain.is_some() {
-                req_stream.stop_receiving_unneeded_request_body();
-                metrics::h3_request_body_drain_aborted(listener_label, "error");
-                return Ok((bytes_read as u64, None));
-            }
-            req_stream.abort_message_stream();
-            return Err(err.into());
-        }
-        Err(err) => {
-            sender.abort();
-            let drain_timeout_ended = drain.is_some()
-                && match &err {
-                    TimeoutOrDeadlineError::OperationTimeout(_) => true,
-                    TimeoutOrDeadlineError::Deadline(_) => drain_deadline_is_binding,
-                };
-            if drain_timeout_ended {
-                req_stream.stop_receiving_unneeded_request_body();
-                metrics::h3_request_body_drain_aborted(listener_label, "timeout");
-                return Ok((bytes_read as u64, None));
-            }
-            req_stream.abort_message_stream();
-            return Err(err.into());
-        }
-    };
+    let trailers = req_stream.recv_trailers().await?;
     if let Some(trailers) = trailers {
         if let Err(err) = qpx_http::protocol::semantics::validate_request_trailers(&trailers) {
             sender.abort();

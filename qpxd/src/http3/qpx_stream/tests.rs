@@ -593,7 +593,9 @@ async fn prime_relay(
         )
         .await
     });
-    remote.write_all(b"\x00\x01x").await?;
+    // Send the next DATA type together with the first frame. When the
+    // consumer closes, the relay is waiting for the length, not the type.
+    remote.write_all(b"\x00\x01x\x00").await?;
     assert_eq!(
         timeout(Duration::from_secs(1), body.data())
             .await?
@@ -747,7 +749,7 @@ async fn request_body_drain_bounded_completes_when_client_finishes() -> Result<(
         )
         .await?;
         drop(body);
-        primed.remote.write_all(b"\x00\x01y").await?;
+        primed.remote.write_all(b"\x01y").await?;
         primed.remote.finish()?;
         let (bytes, _summary) = timeout(Duration::from_secs(2), primed.relay)
             .await
@@ -785,7 +787,7 @@ async fn request_body_drain_best_effort_ignores_semaphore() -> Result<()> {
         )
         .await?;
         drop(body);
-        primed.remote.write_all(b"\x00\x01y").await?;
+        primed.remote.write_all(b"\x01y").await?;
         primed.remote.finish()?;
         let (bytes, _summary) = timeout(Duration::from_secs(2), primed.relay)
             .await
@@ -825,7 +827,7 @@ async fn request_body_drain_timeout_stops_trickle() -> Result<()> {
             tokio::select! {
                 joined = &mut relay => break joined,
                 _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                    let _ = primed.remote.write_all(b"\x00\x01x").await;
+                    let _ = primed.remote.write_all(b"\x01x\x00").await;
                 }
             }
         };
