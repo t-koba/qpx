@@ -45,13 +45,13 @@ impl H3OriginPool {
         // rendezvous) is bounded by what remains of it, so retries never
         // extend the caller's timeout.
         let overall_deadline = crate::runtime::tokio_deadline_after(timeout_dur);
+        let shard = self.shard_for(&key);
         let connecting_guard = loop {
             let max_connections_per_origin =
                 self.max_connections_per_origin.load(Ordering::Relaxed);
             let max_inflight_streams_per_connection = self
                 .max_inflight_streams_per_connection
                 .load(Ordering::Relaxed);
-            let shard = self.shard_for(&key);
             {
                 let mut connections = shard.connections.lock().await;
                 if let Some(entry) = connections.get_mut(&key) {
@@ -101,7 +101,7 @@ impl H3OriginPool {
                 }
             }
 
-            match self.shard_for(&key).connecting.join(&key).await {
+            match shard.connecting.join(&key).await {
                 crate::pool::FlightRole::Follower(notified) => {
                     timeout_at(overall_deadline, notified).await.map_err(|_| {
                         anyhow!(
@@ -127,7 +127,6 @@ impl H3OriginPool {
                 return Err(err);
             }
         };
-        let shard = self.shard_for(&key);
         let mut connections = shard.connections.lock().await;
         // Reclaim stale peers before capacity eviction, not on every reuse.
         let max_age = self.max_connection_age.load();
@@ -138,7 +137,7 @@ impl H3OriginPool {
         });
         removed += evict_h3_origin_pool_if_full(&mut connections, &key, self.max_keys_per_shard());
         self.pooled_connections_removed(removed);
-        let entry = connections.entry(key.clone()).or_default();
+        let entry = connections.entry(key).or_default();
         if entry.connections.len() < self.max_connections_per_origin.load(Ordering::Relaxed) {
             entry.connections.push(connection.clone());
             self.pooled_connection_count.fetch_add(1, Ordering::Relaxed);

@@ -58,28 +58,37 @@ impl QpxH3UpstreamSessionPool {
     async fn acquire(
         &self,
         limits: &crate::upstream::origin::H3OriginPool,
-        key: QpxH3UpstreamSessionKey,
+        key: &QpxH3UpstreamSessionKey,
         trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
         timeout_dur: Duration,
         deadline: Instant,
     ) -> Result<qpx_h3::ClientSession> {
+        let shard = self.shard_for(key);
         let connecting_guard = loop {
             let max_streams = limits.max_inflight_streams_per_connection();
             let saturated = {
-                let shard = self.shard_for(&key);
                 let mut sessions = shard.sessions.lock().await;
-                let max_age = limits.max_connection_age.load();
-                prune_qpx_h3_upstream_sessions(&mut sessions, max_age);
-                let entries = sessions.get(&key).map(Vec::as_slice).unwrap_or_default();
-                if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
-                    return Ok(session);
+                if let Some(entries) = sessions.get_mut(key) {
+                    prune_sessions(entries, limits.max_connection_age.load());
+                    if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
+                        return Ok(session);
+                    }
+                    if entries.is_empty() {
+                        sessions.remove(key);
+                        None
+                    } else if entries.len() >= limits.max_connections_per_origin() {
+                        Some(
+                            entries
+                                .iter()
+                                .map(|e| (e.created_at, e.session.clone()))
+                                .collect(),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
-                (entries.len() >= limits.max_connections_per_origin()).then(|| {
-                    entries
-                        .iter()
-                        .map(|e| (e.created_at, e.session.clone()))
-                        .collect::<Vec<_>>()
-                })
             };
             if let Some(sessions) = saturated {
                 if crate::pool::wait_for_capacity(
@@ -101,7 +110,7 @@ impl QpxH3UpstreamSessionPool {
                 ));
             }
 
-            match self.shard_for(&key).connecting.join(&key).await {
+            match shard.connecting.join(key).await {
                 crate::pool::FlightRole::Follower(notified) => {
                     let _ = notified.await;
                     continue;
@@ -112,7 +121,7 @@ impl QpxH3UpstreamSessionPool {
 
         let max_inflight_streams_per_session = limits.max_inflight_streams_per_connection();
         let session = match connect_qpx_h3_upstream_session(
-            &key,
+            key,
             trust,
             timeout_dur,
             deadline,
@@ -126,10 +135,13 @@ impl QpxH3UpstreamSessionPool {
                 return Err(err);
             }
         };
-        let shard = self.shard_for(&key);
         let mut sessions = shard.sessions.lock().await;
-        prune_qpx_h3_upstream_sessions(&mut sessions, limits.max_connection_age.load());
-        evict_qpx_h3_upstream_session_if_full(&mut sessions, &key, self.max_keys_per_shard());
+        let max_age = limits.max_connection_age.load();
+        sessions.retain(|_, entries| {
+            prune_sessions(entries, max_age);
+            !entries.is_empty()
+        });
+        evict_qpx_h3_upstream_session_if_full(&mut sessions, key, self.max_keys_per_shard());
         let entry = sessions.entry(key.clone()).or_default();
         if entry.len() < limits.max_connections_per_origin() {
             entry.push(PooledQpxH3Session {
@@ -227,18 +239,12 @@ fn qpx_h3_upstream_session_settings(
     }
 }
 
-fn prune_qpx_h3_upstream_sessions(
-    sessions: &mut HashMap<QpxH3UpstreamSessionKey, Vec<PooledQpxH3Session>>,
-    max_age: Option<Duration>,
-) {
+fn prune_sessions(entries: &mut Vec<PooledQpxH3Session>, max_age: Option<Duration>) {
     let now = Instant::now();
-    sessions.retain(|_, entries| {
-        entries.retain(|entry| {
-            !entry.session.is_closed()
-                && !entry.session.is_draining()
-                && max_age.is_none_or(|age| now.duration_since(entry.created_at) < age)
-        });
-        !entries.is_empty()
+    entries.retain(|entry| {
+        max_age.is_none_or(|age| now.duration_since(entry.created_at) < age)
+            && !entry.session.is_closed()
+            && !entry.session.is_draining()
     });
 }
 
@@ -280,7 +286,7 @@ pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
         loop {
             let session = pools
                 .qpx_h3
-                .acquire(&pools.h3_origin, key.clone(), trust, timeout_dur, deadline)
+                .acquire(&pools.h3_origin, &key, trust, timeout_dur, deadline)
                 .await?;
             match session
                 .open_extended_connect_stream(
@@ -360,13 +366,9 @@ mod tests {
             }],
         );
         let timeout = Duration::from_secs(10);
-        let checkout = pools.qpx_h3.acquire(
-            &pools.h3_origin,
-            key.clone(),
-            None,
-            timeout,
-            start + timeout,
-        );
+        let checkout = pools
+            .qpx_h3
+            .acquire(&pools.h3_origin, &key, None, timeout, start + timeout);
         tokio::pin!(checkout);
         assert!(tokio::time::timeout(age / 2, &mut checkout).await.is_err());
         // The limit increases and another dial completes during the wait.
