@@ -258,6 +258,35 @@ async fn pinned_origins_do_not_share_alt_svc_routes() {
     record_h3_alt_svc(&origin, &alt_svc_headers(&["clear"])).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn cross_host_alt_svc_keeps_the_origin_tls_identity() {
+    let origin = alt_svc_test_origin("origin-tls-name");
+    record_h3_alt_svc(
+        &origin,
+        &alt_svc_headers(&[r#"h3="alt.example:8443"; ma=60"#]),
+    )
+    .await;
+
+    let alternative = cached_alt_svc_h3_endpoint(&origin)
+        .await
+        .expect("cached Alt-Svc")
+        .expect("cross-host alternative");
+    let key = origin_key(&alternative, None, true).expect("alternative origin key");
+    assert_eq!(key.connect_authority, "alt.example:8443");
+    assert_eq!(
+        key.server_name,
+        origin.tls_server_name().expect("origin TLS name")
+    );
+    assert_eq!(
+        alternative
+            .host_header_authority(443)
+            .expect("origin authority"),
+        origin.host_header_authority(443).expect("origin authority")
+    );
+
+    record_h3_alt_svc(&origin, &alt_svc_headers(&["clear"])).await;
+}
+
 #[tokio::test]
 async fn alt_svc_usable_h3_wins_within_mixed_field() {
     let origin = alt_svc_test_origin("mixed-field-wins");
