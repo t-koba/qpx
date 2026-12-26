@@ -1,8 +1,6 @@
 use ::http::Response as Http1Response;
 use anyhow::{Result, anyhow};
-use qpx_http::protocol::semantics::{
-    response_status_forbids_content_length, response_status_has_no_body,
-};
+use qpx_http::protocol::semantics::{H3ResponseFraming, prepare_h3_response_framing};
 
 pub(crate) fn sanitize_interim_response_for_h3(
     head: crate::upstream::raw_http1::InterimResponseHead,
@@ -51,43 +49,15 @@ pub(crate) fn prepare_h3_response_head(
 ) -> Result<PreparedH3ResponseHead> {
     let status =
         qpx_http::protocol::semantics::validate_http_status_class(parts.status, "HTTP/3 response")?;
-    let headers = &mut parts.headers;
-    let no_body =
-        *request_method == http::Method::HEAD || response_status_has_no_body(status, false);
-    // A successful CONNECT carries tunnel data, never a length-bounded HTTP body.
-    let tunnel = *request_method == http::Method::CONNECT && status.is_success();
-    let content_length = if tunnel
-        || response_status_forbids_content_length(status)
-        || (no_body
-            && *request_method != http::Method::HEAD
-            && status != http::StatusCode::NOT_MODIFIED)
-    {
-        qpx_http::protocol::semantics::strip_message_body_headers(headers);
-        None
-    } else {
-        if no_body {
-            qpx_http::protocol::semantics::strip_message_body_framing_headers(headers);
-        }
-        // HEAD and 304 may declare the corresponding representation length.
-        // As for ordinary responses, emit one decimal or drop invalid framing.
-        match qpx_core::http_content_length::declared_content_length(headers) {
-            Ok(Some(length)) => {
-                headers.insert(
-                    http::header::CONTENT_LENGTH,
-                    qpx_core::http_content_length::canonical_content_length_value(length),
-                );
-                Some(length)
-            }
-            Ok(None) => None,
-            Err(_) => {
-                headers.remove(http::header::CONTENT_LENGTH);
-                None
-            }
-        }
-    };
+    let (body_allowed, content_length) =
+        match prepare_h3_response_framing(request_method, status, &mut parts.headers) {
+            H3ResponseFraming::Body(length) => (true, length),
+            H3ResponseFraming::NoBody(length) => (false, length),
+            H3ResponseFraming::Tunnel => (true, None),
+        };
     Ok(PreparedH3ResponseHead {
         head: Http1Response::from_parts(parts, ()),
-        body_allowed: !no_body,
+        body_allowed,
         content_length,
     })
 }

@@ -102,97 +102,31 @@ fn h3_response_head_preparation_writes_one_canonical_content_length_field() {
 }
 
 #[test]
-fn h3_response_head_preparation_suppresses_no_body_status() {
-    let response = ::http::Response::builder()
-        .status(::http::StatusCode::RESET_CONTENT)
-        .header(::http::header::CONTENT_LENGTH, "7")
-        .body(())
-        .expect("response");
-
-    let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(parts, &::http::Method::GET).expect("prepare head");
-    assert!(!prepared.body_allowed);
-    assert_eq!(prepared.content_length, None);
-    assert!(
-        !prepared
-            .head
-            .headers()
-            .contains_key(::http::header::CONTENT_LENGTH)
-    );
-}
-
-#[test]
-fn h3_response_head_preparation_preserves_valid_head_content_length() {
-    let response = ::http::Response::builder()
-        .status(::http::StatusCode::OK)
-        .header(::http::header::CONTENT_LENGTH, "42")
-        .body(())
-        .expect("response");
-
-    let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(parts, &::http::Method::HEAD).expect("prepare head");
-    assert!(!prepared.body_allowed);
-    assert_eq!(prepared.content_length, Some(42));
-    assert_eq!(
-        prepared
-            .head
-            .headers()
-            .get(::http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()),
-        Some("42")
-    );
-}
-
-#[test]
 fn h3_no_body_content_length_matches_http1_rules() {
+    use http::{Method, StatusCode};
     for (method, status, value, expected) in [
-        (
-            ::http::Method::GET,
-            ::http::StatusCode::NOT_MODIFIED,
-            "007",
-            Some("7"),
-        ),
-        (
-            ::http::Method::HEAD,
-            ::http::StatusCode::NO_CONTENT,
-            "7",
-            None,
-        ),
-        (
-            ::http::Method::GET,
-            ::http::StatusCode::NO_CONTENT,
-            "7",
-            None,
-        ),
-        (
-            ::http::Method::HEAD,
-            ::http::StatusCode::OK,
-            "invalid",
-            None,
-        ),
-        (
-            ::http::Method::HEAD,
-            ::http::StatusCode::NOT_MODIFIED,
-            "42",
-            Some("42"),
-        ),
+        (Method::GET, StatusCode::NOT_MODIFIED, "007", Some(7)),
+        (Method::HEAD, StatusCode::NOT_MODIFIED, "42", Some(42)),
+        (Method::HEAD, StatusCode::OK, "42", Some(42)),
+        (Method::HEAD, StatusCode::OK, "invalid", None),
+        (Method::HEAD, StatusCode::NO_CONTENT, "7", None),
+        (Method::GET, StatusCode::NO_CONTENT, "7", None),
+        (Method::GET, StatusCode::RESET_CONTENT, "7", None),
     ] {
-        let response = ::http::Response::builder()
+        let response = http::Response::builder()
             .status(status)
-            .header(::http::header::CONTENT_LENGTH, value)
+            .header(http::header::CONTENT_LENGTH, value)
             .body(())
-            .expect("response");
-        let (parts, _) = response.into_parts();
-        let prepared = prepare_h3_response_head(parts, &method).expect("prepare head");
-
+            .unwrap();
+        let prepared = prepare_h3_response_head(response.into_parts().0, &method).unwrap();
         assert!(!prepared.body_allowed);
-        assert_eq!(
-            prepared.content_length,
-            expected.map(|value| value.parse().unwrap())
-        );
+        assert_eq!(prepared.content_length, expected);
         assert_eq!(
             content_length_fields(prepared.head.headers()),
-            expected.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            expected
+                .into_iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -213,7 +147,7 @@ fn h3_successful_connect_response_drops_content_length_and_allows_tunnel_data() 
         let prepared =
             prepare_h3_response_head(parts, &::http::Method::CONNECT).expect("prepare head");
 
-        assert_eq!(prepared.body_allowed, status == ::http::StatusCode::OK);
+        assert!(prepared.body_allowed);
         assert_eq!(prepared.content_length, None);
         assert!(content_length_fields(prepared.head.headers()).is_empty());
         assert!(

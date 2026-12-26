@@ -547,6 +547,51 @@ pub fn response_status_forbids_content_length(status: StatusCode) -> bool {
     status.is_informational() || status == StatusCode::NO_CONTENT
 }
 
+/// Outgoing HTTP/3 framing. Only Body counts DATA against the declared
+/// length; a HEAD or 304 length describes a different response (RFC 9110 §8.6).
+pub enum H3ResponseFraming {
+    Body(Option<u64>),
+    NoBody(Option<u64>),
+    Tunnel,
+}
+
+/// Apply the same framing to the proxy's streaming plan and the wire head.
+pub fn prepare_h3_response_framing(
+    method: &Method,
+    status: StatusCode,
+    headers: &mut HeaderMap,
+) -> H3ResponseFraming {
+    // RFC 9114 §4.4: every successful CONNECT carries unbounded tunnel DATA.
+    if method == Method::CONNECT && status.is_success() {
+        strip_message_body_headers(headers);
+        return H3ResponseFraming::Tunnel;
+    }
+    if response_status_forbids_content_length(status) || status == StatusCode::RESET_CONTENT {
+        strip_message_body_headers(headers);
+        return H3ResponseFraming::NoBody(None);
+    }
+    let length = match qpx_core::http_content_length::declared_content_length(headers) {
+        Ok(Some(length)) => {
+            headers.insert(
+                CONTENT_LENGTH,
+                qpx_core::http_content_length::canonical_content_length_value(length),
+            );
+            Some(length)
+        }
+        Ok(None) => None,
+        Err(_) => {
+            headers.remove(CONTENT_LENGTH);
+            None
+        }
+    };
+    if method == Method::HEAD || status == StatusCode::NOT_MODIFIED {
+        strip_message_body_framing_headers(headers);
+        H3ResponseFraming::NoBody(length)
+    } else {
+        H3ResponseFraming::Body(length)
+    }
+}
+
 pub fn normalize_response_for_request<R: FinalizeResponse>(
     request_method: &Method,
     response: &mut R,

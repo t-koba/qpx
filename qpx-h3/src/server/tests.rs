@@ -55,63 +55,48 @@ fn sanitize_interim_rejects_final_status_in_interim_slot() {
 }
 
 #[test]
-fn sanitize_streaming_response_writes_one_canonical_content_length() {
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // a comma list of equal members leaves as one field whose value is
-    // the resolved decimal.
-    let mut response = http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_LENGTH, "42, 42")
-        .body(())
-        .expect("response");
-
-    let mut state = ResponseSendState::AwaitingFinal(http::Method::GET);
-    state.prepare_head(&mut response).unwrap();
-    assert_eq!(
-        state,
-        ResponseSendState::Body {
-            remaining: Some(42)
-        }
-    );
-    assert_eq!(
-        response
-            .headers()
-            .get_all(http::header::CONTENT_LENGTH)
-            .iter()
-            .count(),
-        1
-    );
-    assert_eq!(
-        response
-            .headers()
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()),
-        Some("42")
-    );
-}
-
-#[test]
-fn sanitize_streaming_response_preserves_valid_content_length() {
-    let mut response = http::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(http::header::CONTENT_LENGTH, "99")
-        .header(http::header::TRAILER, "x-end")
-        .header(http::header::TE, "trailers")
-        .body(())
-        .expect("response");
-
-    let mut state = ResponseSendState::AwaitingFinal(http::Method::HEAD);
-    state.prepare_head(&mut response).unwrap();
-    assert_eq!(state, ResponseSendState::Complete);
-    assert_eq!(
-        response
-            .headers()
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()),
-        Some("99")
-    );
-    assert!(!response.headers().contains_key(http::header::TRAILER));
-    assert!(!response.headers().contains_key(http::header::TE));
+fn streaming_response_distinguishes_representation_length_from_body_length() {
+    use ResponseSendState::{Body, Complete};
+    use http::{
+        Method,
+        header::{CONTENT_LENGTH, TE, TRAILER},
+    };
+    for (method, status, expected, state) in [
+        (
+            Method::GET,
+            200,
+            Some("42"),
+            Body {
+                remaining: Some(42),
+            },
+        ),
+        (Method::HEAD, 200, Some("42"), Complete),
+        (Method::GET, 304, Some("42"), Complete),
+        (Method::HEAD, 204, None, Complete),
+        (Method::HEAD, 205, None, Complete),
+    ] {
+        let mut response = http::Response::builder()
+            .status(status)
+            .header(CONTENT_LENGTH, "042, 42")
+            .header(TRAILER, "x-end")
+            .header(TE, "trailers")
+            .body(())
+            .unwrap();
+        let mut send = ResponseSendState::AwaitingFinal(method);
+        send.prepare_head(&mut response).unwrap();
+        assert_eq!(send, state);
+        let headers = response.headers();
+        assert!(
+            headers
+                .get_all(CONTENT_LENGTH)
+                .iter()
+                .map(|v| v.to_str().unwrap())
+                .eq(expected),
+            "status {status}"
+        );
+        assert!(!headers.contains_key(TRAILER));
+        assert!(!headers.contains_key(TE));
+    }
 }
 
 #[test]

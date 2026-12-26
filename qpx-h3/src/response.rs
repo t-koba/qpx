@@ -1,5 +1,6 @@
 use crate::H3Result as Result;
 use anyhow::anyhow;
+use qpx_http::protocol::semantics::{H3ResponseFraming, prepare_h3_response_framing};
 
 pub(crate) fn sanitize_interim_response_for_h3(head: &mut http::Response<()>) -> Result<()> {
     if !head.status().is_informational() {
@@ -41,32 +42,10 @@ impl ResponseSendState {
         }
         sanitize_h3_regular_headers(head.headers_mut());
         validate_h3_regular_headers(head.headers())?;
-        // RFC 9114 §4.4: any 2xx establishes a DATA-only tunnel, even 204/205.
-        let tunnel = *method == http::Method::CONNECT && status.is_success();
-        if tunnel || qpx_http::protocol::semantics::response_status_has_no_body(status, false) {
-            head.headers_mut().remove(http::header::CONTENT_LENGTH);
-            *self = if tunnel { Self::Tunnel } else { Self::Complete };
-            return Ok(());
-        }
-        // RFC 9110 §8.6: send one decimal, never a list or invalid declaration.
-        let remaining = match parse_content_length(head.headers()) {
-            Ok(Some(length)) => {
-                head.headers_mut().insert(
-                    http::header::CONTENT_LENGTH,
-                    qpx_core::http_content_length::canonical_content_length_value(length),
-                );
-                Some(length)
-            }
-            Ok(None) => None,
-            Err(_) => {
-                head.headers_mut().remove(http::header::CONTENT_LENGTH);
-                None
-            }
-        };
-        *self = if *method == http::Method::HEAD {
-            Self::Complete
-        } else {
-            Self::Body { remaining }
+        *self = match prepare_h3_response_framing(method, status, head.headers_mut()) {
+            H3ResponseFraming::Body(remaining) => Self::Body { remaining },
+            H3ResponseFraming::NoBody(_) => Self::Complete,
+            H3ResponseFraming::Tunnel => Self::Tunnel,
         };
         Ok(())
     }
