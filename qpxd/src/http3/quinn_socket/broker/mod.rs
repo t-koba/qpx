@@ -13,10 +13,11 @@ use anyhow::{Result, anyhow};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use packet_pool::{PacketBufferPool, pooled_bytes_from_slice};
-use poller::{Outbound, SocketPoller, poll_injected_packets};
+use poller::{Ingress, Outbound, SocketPoller};
+pub(super) use queue::enqueue_injected_packet;
 use queue::{
-    EnqueueFailure, allow_source_datagram, enqueue_broker_frame, enqueue_injected_packet,
-    packet_from_bytes, record_broker_drop,
+    EnqueueFailure, allow_source_datagram, enqueue_broker_frame, packet_from_bytes,
+    record_broker_drop,
 };
 use quinn::{AsyncUdpSocket, UdpPoller};
 use rate_limiter::ShardedDatagramRateLimiter;
@@ -46,12 +47,35 @@ pub(crate) enum QuinnBrokerKind {
 #[derive(Debug)]
 pub(super) struct Broker<T> {
     state: Arc<T>,
-    task: tokio::task::JoinHandle<()>,
+    ingress: Mutex<Ingress>,
 }
 
-impl<T> Drop for Broker<T> {
-    fn drop(&mut self) {
-        self.task.abort();
+impl<T> Broker<T> {
+    fn start<F>(
+        state: Arc<T>,
+        receive: impl FnOnce(Arc<T>, mpsc::Sender<InjectedPacket>) -> F,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = std::io::Error> + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel(BROKER_RECV_QUEUE_CAPACITY);
+        let task = tokio::spawn(receive(state.clone(), tx));
+        Arc::new(Self {
+            state,
+            ingress: Mutex::new(Ingress::new(rx, task)),
+        })
+    }
+
+    fn poll_ingress(
+        &self,
+        cx: &mut TaskContext<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> Poll<std::io::Result<usize>> {
+        self.ingress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .poll_recv(cx, bufs, meta)
     }
 }
 
@@ -76,8 +100,7 @@ pub(super) fn new_local_broker_socket(
 ) -> Result<(QuinnEndpointSocket, LocalQuinnBrokerHandle)> {
     std_socket.set_nonblocking(true)?;
     let state = Arc::new(LocalBrokerSocket::new(std_socket, filter)?);
-    let task = tokio::spawn(state.clone().receive());
-    let socket = Arc::new(Broker { state, task });
+    let socket = Broker::start(state, LocalBrokerSocket::receive);
     Ok((
         QuinnEndpointSocket::new(socket.clone()),
         LocalQuinnBrokerHandle {
@@ -98,8 +121,10 @@ pub(super) fn new_remote_broker_socket(
     let stream = tokio_broker_stream_from_std(inherited_stream)?;
     let (writer, frames) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
     let state = Arc::new(RemoteBrokerSocket::new(std_socket, filter, writer)?);
-    let task = tokio::spawn(state.clone().receive(stream, frames));
-    Ok(QuinnEndpointSocket::new(Arc::new(Broker { state, task })))
+    Ok(QuinnEndpointSocket::new(Broker::start(
+        state,
+        |state, tx| state.receive(tx, stream, frames),
+    )))
 }
 
 // UdpSocketState can enable GRO. recv_from would discard the stride and
@@ -108,7 +133,7 @@ async fn receive_datagrams(
     io: &UdpSocket,
     state: &quinn::udp::UdpSocketState,
     mut handle: impl FnMut(&quinn::udp::RecvMeta, &[u8]),
-) {
+) -> std::io::Error {
     let mut scratch = vec![0; u16::MAX as usize];
     loop {
         let mut meta = [quinn::udp::RecvMeta::default()];
@@ -118,7 +143,16 @@ async fn receive_datagrams(
             })
             .await;
         match received {
-            Err(_) => return,
+            // Like Quinn, ignore UDP resets: they do not terminate a QUIC listener.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => return err,
             Ok(0) => continue,
             Ok(_) => {
                 let [packet] = meta;
@@ -139,8 +173,6 @@ struct Attachment {
 pub(super) struct LocalBrokerSocket {
     io: Arc<UdpSocket>,
     inner: Arc<quinn::udp::UdpSocketState>,
-    recv_tx: mpsc::Sender<InjectedPacket>,
-    recv_rx: Mutex<mpsc::Receiver<InjectedPacket>>,
     source_limiter: ShardedDatagramRateLimiter,
     packet_pool: Arc<PacketBufferPool>,
     filter: Arc<dyn QuinnUdpIngressFilter>,
@@ -161,12 +193,9 @@ impl LocalBrokerSocket {
     ) -> Result<Self> {
         let io = Arc::new(UdpSocket::from_std(std_socket)?);
         let inner = quinn::udp::UdpSocketState::new((&*io).into())?;
-        let (recv_tx, recv_rx) = mpsc::channel(BROKER_RECV_QUEUE_CAPACITY);
         Ok(Self {
             io,
             inner: Arc::new(inner),
-            recv_tx,
-            recv_rx: Mutex::new(recv_rx),
             source_limiter: ShardedDatagramRateLimiter::new(BROKER_SOURCE_RATE_SHARDS),
             packet_pool: Arc::new(PacketBufferPool::new(512)),
             filter,
@@ -175,7 +204,7 @@ impl LocalBrokerSocket {
         })
     }
 
-    async fn receive(self: Arc<Self>) {
+    async fn receive(self: Arc<Self>, tx: mpsc::Sender<InjectedPacket>) -> std::io::Error {
         receive_datagrams(&self.io, &self.inner, |meta, packet| {
             let addr = meta.addr;
             if !self.filter.allow(addr, packet) {
@@ -219,15 +248,9 @@ impl LocalBrokerSocket {
                 }
             }
             self.observe_local_inbound(addr, packet);
-            enqueue_received(
-                &self.recv_tx,
-                &self.packet_pool,
-                meta,
-                packet,
-                "local_endpoint",
-            );
+            enqueue_received(&tx, &self.packet_pool, meta, packet, "local_endpoint");
         })
-        .await;
+        .await
     }
 
     fn observe_local_inbound(&self, addr: SocketAddr, packet: &[u8]) {
@@ -286,8 +309,6 @@ impl Broker<LocalBrokerSocket> {
 pub(super) struct RemoteBrokerSocket {
     io: Arc<UdpSocket>,
     inner: quinn::udp::UdpSocketState,
-    recv_tx: mpsc::Sender<InjectedPacket>,
-    recv_rx: Mutex<mpsc::Receiver<InjectedPacket>>,
     source_limiter: ShardedDatagramRateLimiter,
     packet_pool: Arc<PacketBufferPool>,
     filter: Arc<dyn QuinnUdpIngressFilter>,
@@ -308,12 +329,9 @@ impl RemoteBrokerSocket {
     ) -> Result<Self> {
         let io = Arc::new(UdpSocket::from_std(std_socket)?);
         let inner = quinn::udp::UdpSocketState::new((&*io).into())?;
-        let (recv_tx, recv_rx) = mpsc::channel(BROKER_RECV_QUEUE_CAPACITY);
         Ok(Self {
             io,
             inner,
-            recv_tx,
-            recv_rx: Mutex::new(recv_rx),
             source_limiter: ShardedDatagramRateLimiter::new(BROKER_SOURCE_RATE_SHARDS),
             packet_pool: Arc::new(PacketBufferPool::new(512)),
             filter,
@@ -326,15 +344,16 @@ impl RemoteBrokerSocket {
 
     async fn receive(
         self: Arc<Self>,
+        tx: mpsc::Sender<InjectedPacket>,
         stream: TokioQuinnBrokerStream,
         frames: mpsc::Receiver<BrokerFrame>,
-    ) {
+    ) -> std::io::Error {
         {
             let (read_half, write_half) = tokio::io::split(stream);
 
             tokio::select! {
                 _ = broker_writer_loop(write_half, frames, Some(&self.outbound.space)) => {},
-                _ = remote_broker_reader_loop(&self, read_half) => {},
+                _ = remote_broker_reader_loop(&tx, read_half) => {},
             }
             // Dropping the frame receiver switches both sends and pending pollers to UDP.
         }
@@ -349,19 +368,9 @@ impl RemoteBrokerSocket {
             if !allow_source_datagram(&self.source_limiter, addr, "remote_direct") {
                 return;
             }
-            enqueue_received(
-                &self.recv_tx,
-                &self.packet_pool,
-                meta,
-                packet,
-                "remote_endpoint",
-            );
+            enqueue_received(&tx, &self.packet_pool, meta, packet, "remote_endpoint");
         })
-        .await;
-    }
-
-    pub(super) fn enqueue_injected_packet(&self, packet: InjectedPacket, queue: &'static str) {
-        enqueue_injected_packet(&self.recv_tx, packet, queue);
+        .await
     }
 }
 
@@ -435,7 +444,7 @@ impl AsyncUdpSocket for Broker<LocalBrokerSocket> {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<std::io::Result<usize>> {
-        poll_injected_packets(&self.state.recv_rx, cx, bufs, meta)
+        self.poll_ingress(cx, bufs, meta)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -489,7 +498,7 @@ impl AsyncUdpSocket for Broker<RemoteBrokerSocket> {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<std::io::Result<usize>> {
-        poll_injected_packets(&self.state.recv_rx, cx, bufs, meta)
+        self.poll_ingress(cx, bufs, meta)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {

@@ -13,7 +13,7 @@ pub(super) fn packet_from_bytes(meta: &quinn::udp::RecvMeta, payload: Bytes) -> 
     }
 }
 
-pub(super) fn enqueue_injected_packet(
+pub(in crate::http3::quinn_socket) fn enqueue_injected_packet(
     tx: &mpsc::Sender<InjectedPacket>,
     packet: InjectedPacket,
     queue: &'static str,

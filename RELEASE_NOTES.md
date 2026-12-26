@@ -41,8 +41,9 @@
 - The QUIC socket broker preserves destination addresses and congestion marks
   across upgrades, separates coalesced datagrams before routing and drops oversized
   packets instead of truncating them. It queues packet-sized buffers and waits for
-  space instead of spinning when the handoff queue fills. Retiring a listener
-  releases its broker tasks and UDP port.
+  space instead of spinning when the handoff queue fills. UDP resets no longer
+  stop a listener, and fatal receive errors reach the endpoint. Retiring a
+  listener releases its broker tasks and UDP port.
 - HTTP/3 resource limits, CONNECT-UDP destination allow-lists and QUIC migration are configurable,
   with optional strict response prioritization. Rate-limited CONNECT requests now carry consistent
   audit context across transports. WebDAV ACLs inherit stored collection policies and filter

@@ -1,7 +1,7 @@
 mod io;
 
-use super::broker::RemoteBrokerSocket;
-use super::frame::BrokerFrame;
+use super::broker::enqueue_injected_packet;
+use super::frame::{BrokerFrame, InjectedPacket};
 use super::routing::SharedRouteState;
 use io::{read_frame, write_frame_no_flush};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ pub(super) async fn local_remote_reader_loop<S>(
 }
 
 pub(super) async fn remote_broker_reader_loop<S>(
-    socket: &RemoteBrokerSocket,
+    tx: &mpsc::Sender<InjectedPacket>,
     mut read_half: ReadHalf<S>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -77,7 +77,7 @@ pub(super) async fn remote_broker_reader_loop<S>(
     loop {
         match read_frame(&mut read_half).await {
             Ok(Some(BrokerFrame::InboundDatagram(packet))) => {
-                socket.enqueue_injected_packet(packet, "broker_stream");
+                enqueue_injected_packet(tx, packet, "broker_stream");
             }
             Ok(Some(BrokerFrame::OutboundTransmit(_))) => {}
             Ok(None) | Err(_) => {
