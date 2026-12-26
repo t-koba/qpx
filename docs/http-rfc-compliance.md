@@ -268,7 +268,8 @@ CONNECT-IP relay paths: local device termination and the chained stream relay. T
 runtime clamps each effective interval to 30 days: a larger configured value is
 clamped before any idle timer starts, so for both protocols the initial idle period
 and every activity-based reset use the same effective interval. The current deadline
-also bounds CONNECT-IP device writes and HTTP/3 capsule writes for both protocols.
+also bounds CONNECT-IP device writes, CONNECT-UDP bandwidth waits and socket
+writes, and HTTP/3 capsule writes for both protocols.
 A stalled capsule write resets the sending direction rather than ending it with FIN.
 RFC 9298's two-minute guidance applies only to CONNECT-UDP; RFC 9484 defines no
 such floor for CONNECT-IP.

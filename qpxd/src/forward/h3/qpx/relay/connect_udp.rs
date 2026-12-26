@@ -1,6 +1,52 @@
 //! CONNECT-UDP stream relaying for qpx-h3.
 
 use super::*;
+use tokio::time::{Instant, timeout_at};
+
+struct UdpBandwidth {
+    ctx: RateLimitContext,
+    limits: AppliedRateLimits,
+}
+
+impl UdpBandwidth {
+    async fn charge(&self, bytes: usize, deadline: Instant) -> Result<()> {
+        let delay = self
+            .limits
+            .reserve_bytes(&self.ctx, bytes as u64)
+            .map_err(|_| anyhow!("CONNECT-UDP bandwidth quota exceeded"))?;
+        if !delay.is_zero() {
+            timeout_at(deadline, tokio::time::sleep(delay))
+                .await
+                .map_err(|_| anyhow!("CONNECT-UDP bandwidth wait timed out"))?;
+        }
+        Ok(())
+    }
+
+    async fn relay_chunk(
+        &self,
+        send: &mut qpx_h3::RequestSendStream,
+        bytes: Bytes,
+        deadline: Instant,
+    ) -> Result<()> {
+        // The previous chunk may have ended in the middle of a capsule.
+        if let Err(err) = self.charge(bytes.len(), deadline).await {
+            send.abort_connect_stream();
+            return Err(err);
+        }
+        send_tunnel_data(send, deadline, [bytes]).await
+    }
+
+    async fn forward(&self, udp: &UdpSocket, payload: &[u8], deadline: Instant) -> Result<bool> {
+        let Some(packet) = decode_connect_udp_payload(payload) else {
+            return Ok(false);
+        };
+        self.charge(packet.len(), deadline).await?;
+        timeout_at(deadline, udp.send(packet))
+            .await
+            .map_err(|_| anyhow!("CONNECT-UDP socket write timed out"))??;
+        Ok(true)
+    }
+}
 
 pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
     req_stream: qpx_h3::RequestStream,
@@ -12,6 +58,10 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
     let mut req_chunks = Box::pin(req_recv.chunks());
+    let bandwidth = UdpBandwidth {
+        ctx: rate_limit_ctx,
+        limits: request_limits,
+    };
     let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
@@ -32,7 +82,11 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                 match recv? {
                     Some(chunk) => {
                         capsule_buf.push(chunk, connect_udp_cfg.max_capsule_buffer_bytes)?;
-                        forward_udp_capsules(&mut capsule_buf, &udp, &rate_limit_ctx, &request_limits).await?;
+                        while let Some((kind, payload)) = capsule_buf.take_next()? {
+                            if kind == 0 {
+                                bandwidth.forward(&udp, &payload, idle_deadline.deadline()).await?;
+                            }
+                        }
                         idle_deadline
                             .as_mut()
                             .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -41,7 +95,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                         if let Err(err) = capsule_buf.ensure_complete() {
                             req_send.abort_message_stream();
                             drop(req_chunks);
-                        req_recv.abort_message_stream();
+                            req_recv.abort_message_stream();
                             return Err(err);
                         }
                         // The client FIN only closes its send direction: UDP
@@ -61,16 +115,9 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                 if req_eof {
                     continue;
                 }
-                let Some(datagram_payload) = decode_connect_udp_payload(payload.as_ref()) else {
+                if !bandwidth.forward(&udp, &payload, idle_deadline.deadline()).await? {
                     continue;
-                };
-                apply_connect_udp_bandwidth_controls(
-                    &rate_limit_ctx,
-                    &request_limits,
-                    datagram_payload.len(),
-                )
-                .await?;
-                udp.send(datagram_payload).await?;
+                }
                 idle_deadline
                     .as_mut()
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -78,7 +125,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
             recv = recv_connect_udp_response(&udp, &mut udp_buf, datagram_prefix.as_ref()) => {
                 let (datagram_payload, stream_payload) = recv?;
                 let payload_len = stream_payload.len();
-                apply_connect_udp_bandwidth_controls(&rate_limit_ctx, &request_limits, payload_len).await?;
+                bandwidth.charge(payload_len, idle_deadline.deadline()).await?;
                 let mut sent = false;
                 if let Some(datagrams) = datagrams.as_mut()
                     && datagrams
@@ -139,6 +186,10 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
     let mut downstream_chunks = std::pin::pin!(downstream_recv.chunks());
     let (mut upstream_send, mut upstream_recv) = upstream.split();
     let mut upstream_chunks = std::pin::pin!(upstream_recv.chunks());
+    let bandwidth = UdpBandwidth {
+        ctx: rate_limit_ctx,
+        limits: request_limits,
+    };
     let idle_timeout = crate::runtime::clamped_seconds_duration(connect_udp_cfg.idle_timeout_secs);
     let idle_deadline = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle_deadline);
@@ -160,13 +211,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
             recv = downstream_chunks.try_next(), if !downstream_eof => {
                 match recv? {
                     Some(bytes) => {
-                        apply_connect_udp_bandwidth_controls(
-                            &rate_limit_ctx,
-                            &request_limits,
-                            bytes.len(),
-                        )
-                        .await?;
-                        send_tunnel_data(&mut upstream_send, idle_deadline.deadline(), [bytes]).await?;
+                        bandwidth.relay_chunk(&mut upstream_send, bytes, idle_deadline.deadline()).await?;
                         idle_deadline
                             .as_mut()
                             .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -183,13 +228,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
             recv = upstream_chunks.try_next(), if !upstream_eof => {
                 match recv? {
                     Some(bytes) => {
-                        apply_connect_udp_bandwidth_controls(
-                            &rate_limit_ctx,
-                            &request_limits,
-                            bytes.len(),
-                        )
-                        .await?;
-                        send_tunnel_data(&mut downstream_send, idle_deadline.deadline(), [bytes]).await?;
+                        bandwidth.relay_chunk(&mut downstream_send, bytes, idle_deadline.deadline()).await?;
                         idle_deadline
                             .as_mut()
                             .reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -214,12 +253,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 if upstream_send_finished {
                     continue;
                 }
-                apply_connect_udp_bandwidth_controls(
-                    &rate_limit_ctx,
-                    &request_limits,
-                    payload.len(),
-                )
-                .await?;
+                bandwidth.charge(payload.len(), idle_deadline.deadline()).await?;
                 relay_datagram(payload, &mut upstream_datagrams, &mut upstream_datagram_scratch,
                     &mut upstream_send, idle_deadline.deadline()).await?;
                 idle_deadline
@@ -236,12 +270,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
                 if downstream_send_finished {
                     continue;
                 }
-                apply_connect_udp_bandwidth_controls(
-                    &rate_limit_ctx,
-                    &request_limits,
-                    payload.len(),
-                )
-                .await?;
+                bandwidth.charge(payload.len(), idle_deadline.deadline()).await?;
                 relay_datagram(payload, &mut downstream_datagrams, &mut downstream_datagram_scratch,
                     &mut downstream_send, idle_deadline.deadline()).await?;
                 idle_deadline

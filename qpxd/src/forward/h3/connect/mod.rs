@@ -202,49 +202,6 @@ pub(super) fn emit_h3_connect_audit(ctx: &H3ConnectAuditContext<'_>, status: u16
     );
 }
 
-/// Forwards valid UDP datagrams carried in complete CONNECT-UDP capsules.
-#[cfg(feature = "http3")]
-pub(super) async fn forward_udp_capsules(
-    capsule_buf: &mut crate::http3::capsule::CapsuleBuffer,
-    udp: &tokio::net::UdpSocket,
-    rate_limit_ctx: &crate::rate_limit::RateLimitContext,
-    request_limits: &crate::rate_limit::AppliedRateLimits,
-) -> anyhow::Result<()> {
-    while let Some((capsule_type, payload)) = capsule_buf.take_next()? {
-        if capsule_type != 0 {
-            continue;
-        }
-        let Some(datagram_payload) =
-            crate::http3::capsule::decode_connect_udp_payload(payload.as_ref())
-        else {
-            continue;
-        };
-        apply_connect_udp_bandwidth_controls(
-            rate_limit_ctx,
-            request_limits,
-            datagram_payload.len(),
-        )
-        .await?;
-        udp.send(datagram_payload).await?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "http3")]
-pub(super) async fn apply_connect_udp_bandwidth_controls(
-    ctx: &crate::rate_limit::RateLimitContext,
-    limits: &crate::rate_limit::AppliedRateLimits,
-    bytes: usize,
-) -> anyhow::Result<()> {
-    let delay = limits
-        .reserve_bytes(ctx, bytes as u64)
-        .map_err(|_| anyhow::anyhow!("CONNECT-UDP bandwidth quota exceeded"))?;
-    if !delay.is_zero() {
-        tokio::time::sleep(delay).await;
-    }
-    Ok(())
-}
-
 #[cfg(feature = "http3")]
 pub(super) fn h3_connect_rate_limited_response(
     proxy_name: &str,

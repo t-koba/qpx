@@ -12,7 +12,8 @@
   partially read HTTP/3 frames when a handler stops consuming the body.
   Tunnel relays preserve fragmented HTTP/3 frames while reverse traffic or datagrams flow.
   Linux TUN and macOS utun tunnels wait for device readiness instead of failing on an idle read.
-  CONNECT-IP and CONNECT-UDP capsule writes now share the tunnel idle deadline.
+  The tunnel idle deadline now covers capsule and device writes, CONNECT-UDP
+  bandwidth waits and UDP socket writes.
   CONNECT-IP checks assignments and routes against the receiving peer’s policy. Local
   tunnels decline unavailable addresses individually. Unknown datagram contexts and
   invalid or denied IP packets no longer close the tunnel.

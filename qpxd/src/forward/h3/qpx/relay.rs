@@ -1,4 +1,3 @@
-use super::super::connect::{apply_connect_udp_bandwidth_controls, forward_udp_capsules};
 use crate::http3::capsule::{
     CapsuleBuffer, decode_connect_udp_payload, decode_quic_varint, encode_capsule_header,
     encode_datagram_capsule_context_header, encode_datagram_capsule_header,
