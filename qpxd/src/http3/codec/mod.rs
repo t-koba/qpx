@@ -66,7 +66,7 @@ pub(crate) fn check_h3_header_count(count: usize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct PreparedH3ResponseHead {
     pub(crate) head: Http1Response<()>,
     pub(crate) body_allowed: bool,
@@ -74,51 +74,31 @@ pub(crate) struct PreparedH3ResponseHead {
 }
 
 pub(crate) fn prepare_h3_response_head(
-    parts: &http::response::Parts,
+    mut parts: http::response::Parts,
     request_method: &http::Method,
 ) -> Result<PreparedH3ResponseHead> {
     let status =
         qpx_http::protocol::semantics::validate_http_status_class(parts.status, "HTTP/3 response")?;
-    let mut headers = parts.headers.clone();
+    let headers = &mut parts.headers;
     let no_body =
-        *request_method == http::Method::HEAD || response_status_has_no_body(parts.status, false);
-    // RFC 9110 section 9.3.6: a 2xx CONNECT response has no HTTP content; the
-    // stream carries tunnel data, so a declared length must neither bound the
-    // tunnel nor be forwarded. HTTP/1 and HTTP/2 egress apply the same rule.
-    let successful_connect = *request_method == http::Method::CONNECT && status.is_success();
-    // RFC 9110 section 8.6 gives the field the grammar `1*DIGIT`, so the
-    // value a sender writes is one decimal, and the declaration the
-    // response carried is replaced with a single instance of the resolved
-    // decimal: the field leaves as one field whose value is that decimal,
-    // never as two fields and never as a value the grammar does not have.
-    let content_length = if successful_connect {
-        qpx_http::protocol::semantics::strip_message_body_headers(&mut headers);
+        *request_method == http::Method::HEAD || response_status_has_no_body(status, false);
+    // A successful CONNECT carries tunnel data, never a length-bounded HTTP body.
+    let tunnel = *request_method == http::Method::CONNECT && status.is_success();
+    let content_length = if tunnel
+        || response_status_forbids_content_length(status)
+        || (no_body
+            && *request_method != http::Method::HEAD
+            && status != http::StatusCode::NOT_MODIFIED)
+    {
+        qpx_http::protocol::semantics::strip_message_body_headers(headers);
         None
-    } else if no_body {
-        if response_status_forbids_content_length(status)
-            || (*request_method != http::Method::HEAD && status != http::StatusCode::NOT_MODIFIED)
-        {
-            qpx_http::protocol::semantics::strip_message_body_headers(&mut headers);
-        } else {
-            qpx_http::protocol::semantics::strip_message_body_framing_headers(&mut headers);
-            match crate::http::codec::h2::parse_declared_content_length(&headers) {
-                Ok(Some(length)) => {
-                    headers.insert(
-                        http::header::CONTENT_LENGTH,
-                        qpx_core::http_content_length::canonical_content_length_value(length),
-                    );
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    headers.remove(http::header::CONTENT_LENGTH);
-                }
-            }
-        }
-        crate::http::codec::h2::parse_declared_content_length(&headers)
-            .ok()
-            .flatten()
     } else {
-        match crate::http::codec::h2::parse_declared_content_length(&headers) {
+        if no_body {
+            qpx_http::protocol::semantics::strip_message_body_framing_headers(headers);
+        }
+        // HEAD and 304 may declare the corresponding representation length.
+        // As for ordinary responses, emit one decimal or drop invalid framing.
+        match qpx_core::http_content_length::declared_content_length(headers) {
             Ok(Some(length)) => {
                 headers.insert(
                     http::header::CONTENT_LENGTH,
@@ -133,11 +113,8 @@ pub(crate) fn prepare_h3_response_head(
             }
         }
     };
-
-    let mut out = Http1Response::builder().status(status).body(())?;
-    *out.headers_mut() = headers;
     Ok(PreparedH3ResponseHead {
-        head: out,
+        head: Http1Response::from_parts(parts, ()),
         body_allowed: !no_body,
         content_length,
     })

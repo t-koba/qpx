@@ -53,7 +53,6 @@ pub(super) async fn send_response_head(
     response_state: &mut Option<ResponseSendState>,
     response: &http::Response<()>,
 ) -> Result<()> {
-    let mut response = response.clone();
     let Some(state) = response_state.as_mut() else {
         return Err(
             anyhow!("HTTP/3 response HEADERS can only be sent by server response streams").into(),
@@ -62,18 +61,22 @@ pub(super) async fn send_response_head(
     if state.final_sent {
         return Err(anyhow!("HTTP/3 final response HEADERS already sent").into());
     }
-    let body_allowed = crate::response::sanitize_streaming_response_head_for_h3(&mut response)?;
+    // Sanitize only wire fields; response extensions belong to the caller.
+    let mut head = http::Response::new(());
+    *head.status_mut() = response.status();
+    *head.headers_mut() = response.headers().clone();
+    let body_allowed = crate::response::sanitize_streaming_response_head_for_h3(&mut head)?;
     state.response_started = true;
     if let Some(body_allowed) = body_allowed {
         state.final_sent = true;
         state.body_allowed = body_allowed && !state.head_request;
         state.declared_content_length = if state.body_allowed {
-            crate::response::parse_content_length(response.headers())?
+            crate::response::parse_content_length(head.headers())?
         } else {
             None
         };
     }
-    let payload = encode_response_head(&response);
+    let payload = encode_response_head(&head);
     send_headers(send, &payload).await
 }
 

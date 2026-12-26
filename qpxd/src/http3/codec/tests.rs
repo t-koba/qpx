@@ -16,7 +16,7 @@ fn h3_response_head_preserves_duplicate_bytes_and_sensitivity() {
     );
 
     let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+    let prepared = prepare_h3_response_head(parts, &::http::Method::GET).expect("prepare head");
     let values: Vec<_> = prepared
         .head
         .headers()
@@ -80,7 +80,7 @@ fn h3_response_head_preparation_removes_conflicting_content_length_fields() {
         .append(::http::header::CONTENT_LENGTH, "4".parse().unwrap());
 
     let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+    let prepared = prepare_h3_response_head(parts, &::http::Method::GET).expect("prepare head");
     assert!(prepared.body_allowed);
     assert_eq!(prepared.content_length, None);
     assert!(
@@ -126,8 +126,7 @@ fn h3_response_head_preparation_writes_one_canonical_content_length_field() {
         }
 
         let (parts, _) = response.into_parts();
-        let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+        let prepared = prepare_h3_response_head(parts, &::http::Method::GET).expect("prepare head");
 
         assert_eq!(prepared.content_length, expected_length, "{case}");
         assert_eq!(
@@ -147,7 +146,7 @@ fn h3_response_head_preparation_suppresses_no_body_status() {
         .expect("response");
 
     let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+    let prepared = prepare_h3_response_head(parts, &::http::Method::GET).expect("prepare head");
     assert!(!prepared.body_allowed);
     assert_eq!(prepared.content_length, None);
     assert!(
@@ -167,7 +166,7 @@ fn h3_response_head_preparation_preserves_valid_head_content_length() {
         .expect("response");
 
     let (parts, _) = response.into_parts();
-    let prepared = prepare_h3_response_head(&parts, &::http::Method::HEAD).expect("prepare head");
+    let prepared = prepare_h3_response_head(parts, &::http::Method::HEAD).expect("prepare head");
     assert!(!prepared.body_allowed);
     assert_eq!(prepared.content_length, Some(42));
     assert_eq!(
@@ -220,7 +219,7 @@ fn h3_no_body_content_length_matches_http1_rules() {
             .body(())
             .expect("response");
         let (parts, _) = response.into_parts();
-        let prepared = prepare_h3_response_head(&parts, &method).expect("prepare head");
+        let prepared = prepare_h3_response_head(parts, &method).expect("prepare head");
 
         assert!(!prepared.body_allowed);
         assert_eq!(
@@ -248,7 +247,7 @@ fn h3_successful_connect_response_drops_content_length_and_allows_tunnel_data() 
             .expect("response");
         let (parts, _) = response.into_parts();
         let prepared =
-            prepare_h3_response_head(&parts, &::http::Method::CONNECT).expect("prepare head");
+            prepare_h3_response_head(parts, &::http::Method::CONNECT).expect("prepare head");
 
         assert_eq!(prepared.body_allowed, status == ::http::StatusCode::OK);
         assert_eq!(prepared.content_length, None);
@@ -270,8 +269,7 @@ fn h3_rejected_connect_response_keeps_content_length() {
         .body(())
         .expect("response");
     let (parts, _) = response.into_parts();
-    let prepared =
-        prepare_h3_response_head(&parts, &::http::Method::CONNECT).expect("prepare head");
+    let prepared = prepare_h3_response_head(parts, &::http::Method::CONNECT).expect("prepare head");
 
     assert!(prepared.body_allowed);
     assert_eq!(prepared.content_length, Some(7));

@@ -165,25 +165,26 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
         .into_qpx_codec_response()
         .map_err(H3ResponseSendError::before_response_head)?
         .into_parts();
+    let prepared = prepare_h3_response_head(parts, request_method)
+        .map_err(H3ResponseSendError::before_response_head)?;
+    let headers = prepared.head.headers();
     let mut grpc_observer = crate::http3::response_rpc::H3ResponseRpcObserver::new(
-        &parts.headers,
+        headers,
         options.fallback_grpc_protocol,
         options.max_grpc_message_bytes,
         options.max_grpc_web_trailer_bytes,
         options.observe_grpc_messages,
         options.listener_name,
     );
-    let prepared = prepare_h3_response_head(&parts, request_method)
-        .map_err(H3ResponseSendError::before_response_head)?;
     let (body_read_timeout, body_send_timeout, stream_deadline) = response_stream_timeouts(
-        &parts.headers,
+        headers,
         options.body_read_timeout,
         options.body_send_timeout,
         options.grpc_stream_deadline,
         options.sse_policy,
     );
     let mut sse_observer = crate::http3::response_sse::H3SseResponseObserver::new(
-        &parts.headers,
+        headers,
         options.listener_name,
         options.sse_policy,
     );
@@ -200,7 +201,7 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
         return Err(H3ResponseSendError::before_response_head(err));
     }
     if !prepared.body_allowed {
-        grpc_observer.emit_status_without_body(&parts.headers);
+        grpc_observer.emit_status_without_body(headers);
         if let Err(err) = qpx_timeout_result(
             req_stream.finish(),
             body_send_timeout,
@@ -334,7 +335,7 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
             return Err(H3ResponseSendError::after_trailers_started(err));
         }
     }
-    let summary = match grpc_observer.finish(&parts.headers, &mut trailers_for_status) {
+    let summary = match grpc_observer.finish(headers, &mut trailers_for_status) {
         Ok(summary) => summary,
         Err(err) => {
             abort_body_error!(err);

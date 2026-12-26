@@ -18,7 +18,8 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
-  HTTP/3 connection reuse skips checks on unrelated origins, including for extended
+  HTTP/3 avoids an extra header copy when streaming responses.
+  Connection reuse skips checks on unrelated origins, including for extended
   CONNECT. Low request limits no longer block HTTP/3 control or QPACK streams.
   Concurrent extended CONNECT requests respect the per-connection stream
   limit and can use another address if the first peer stalls before

@@ -124,7 +124,7 @@ mod qpx_codec_tests {
                     .expect("H3 codec boundary sanitizes malformed framing");
                 let (parts, _) = response.into_parts();
                 let prepared =
-                    crate::http3::codec::prepare_h3_response_head(&parts, &request_method)
+                    crate::http3::codec::prepare_h3_response_head(parts, &request_method)
                         .expect("prepare response head");
 
                 assert_eq!(prepared.body_allowed, request_method != Method::HEAD);
