@@ -30,14 +30,11 @@ pub(crate) fn connection_birth_expired(birth: Instant, max_age: Option<Duration>
     max_age.is_some_and(|max| birth.elapsed() >= max)
 }
 
-const LOCAL_HTTP1_IDLE_PROBE_AFTER_SECONDS: u64 = 5;
-
 pub(crate) struct PlainHttp1OriginConnection {
     pub(crate) stream: TcpStream,
     pub(crate) read_buf: BytesMut,
     pub(crate) write_buf: BytesMut,
     pub(crate) birth: Instant,
-    idle_epoch_second: u64,
     pub(crate) idle_affinity: Option<u64>,
 }
 
@@ -57,18 +54,8 @@ impl PlainHttp1OriginConnection {
             read_buf,
             write_buf,
             birth,
-            idle_epoch_second: crate::http::protocol::l7::cached_epoch_second(),
             idle_affinity: None,
         }
-    }
-
-    pub(crate) fn mark_idle(&mut self) {
-        self.idle_epoch_second = crate::http::protocol::l7::cached_epoch_second();
-    }
-
-    pub(crate) fn requires_idle_probe(&self) -> bool {
-        crate::http::protocol::l7::cached_epoch_second().saturating_sub(self.idle_epoch_second)
-            >= LOCAL_HTTP1_IDLE_PROBE_AFTER_SECONDS
     }
 }
 

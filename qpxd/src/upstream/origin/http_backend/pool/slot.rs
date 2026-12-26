@@ -222,7 +222,6 @@ impl PlainHttpOriginSlot {
             return;
         }
         trim_recycled_http1_buffers(&mut connection.read_buf, &mut connection.write_buf);
-        connection.mark_idle();
         connection.idle_affinity = None;
         self.idle.push(connection, &self.max_http1_idle);
     }
@@ -236,7 +235,6 @@ impl PlainHttpOriginSlot {
             return;
         }
         trim_recycled_http1_buffers(&mut connection.read_buf, &mut connection.write_buf);
-        connection.mark_idle();
         connection.idle_affinity = Some(affinity);
         self.idle
             .push_preferred(connection, &self.max_http1_idle, affinity as usize);

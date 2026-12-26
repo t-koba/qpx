@@ -174,7 +174,7 @@ pub(crate) fn cached_date_header_value() -> http::HeaderValue {
     })
 }
 
-pub(crate) fn cached_epoch_second() -> u64 {
+fn cached_epoch_second() -> u64 {
     let cached = CACHED_DATE_EPOCH_SECOND.load(Ordering::Relaxed);
     if cached == 0 {
         current_epoch_second()

@@ -172,48 +172,6 @@ async fn spawn_counting_http1_origin(scheme: &str) -> Result<(OriginEndpoint, Ar
     ))
 }
 
-async fn spawn_closing_keepalive_http1_origin() -> Result<(
-    OriginEndpoint,
-    Arc<AtomicUsize>,
-    Arc<AtomicUsize>,
-    Arc<Notify>,
-)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let accepts = Arc::new(AtomicUsize::new(0));
-    let closes = Arc::new(AtomicUsize::new(0));
-    let closed = Arc::new(Notify::new());
-    let accepts_task = accepts.clone();
-    let closes_task = closes.clone();
-    let closed_task = closed.clone();
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            accepts_task.fetch_add(1, Ordering::SeqCst);
-            let closes = closes_task.clone();
-            let closed = closed_task.clone();
-            tokio::spawn(async move {
-                let mut raw = Vec::new();
-                let mut buf = [0_u8; 1024];
-                crate::test_util::read_request_head(&mut stream, &mut raw, &mut buf).await;
-                stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
-                    .await
-                    .expect("write response");
-                drop(stream);
-                closes.fetch_add(1, Ordering::SeqCst);
-                closed.notify_waiters();
-            });
-        }
-    });
-    Ok((
-        OriginEndpoint::direct(format!("http://127.0.0.1:{}", addr.port())),
-        accepts,
-        closes,
-        closed,
-    ))
-}
-
 #[tokio::test]
 async fn proxy_plain_http_reuses_direct_origin_connection() -> Result<()> {
     let (origin, accepts) = spawn_counting_http1_origin("http").await?;
@@ -476,79 +434,75 @@ async fn proxy_plain_http_discards_closed_idle_connection_on_pop() -> Result<()>
 }
 
 #[tokio::test]
-async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<()> {
-    let (origin, accepts, closes, closed) = spawn_closing_keepalive_http1_origin().await?;
+async fn bodyless_raw_response_discards_pending_data_and_retries_stale_connection() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let origin = OriginEndpoint::direct(format!("http://{addr}"));
     let pools = crate::pool::PoolRegistry::new();
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority_ref(default_port)?;
     let host_authority = origin.host_header_authority_ref(default_port)?;
-
-    let first = prepare_proxy_http1_request(
-        OwnerRequest::from_http(
-            Request::builder()
-                .method(http::Method::GET)
-                .uri("/one")
-                .body(Body::empty())?,
-        ),
-        host_authority.as_ref(),
-        "qpx-test",
-    )?;
-    let first = first.into_http_for_codec()?;
-    let first = proxy_direct_plain_http1_raw_response_with_interim(
-        &pools,
-        first,
-        connect_authority.as_ref(),
-        host_authority.as_ref(),
-        crate::upstream::raw_http1::RawHttp1RequestContext::new(
-            http::Version::HTTP_2,
-            "qpx-test",
-            crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        ),
-        None,
-    )
-    .await?;
-    assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
-    while closes.load(Ordering::SeqCst) == 0 {
-        let notified = closed.notified();
-        if closes.load(Ordering::SeqCst) == 0 {
-            notified.await;
-        }
-    }
-
-    // Give the stale socket a distinct age without depending on wall-clock sleeps.
     let slot = pools.direct_origin.plain_slot_for(
         connect_authority.as_ref(),
         host_authority.as_ref(),
         None,
     );
+
+    // Make pending bytes observable before checkout, independent of TCP scheduling.
+    let dirty = open_plain_http_origin_stream(None, connect_authority.as_ref()).await?;
+    let (mut peer, _) = listener.accept().await?;
+    peer.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
+    assert_eq!(dirty.stream.peek(&mut [0]).await?, 1);
+    slot.recycle_idle(dirty);
+
+    let server = tokio::spawn(async move {
+        let mut raw = Vec::new();
+        let mut buf = [0; 1024];
+        for first in [true, false] {
+            let (mut stream, _) = listener.accept().await?;
+            raw.clear();
+            crate::test_util::read_request_head(&mut stream, &mut raw, &mut buf).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                .await?;
+            if first {
+                // Close only after reuse so the retry cannot be skipped by the probe.
+                raw.clear();
+                crate::test_util::read_request_head(&mut stream, &mut raw, &mut buf).await;
+                assert!(raw.starts_with(b"GET /two "));
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    });
+
+    let get = async |path: &'static str| {
+        let request = prepare_proxy_http1_request(
+            OwnerRequest::from_http(Request::builder().uri(path).body(Body::empty())?),
+            host_authority.as_ref(),
+            "qpx-test",
+        )?;
+        proxy_direct_plain_http1_raw_response_with_interim(
+            &pools,
+            request.into_http_for_codec()?,
+            connect_authority.as_ref(),
+            host_authority.as_ref(),
+            crate::upstream::raw_http1::RawHttp1RequestContext::new(
+                http::Version::HTTP_2,
+                "qpx-test",
+                crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
+            ),
+            None,
+        )
+        .await
+    };
+    let first = get("/one").await?;
+    assert_eq!(to_bytes(first.response.into_head_and_body().1).await?, "OK");
+    // Give the stale socket a distinct age without wall-clock sleeps.
     let mut stale = slot.pop_idle().expect("first connection was pooled");
     stale.birth -= std::time::Duration::from_secs(10);
     slot.recycle_idle(stale);
 
-    let second = prepare_proxy_http1_request(
-        OwnerRequest::from_http(
-            Request::builder()
-                .method(http::Method::GET)
-                .uri("/two")
-                .body(Body::empty())?,
-        ),
-        host_authority.as_ref(),
-        "qpx-test",
-    )?;
-    let second = second.into_http_for_codec()?;
-    let second = proxy_direct_plain_http1_raw_response_with_interim(
-        &pools,
-        second,
-        connect_authority.as_ref(),
-        host_authority.as_ref(),
-        crate::upstream::raw_http1::RawHttp1RequestContext::new(
-            http::Version::HTTP_2,
-            "qpx-test",
-            crate::upstream::raw_http1::RAW_HTTP1_RESPONSE_BODY_IDLE_TIMEOUT,
-        ),
-        None,
-    )
-    .await?;
+    let second = tokio::time::timeout(std::time::Duration::from_secs(5), get("/two")).await??;
     assert!(second.response_finalized);
     assert!(
         second
@@ -573,7 +527,7 @@ async fn bodyless_raw_response_path_retries_a_stale_idle_connection() -> Result<
         "OK"
     );
 
-    assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    server.await??;
     pools
         .direct_origin
         .set_max_connection_age(Some(std::time::Duration::from_secs(5)));

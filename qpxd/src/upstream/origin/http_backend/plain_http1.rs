@@ -32,10 +32,15 @@ impl PreparedPlainHttp1ConnectionAffinity {
     }
 }
 
-impl PreparedPlainHttp1ConnectionAffinityTarget {
-    pub(super) fn pop_idle(&self) -> Option<pool::PlainHttp1OriginConnection> {
-        self.slot.pop_idle_affinity(self.idle_affinity)
-    }
+pub(super) async fn take_plain_http1_connection(
+    slot: &pool::PlainHttpOriginSlot,
+    local: Option<&PreparedPlainHttp1ConnectionAffinityTarget>,
+) -> Option<pool::PlainHttp1OriginConnection> {
+    take_reusable_plain_http_stream(|| match local {
+        Some(target) => slot.pop_idle_affinity(target.idle_affinity),
+        None => slot.pop_idle(),
+    })
+    .await
 }
 
 impl Drop for PreparedPlainHttp1ConnectionAffinityTarget {

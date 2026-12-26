@@ -76,10 +76,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim_inner(
     crate::upstream::http1::ensure_host_header(&mut req, host_authority)?;
     *req.version_mut() = http::Version::HTTP_11;
     let local_target = connection_pool.map(|pool| pool.target_for(&slot));
-    let pooled = match local_target.as_ref() {
-        Some(target) => take_reusable_plain_http_stream(|| target.pop_idle()).await,
-        None => take_reusable_plain_http_stream(|| slot.pop_idle()).await,
-    };
+    let pooled = take_plain_http1_connection(&slot, local_target.as_deref()).await;
     let connection = match pooled {
         Some(connection) => connection,
         None => open_plain_http_origin_stream(pinned_addrs, connect_authority).await?,

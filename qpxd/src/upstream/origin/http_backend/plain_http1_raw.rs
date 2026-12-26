@@ -74,21 +74,7 @@ pub(super) async fn proxy_bodyless_plain_http1_raw_response_with_interim(
 ) -> Result<Http1ResponseWithInterim> {
     let active_permit = slot.acquire_active().await?;
     let local_target = connection_pool.map(|pool| pool.target_for(&slot));
-    let pooled = loop {
-        let pooled = match local_target.as_ref() {
-            Some(target) => target.pop_idle(),
-            None => slot.pop_idle(),
-        };
-        let Some(mut connection) = pooled else {
-            break None;
-        };
-        if connection.requires_idle_probe()
-            && idle_connection_closed_or_dirty(&mut connection.stream).await
-        {
-            continue;
-        }
-        break Some(connection);
-    };
+    let pooled = take_plain_http1_connection(&slot, local_target.as_deref()).await;
     let mut reused = pooled.is_some();
     let mut connection = match pooled {
         Some(connection) => connection,
@@ -150,10 +136,11 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
     // expired stashed connection here and fall through to the normal
     // idle/dial path. Birth is the pool checkout birth preserved via
     // `pending_birth` through the session stash/recycle closures.
-    let stashed = session.take_connection().filter(|connection| {
+    let mut stashed = session.take_connection().filter(|connection| {
         !pool::connection_birth_expired(connection.birth, origin.slot.max_connection_age())
     });
-    let mut pooled = stashed.or_else(|| origin.slot.pop_idle());
+    let mut pooled =
+        take_reusable_plain_http_stream(|| stashed.take().or_else(|| origin.slot.pop_idle())).await;
     let response_context = RawHttp1ResponseContext::new(
         request_method,
         request_version,
