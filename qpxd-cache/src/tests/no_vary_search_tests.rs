@@ -460,22 +460,30 @@ async fn alternate_uri_revalidation_does_not_send_or_merge_stored_validators() {
 }
 
 #[tokio::test]
-async fn alternate_uri_revalidation_retains_stale_if_error_fallback() {
+async fn alternate_uri_revalidation_retains_newest_stale_if_error_fallback() {
     let backends = backend_map();
     let policy = policy();
-    let original = make_get_request("/stale-if-error?id=1&ref=a");
     let alternate = make_get_request("/stale-if-error?id=1&ref=b");
-    store(
-        &original,
-        &policy,
-        response(
-            "stale body",
-            "max-age=0, stale-if-error=60",
-            &[(NAME, r#"params=("ref")"#), ("etag", r#""stale""#)],
-        ),
-        &backends,
-    )
-    .await;
+    let now = SystemTime::now();
+    for (reference, body, age) in [("a", "newer", 2), ("c", "older", 10)] {
+        let original = make_get_request(&format!("/stale-if-error?id=1&ref={reference}"));
+        let date = httpdate::fmt_http_date(now - Duration::from_secs(age));
+        store(
+            &original,
+            &policy,
+            response(
+                body,
+                "max-age=0, stale-if-error=60",
+                &[
+                    (NAME, r#"params=("ref")"#),
+                    ("etag", &format!("\"{body}\"")),
+                    ("date", &date),
+                ],
+            ),
+            &backends,
+        )
+        .await;
+    }
 
     let LookupOutcome::Revalidate(state) = find(&alternate, &policy, &backends).await else {
         panic!("expected equivalent stale candidate to revalidate")
@@ -493,7 +501,7 @@ async fn alternate_uri_revalidation_retains_stale_if_error_fallback() {
         qpx_http::body::to_bytes(fallback.into_head_and_body().1)
             .await
             .unwrap(),
-        &b"stale body"[..]
+        &b"newer"[..]
     );
 }
 

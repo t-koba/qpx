@@ -116,7 +116,9 @@
   configurable writeback concurrency, and improved revalidation. Requests with
   `min-fresh` no longer receive stale responses during refresh or on upstream errors.
   A newer default response without `Vary` no longer hides a matching cached
-  variant, such as a page in the requested language.
+  variant, such as a page in the requested language. On upstream errors,
+  `No-Vary-Search` now keeps the preferred stale fallback instead of
+  replacing it with an older match.
   Legacy `Pragma: no-cache` is recognized as a directive, not as text inside
   another value. Reverse proxies avoid extra header copies on cache misses and refreshes.
   Background refreshes keep the selected route and cache across reloads and

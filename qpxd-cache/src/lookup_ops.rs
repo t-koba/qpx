@@ -285,9 +285,9 @@ impl Lookup<'_> {
                 revalidations: revalidations.clone(),
             };
             if matches!(disposition, CacheEntryDisposition::RequiresRevalidation) {
-                // Exact candidates are in preference order. Keep the first fallback
-                // while still looking for a candidate that can be served.
-                if !req.only_if_cached && (!same_uri || revalidation.is_none()) {
+                // Both exact and equivalent-query candidates arrive in preference
+                // order. Keep the first fallback while looking for a usable hit.
+                if !req.only_if_cached && revalidation.is_none() {
                     revalidation = Some(state());
                 }
                 continue;
