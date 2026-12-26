@@ -123,6 +123,12 @@ impl RequestRecvStream {
         self.stream_id
     }
 
+    /// Sets the timeout for subsequent reads inside frame payloads, including
+    /// DATA and trailer fields. Callers bound the wait for the next frame.
+    pub fn set_payload_read_timeout(&mut self, timeout: Duration) {
+        self.read_timeout = timeout;
+    }
+
     /// Receives the final response head, collecting interim (1xx) responses.
     ///
     /// The 101 status is refused: HTTP/3 has no protocol switch.

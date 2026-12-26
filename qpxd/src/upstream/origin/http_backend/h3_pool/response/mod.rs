@@ -123,6 +123,9 @@ async fn relay_h3_response_body(
     declared_content_length: Option<u64>,
     mut sender: Sender,
 ) {
+    // The stream was opened with the head budget. A DATA frame split across
+    // packets must get the same idle budget as the wait between frames.
+    upstream.set_payload_read_timeout(timeout_dur);
     let mut received_body_bytes = 0u64;
     loop {
         let read = tokio::select! {

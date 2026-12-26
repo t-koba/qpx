@@ -3,9 +3,9 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   Address-pinned subrequests ignore Alt-Svc and reuse connections only for matching address lists.
-  Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout. Cancelling an
-  attempt or dropping its response resets any unfinished upload so the origin cannot
-  mistake a partial body for a complete request.
+  Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout both within
+  and between frames. Cancelling an attempt or dropping its response resets any unfinished upload
+  so the origin cannot mistake a partial body for a complete request.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
