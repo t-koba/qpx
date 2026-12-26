@@ -3,6 +3,7 @@ use std::sync::{
     Condvar,
     atomic::{AtomicUsize, Ordering},
 };
+use tokio::time::timeout;
 
 /// A controllable stand-in for the blocking `/etc/resolv.conf` read: it
 /// blocks until the test releases it and counts how often it was entered.

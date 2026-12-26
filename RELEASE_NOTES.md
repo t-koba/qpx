@@ -5,6 +5,8 @@
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
   DNS discovery follows the queried name’s CNAME chain and looks up HTTPS records
   for the origin port, following a single service alias chain before selecting endpoints.
+  `runtime.dns_query_timeout_ms` now bounds the entire DNS query, including any
+  TCP retry, rather than restarting at each step.
   Automatic HTTP/3 requests identify the alternative with `Alt-Used`. On a 421
   response, qpx forgets that alternative and retries over HTTPS. It ignores
   Alt-Svc advertisements in 421 responses.

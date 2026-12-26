@@ -160,34 +160,6 @@ async fn spawn_fake_dns_server_with_tcp_fallback(
     Ok((addr, udp_task, tcp_task))
 }
 
-/// Fake nameserver whose UDP answers always set the truncation bit while the
-/// paired TCP listener accepts connections and never answers. Discovery must
-/// therefore exercise its per-stage TCP query timeouts instead of succeeding.
-async fn spawn_truncated_udp_with_stalling_tcp()
--> Result<(SocketAddr, JoinHandle<Result<()>>, JoinHandle<Result<()>>)> {
-    let (udp, addr, tcp) = bind_fake_dns_udp_tcp_pair().await?;
-    let udp_task = tokio::spawn(async move {
-        let mut buf = [0u8; 2048];
-        loop {
-            let (n, peer) = udp.recv_from(&mut buf).await?;
-            let mut response = build_test_dns_response(&buf[..n], &HashMap::new())?;
-            response[2] |= 0x02;
-            udp.send_to(response.as_slice(), peer).await?;
-        }
-    });
-    let tcp_task = tokio::spawn(async move {
-        loop {
-            let (stream, _) = tcp.accept().await?;
-            std::mem::drop(tokio::spawn(async move {
-                let _stream = stream;
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                anyhow::Ok(())
-            }));
-        }
-    });
-    Ok((addr, udp_task, tcp_task))
-}
-
 async fn bind_fake_dns_udp_tcp_pair() -> Result<(UdpSocket, SocketAddr, TcpListener)> {
     let mut last_bind_error = None;
     for _ in 0..32 {

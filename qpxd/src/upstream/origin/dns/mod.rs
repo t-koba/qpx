@@ -11,7 +11,7 @@ use tokio::net::UdpSocket;
 #[cfg(feature = "http3")]
 use tokio::net::lookup_host;
 use tokio::sync::watch;
-use tokio::time::{Duration, Instant, timeout};
+use tokio::time::{Duration, Instant};
 
 use super::{OriginEndpoint, dispatch::default_port_for_scheme, parse_origin_target};
 
@@ -229,7 +229,7 @@ pub(crate) async fn resolve_upstream_socket_addrs(
         .or_else(|| parsed.scheme.as_deref().map(default_port_for_scheme))
         .unwrap_or(default_port);
     let addrs: Vec<SocketAddr> =
-        timeout(resolve_timeout, lookup_host((parsed.host.as_str(), port)))
+        tokio::time::timeout(resolve_timeout, lookup_host((parsed.host.as_str(), port)))
             .await??
             .collect();
     if addrs.is_empty() {

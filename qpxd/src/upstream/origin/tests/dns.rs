@@ -372,33 +372,36 @@ async fn dns_query_reports_last_bind_failure_when_no_nameserver_is_usable() -> R
 
 #[tokio::test]
 async fn dns_discovery_query_timeout_aborts_stalled_tcp_fallback() -> Result<()> {
-    let (nameserver, udp_server, tcp_server) = spawn_truncated_udp_with_stalling_tcp().await?;
-    let config = discovery_config(UpstreamDiscoveryKind::Dns);
-    let start = std::time::Instant::now();
-    let result = discover_origin_endpoints_with_nameservers(
-        "https://service.example",
-        &config,
-        &[nameserver],
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-        false,
-    )
-    .await;
-    let elapsed = start.elapsed();
-
-    udp_server.abort();
-    tcp_server.abort();
-    let _ = udp_server.await;
-    let _ = tcp_server.await;
-
-    assert!(
-        result.is_err(),
-        "stalled TCP fallback must fail, not hang or succeed"
-    );
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "configured 100ms timeout must fail promptly, took {elapsed:?}"
-    );
+    use tokio::time::{Instant, advance, pause, resume};
+    let (udp, addr, tcp) = bind_fake_dns_udp_tcp_pair().await?;
+    let nameservers = [addr];
+    let budget = Duration::from_secs(30);
+    let start = Instant::now();
+    let query =
+        super::super::dns::query_raw_dns("service.example", DNS_TYPE_A, &nameservers, budget);
+    tokio::pin!(query);
+    let resolver = async {
+        let mut buf = [0; 512];
+        let (len, peer) = udp.recv_from(&mut buf).await?;
+        let mut response = build_test_dns_response(&buf[..len], &HashMap::new())?;
+        response[2] |= 0x02;
+        // Spend most of the budget in UDP. Keep real time for socket readiness.
+        pause();
+        advance(Duration::from_secs(20)).await;
+        resume();
+        udp.send_to(&response, peer).await?;
+        let (mut stream, _) = tcp.accept().await?;
+        stream.read_exact(&mut buf[..len + 2]).await?;
+        anyhow::Ok(stream)
+    };
+    let _stalled = tokio::select! {
+        stream = resolver => stream?,
+        result = &mut query => panic!("expected TCP fallback, got {result:?}"),
+    };
+    pause();
+    let err = query.await.expect_err("stalled TCP fallback must fail");
+    assert!(err.to_string().contains("timed out"));
+    assert!((budget..budget + Duration::from_secs(1)).contains(&start.elapsed()));
     Ok(())
 }
 
