@@ -6,23 +6,14 @@ use anyhow::anyhow;
 use tokio::time::{Duration, timeout};
 
 pub(super) fn validate_peer_settings_for_protocol(
-    connection: &quinn::Connection,
     peer_settings: &PeerSettings,
     protocol: Option<&Protocol>,
-    close_on_error: bool,
 ) -> Result<()> {
-    let err = if protocol.is_some() && !peer_settings.enable_extended_connect {
-        Some(anyhow!("peer did not negotiate HTTP/3 extended CONNECT"))
-    } else if protocol == Some(&Protocol::ConnectUdp) && !peer_settings.enable_datagram {
-        Some(anyhow!("peer did not negotiate HTTP/3 datagrams"))
-    } else {
-        None
-    };
-    if let Some(err) = err {
-        if close_on_error {
-            return fail_client_setup(connection, err);
-        }
-        return Err(err.into());
+    if protocol.is_some() && !peer_settings.enable_extended_connect {
+        return Err(anyhow!("peer did not negotiate HTTP/3 extended CONNECT").into());
+    }
+    if protocol == Some(&Protocol::ConnectUdp) && !peer_settings.enable_datagram {
+        return Err(anyhow!("peer did not negotiate HTTP/3 datagrams").into());
     }
     Ok(())
 }

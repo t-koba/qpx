@@ -48,6 +48,27 @@ fn append_frame_with_declared_len(
     encoded.extend_from_slice(payload);
 }
 
+#[tokio::test]
+async fn session_setup_reports_peer_close_before_settings() -> anyhow::Result<()> {
+    let (client, server) = endpoints()?;
+    let connecting = client.connect(server.local_addr()?, "localhost")?;
+    let peer = async {
+        let connection = server.accept().await.unwrap().await?;
+        let _control = connection.accept_uni().await?;
+        connection.close(0x100u32.into(), b"shutting down");
+        Ok::<_, anyhow::Error>(())
+    };
+    let setup = async {
+        let result =
+            ClientSession::new(client, connecting.await?, Settings::default(), TEST_TIMEOUT).await;
+        let err = result.err().expect("closed peer cannot complete setup");
+        assert!(err.to_string().contains("shutting down"), "{err}");
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(TEST_TIMEOUT, async { tokio::try_join!(peer, setup) }).await??;
+    Ok(())
+}
+
 async fn raw_response_session(
     response_frames: Vec<u8>,
 ) -> anyhow::Result<(

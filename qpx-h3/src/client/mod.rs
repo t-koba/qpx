@@ -44,7 +44,7 @@ pub struct ExtendedConnectStream {
     #[doc(hidden)]
     pub _session: Option<ClientSession>,
     #[doc(hidden)]
-    _session_stream_use: Option<ClientSessionStreamUse>,
+    _session_stream_use: ClientSessionStreamUse,
 }
 
 /// Opened ordinary HTTP/3 request stream on a reusable session.
@@ -109,15 +109,6 @@ fn client_request_stream_config(
     }
 }
 
-impl Drop for ClientSessionInner {
-    fn drop(&mut self) {
-        self.driver.abort();
-        if let Some(task) = self.datagram_task.as_ref() {
-            task.abort();
-        }
-    }
-}
-
 #[doc(hidden)]
 pub struct ClientConnectionUse {
     stable_id: usize,
@@ -175,9 +166,8 @@ impl Drop for ClientConnectionUse {
     }
 }
 
-impl ClientSession {
-    /// Creates a reusable HTTP/3 client session on an existing QUIC connection.
-    pub async fn new(
+impl ClientSessionInner {
+    async fn new(
         endpoint: quinn::Endpoint,
         connection: quinn::Connection,
         settings: Settings,
@@ -212,31 +202,44 @@ impl ClientSession {
             true,
         );
         connection_use.set_abort_handles(&driver, datagram_task.as_ref());
-        let peer_settings = match timeout(timeout_dur, control_state.wait_for_settings()).await {
-            Ok(settings) => settings,
-            Err(_) => {
-                return fail_client_setup(
-                    &connection,
-                    anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
-                );
-            }
+        let peer_settings = tokio::select! {
+            biased;
+            err = connection.closed() => return Err(err.into()),
+            settings = control_state.wait_for_settings() => settings,
+            _ = tokio::time::sleep(timeout_dur) => return fail_client_setup(
+                &connection,
+                anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
+            ),
         };
         Ok(Self {
-            inner: Arc::new(ClientSessionInner {
-                endpoint,
-                connection,
-                settings,
-                qpack,
-                control_state,
-                peer_settings,
-                datagram_dispatch,
-                inflight_streams: Arc::new(AtomicUsize::new(0)),
-                stream_available: Arc::new(Notify::new()),
-                _critical_streams: (control, encoder),
-                _connection_use: connection_use,
-                driver,
-                datagram_task,
-            }),
+            endpoint,
+            connection,
+            settings,
+            qpack,
+            control_state,
+            peer_settings,
+            datagram_dispatch,
+            inflight_streams: Arc::new(AtomicUsize::new(0)),
+            stream_available: Arc::new(Notify::new()),
+            _critical_streams: (control, encoder),
+            _connection_use: connection_use,
+            driver,
+            datagram_task,
+        })
+    }
+}
+
+impl ClientSession {
+    /// Creates a reusable HTTP/3 client session on an existing QUIC connection.
+    pub async fn new(
+        endpoint: quinn::Endpoint,
+        connection: quinn::Connection,
+        settings: Settings,
+        timeout_dur: Duration,
+    ) -> Result<Self> {
+        let inner = ClientSessionInner::new(endpoint, connection, settings, timeout_dur).await?;
+        Ok(Self {
+            inner: Arc::new(inner),
         })
     }
 
@@ -292,12 +295,11 @@ impl ClientSession {
         request: http::Request<()>,
         timeout_dur: Duration,
     ) -> Result<ClientRequestStream> {
-        let inner = self.inner.clone();
         let SessionRequestSetup {
             request_stream,
             session_stream_use,
             ..
-        } = open_session_request_stream(&inner, &request, None, timeout_dur).await?;
+        } = open_session_request_stream(&self.inner, &request, None, timeout_dur).await?;
         Ok(ClientRequestStream {
             request_stream,
             _session: self.clone(),
@@ -312,7 +314,10 @@ impl ClientSession {
         protocol: Option<Protocol>,
         timeout_dur: Duration,
     ) -> Result<ExtendedConnectStream> {
-        open_extended_connect_on_session(self.clone(), request, protocol, timeout_dur).await
+        let mut stream =
+            open_extended_connect_on_session(&self.inner, request, protocol, timeout_dur).await?;
+        stream._session = Some(self.clone());
+        Ok(stream)
     }
 }
 
@@ -325,121 +330,18 @@ pub async fn open_extended_connect_stream(
     settings: Settings,
     timeout_dur: Duration,
 ) -> Result<ExtendedConnectStream> {
-    let mut connection_use = ClientConnectionUse::acquire(&connection)?;
-    let (control, encoder, decoder) = match open_critical_streams(&connection, &settings).await {
-        Ok(streams) => streams,
-        Err(err) => return fail_client_setup(&connection, err),
-    };
-    let qpack = QpackConnection::new(
-        decoder,
-        settings.qpack_max_table_capacity,
-        settings.qpack_max_blocked_streams,
-        settings.max_field_section_size,
-        settings.max_encoder_stream_buffer_bytes,
-    );
-    let control_state = PeerControlState::default();
-
-    let datagram_dispatch = settings
-        .enable_datagram
-        .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
-    let datagram_task = datagram_dispatch.as_ref().map(|dispatch| {
-        let dispatch = dispatch.clone();
-        tokio::spawn(async move { dispatch.run().await })
-    });
-
-    let driver = spawn_uni_driver(
-        connection.clone(),
-        qpack.clone(),
-        control_state.clone(),
-        &settings,
-        true,
-    );
-    connection_use.set_abort_handles(&driver, datagram_task.as_ref());
-
-    let peer_settings = match timeout(timeout_dur, control_state.wait_for_settings()).await {
-        Ok(settings) => settings,
-        Err(_) => {
-            return fail_client_setup(
-                &connection,
-                anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
-            );
-        }
-    };
-    if protocol.is_some() && !peer_settings.enable_extended_connect {
-        return fail_client_setup(
-            &connection,
-            anyhow!("peer did not negotiate HTTP/3 extended CONNECT"),
-        );
-    }
-    if protocol == Some(Protocol::ConnectUdp) && !peer_settings.enable_datagram {
-        return fail_client_setup(
-            &connection,
-            anyhow!("peer did not negotiate HTTP/3 datagrams"),
-        );
-    }
-    let (bidi_send, bidi_recv) = match timeout(timeout_dur, connection.open_bi()).await {
-        Ok(Ok(streams)) => streams,
-        Ok(Err(err)) => return fail_client_setup(&connection, err),
-        Err(_) => {
-            return fail_client_setup(&connection, anyhow!("extended CONNECT open_bi timed out"));
-        }
-    };
-    let stream_id: u64 = bidi_send.id().into();
-    if let Some(goaway_id) = control_state.goaway_id_snapshot()
-        && stream_id >= goaway_id
-    {
-        return fail_client_setup(
-            &connection,
-            anyhow!("peer GOAWAY disallows opening request stream {stream_id} (limit {goaway_id})"),
-        );
-    }
-    let protocol_name = protocol.as_ref().map(Protocol::as_str);
-    let payload = match encode_request_head(&request, protocol_name) {
-        Ok(payload) => payload,
-        Err(err) => return fail_client_setup(&connection, err),
-    };
-    let mut request_stream = RequestStream::new_client_request(
-        bidi_send,
-        bidi_recv,
-        connection.clone(),
-        qpack.clone(),
-        client_request_stream_config(&settings, timeout_dur),
-        request.method().clone(),
-    );
-    if let Err(err) = request_stream.send_headers(&payload).await {
-        return fail_client_setup(&connection, err);
-    }
-
-    let (interim, response) =
-        match recv_response_with_interim(&mut request_stream, timeout_dur).await {
-            Ok(response) => response,
-            Err(err) => return fail_client_setup(&connection, err),
+    let inner = ClientSessionInner::new(endpoint, connection, settings, timeout_dur).await?;
+    let mut stream =
+        match open_extended_connect_on_session(&inner, request, protocol, timeout_dur).await {
+            Ok(stream) => stream,
+            Err(err) => return fail_client_setup(&inner.connection, err),
         };
-    let datagrams = if settings.enable_datagram
-        && peer_settings.enable_datagram
-        && response.status().is_success()
-    {
-        let Some(dispatch) = datagram_dispatch else {
-            return fail_client_setup(&connection, anyhow!("missing datagram dispatch"));
-        };
-        Some(dispatch.register_stream(stream_id).await?)
-    } else {
-        None
-    };
-
-    Ok(ExtendedConnectStream {
-        interim,
-        response,
-        request_stream,
-        datagrams,
-        _critical_streams: Some((control, encoder)),
-        _endpoint: endpoint,
-        driver: Some(driver),
-        datagram_task,
-        _connection_use: Some(connection_use),
-        _session: None,
-        _session_stream_use: None,
-    })
+    // A fresh stream owns the driver directly rather than retaining a pool session.
+    stream._critical_streams = Some(inner._critical_streams);
+    stream.driver = Some(inner.driver);
+    stream.datagram_task = inner.datagram_task;
+    stream._connection_use = Some(inner._connection_use);
+    Ok(stream)
 }
 
 struct SessionRequestSetup {
@@ -464,35 +366,20 @@ async fn open_session_request_stream(
         inflight_streams: inner.inflight_streams.clone(),
         stream_available: inner.stream_available.clone(),
     };
-    let (bidi_send, bidi_recv) = match timeout(timeout_dur, inner.connection.open_bi()).await {
-        Ok(Ok(streams)) => streams,
-        Ok(Err(err)) => {
-            drop(session_stream_use);
-            return Err(err.into());
-        }
-        Err(_) => {
-            drop(session_stream_use);
-            return Err(anyhow!("HTTP/3 request open_bi timed out").into());
-        }
-    };
+    let (bidi_send, bidi_recv) = timeout(timeout_dur, inner.connection.open_bi())
+        .await
+        .map_err(|_| anyhow!("HTTP/3 request open_bi timed out"))??;
     let stream_id: u64 = bidi_send.id().into();
     if let Some(goaway_id) = inner.control_state.goaway_id_snapshot()
         && stream_id >= goaway_id
     {
-        drop(session_stream_use);
         return Err(anyhow!(
             "peer GOAWAY disallows opening request stream {stream_id} (limit {goaway_id})"
         )
         .into());
     }
     let protocol_name = protocol.as_ref().map(Protocol::as_str);
-    let payload = match encode_request_head(request, protocol_name) {
-        Ok(payload) => payload,
-        Err(err) => {
-            drop(session_stream_use);
-            return Err(err);
-        }
-    };
+    let payload = encode_request_head(request, protocol_name)?;
     let mut request_stream = RequestStream::new_client_request(
         bidi_send,
         bidi_recv,
@@ -501,10 +388,7 @@ async fn open_session_request_stream(
         client_request_stream_config(&inner.settings, timeout_dur),
         request.method().clone(),
     );
-    if let Err(err) = request_stream.send_headers(&payload).await {
-        drop(session_stream_use);
-        return Err(err);
-    }
+    request_stream.send_headers(&payload).await?;
     Ok(SessionRequestSetup {
         request_stream,
         stream_id,
@@ -513,23 +397,17 @@ async fn open_session_request_stream(
 }
 
 async fn open_extended_connect_on_session(
-    session: ClientSession,
+    inner: &ClientSessionInner,
     request: http::Request<()>,
     protocol: Option<Protocol>,
     timeout_dur: Duration,
 ) -> Result<ExtendedConnectStream> {
-    let inner = session.inner.clone();
-    validate_peer_settings_for_protocol(
-        &inner.connection,
-        &inner.peer_settings,
-        protocol.as_ref(),
-        false,
-    )?;
+    validate_peer_settings_for_protocol(&inner.peer_settings, protocol.as_ref())?;
     let SessionRequestSetup {
         mut request_stream,
         stream_id,
         session_stream_use,
-    } = open_session_request_stream(&inner, &request, protocol, timeout_dur).await?;
+    } = open_session_request_stream(inner, &request, protocol, timeout_dur).await?;
     let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
     let datagrams = if inner.settings.enable_datagram
         && inner.peer_settings.enable_datagram
@@ -553,7 +431,7 @@ async fn open_extended_connect_on_session(
         driver: None,
         datagram_task: None,
         _connection_use: None,
-        _session: Some(session),
-        _session_stream_use: Some(session_stream_use),
+        _session: None,
+        _session_stream_use: session_stream_use,
     })
 }
