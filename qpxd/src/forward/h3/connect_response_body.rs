@@ -40,9 +40,9 @@ macro_rules! define_upstream_error_response_body {
                         ::tracing::warn!("extended CONNECT upstream error trailers timed out");
                         sender.abort();
                     }
-                    Ok(Ok(Some(trailers))) => {
-                        match $crate::http3::codec::h1_headers_to_http(&trailers) {
-                            Ok(trailers) => {
+                    Ok(Ok(Some(mut trailers))) => {
+                        match $crate::http::codec::join_cookie_fields(&mut trailers) {
+                            Ok(()) => {
                                 let _ = sender.send_trailers(trailers).await;
                             }
                             Err(err) => {

@@ -1,36 +1,8 @@
 use ::http::Response as Http1Response;
 use anyhow::{Result, anyhow};
-use http::header::COOKIE;
 use qpx_http::protocol::semantics::{
     response_status_forbids_content_length, response_status_has_no_body,
 };
-
-pub(crate) fn h1_headers_to_http(src: &::http::HeaderMap) -> Result<http::HeaderMap> {
-    let mut headers = http::HeaderMap::new();
-    let mut cookies = Vec::new();
-    for (name, value) in src {
-        let name = http::header::HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(|e| anyhow!("invalid header name from HTTP/3 message: {e}"))?;
-        let sensitive = value.is_sensitive();
-        let mut value = http::HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|e| anyhow!("invalid header value from HTTP/3 message: {e}"))?;
-        value.set_sensitive(sensitive);
-        if name == COOKIE {
-            cookies.push(value);
-            continue;
-        }
-        headers.append(name, value);
-    }
-    if cookies.len() > 1 {
-        if let Some(merged) = crate::http::codec::h2::join_duplicate_cookie_values(cookies.iter())?
-        {
-            headers.insert(COOKIE, merged);
-        }
-    } else if let Some(value) = cookies.pop() {
-        headers.insert(COOKIE, value);
-    }
-    Ok(headers)
-}
 
 pub(crate) fn sanitize_interim_response_for_h3(
     head: crate::upstream::raw_http1::InterimResponseHead,

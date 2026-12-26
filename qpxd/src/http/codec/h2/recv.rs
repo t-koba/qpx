@@ -14,10 +14,7 @@ use std::task::{Context, Poll};
 use tokio::time::{Duration, Sleep, timeout};
 use tracing::{debug, warn};
 
-use super::{
-    H2_ABANDONED_REQUEST_DRAIN_LIMIT, H2_BODY_IDLE_TIMEOUT, InflightCounterGuard,
-    h1_headers_to_http,
-};
+use super::{H2_ABANDONED_REQUEST_DRAIN_LIMIT, H2_BODY_IDLE_TIMEOUT, InflightCounterGuard};
 
 enum H2RecvBodyKind {
     Request { seen: u64, tunnel: bool },
@@ -160,14 +157,11 @@ impl http_body::Body for H2RecvBody {
                     Poll::Pending => return Poll::Pending,
                 },
                 H2RecvBodyState::Trailers => match poll_h2_trailers(this, cx) {
-                    Poll::Ready(Ok(Some(trailers))) => {
+                    Poll::Ready(Ok(Some(mut trailers))) => {
                         this.state = H2RecvBodyState::Done;
-                        let trailers = match h1_headers_to_http(&trailers) {
-                            Ok(trailers) => trailers,
-                            Err(err) => {
-                                return Poll::Ready(Some(Err(Self::error(err.to_string()))));
-                            }
-                        };
+                        if let Err(err) = crate::http::codec::join_cookie_fields(&mut trailers) {
+                            return Poll::Ready(Some(Err(Self::error(err.to_string()))));
+                        }
                         if matches!(this.kind, H2RecvBodyKind::Request { .. })
                             && let Err(err) =
                                 qpx_http::protocol::semantics::validate_request_trailers(&trailers)

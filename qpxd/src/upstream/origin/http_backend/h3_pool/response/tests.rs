@@ -18,13 +18,19 @@ fn h3_response_owner_preserves_converted_head() {
         headers.append("x-repeat", opaque);
         headers.append("set-cookie", HeaderValue::from_static("a=1"));
         headers.append("set-cookie", HeaderValue::from_static("b=2"));
+        let mut expected = headers.clone();
+        if !cookies.is_empty() {
+            let mut joined = HeaderValue::from_bytes(cookies.join("; ").as_bytes()).unwrap();
+            joined.set_sensitive(cookies.contains(&"b=2"));
+            expected.insert(COOKIE, joined);
+        }
         for cookie in cookies {
             let mut value = HeaderValue::from_static(cookie);
             value.set_sensitive(cookie == "b=2");
             headers.append(COOKIE, value);
         }
         headers.append(CONTENT_LENGTH, HeaderValue::from_static("005"));
-        let expected = h1_headers_to_http(headers).unwrap();
+        expected.append(CONTENT_LENGTH, HeaderValue::from_static("005"));
 
         let (owner, declared) = own_h3_response_head(decoded, &Method::GET).unwrap();
         assert_eq!(owner.status(), StatusCode::BAD_GATEWAY);

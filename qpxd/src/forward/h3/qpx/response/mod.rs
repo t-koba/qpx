@@ -1,16 +1,11 @@
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
 use crate::forward::h3::connect_response_body::define_upstream_error_response_body;
-use crate::http::codec::h2::join_duplicate_cookie_values;
 use crate::http::protocol::l7::finalize_response_for_request;
-#[cfg(test)]
-use crate::http3::codec::h1_headers_to_http;
 use crate::runtime::{ExecutionPlan, RuntimeState};
 use anyhow::Result;
 use bytes::Bytes;
 use hyper::StatusCode;
-use qpx_core::http_message::{
-    Headers as OwnerHeaders, OrdinaryHeaderName, Response as OwnerResponse,
-};
+use qpx_core::http_message::Response as OwnerResponse;
 use qpx_core::rules::CompiledHeaderControl;
 use qpx_http::body::Body;
 use std::time::Duration;
@@ -147,51 +142,16 @@ pub(super) fn upstream_qpx_extended_connect_error_response(
     ))
 }
 
-fn owner_qpx_connect_error_response(response: http::Response<()>) -> Result<OwnerResponse<()>> {
+fn owner_qpx_connect_error_response(mut response: http::Response<()>) -> Result<OwnerResponse<()>> {
     let status = qpx_http::protocol::semantics::validate_http_status_class(
         response.status(),
         "QPX HTTP/3 extended CONNECT response",
     )?;
+    crate::http::codec::join_cookie_fields(response.headers_mut())?;
     let mut response = OwnerResponse::from_http(response);
     *response.status_mut() = status;
     *response.version_mut() = http::Version::HTTP_11;
     response.extensions_mut().clear();
-    join_qpx_h3_cookie_fields(response.headers_mut())?;
-    Ok(response)
-}
-
-fn join_qpx_h3_cookie_fields(headers: &mut OwnerHeaders) -> Result<()> {
-    let cookie = OrdinaryHeaderName::try_from(http::header::COOKIE)?;
-    let values: Vec<_> = headers.get_all(&cookie).collect();
-    if values.len() <= 1 {
-        return Ok(());
-    }
-    let merged = join_duplicate_cookie_values(values)?;
-    headers.remove(&cookie);
-    if let Some(value) = merged {
-        headers.insert(cookie, value);
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn legacy_owner_qpx_connect_error_response(
-    status: StatusCode,
-    headers: &http::HeaderMap,
-    body: Body,
-) -> Result<OwnerResponse<Body>> {
-    let mut response = OwnerResponse::new(body);
-    *response.status_mut() = status;
-    for (name, value) in headers {
-        if name == http::header::CONTENT_LENGTH {
-            response
-                .headers_mut()
-                .append_content_length_value(value.clone());
-        } else {
-            let name = OrdinaryHeaderName::try_from(name.clone())?;
-            response.headers_mut().append(name, value.clone());
-        }
-    }
     Ok(response)
 }
 

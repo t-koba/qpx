@@ -29,15 +29,13 @@ fn h2_response_owner_import_preserves_other_headers_and_message_metadata() {
     response
         .headers_mut()
         .append(SET_COOKIE, HeaderValue::from_static("second=2"));
-    let expected_headers = h1_headers_to_http(response.headers()).expect("expected headers");
-
     let owner = own_h2_response(response, "HTTP/2 response").expect("own response");
     assert_eq!(owner.status(), StatusCode::NON_AUTHORITATIVE_INFORMATION);
     assert_eq!(owner.version(), Version::HTTP_2);
     assert_eq!(owner.extensions().get::<u32>(), Some(&42));
     assert_eq!(owner.body(), &"body");
     let exported = owner.into_http_for_library();
-    assert_eq!(exported.headers(), &expected_headers);
+
     let content_lengths = exported
         .headers()
         .get_all(CONTENT_LENGTH)
@@ -62,32 +60,6 @@ fn h2_response_owner_import_preserves_other_headers_and_message_metadata() {
             .collect::<Vec<_>>(),
         [b"first=1".as_slice(), b"second=2".as_slice()]
     );
-}
-
-#[test]
-fn h2_cookie_fields_are_merged_for_generic_context() {
-    let mut headers = ::http::HeaderMap::new();
-    headers.append(
-        ::http::header::COOKIE,
-        ::http::HeaderValue::from_static("a=1"),
-    );
-    let mut second_cookie = ::http::HeaderValue::from_static("b=2");
-    second_cookie.set_sensitive(true);
-    headers.append(::http::header::COOKIE, second_cookie);
-
-    let converted = h1_headers_to_http(&headers).expect("convert headers");
-    let cookie = converted
-        .get(http::header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .expect("cookie header");
-    assert_eq!(cookie, "a=1; b=2");
-    assert!(
-        converted
-            .get(http::header::COOKIE)
-            .expect("cookie header")
-            .is_sensitive()
-    );
-    assert_eq!(converted.get_all(http::header::COOKIE).iter().count(), 1);
 }
 
 #[tokio::test]

@@ -133,7 +133,8 @@ pub(super) fn finalize_h3_connect_head_response(
 
     let (parts, _) = response.into_parts();
     let status = validate_http_status_class(parts.status, status_context)?;
-    let headers = crate::http3::codec::h1_headers_to_http(&parts.headers)?;
+    let mut headers = parts.headers;
+    crate::http::codec::join_cookie_fields(&mut headers)?;
     let mut raw_downstream = http::Response::new(Body::empty());
     *raw_downstream.status_mut() = status;
     *raw_downstream.headers_mut() = headers;
@@ -149,7 +150,7 @@ pub(super) fn finalize_h3_connect_head_response(
     let status = validate_http_status_class(downstream.status(), status_context)?;
     let downstream = downstream.map_body(|_| ()).into_http_for_library();
     let mut out = http::Response::builder().status(status).body(())?;
-    *out.headers_mut() = downstream.headers().clone();
+    *out.headers_mut() = downstream.into_parts().0.headers;
     Ok(out)
 }
 
@@ -378,7 +379,7 @@ requests: { quota: { interval_secs: 60, amount: 1 } }",
 #[cfg(all(test, feature = "http3"))]
 mod head_response_tests {
     use super::{finalize_h3_connect_head_response, finalize_h3_connect_response};
-    use crate::http3::codec::h1_headers_to_http;
+
     use http::{HeaderValue, Response, StatusCode, header::CONTENT_LENGTH};
     use qpx_core::{config::HeaderControl, rules::CompiledHeaderControl};
     use qpx_http::body::Body;
@@ -442,8 +443,10 @@ mod head_response_tests {
                 .status(StatusCode::OK)
                 .body(Body::empty())
                 .expect("standard response");
-            *standard.headers_mut() =
-                h1_headers_to_http(upstream.headers()).expect("convert upstream H3 headers");
+            *standard.headers_mut() = upstream.headers().clone();
+            let mut joined = HeaderValue::from_static("a=1; b=2");
+            joined.set_sensitive(true);
+            standard.headers_mut().insert("cookie", joined);
             let expected = finalize_h3_connect_response("qpx-test", standard, Some(&control));
             let expected_status = expected.status();
             let expected_headers = expected.headers().clone();

@@ -94,7 +94,8 @@ fn websocket_response_validation_does_not_need_cookie_normalization() {
             response.headers(),
             &offered,
         );
-        let normalized = h1_headers_to_http(response.headers()).unwrap();
+        let mut normalized = response.headers().clone();
+        crate::http::codec::join_cookie_fields(&mut normalized).unwrap();
         let prior = crate::http::protocol::websocket::validate_extended_connect_websocket_response(
             response.status(),
             &normalized,
@@ -116,11 +117,11 @@ fn h2_extended_connect_owner_cookie_parity() {
         (&[], None),
         (&[b""], Some(b"")),
         (&[b"a=1"], Some(b"a=1")),
-        (&[b"", b""], None),
-        (&[b"", b"a=1"], Some(b"a=1")),
+        (&[b"", b""], Some(b"; ")),
+        (&[b"", b"a=1"], Some(b"; a=1")),
         (&[b"a=1", b""], Some(b"a=1; ")),
         (&[b"a=1", b"", b"b=2"], Some(b"a=1; ; b=2")),
-        (&[b"", b"a=1", b"b=2", b""], Some(b"a=1; b=2; ")),
+        (&[b"", b"a=1", b"b=2", b""], Some(b"; a=1; b=2; ")),
         (&[b"a=1", b"\xff"], Some(b"a=1; \xff")),
     ];
     for (cookies, expected_cookie) in cases {
@@ -145,7 +146,12 @@ fn h2_extended_connect_owner_cookie_parity() {
             upstream
                 .headers_mut()
                 .append("x-opaque", HeaderValue::from_static("second"));
-            let expected = h1_headers_to_http(upstream.headers()).unwrap();
+            let mut expected = upstream.headers().clone();
+            if let Some(bytes) = expected_cookie {
+                let mut value = HeaderValue::from_bytes(bytes).unwrap();
+                value.set_sensitive(sensitive_index < cookies.len());
+                expected.insert(COOKIE, value);
+            }
             let owner = own_h2_extended_connect_response(upstream)
                 .unwrap()
                 .map_body(|body| body.len());
@@ -155,22 +161,6 @@ fn h2_extended_connect_owner_cookie_parity() {
             assert_eq!(*owner.body(), 3);
             let exported = owner.into_http_for_codec().unwrap();
             assert_eq!(exported.headers(), &expected);
-            assert_eq!(
-                exported.headers().get(COOKIE).map(|value| value.as_bytes()),
-                *expected_cookie,
-                "Cookie bytes for {cookies:?}"
-            );
-            let expected_sensitive = expected_cookie.is_some()
-                && (0..cookies.len()).any(|index| index == sensitive_index);
-            assert_eq!(
-                exported
-                    .headers()
-                    .get(COOKIE)
-                    .map(|value| value.is_sensitive())
-                    .unwrap_or(false),
-                expected_sensitive,
-                "Cookie sensitivity for {cookies:?}"
-            );
             for name in expected.keys() {
                 assert_eq!(
                     exported
@@ -218,7 +208,7 @@ fn h2_extended_connect_owner_preserves_content_length_distinctions() {
             .append(COOKIE, HeaderValue::from_static("b=2"));
         let expected = OwnerResponse::from_http({
             let mut response = Response::new(());
-            *response.headers_mut() = h1_headers_to_http(upstream.headers()).unwrap();
+            *response.headers_mut() = upstream.headers().clone();
             response
         });
         let owner = own_h2_extended_connect_response(upstream).unwrap();

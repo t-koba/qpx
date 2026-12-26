@@ -1,5 +1,5 @@
 use super::{H3PooledConnection, UploadTaskAbort};
-use crate::http3::codec::h1_headers_to_http;
+use crate::http::codec::join_cookie_fields;
 use crate::upstream::raw_http1::InterimResponseHead;
 use anyhow::{Result, anyhow};
 use hyper::{Method, StatusCode};
@@ -57,9 +57,8 @@ fn own_h3_response_head(
         response.status(),
         "HTTP/3 response",
     )?;
-    let headers = h1_headers_to_http(response.headers())?;
+    join_cookie_fields(response.headers_mut())?;
     *response.status_mut() = status;
-    *response.headers_mut() = headers;
     *response.version_mut() = http::Version::HTTP_3;
     // The former reconstructed response did not retain library extensions.
     response.extensions_mut().clear();
@@ -192,8 +191,8 @@ async fn relay_h3_response_body(
         result = timeout(timeout_dur, upstream.recv_trailers()) => result,
     };
     match trailers {
-        Ok(Ok(Some(trailers))) => match h1_headers_to_http(&trailers) {
-            Ok(trailers) => {
+        Ok(Ok(Some(mut trailers))) => match join_cookie_fields(&mut trailers) {
+            Ok(()) => {
                 let _ = sender.send_trailers(trailers).await;
             }
             Err(err) => {

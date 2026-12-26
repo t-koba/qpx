@@ -31,42 +31,6 @@ fn h3_response_head_preserves_duplicate_bytes_and_sensitivity() {
 }
 
 #[test]
-fn h3_header_import_preserves_sensitivity_when_joining_cookie_fields() {
-    let mut source = ::http::HeaderMap::new();
-    source.append("cookie", ::http::HeaderValue::from_static("a=1"));
-    let mut second = ::http::HeaderValue::from_static("b=2");
-    second.set_sensitive(true);
-    source.append("cookie", second);
-
-    let converted = super::h1_headers_to_http(&source).expect("convert decoded headers");
-    let cookie = converted.get("cookie").expect("joined cookie");
-    assert_eq!(cookie.as_bytes(), b"a=1; b=2");
-    assert!(cookie.is_sensitive());
-}
-
-#[test]
-fn h3_header_import_joins_empty_cookie_fields_like_h2() {
-    for values in [vec![""], vec!["", ""], vec!["", "a=1"], vec!["a=1"]] {
-        let mut source = ::http::HeaderMap::new();
-        for value in values {
-            source.append("cookie", ::http::HeaderValue::from_static(value));
-        }
-        let h2 = crate::http::codec::h2::h1_headers_to_http(&source).expect("H2 conversion");
-        let h3 = super::h1_headers_to_http(&source).expect("H3 conversion");
-        assert_eq!(
-            h2.get_all("cookie")
-                .iter()
-                .map(|value| value.as_bytes())
-                .collect::<Vec<_>>(),
-            h3.get_all("cookie")
-                .iter()
-                .map(|value| value.as_bytes())
-                .collect::<Vec<_>>(),
-        );
-    }
-}
-
-#[test]
 fn h3_response_head_preparation_removes_conflicting_content_length_fields() {
     let mut response = ::http::Response::builder()
         .status(200)

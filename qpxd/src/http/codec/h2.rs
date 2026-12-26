@@ -6,8 +6,7 @@ use h2::RecvStream;
 use hyper::Request;
 #[cfg(test)]
 use hyper::Response;
-use hyper::header::COOKIE;
-use qpx_core::http_message::{OrdinaryHeaderName, Response as OwnerResponse};
+use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
 
 use std::sync::Arc;
@@ -168,45 +167,6 @@ pub(crate) use send::prepare_h2_response_content_length;
 pub(crate) use send::send_h2_response_with_interim;
 pub(crate) use send::{h2_send_pipeline_budget, handle_h2_send_result, send_h2_data};
 
-pub(crate) fn h1_headers_to_http(src: &::http::HeaderMap) -> Result<http::HeaderMap> {
-    if src.get_all(COOKIE).iter().count() <= 1 {
-        return Ok(src.clone());
-    }
-    let merged_cookie = join_duplicate_cookie_values(src.get_all(COOKIE).iter())?;
-    let mut headers = http::HeaderMap::with_capacity(src.len());
-    for (name, value) in src {
-        if name == COOKIE {
-            continue;
-        }
-        headers.append(name.clone(), value.clone());
-    }
-    if let Some(merged_cookie) = merged_cookie {
-        headers.insert(COOKIE, merged_cookie);
-    }
-    Ok(headers)
-}
-
-/// Join duplicate H2 Cookie fields; `None` means their combined bytes are empty.
-pub(crate) fn join_duplicate_cookie_values<'a>(
-    values: impl IntoIterator<Item = &'a http::HeaderValue>,
-) -> Result<Option<http::HeaderValue>> {
-    let mut merged_cookie = Vec::new();
-    let mut merged_cookie_sensitive = false;
-    for value in values {
-        if !merged_cookie.is_empty() {
-            merged_cookie.extend_from_slice(b"; ");
-        }
-        merged_cookie.extend_from_slice(value.as_bytes());
-        merged_cookie_sensitive |= value.is_sensitive();
-    }
-    if merged_cookie.is_empty() {
-        return Ok(None);
-    }
-    let mut merged = http::HeaderValue::from_bytes(&merged_cookie)?;
-    merged.set_sensitive(merged_cookie_sensitive);
-    Ok(Some(merged))
-}
-
 pub(crate) use qpx_core::http_content_length::declared_content_length as parse_declared_content_length;
 
 #[derive(Debug, thiserror::Error)]
@@ -245,9 +205,10 @@ fn h2_response_body(
 }
 
 pub(crate) fn own_h2_response<B>(
-    response: ::http::Response<B>,
+    mut response: ::http::Response<B>,
     status_context: &str,
 ) -> Result<OwnerResponse<B>> {
+    super::join_cookie_fields(response.headers_mut())?;
     let mut response = OwnerResponse::from_http(response);
     *response.status_mut() = qpx_http::protocol::semantics::validate_http_status_class(
         response.status(),
@@ -255,16 +216,6 @@ pub(crate) fn own_h2_response<B>(
     )?;
     *response.version_mut() = http::Version::HTTP_2;
 
-    // H2 permits Cookie fields to be split; join only duplicates and preserve
-    // the field's combined sensitivity and the bytes of every other field.
-    let cookie = OrdinaryHeaderName::try_from(COOKIE)?;
-    if response.headers().get_all(&cookie).count() > 1 {
-        let merged_cookie = join_duplicate_cookie_values(response.headers().get_all(&cookie))?;
-        response.headers_mut().remove(&cookie);
-        if let Some(value) = merged_cookie {
-            response.headers_mut().insert(cookie, value);
-        }
-    }
     Ok(response)
 }
 

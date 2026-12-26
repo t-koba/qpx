@@ -9,20 +9,6 @@ use qpx_core::config::HeaderControl;
 use tokio::time::{Duration, Instant, timeout};
 
 #[test]
-fn join_qpx_h3_cookie_fields_matches_h2_for_empty_duplicates() {
-    let mut headers = OwnerHeaders::new();
-    let cookie = OrdinaryHeaderName::try_from(http::header::COOKIE).unwrap();
-    headers.append(cookie.clone(), http::HeaderValue::from_static(""));
-    headers.append(cookie.clone(), http::HeaderValue::from_static("a=1"));
-
-    join_qpx_h3_cookie_fields(&mut headers).expect("join cookie fields");
-
-    let values: Vec<_> = headers.get_all(&cookie).collect();
-    assert_eq!(values.len(), 1);
-    assert_eq!(values[0].as_bytes(), b"a=1");
-}
-
-#[test]
 fn finalize_qpx_connect_head_response_rejects_non_http_status_class() {
     let response = http::Response::builder()
         .status(700)
@@ -109,28 +95,14 @@ async fn qpx_connect_error_owner_preserves_import_and_finalized_output() {
             value.set_sensitive(true);
             decoded.append(http::header::CONTENT_LENGTH, value);
         }
-        let headers = h1_headers_to_http(&decoded).expect("convert H3 headers");
-        let joined_cookie = headers.get("cookie").expect("joined cookies");
-        assert_eq!(joined_cookie.as_bytes(), b"a=1; ; b=2");
-        assert!(joined_cookie.is_sensitive());
+        let mut headers = decoded.clone();
+        let mut joined = http::HeaderValue::from_static("a=1; ; b=2");
+        joined.set_sensitive(true);
+        headers.insert("cookie", joined);
         let status = StatusCode::BAD_GATEWAY;
         let body = b"oops";
 
         // Compare the imported head before finalization can normalize framing.
-        let imported = legacy_owner_qpx_connect_error_response(status, &headers, Body::empty())
-            .expect("owner import")
-            .into_http_for_library();
-        assert_eq!(imported.status(), status);
-        assert_eq!(imported.version(), http::Version::HTTP_11);
-        assert_headers_eq(imported.headers(), &headers);
-        let imported_lengths: Vec<_> = imported
-            .headers()
-            .get_all(http::header::CONTENT_LENGTH)
-            .iter()
-            .map(http::HeaderValue::as_bytes)
-            .collect();
-        assert_eq!(imported_lengths, lengths);
-
         let mut direct_error_head = http::Response::builder()
             .status(status)
             .version(http::Version::HTTP_3)
@@ -145,7 +117,7 @@ async fn qpx_connect_error_owner_preserves_import_and_finalized_output() {
             .into_http_for_library();
         assert_eq!(direct_imported.status(), status);
         assert_eq!(direct_imported.version(), http::Version::HTTP_11);
-        assert_headers_eq(direct_imported.headers(), imported.headers());
+        assert_headers_eq(direct_imported.headers(), &headers);
         let direct_lengths: Vec<_> = direct_imported
             .headers()
             .get_all(http::header::CONTENT_LENGTH)

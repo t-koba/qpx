@@ -14,8 +14,6 @@ use super::tcp::{
 use super::{ConnectIdentity, ConnectRequestParts, resolve_connect_identity};
 use crate::destination::DestinationInputs;
 use crate::forward::request::{resolve_extended_proxy, resolve_upstream};
-#[cfg(test)]
-use crate::http::codec::h2::h1_headers_to_http;
 use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
 use crate::http::dispatch::{
     DispatchConnectRuleContextInput, DispatchOutcome, build_dispatch_connect_rule_context,
