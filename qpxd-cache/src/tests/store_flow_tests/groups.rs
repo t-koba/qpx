@@ -196,6 +196,7 @@ async fn purged_generation_cannot_be_revalidated_back_into_group_indexes() {
         qpx_core::http_message::Response::from_http(
             Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
+                .header(http::header::ETAG, "\"v1\"")
                 .header(CACHE_CONTROL, "public, max-age=60")
                 .header("cache-groups", "\"new\"")
                 .body(Body::empty())

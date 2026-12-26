@@ -28,7 +28,8 @@
 - Caching adds reusable partial responses, origin-declared `No-Vary-Search`, opt-in Cache Groups,
   configurable writeback concurrency, and improved revalidation. Stored and revalidated response
   fields keep non-ASCII bytes and never-index markings. Conditional requests and range lookups
-  compare opaque ETags byte for byte. Legacy formats rebuild on demand;
+  compare opaque ETags byte for byte. A conflicting origin validator on a cache-owned 304
+  returns 502 instead of relabeling the stored body. Legacy formats rebuild on demand;
   shared disk caches reject decimal stripe pins, so stop writers and restart with a fresh cache
   root. Lookup failures fall back to a cache miss.
 - TLS 1.3 clients offer hybrid X25519+ML-KEM-768 key exchange alongside classical compatibility.

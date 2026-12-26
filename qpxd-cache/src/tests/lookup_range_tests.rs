@@ -614,7 +614,9 @@ async fn if_range_date_provenance_survives_304_revalidation() {
             };
             state
         };
-        let mut response = Response::builder().status(StatusCode::NOT_MODIFIED);
+        let mut response = Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(LAST_MODIFIED, MODIFIED_DATE);
         for date in updates {
             response = response.header(DATE, *date);
         }

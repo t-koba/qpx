@@ -1,4 +1,5 @@
 use super::*;
+use crate::freshness::{Validation, validation};
 use tracing::warn;
 
 pub async fn revalidate_not_modified<B>(
@@ -60,6 +61,15 @@ pub async fn revalidate_not_modified_at<B>(
         state.envelope.body_len,
         response_time_ms,
     )?;
+    let can_refresh = match validation(&state.envelope, not_modified.headers()) {
+        Validation::Refresh => true,
+        Validation::ReplayOnly => false,
+        Validation::Conflict => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::BAD_GATEWAY;
+            return Ok(response);
+        }
+    };
     // The merge normalizes the received 304 in place. Age describes this
     // receipt, not any older Age field retained by the stored-header merge.
     let initial_age_secs = initial_age_secs(
@@ -187,7 +197,7 @@ pub async fn revalidate_not_modified_at<B>(
     // If a 304 now excludes the required Content-Range, keep the validated
     // field only for this response and retire the shared partial afterwards.
     let content_range_excluded = is_partial_refresh && content_range_is_excluded(&directives);
-    let storable = policy_storable && selectors_unchanged && !content_range_excluded;
+    let storable = can_refresh && policy_storable && selectors_unchanged && !content_range_excluded;
     let sanitized = if policy_storable && !content_range_excluded {
         date_is_origin &= !directives
             .excluded_fields()

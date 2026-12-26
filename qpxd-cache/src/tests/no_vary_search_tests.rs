@@ -534,6 +534,9 @@ async fn exact_uri_304_can_disable_no_vary_search_equivalence() {
     *response.status_mut() = StatusCode::NOT_MODIFIED;
     response
         .headers_mut()
+        .insert(ord("etag"), "\"body\"".parse().unwrap());
+    response
+        .headers_mut()
         .insert(ord("age"), "0".parse().unwrap());
     response
         .headers_mut()

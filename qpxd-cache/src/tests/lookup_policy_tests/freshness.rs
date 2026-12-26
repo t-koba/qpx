@@ -409,6 +409,7 @@ async fn cache_control_obs_text_survives_storage_and_304_revalidation() {
 
     let mut not_modified = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
+        .header(ETAG, "\"v1\"")
         .header(CACHE_CONTROL, "max-age=60")
         .body(Body::empty())
         .expect("304");
@@ -480,6 +481,31 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
     .await
     .expect("store");
 
+    let LookupOutcome::Revalidate(conflict) =
+        lookup(&req, &key, &policy(), &backends, &test_revalidations())
+            .await
+            .unwrap()
+    else {
+        panic!("expected revalidation")
+    };
+    let wrong = Response::builder()
+        .status(304)
+        .header(ETAG, "\"other\"")
+        .header(CACHE_CONTROL, "max-age=300")
+        .body(Body::empty())
+        .unwrap();
+    let rejected = revalidate_not_modified(
+        &req,
+        &policy(),
+        qpx_core::http_message::Response::from_http(wrong),
+        conflict,
+        0,
+        &backends,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
+
     let outcome = lookup(&req, &key, &policy(), &backends, &test_revalidations())
         .await
         .expect("lookup");
@@ -494,6 +520,7 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
 
     let not_modified = Response::builder()
         .status(StatusCode::NOT_MODIFIED)
+        .header(ETAG, http::HeaderValue::from_bytes(b"W/\"v\xff\"").unwrap())
         .header(DATE, "Tue, 02 Jan 2024 00:00:00 GMT")
         .body(Body::empty())
         .expect("304");

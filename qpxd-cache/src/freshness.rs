@@ -209,6 +209,49 @@ fn strong_etag_eq(lhs: &[u8], rhs: &[u8]) -> bool {
     !lhs.starts_with(b"W/") && !rhs.starts_with(b"W/") && lhs == rhs
 }
 
+pub(crate) enum Validation {
+    Refresh,
+    ReplayOnly,
+    Conflict,
+}
+
+// RFC 9111 §4.3.4. Inspect the normalized 304, not the merged head,
+// which can inherit validators. A strong tag must itself match strongly.
+pub(crate) fn validation(stored: &CachedResponseEnvelope, headers: &OwnedHeaders) -> Validation {
+    let mut tags = headers.get_all(&ord("etag"));
+    let mut dates = headers.get_all(&ord("last-modified"));
+    let matches = if let Some(tag) = tags.next() {
+        let tag = tag.as_bytes().trim_ascii();
+        tags.next().is_none()
+            && stored.etag().is_some_and(|old| {
+                if tag.starts_with(b"W/") {
+                    weak_etag_eq(tag, old.as_bytes())
+                } else {
+                    strong_etag_eq(tag, old.as_bytes())
+                }
+            })
+    } else if let Some(date) = dates.next() {
+        let parse = |v: &str| httpdate::parse_http_date(v).ok();
+        dates.next().is_none()
+            && date
+                .to_str()
+                .ok()
+                .and_then(parse)
+                .is_some_and(|date| stored.last_modified().and_then(parse) == Some(date))
+    } else if stored.etag().is_some() || stored.last_modified().is_some() {
+        // The conditional response can satisfy this request but cannot
+        // identify a stored validator for a freshness extension.
+        return Validation::ReplayOnly;
+    } else {
+        true
+    };
+    if matches {
+        Validation::Refresh
+    } else {
+        Validation::Conflict
+    }
+}
+
 fn if_range_matches(condition: &IfRangeCondition, envelope: &CachedResponseEnvelope) -> bool {
     match condition {
         IfRangeCondition::Etag(expected) => envelope

@@ -123,6 +123,7 @@ async fn cdn_cache_control_targeting_is_retained_during_304_revalidation() {
 
         let mut not_modified = Response::builder()
             .status(StatusCode::NOT_MODIFIED)
+            .header(http::header::ETAG, "\"v1\"")
             .header(CACHE_CONTROL, "max-age=60")
             .header(CDN_POLICY_HEADER, "no-store")
             .body(Body::empty())

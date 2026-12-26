@@ -234,6 +234,7 @@ async fn not_modified_refresh_moves_group_membership_with_cached_metadata() {
         qpx_core::http_message::Response::from_http(
             Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
+                .header(http::header::ETAG, "\"v1\"")
                 .header(CACHE_CONTROL, "public, max-age=60")
                 .header("cache-groups", "\"new\"")
                 .body(Body::empty())
