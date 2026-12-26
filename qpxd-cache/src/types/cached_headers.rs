@@ -172,7 +172,7 @@ impl CachedHeaders {
         &self,
         status: StatusCode,
         body: Body,
-        length: u64,
+        length: Option<u64>,
         age: http::HeaderValue,
         cache_status: http::HeaderValue,
     ) -> Response<Body> {
@@ -185,7 +185,9 @@ impl CachedHeaders {
         }
         headers.insert(ord(AGE.as_str()), age);
         headers.insert(ord(CACHE_HEADER), cache_status);
-        headers.set_content_length(length);
+        if let Some(length) = length {
+            headers.set_content_length(length);
+        }
         let mut response = Response::new(body);
         *response.status_mut() = status;
         *response.headers_mut() = headers;

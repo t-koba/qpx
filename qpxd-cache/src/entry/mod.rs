@@ -22,41 +22,19 @@ pub fn response_from_envelope_for_request(
     cache_state: &'static str,
 ) -> Result<Response<Body>> {
     let full_len = envelope.body_len;
-    let head_response = *request_method == Method::HEAD;
-    let range = (!head_response)
-        .then(|| active_range(req, envelope))
-        .flatten();
-    let Some(range) = range else {
-        let content_length = head_response.then(|| {
-            envelope
-                .headers
-                .declared_content_length()
-                .unwrap_or(full_len)
-        });
-        let mut response = build_response(BuildResponseParams {
+    if *request_method == Method::HEAD {
+        return bodyless_response(envelope, now_ms, cache_state, None, head_length(envelope));
+    }
+    let Some(range) = active_range(req, envelope) else {
+        return build_response(BuildResponseParams {
             envelope,
             now_ms,
             cache_state,
-            body: if head_response {
-                Body::empty()
-            } else {
-                envelope.body.to_body()
-            },
-            body_len: if head_response {
-                0
-            } else {
-                envelope.body.len()
-            },
+            body: envelope.body.to_body(),
             status_override: None,
-            content_length_override: content_length,
+            content_length: Some(envelope.body.len()),
             content_range: None,
-        })?;
-        if head_response && full_len != 0 {
-            // The cached digest covers the stored GET content, not this empty
-            // HEAD message. Empty stored content keeps the same digest input.
-            response.headers_mut().remove(&ord(CONTENT_DIGEST.as_str()));
-        }
-        return Ok(response);
+        });
     };
     let Some((start, end)) = resolve_range(range, full_len) else {
         let content_range = format!("bytes */{full_len}");
@@ -65,9 +43,8 @@ pub fn response_from_envelope_for_request(
             now_ms,
             cache_state,
             body: Body::empty(),
-            body_len: 0,
             status_override: Some(StatusCode::RANGE_NOT_SATISFIABLE),
-            content_length_override: Some(0),
+            content_length: Some(0),
             content_range: Some(content_range.as_str()),
         });
     };
@@ -79,14 +56,9 @@ pub fn response_from_envelope_for_request(
         envelope,
         now_ms,
         cache_state,
-        body: if head_response {
-            Body::empty()
-        } else {
-            partial
-        },
-        body_len: if head_response { 0 } else { selected_len },
+        body: partial,
         status_override: Some(StatusCode::PARTIAL_CONTENT),
-        content_length_override: Some(selected_len),
+        content_length: Some(selected_len),
         content_range: Some(content_range.as_str()),
     })
 }
@@ -100,9 +72,7 @@ pub fn response_from_envelope_for_request_with_body(
     body: Body,
     body_len: u64,
 ) -> Result<Response<Body>> {
-    let head_response = *request_method == Method::HEAD;
-    debug_assert!(!head_response);
-    let content_length = (!head_response).then_some(body_len);
+    debug_assert_ne!(*request_method, Method::HEAD);
     let range = active_range(req, envelope)
         .and_then(|range| resolve_range(range, envelope.body_len))
         .map(|(start, end)| (start, end.min(envelope.body_len.saturating_sub(1))));
@@ -113,9 +83,8 @@ pub fn response_from_envelope_for_request_with_body(
         now_ms,
         cache_state,
         body,
-        body_len,
         status_override: content_range.as_ref().map(|_| StatusCode::PARTIAL_CONTENT),
-        content_length_override: content_length,
+        content_length: Some(body_len),
         content_range: content_range.as_deref(),
     })
 }
@@ -126,41 +95,58 @@ pub fn not_modified_from_envelope(
     now_ms: u64,
     cache_state: &'static str,
 ) -> Result<Response<Body>> {
-    // A backend-decoded envelope has no inline body, so the replay body length
-    // is not the representation length. A 304 describes the selected
-    // representation even though this message itself carries no body.
-    let head_response = *request_method == Method::HEAD;
-    let declared_length = if head_response {
-        envelope.headers.declared_content_length()
-    } else {
-        None
-    };
-    let content_length_override = if head_response {
-        declared_length
+    // RFC 9110 §8.6: a 304 describes the length of the corresponding 200,
+    // never the interval carried in a stored 206.
+    let length = if envelope.status == StatusCode::PARTIAL_CONTENT.as_u16() {
+        envelope
+            .headers
+            .get(CONTENT_RANGE)
+            .and_then(|field| super::partial::parse_content_range(field.to_str().ok()?))
+            .map(|(_, _, total)| total)
+    } else if *request_method == Method::HEAD {
+        head_length(envelope)
     } else {
         Some(envelope.body_len)
     };
+    let mut response = bodyless_response(
+        envelope,
+        now_ms,
+        cache_state,
+        Some(StatusCode::NOT_MODIFIED),
+        length,
+    )?;
+    qpx_http::protocol::semantics::normalize_response_for_request(request_method, &mut response);
+    Ok(response)
+}
+
+fn head_length(envelope: &CachedResponseEnvelope) -> Option<u64> {
+    // A HEAD-only entry stores no body; zero bytes alone prove no length.
+    envelope
+        .headers
+        .declared_content_length()
+        .or_else(|| (envelope.body_len != 0).then_some(envelope.body_len))
+}
+
+fn bodyless_response(
+    envelope: &CachedResponseEnvelope,
+    now_ms: u64,
+    cache_state: &'static str,
+    status_override: Option<StatusCode>,
+    content_length: Option<u64>,
+) -> Result<Response<Body>> {
     let mut response = build_response(BuildResponseParams {
         envelope,
         now_ms,
         cache_state,
         body: Body::empty(),
-        body_len: envelope.body_len,
-        status_override: Some(StatusCode::NOT_MODIFIED),
-        content_length_override,
+        status_override,
+        content_length,
         content_range: None,
     })?;
     if envelope.body_len != 0 {
-        // A generated 304 has no message content; do not copy a digest for
-        // the non-empty stored response body.
+        // A nonempty GET's digest does not cover this empty message.
         response.headers_mut().remove(&ord(CONTENT_DIGEST.as_str()));
     }
-    if head_response && declared_length.is_none() {
-        // A HEAD-populated entry stores no body, so its body length would put
-        // a misleading zero on the wire. An absent declaration stays absent.
-        response.headers_mut().remove_content_length();
-    }
-    qpx_http::protocol::semantics::normalize_response_for_request(request_method, &mut response);
     Ok(response)
 }
 
@@ -169,9 +155,8 @@ struct BuildResponseParams<'a> {
     now_ms: u64,
     cache_state: &'static str,
     body: Body,
-    body_len: u64,
     status_override: Option<StatusCode>,
-    content_length_override: Option<u64>,
+    content_length: Option<u64>,
     content_range: Option<&'a str>,
 }
 
@@ -195,11 +180,10 @@ fn build_response(params: BuildResponseParams<'_>) -> Result<Response<Body>> {
         params
             .envelope
             .response_header_values(params.cache_state, current_age, ttl)?;
-    let content_length = params.content_length_override.unwrap_or(params.body_len);
     let mut response = params.envelope.headers.build_response(
         status,
         params.body,
-        content_length,
+        params.content_length,
         age,
         cache_status,
     );

@@ -147,7 +147,7 @@ async fn enabled_exact_206_hit_for_closed_open_and_suffix() {
 }
 
 #[tokio::test]
-async fn canonical_range_spacing_reuses_same_variant() {
+async fn conditional_range_hit_reports_the_complete_representation_length() {
     let req = get_with_range("/partial-canonical", "bytes=0-9", None);
     let key = CacheRequestKey::for_lookup(&req, "http")
         .expect("key")
@@ -165,13 +165,25 @@ async fn canonical_range_spacing_reuses_same_variant() {
     .await;
 
     // Same parsed range with extra OWS canonicalizes to the same selector.
-    let spaced = get_with_range("/partial-canonical", "bytes= 0 - 9 ", None);
+    let mut spaced = get_with_range("/partial-canonical", "bytes= 0 - 9 ", None);
+    spaced
+        .headers_mut()
+        .insert(ord("if-none-match"), http::HeaderValue::from_static("*"));
     let out = lookup(&spaced, &key, &policy, &backends, &test_revalidations())
         .await
         .expect("lookup");
+    let LookupOutcome::Hit(hit) = out else {
+        panic!("canonical range must hit: {out:?}")
+    };
+    assert_eq!(hit.status(), StatusCode::NOT_MODIFIED);
+    let headers = wire_headers(hit.headers());
+    assert_eq!(headers[CONTENT_LENGTH], "20");
+    assert!(!headers.contains_key(CONTENT_RANGE));
     assert!(
-        matches!(out, LookupOutcome::Hit(_)),
-        "canonical range must hit: {out:?}"
+        qpx_http::body::to_bytes(hit.into_head_and_body().1)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 

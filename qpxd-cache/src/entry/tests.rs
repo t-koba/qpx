@@ -112,7 +112,7 @@ fn cached_range_does_not_replay_the_full_body_digest() {
 }
 
 #[test]
-fn head_304_without_a_valid_declaration_omits_content_length() {
+fn head_without_a_valid_declaration_omits_content_length() {
     for values in [vec![], vec!["+42"], vec!["42, 43"]] {
         let envelope = envelope_with_headers(
             values
@@ -120,15 +120,23 @@ fn head_304_without_a_valid_declaration_omits_content_length() {
                 .map(|value| ("content-length".to_string(), (*value).to_string()))
                 .collect(),
         );
-        let response =
-            not_modified_from_envelope(&Method::HEAD, &envelope, 0, "HIT").expect("head 304");
-        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-        assert!(
-            crate::tests::wire_headers(response.headers())
-                .get(http::header::CONTENT_LENGTH)
-                .is_none(),
-            "stored values {values:?} must not put a zero length on the wire"
-        );
+        let head = response_from_envelope_for_request(
+            &Method::HEAD,
+            &RequestDirectives::default(),
+            &envelope,
+            0,
+            "HIT",
+        )
+        .unwrap();
+        let conditional = not_modified_from_envelope(&Method::HEAD, &envelope, 0, "HIT").unwrap();
+        assert_eq!(conditional.status(), StatusCode::NOT_MODIFIED);
+        for response in [head, conditional] {
+            assert_eq!(
+                response.headers().declared_content_length().unwrap(),
+                None,
+                "stored values {values:?} must not put a zero length on the wire"
+            );
+        }
     }
 }
 
