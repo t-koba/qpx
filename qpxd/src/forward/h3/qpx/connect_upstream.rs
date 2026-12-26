@@ -12,16 +12,10 @@ use qpx_http::body::Body;
 use qpx_http::protocol::semantics::capsule_protocol_enabled;
 use tokio::time::Duration;
 
-pub(super) struct OpenUpstreamQpxExtendedConnectInput<'a> {
-    pub(super) req_head: &'a qpx_core::http_message::Request<()>,
-    pub(super) sanitized_headers: &'a qpx_core::http_message::Headers,
-    pub(super) proxy_name: &'a str,
-    pub(super) upstream: Option<&'a ExtendedProxy>,
-    pub(super) verify_upstream: bool,
-    pub(super) trust: Option<&'a qpx_core::tls::CompiledUpstreamTlsTrust>,
-    pub(super) protocol: qpx_h3::Protocol,
-    pub(super) enable_datagram: bool,
-    pub(super) timeout_dur: Duration,
+pub(super) struct ConnectUpstream<'a> {
+    pub(super) state: &'a crate::runtime::RuntimeState,
+    pub(super) listener_name: &'a str,
+    pub(super) timeout: Duration,
 }
 
 pub(super) fn validate_qpx_connect_head(
@@ -51,106 +45,118 @@ pub(super) fn validate_qpx_connect_head(
     validate_h3_connect_pseudo_headers(req_head, headers, authority_host, authority_port, protocol)
 }
 
-pub(super) async fn open_upstream_qpx_extended_connect_stream(
-    pools: &crate::pool::PoolRegistry,
-    input: OpenUpstreamQpxExtendedConnectInput<'_>,
-) -> Result<qpx_h3::ExtendedConnectStream> {
-    let OpenUpstreamQpxExtendedConnectInput {
-        req_head,
-        sanitized_headers,
-        proxy_name,
-        upstream,
-        verify_upstream,
-        trust,
-        protocol,
-        enable_datagram,
-        timeout_dur,
-    } = input;
-    let (connect_host, connect_port) =
-        parse_extended_connect_upstream(req_head.uri(), upstream.map(|p| p.url.as_str()))?;
-    let trust = upstream.and_then(|p| p.trust()).or(trust);
-    let request =
-        normalized_qpx_upstream_connect_request(req_head.uri(), sanitized_headers, proxy_name);
-    let key = QpxH3UpstreamSessionKey {
-        address: upstream.and_then(|p| p.address),
-        connect_host,
-        connect_port,
-        verify_upstream,
-        trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
-        enable_datagram,
-    };
-    open_pooled_qpx_h3_extended_connect_stream(
-        &pools.qpx_h3,
-        key,
-        trust,
-        request,
-        Some(protocol),
-        timeout_dur,
-    )
-    .await
-}
-
-pub(super) async fn open_upstream_qpx_connect_udp_stream(
-    pools: &crate::pool::PoolRegistry,
-    upstream: &ExtendedProxy,
-    target: (&str, u16),
-    proxy_name: &str,
-    verify_upstream: bool,
-    trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
-    timeout_dur: Duration,
-) -> Result<qpx_h3::ExtendedConnectStream> {
-    let trust = upstream.trust().or(trust);
-    let (target_host, target_port) = target;
-    let (upstream_host, upstream_port, uri) =
-        crate::forward::connect::udp_upstream::build_upstream_connect_udp_uri(
-            &upstream.url,
-            target_host,
-            target_port,
-        )?;
-    let mut headers = qpx_core::http_message::Headers::new();
-    headers.insert(
-        qpx_core::http_message::OrdinaryHeaderName::try_from("capsule-protocol").expect("ordinary"),
-        http::HeaderValue::from_static("?1"),
-    );
-    let request = normalized_qpx_upstream_connect_request(&uri, &headers, proxy_name);
-
-    let key = QpxH3UpstreamSessionKey {
-        address: upstream.address,
-        connect_host: upstream_host,
-        connect_port: upstream_port,
-        verify_upstream,
-        trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
-        enable_datagram: true,
-    };
-    let started = std::time::Instant::now();
-    let stream = open_pooled_qpx_h3_extended_connect_stream(
-        &pools.qpx_h3,
-        key,
-        trust,
-        request,
-        Some(qpx_h3::Protocol::ConnectUdp),
-        timeout_dur,
-    )
-    .await;
-    if let Some(selected) = &upstream.selected {
-        match &stream {
-            Ok(stream) => selected.mark_http_response(stream.response.status(), started.elapsed()),
-            Err(_) => selected.mark_connect_error(),
+impl ConnectUpstream<'_> {
+    async fn open(
+        &self,
+        upstream: Option<&ExtendedProxy>,
+        (connect_host, connect_port): (String, u16),
+        request: qpx_core::http_message::Request<()>,
+        protocol: qpx_h3::Protocol,
+        enable_datagram: bool,
+    ) -> Result<qpx_h3::ExtendedConnectStream> {
+        let listener = self
+            .state
+            .ingress_edge_settings(self.listener_name)
+            .ok_or_else(|| anyhow!("listener not found"))?;
+        let listener_trust = listener.upstream_tls_trust();
+        let trust = upstream
+            .and_then(ExtendedProxy::trust)
+            .or(listener_trust.as_deref());
+        // Match exceptions against the TLS peer, never the target carried inside a tunnel.
+        let verify_upstream =
+            self.state
+                .tls_verify_upstream(Some(listener), self.listener_name, &connect_host);
+        let key = QpxH3UpstreamSessionKey {
+            address: upstream.and_then(|p| p.address),
+            connect_host,
+            connect_port,
+            verify_upstream,
+            trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
+            enable_datagram,
+        };
+        let started = std::time::Instant::now();
+        let stream = open_pooled_qpx_h3_extended_connect_stream(
+            &self.state.pools.qpx_h3,
+            key,
+            trust,
+            request,
+            Some(protocol),
+            self.timeout,
+        )
+        .await;
+        if let Some(selected) = upstream.and_then(|p| p.selected.as_ref()) {
+            match &stream {
+                Ok(stream) => {
+                    selected.mark_http_response(stream.response.status(), started.elapsed())
+                }
+                Err(_) => selected.mark_connect_error(),
+            }
         }
+        stream
     }
-    let stream = stream?;
-    if !stream.response.status().is_success() {
-        return Err(anyhow!(
-            "upstream CONNECT-UDP failed with status {}",
-            stream.response.status()
-        ));
+
+    pub(super) async fn open_extended(
+        &self,
+        upstream: Option<&ExtendedProxy>,
+        uri: &http::Uri,
+        headers: &qpx_core::http_message::Headers,
+        protocol: qpx_h3::Protocol,
+        enable_datagram: bool,
+    ) -> Result<qpx_h3::ExtendedConnectStream> {
+        let peer = parse_extended_connect_upstream(uri, upstream.map(|p| p.url.as_str()))?;
+        let request = normalized_qpx_upstream_connect_request(
+            uri,
+            headers,
+            &self.state.plan.identity.proxy_name,
+        );
+        self.open(upstream, peer, request, protocol, enable_datagram)
+            .await
     }
-    if !capsule_protocol_enabled(stream.response.headers()) {
-        return Err(anyhow!(
-            "upstream CONNECT-UDP missing required response header: Capsule-Protocol: ?1"
-        ));
+
+    pub(super) async fn open_udp(
+        &self,
+        upstream: &ExtendedProxy,
+        target_host: &str,
+        target_port: u16,
+    ) -> Result<qpx_h3::ExtendedConnectStream> {
+        let (host, port, uri) =
+            crate::forward::connect::udp_upstream::build_upstream_connect_udp_uri(
+                &upstream.url,
+                target_host,
+                target_port,
+            )?;
+        let mut headers = qpx_core::http_message::Headers::new();
+        headers.insert(
+            qpx_core::http_message::OrdinaryHeaderName::try_from("capsule-protocol")?,
+            http::HeaderValue::from_static("?1"),
+        );
+        let request = normalized_qpx_upstream_connect_request(
+            &uri,
+            &headers,
+            &self.state.plan.identity.proxy_name,
+        );
+        let stream = self
+            .open(
+                Some(upstream),
+                (host, port),
+                request,
+                qpx_h3::Protocol::ConnectUdp,
+                true,
+            )
+            .await?;
+        if !stream.response.status().is_success() {
+            return Err(anyhow!(
+                "upstream CONNECT-UDP failed with status {}",
+                stream.response.status()
+            ));
+        }
+        if !capsule_protocol_enabled(stream.response.headers()) {
+            return Err(anyhow!(
+                "upstream CONNECT-UDP missing required response header: Capsule-Protocol: ?1"
+            ));
+        }
+        Ok(stream)
     }
-    Ok(stream)
 }
 
 fn normalized_qpx_upstream_connect_request(

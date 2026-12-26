@@ -1,7 +1,7 @@
 use super::super::ForwardQpxHandler;
-use super::super::connect_upstream::open_upstream_qpx_connect_udp_stream;
 use super::super::relay::{relay_qpx_connect_udp_stream, relay_qpx_connect_udp_stream_chained};
 use super::ConnectPolicyResponder;
+use super::ConnectUpstream;
 use super::prepare::PreparedQpxConnect;
 use crate::forward::h3::connect::finalize_h3_connect_owner_response;
 use crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket;
@@ -134,23 +134,12 @@ pub(super) async fn run_connect_udp_relay(
     };
 
     if let Some(upstream) = upstream {
-        let (verify_upstream, listener_trust) =
-            crate::forward::connect::listener_upstream_tls_settings(
-                &state,
-                handler.listener_name.as_ref(),
-                host.as_str(),
-            )?;
-        let upstream_chain = match open_upstream_qpx_connect_udp_stream(
-            &state.pools,
-            &upstream,
-            (host.as_str(), port),
-            proxy_name.as_str(),
-            verify_upstream,
-            listener_trust.as_deref(),
-            upstream_timeout,
-        )
-        .await
-        {
+        let connector = ConnectUpstream {
+            state: &state,
+            listener_name: handler.listener_name.as_ref(),
+            timeout: upstream_timeout,
+        };
+        let upstream_chain = match connector.open_udp(&upstream, &host, port).await {
             Ok(chain) => chain,
             Err(err) => {
                 warn!(

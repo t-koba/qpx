@@ -6,8 +6,6 @@ use anyhow::{Result, anyhow};
 use qpx_core::config::{ActionConfig, ActionKind};
 use qpx_core::http_message::Headers;
 use qpx_core::rules::RuleMatchContext;
-#[cfg(feature = "http3")]
-use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_core::tls::UpstreamCertificateInfo;
 use std::net::SocketAddr;
 
@@ -127,18 +125,4 @@ pub(in crate::forward) async fn decide_connect_action_from_tls_metadata(
             local_response: None,
         }),
     }
-}
-
-#[cfg(feature = "http3")]
-pub(in crate::forward) fn listener_upstream_tls_settings(
-    state: &crate::runtime::RuntimeState,
-    listener_name: &str,
-    host: &str,
-) -> Result<(bool, Option<std::sync::Arc<CompiledUpstreamTlsTrust>>)> {
-    let listener_cfg = state
-        .ingress_edge_settings(listener_name)
-        .ok_or_else(|| anyhow!("listener not found"))?;
-    let trust = listener_cfg.upstream_tls_trust();
-    let verify_upstream = state.tls_verify_upstream(Some(listener_cfg), listener_name, host);
-    Ok((verify_upstream, trust))
 }

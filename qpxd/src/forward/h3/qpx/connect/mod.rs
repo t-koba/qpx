@@ -1,7 +1,5 @@
 use super::ForwardQpxHandler;
-use super::connect_upstream::{
-    OpenUpstreamQpxExtendedConnectInput, open_upstream_qpx_extended_connect_stream,
-};
+use super::connect_upstream::ConnectUpstream;
 use super::relay::{
     ChainedConnectIpRelay, relay_qpx_connect_ip_device, relay_qpx_connect_ip_stream_chained,
     relay_qpx_extended_connect_stream,
@@ -514,48 +512,32 @@ async fn handle_qpx_extended_connect_stream(
         return Ok(());
     }
 
-    let (verify_upstream, listener_trust) =
-        crate::forward::connect::listener_upstream_tls_settings(
-            &state,
-            handler.listener_name.as_ref(),
-            host.as_str(),
-        )?;
-    let mut proxy = None;
-    let started = std::time::Instant::now();
-    let upstream = match async {
-        proxy = crate::forward::request::resolve_extended_proxy(
+    let connector = ConnectUpstream {
+        state: &state,
+        listener_name: handler.listener_name.as_ref(),
+        timeout: upstream_timeout,
+    };
+    let (upstream, _proxy) = match async {
+        let proxy = crate::forward::request::resolve_extended_proxy(
             &action,
             &state,
-            handler.listener_name.as_ref(),
+            connector.listener_name,
         )?;
-        open_upstream_qpx_extended_connect_stream(
-            &state.pools,
-            OpenUpstreamQpxExtendedConnectInput {
-                req_head: &req_head,
-                sanitized_headers: &sanitized_headers,
-                proxy_name: proxy_name.as_str(),
-                upstream: proxy.as_ref(),
-                verify_upstream,
-                trust: listener_trust.as_deref(),
-                protocol: qpx_h3::Protocol::Other(protocol_name),
-                enable_datagram: datagrams.is_some(),
-                timeout_dur: upstream_timeout,
-            },
-        )
-        .await
+        let stream = connector
+            .open_extended(
+                proxy.as_ref(),
+                req_head.uri(),
+                &sanitized_headers,
+                qpx_h3::Protocol::Other(protocol_name),
+                datagrams.is_some(),
+            )
+            .await?;
+        Ok::<_, anyhow::Error>((stream, proxy))
     }
     .await
     {
-        Ok(upstream) => {
-            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
-                selected.mark_http_response(upstream.response.status(), started.elapsed());
-            }
-            upstream
-        }
+        Ok(opened) => opened,
         Err(err) => {
-            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
-                selected.mark_connect_error();
-            }
             warn!(error = ?err, "forward HTTP/3 qpx-h3 extended CONNECT establish failed");
             let response = finalize_h3_connect_owner_response(
                 proxy_name.as_str(),

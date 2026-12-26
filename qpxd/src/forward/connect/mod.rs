@@ -44,8 +44,6 @@ use self::admission::{
 };
 use self::audit::ConnectAuditContext;
 use self::connect_h2::handle_h2_extended_connect;
-#[cfg(feature = "http3")]
-pub(super) use self::inspect::listener_upstream_tls_settings;
 pub(super) use self::inspect::{
     ConnectPolicyInput, decide_connect_action_from_client_hello,
     decide_connect_action_from_tls_metadata,

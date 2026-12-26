@@ -50,7 +50,6 @@ qpxd-cache/src/store.rs	ord	expect	1
 qpxd-cache/src/types/cached_headers.rs	ord	expect	1
 qpxd-cache/src/vary/mod.rs	ord	expect	1
 qpxd/src/exporter/mod.rs	push_utf8_preview_chunks	expect	1
-qpxd/src/forward/h3/qpx/connect_upstream.rs	open_upstream_qpx_connect_udp_stream	expect	1
 qpxd/src/forward/h3/qpx/handler/mod.rs	handle_http_request	expect	1
 qpxd/src/http/codec/h1.rs	finish_parsed_http1_request	expect	1
 qpxd/src/http/dispatch/cache/mod.rs	buffer_query_for_cache_key	expect	1

@@ -47,7 +47,9 @@
 - Set `discovery.nameservers` per upstream for split DNS or discovery on Windows.
   Until those resolvers return endpoints, the upstream is unavailable rather than
   falling back to system DNS. Named HTTP(S) proxy chains now use discovery for
-  extended CONNECT, including CONNECT-UDP. Discovery follows CNAME and service aliases and
+  extended CONNECT, including CONNECT-UDP. HTTP/3 certificate verification
+  exceptions match the proxy host, not the target inside a chained tunnel.
+  Discovery follows CNAME and service aliases and
   looks up HTTPS records for the origin port. `runtime.dns_query_timeout_ms`
   covers the whole query, including TCP retries. A stalled retry no longer
   blocks replies from other nameservers.

@@ -1512,7 +1512,8 @@ edges:
       upstream: capsule-proxy
   tls_inspection:
     enabled: true
-    verify_upstream: false
+    verify_upstream: true
+    verify_exceptions: ["127.0.0.1"]
   http3:
     enabled: true
     listen: 127.0.0.1:{udp_port}
