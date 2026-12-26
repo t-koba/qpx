@@ -85,8 +85,12 @@ pub(crate) async fn run_http3_passthrough(
     if let Some(restore) = restore {
         for restored in restore.sessions {
             restored.socket.set_nonblocking(true)?;
+            let socket = UdpSocket::from_std(restored.socket)?;
+            if crate::udp_bindings::targets_listener(&listener, &socket)? {
+                continue;
+            }
             let session = Arc::new(PassthroughSession::new(
-                UdpSocket::from_std(restored.socket)?,
+                socket,
                 restored.client_addr,
                 restored.last_seen_ms,
                 restored.bytes_in,
@@ -210,6 +214,12 @@ async fn handle_client_packet(
     };
     let socket = UdpSocket::bind(bind_addr).await?;
     socket.connect(upstream_addr).await?;
+    if crate::udp_bindings::targets_listener(&ctx.listener, &socket)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "HTTP/3 passthrough upstream points back to the listener",
+        ));
+    }
     // Only this loop admits sessions. Don't evict a live peer or start a
     // reply task until the first datagram has been accepted by the socket.
     socket.send(payload).await?;

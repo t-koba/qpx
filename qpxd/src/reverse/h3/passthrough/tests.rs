@@ -41,16 +41,26 @@ async fn failed_datagram_allows_new_session_and_immediate_drain() {
     let mut ctx = PassthroughPacketContext {
         listener,
         sessions: sessions.clone(),
-        upstream_addrs: vec![upstream.local_addr().unwrap()],
+        upstream_addrs: vec![
+            addr,
+            upstream.local_addr().unwrap(),
+            upstream.local_addr().unwrap(),
+        ],
         rr_counter: 0,
         max_sessions: 1,
-        max_new_per_sec: 2,
+        max_new_per_sec: 3,
         min_client_bytes: 1200,
         max_amplification: 3,
         run_started,
         new_window_start: run_started,
         new_sessions_in_window: 0,
     };
+    // A backend resolving to our listener must not start a relay.
+    let err = handle_client_packet(&mut ctx, addr, &[0; 1200])
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(sessions.session(addr).is_none());
     // A datagram that fits IPv6 but not the IPv4 backend must not admit a
     // session or prevent a subsequent normal datagram from starting one.
     assert!(

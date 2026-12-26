@@ -247,7 +247,7 @@ pub(super) async fn handle_new_udp_session(ctx: NewUdpSessionContext<'_>) -> Res
 
 async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
     let udp = connect_udp_target(&input.connect_target, input.upstream_timeout).await?;
-    if targets_listener(&input.listener_socket, &udp)? {
+    if crate::udp_bindings::targets_listener(&input.listener_socket, &udp)? {
         return Ok(false);
     }
     let Ok(delay) = apply_udp_bandwidth_controls(
@@ -306,29 +306,6 @@ async fn connect_udp_target(target: &ConnectTarget, timeout_dur: Duration) -> Re
     .await?;
     timeout(timeout_dur, udp.connect(addr)).await??;
     Ok(udp)
-}
-
-// Check the actual peer after DNS and routing, before sending any packet.
-// A wildcard bind receives concrete local destinations, not the wildcard IP.
-pub(super) fn targets_listener(
-    listener: &UdpSocket,
-    upstream: &UdpSocket,
-) -> std::io::Result<bool> {
-    let bound = listener.local_addr()?;
-    let peer = upstream.peer_addr()?;
-    if peer.port() != bound.port() {
-        return Ok(false);
-    }
-    let ip = peer.ip().to_canonical();
-    if !bound.ip().is_unspecified() {
-        return Ok(ip == bound.ip().to_canonical());
-    }
-    if bound.is_ipv4() != ip.is_ipv4()
-        && (bound.is_ipv4() || socket2::SockRef::from(listener).only_v6()?)
-    {
-        return Ok(false);
-    }
-    Ok(ip.is_loopback() || ip == upstream.local_addr()?.ip().to_canonical())
 }
 
 pub(super) fn apply_udp_bandwidth_controls(

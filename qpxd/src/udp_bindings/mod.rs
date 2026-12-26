@@ -34,6 +34,30 @@ pub(crate) fn retry_listener_receive(err: &std::io::Error) -> bool {
     )
 }
 
+// Check the actual peer after DNS and routing, before sending any packet.
+// A wildcard bind receives concrete local destinations, not the wildcard IP.
+#[cfg(feature = "http3")]
+pub(crate) fn targets_listener(
+    listener: &tokio::net::UdpSocket,
+    upstream: &tokio::net::UdpSocket,
+) -> std::io::Result<bool> {
+    let bound = listener.local_addr()?;
+    let peer = upstream.peer_addr()?;
+    if peer.port() != bound.port() {
+        return Ok(false);
+    }
+    let ip = peer.ip().to_canonical();
+    if !bound.ip().is_unspecified() {
+        return Ok(ip == bound.ip().to_canonical());
+    }
+    if bound.is_ipv4() != ip.is_ipv4()
+        && (bound.is_ipv4() || socket2::SockRef::from(listener).only_v6()?)
+    {
+        return Ok(false);
+    }
+    Ok(ip.is_loopback() || ip == upstream.local_addr()?.ip().to_canonical())
+}
+
 pub(crate) struct UdpBindings {
     #[cfg(feature = "http3")]
     listener_udp: HashMap<String, UdpSocket>,
