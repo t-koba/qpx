@@ -1,7 +1,9 @@
 use super::OriginEndpoint;
 use anyhow::Result;
 use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName, Request as OwnerRequest};
+use qpx_core::http_token::is_http_token;
 use qpx_http::body::Body;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::SystemTime;
@@ -26,13 +28,12 @@ impl ShardedAltSvcCache {
 
     async fn get(&self, key: &str) -> Option<AltSvcH3Endpoint> {
         let mut cache = self.shards.lock(key).await;
-        prune_alt_svc_cache(&mut cache);
-        let entry = cache.get(key).cloned()?;
+        let entry = cache.get(key)?;
         if entry.expires_at <= Instant::now() {
             cache.remove(key);
             return None;
         }
-        Some(entry)
+        Some(entry.clone())
     }
 
     async fn insert(&self, key: String, endpoint: AltSvcH3Endpoint) {
@@ -54,10 +55,10 @@ impl ShardedAltSvcCache {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct AltSvcH3Endpoint {
-    pub(super) connect_host: Option<String>,
-    pub(super) connect_port: u16,
-    pub(super) expires_at: Instant,
+struct AltSvcH3Endpoint {
+    connect_host: Option<String>,
+    connect_port: u16,
+    expires_at: Instant,
 }
 
 pub(in crate::upstream::origin::http_backend) async fn cached_alt_svc_h3_endpoint(
@@ -97,55 +98,41 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
     // resident time are treated as zero and current age is max(Age, apparent
     // age from Date), consistent with RFC9111 age semantics.
     let response_age = alt_svc_response_age(headers);
-    let mut found_valid_advertisement = false;
-    for value in headers.ordinary_values(&alt_svc) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        if value.trim().eq_ignore_ascii_case("clear") {
-            H3_ALT_SVC_CACHE.remove(&key).await;
-            return;
-        }
-        // A present Alt-Svc field replaces all cached alternatives for the
-        // origin (RFC7838 section 3.1). Search every alternative in the value
-        // for a usable H3 endpoint, so a leading malformed or expired entry does not
-        // hide a later usable entry in the same field.
-        for alternative in split_alt_svc_values(value) {
-            let Some(endpoint) = parse_h3_alt_svc(alternative) else {
+    let mut advertised = false;
+    let mut selected = None;
+    for value in headers
+        .ordinary_values(&alt_svc)
+        .filter_map(|v| v.to_str().ok())
+    {
+        for member in split_unquoted(value, ',') {
+            // RFC 7838 §3: clear overrides alternatives even in other fields.
+            if member == "clear" {
+                H3_ALT_SVC_CACHE.remove(&key).await;
+                return;
+            }
+            if selected.is_some() {
+                continue;
+            }
+            let Some((protocol, host, port, age)) = parse_alternative(member) else {
                 continue;
             };
-            let advertised = endpoint
-                .expires_at
-                .saturating_duration_since(Instant::now());
-            let Some(remaining) = alt_svc_effective_remaining(advertised, response_age) else {
-                // Advertised lifetime already covered by response age; keep
-                // searching later alternatives before treating the field as a
-                // withdrawal.
-                continue;
-            };
-            let Some(expires_at) = Instant::now().checked_add(remaining) else {
-                continue;
-            };
-            H3_ALT_SVC_CACHE
-                .insert(
-                    key,
-                    AltSvcH3Endpoint {
-                        connect_host: endpoint.connect_host,
-                        connect_port: endpoint.connect_port,
-                        expires_at,
-                    },
-                )
-                .await;
-            return;
-        }
-        if alt_svc_value_is_valid_advertisement(value) {
-            found_valid_advertisement = true;
+            advertised = true;
+            // The canonical protocol-id for our TLS ALPN is exactly h3.
+            if protocol == "h3"
+                && let Some(remaining) = alt_svc_effective_remaining(age, response_age)
+            {
+                selected = Some(AltSvcH3Endpoint {
+                    connect_host: host,
+                    connect_port: port,
+                    expires_at: Instant::now() + remaining,
+                });
+            }
         }
     }
-    // Present and syntactically valid, but no usable H3 (h2-only or expired
-    // ma=0): the origin withdrew the route.
-    // Absent or malformed fields preserve the cached route.
-    if found_valid_advertisement {
+    if let Some(endpoint) = selected {
+        H3_ALT_SVC_CACHE.insert(key, endpoint).await;
+    } else if advertised {
+        // Valid but expired or unsupported advertisements replace old routes.
         H3_ALT_SVC_CACHE.remove(&key).await;
     }
 }
@@ -196,69 +183,86 @@ fn alt_svc_cache_key(origin: &OriginEndpoint) -> Result<Option<String>> {
     Ok(Some(authority.to_ascii_lowercase()))
 }
 
-pub(super) fn parse_h3_alt_svc(value: &str) -> Option<AltSvcH3Endpoint> {
-    for alternative in split_alt_svc_values(value) {
-        let mut parts = alternative.split(';').map(str::trim);
-        let Some(first) = parts.next() else {
-            continue;
-        };
-        let Some((alpn, authority)) = first.split_once('=') else {
-            continue;
-        };
-        let alpn = alpn.trim().trim_matches('"');
-        if !alpn.eq_ignore_ascii_case("h3") && !alpn.to_ascii_lowercase().starts_with("h3-") {
-            continue;
-        }
-        let authority = authority.trim().trim_matches('"');
-        let Some((connect_host, connect_port)) = parse_alt_svc_authority(authority) else {
-            continue;
-        };
-        let mut max_age = MAX_H3_ALT_SVC_MAX_AGE;
-        for param in parts {
-            let Some((name, raw)) = param.split_once('=') else {
-                continue;
-            };
-            if name.trim().eq_ignore_ascii_case("ma")
-                && let Ok(seconds) = raw.trim().trim_matches('"').parse::<u64>()
-            {
-                max_age = Duration::from_secs(seconds).min(MAX_H3_ALT_SVC_MAX_AGE);
+fn split_unquoted(value: &str, delimiter: char) -> impl Iterator<Item = &str> {
+    let (mut quoted, mut escaped) = (false, false);
+    value
+        .split(move |c| {
+            if escaped {
+                escaped = false;
+            } else if quoted && c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = !quoted;
+            } else if !quoted && c == delimiter {
+                return true;
             }
-        }
-        // An expired alternative does not invalidate the whole field; later
-        // alternatives in the same field may still be usable.
-        if max_age.is_zero() {
-            continue;
-        }
-        let Some(expires_at) = Instant::now().checked_add(max_age) else {
-            continue;
-        };
-        return Some(AltSvcH3Endpoint {
-            connect_host,
-            connect_port,
-            expires_at,
-        });
-    }
-    None
+            false
+        })
+        .map(str::trim)
 }
 
-pub(super) fn alt_svc_value_is_valid_advertisement(value: &str) -> bool {
-    for alternative in split_alt_svc_values(value) {
-        let mut parts = alternative.split(';').map(str::trim);
-        let Some(first) = parts.next() else {
-            continue;
-        };
-        let Some((alpn, authority)) = first.split_once('=') else {
-            continue;
-        };
-        if alpn.trim().trim_matches('"').is_empty() {
-            continue;
-        }
-        let authority = authority.trim().trim_matches('"');
-        if parse_alt_svc_authority(authority).is_some() {
-            return true;
+fn unquote(value: &str) -> Option<Cow<'_, str>> {
+    let inner = value.strip_prefix('"')?.strip_suffix('"')?;
+    if !inner.contains(['\\', '"']) {
+        return Some(Cow::Borrowed(inner));
+    }
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return None,
+            '\\' => out.push(chars.next()?),
+            _ => out.push(c),
         }
     }
-    false
+    Some(Cow::Owned(out))
+}
+
+fn delta_seconds(value: &str) -> Option<Duration> {
+    // RFC 9111 §1.2.2: an overflowing delta-seconds saturates.
+    (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| Duration::from_secs(value.parse().unwrap_or(u64::MAX)))
+}
+
+fn parse_alternative(member: &str) -> Option<(&str, Option<String>, u16, Duration)> {
+    let mut parts = split_unquoted(member, ';');
+    let (protocol, raw) = parts.next()?.split_once('=')?;
+    if !is_http_token(protocol) {
+        return None;
+    }
+    let authority = unquote(raw)?;
+    let (host, port) = if let Some(port) = authority.strip_prefix(':') {
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (None, port.parse().ok()?)
+    } else {
+        if authority.trim() != authority {
+            return None;
+        }
+        let (host, port) =
+            qpx_http::protocol::address::parse_authority_host_port_with_default(&authority, None)?;
+        (Some(host), port)
+    };
+    if port == 0 {
+        return None;
+    }
+    let mut age = MAX_H3_ALT_SVC_MAX_AGE;
+    for param in parts {
+        let (name, value) = param.split_once('=')?;
+        if !is_http_token(name) {
+            return None;
+        }
+        let value = if is_http_token(value) {
+            Cow::Borrowed(value)
+        } else {
+            unquote(value)?
+        };
+        if name.eq_ignore_ascii_case("ma") {
+            age = delta_seconds(&value)?.min(MAX_H3_ALT_SVC_MAX_AGE);
+        }
+    }
+    Some((protocol, host, port, age))
 }
 
 pub(super) fn alt_svc_response_age(headers: &impl OrdinaryHeaderMut) -> Duration {
@@ -271,18 +275,7 @@ pub(super) fn alt_svc_response_age(headers: &impl OrdinaryHeaderMut) -> Duration
     let age_value = headers
         .ordinary_values(&age)
         .filter_map(|value| value.to_str().ok())
-        .filter_map(|value| {
-            let value = value.trim();
-            match value.parse::<u64>() {
-                Ok(age) => Some(Duration::from_secs(age)),
-                Err(_) if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
-                    // RFC 9111 §1.2.2: a well-formed delta-seconds value that
-                    // overflows saturates instead of implying a younger age.
-                    Some(Duration::from_secs(u64::MAX))
-                }
-                Err(_) => None,
-            }
-        })
+        .filter_map(|value| delta_seconds(value.trim()))
         .max()
         .unwrap_or(Duration::ZERO);
     let apparent_age = headers
@@ -328,39 +321,4 @@ fn evict_alt_svc_cache_if_full(
         return;
     };
     cache.remove(&oldest_key);
-}
-
-fn split_alt_svc_values(value: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut in_quotes = false;
-    for (idx, ch) in value.char_indices() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            ',' if !in_quotes => {
-                out.push(value[start..idx].trim());
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(value[start..].trim());
-    out
-}
-
-fn parse_alt_svc_authority(authority: &str) -> Option<(Option<String>, u16)> {
-    if authority.is_empty() {
-        return None;
-    }
-    let authority = authority.strip_prefix("//").unwrap_or(authority);
-    if let Some(port) = authority.strip_prefix(':') {
-        return port.parse::<u16>().ok().map(|port| (None, port));
-    }
-    let (host, port) = authority.rsplit_once(':')?;
-    if host.is_empty() {
-        return None;
-    }
-    port.parse::<u16>()
-        .ok()
-        .map(|port| (Some(host.trim_matches(['[', ']']).to_string()), port))
 }

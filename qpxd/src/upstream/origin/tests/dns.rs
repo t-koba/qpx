@@ -646,6 +646,16 @@ async fn dns_discovery_orders_hints_and_resolves_dot_owner_after_alias() -> Resu
         ("alias.example".to_string(), DNS_TYPE_HTTPS),
         vec![
             TestDnsRecord::Https {
+                priority: 1,
+                target: String::new(),
+                alpn: vec!["h3-29".into(), "H3".into()],
+                port: Some(7443),
+                ipv4_hints: vec![Ipv4Addr::LOCALHOST],
+                ipv6_hints: Vec::new(),
+                mandatory: Vec::new(),
+                ttl_secs: 1,
+            },
+            TestDnsRecord::Https {
                 priority: 2,
                 target: "hinted.example".into(),
                 alpn: vec!["h3".into()],

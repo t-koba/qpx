@@ -416,11 +416,7 @@ async fn resolve_https_h3_endpoints(
         .collect::<Vec<_>>();
     service_records.sort_by_key(|record| record.priority);
     for record in service_records {
-        if !record
-            .alpn
-            .iter()
-            .any(|alpn| alpn.eq_ignore_ascii_case(b"h3") || alpn.starts_with(b"h3-"))
-        {
+        if !record.alpn.iter().any(|alpn| alpn == b"h3") {
             continue;
         }
         saw_h3 = true;

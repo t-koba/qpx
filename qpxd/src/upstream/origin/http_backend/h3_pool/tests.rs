@@ -1,8 +1,7 @@
 use crate::upstream::origin::OriginEndpoint;
 use crate::upstream::origin::http_backend::h3_pool::alt_svc::{
     MAX_H3_ALT_SVC_MAX_AGE, alt_svc_effective_remaining, alt_svc_response_age,
-    alt_svc_value_is_valid_advertisement, cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint,
-    parse_h3_alt_svc, record_h3_alt_svc,
+    cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint, record_h3_alt_svc,
 };
 use crate::upstream::origin::http_backend::h3_pool::response::{
     declared_h3_response_body_length, enforce_h3_body_content_length_complete,
@@ -113,29 +112,24 @@ fn h3_upstream_origin_key_keeps_trust_policy_distinct() {
     assert_ne!(a, b);
 }
 
-#[test]
-fn parses_h3_alt_svc_authority_and_max_age() {
-    let parsed =
-        parse_h3_alt_svc(r#"h2=":443", h3="alt.example:8443"; ma=60"#).expect("h3 alt-svc");
+#[tokio::test(start_paused = true)]
+async fn alt_svc_discovery_selects_only_supported_alpn_and_honors_clear() {
+    let origin = alt_svc_test_origin("supported-alpn");
+    let values = alt_svc_headers(&[
+        r#"not-a-field, h3-29=":443", H3=":8443", h3="user@alt.example:443", h3=:443"#,
+        r#"h3="[2001:db8::1]:9443"; ext="a\",b;ma=0"; ma=18446744073709551615"#,
+    ]);
+    record_h3_alt_svc(&origin, &values).await;
+    let selected = cached_alt_svc_h3_endpoint(&origin).await.unwrap().unwrap();
+    assert_eq!(
+        selected.connect_authority(443).unwrap(),
+        "[2001:db8::1]:9443"
+    );
+    tokio::time::advance(MAX_H3_ALT_SVC_MAX_AGE).await;
+    assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 
-    assert_eq!(parsed.connect_host.as_deref(), Some("alt.example"));
-    assert_eq!(parsed.connect_port, 8443);
-    assert!(parsed.expires_at > Instant::now());
-}
-
-#[test]
-fn parses_origin_host_h3_alt_svc_authority() {
-    let parsed = parse_h3_alt_svc(r#"h3=":443"; ma=60"#).expect("h3 alt-svc");
-
-    assert_eq!(parsed.connect_host, None);
-    assert_eq!(parsed.connect_port, 443);
-}
-
-#[test]
-fn alt_svc_max_age_is_clamped_before_instant_addition() {
-    let parsed = parse_h3_alt_svc(r#"h3=":443"; ma=18446744073709551615"#).expect("h3 alt-svc");
-    assert!(parsed.expires_at > Instant::now());
-    assert!(parsed.expires_at <= Instant::now() + MAX_H3_ALT_SVC_MAX_AGE);
+    record_h3_alt_svc(&origin, &alt_svc_headers(&[r#"h3=":443""#, "clear"])).await;
+    assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 }
 
 #[test]
@@ -294,29 +288,6 @@ fn h3_upstream_response_head_and_no_body_statuses_expect_zero_data() {
         .expect("declared for unsuccessful CONNECT"),
         Some(10)
     );
-}
-
-#[test]
-fn alt_svc_parser_skips_expired_entry_for_later_usable_h3() {
-    let parsed =
-        parse_h3_alt_svc(r#"h3=":443"; ma=0, h3=":8443"; ma=60"#).expect("later h3 survives ma=0");
-    assert_eq!(parsed.connect_port, 8443);
-}
-
-#[test]
-fn alt_svc_parser_skips_malformed_entry_for_later_usable_h3() {
-    let parsed =
-        parse_h3_alt_svc(r#"not-a-field, h3=":8443"; ma=60"#).expect("later h3 survives garbage");
-    assert_eq!(parsed.connect_port, 8443);
-}
-
-#[test]
-fn alt_svc_single_expired_h3_has_no_usable_endpoint() {
-    assert!(parse_h3_alt_svc(r#"h3=":8443"; ma=0"#).is_none());
-    assert!(alt_svc_value_is_valid_advertisement(r#"h3=":8443"; ma=0"#));
-    assert!(alt_svc_value_is_valid_advertisement(r#"h2=":443""#));
-    assert!(!alt_svc_value_is_valid_advertisement("not-a-field"));
-    assert!(!alt_svc_value_is_valid_advertisement(""));
 }
 
 fn alt_svc_test_origin(suffix: &str) -> OriginEndpoint {
