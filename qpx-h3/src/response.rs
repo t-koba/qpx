@@ -22,42 +22,54 @@ pub(crate) fn sanitize_trailers_for_h3(trailers: &mut http::HeaderMap) -> Result
     validate_h3_regular_headers(trailers)
 }
 
-pub(crate) fn sanitize_streaming_response_head_for_h3(
-    head: &mut http::Response<()>,
-) -> Result<Option<bool>> {
-    if head.status().is_informational() {
-        sanitize_interim_response_for_h3(head)?;
-        return Ok(None);
-    }
-    if head.status() == http::StatusCode::NO_CONTENT
-        || head.status() == http::StatusCode::RESET_CONTENT
-        || head.status() == http::StatusCode::NOT_MODIFIED
-    {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResponseSendState {
+    AwaitingFinal(http::Method),
+    Body { remaining: Option<u64> },
+    Tunnel,
+    Complete,
+}
+
+impl ResponseSendState {
+    pub(crate) fn prepare_head(&mut self, head: &mut http::Response<()>) -> Result<()> {
+        let Self::AwaitingFinal(method) = self else {
+            return Err(anyhow!("HTTP/3 final response HEADERS already sent").into());
+        };
+        let status = head.status();
+        if status.is_informational() {
+            return sanitize_interim_response_for_h3(head);
+        }
         sanitize_h3_regular_headers(head.headers_mut());
-        head.headers_mut().remove(http::header::CONTENT_LENGTH);
         validate_h3_regular_headers(head.headers())?;
-        return Ok(Some(false));
-    }
-    sanitize_h3_regular_headers(head.headers_mut());
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // a declaration that reached this writer leaves in the field's
-    // canonical form - one field whose value is the resolved decimal.
-    // A declaration the owner refuses names no length, so the field is
-    // dropped rather than sent as it was received.
-    match parse_content_length(head.headers()) {
-        Ok(Some(length)) => {
-            head.headers_mut().insert(
-                http::header::CONTENT_LENGTH,
-                qpx_core::http_content_length::canonical_content_length_value(length),
-            );
-        }
-        Ok(None) => {}
-        Err(_) => {
+        // RFC 9114 §4.4: any 2xx establishes a DATA-only tunnel, even 204/205.
+        let tunnel = *method == http::Method::CONNECT && status.is_success();
+        if tunnel || qpx_http::protocol::semantics::response_status_has_no_body(status, false) {
             head.headers_mut().remove(http::header::CONTENT_LENGTH);
+            *self = if tunnel { Self::Tunnel } else { Self::Complete };
+            return Ok(());
         }
+        // RFC 9110 §8.6: send one decimal, never a list or invalid declaration.
+        let remaining = match parse_content_length(head.headers()) {
+            Ok(Some(length)) => {
+                head.headers_mut().insert(
+                    http::header::CONTENT_LENGTH,
+                    qpx_core::http_content_length::canonical_content_length_value(length),
+                );
+                Some(length)
+            }
+            Ok(None) => None,
+            Err(_) => {
+                head.headers_mut().remove(http::header::CONTENT_LENGTH);
+                None
+            }
+        };
+        *self = if *method == http::Method::HEAD {
+            Self::Complete
+        } else {
+            Self::Body { remaining }
+        };
+        Ok(())
     }
-    validate_h3_regular_headers(head.headers())?;
-    Ok(Some(true))
 }
 
 /// The Content-Length that a header set declares.

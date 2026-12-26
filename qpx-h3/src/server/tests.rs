@@ -1,6 +1,5 @@
 use crate::response::{
-    sanitize_interim_response_for_h3, sanitize_streaming_response_head_for_h3,
-    sanitize_trailers_for_h3,
+    ResponseSendState, sanitize_interim_response_for_h3, sanitize_trailers_for_h3,
 };
 
 #[test]
@@ -66,9 +65,14 @@ fn sanitize_streaming_response_writes_one_canonical_content_length() {
         .body(())
         .expect("response");
 
-    let body_allowed = sanitize_streaming_response_head_for_h3(&mut response).expect("sanitize");
-
-    assert_eq!(body_allowed, Some(true));
+    let mut state = ResponseSendState::AwaitingFinal(http::Method::GET);
+    state.prepare_head(&mut response).unwrap();
+    assert_eq!(
+        state,
+        ResponseSendState::Body {
+            remaining: Some(42)
+        }
+    );
     assert_eq!(
         response
             .headers()
@@ -96,9 +100,9 @@ fn sanitize_streaming_response_preserves_valid_content_length() {
         .body(())
         .expect("response");
 
-    let body_allowed = sanitize_streaming_response_head_for_h3(&mut response).expect("sanitize");
-
-    assert_eq!(body_allowed, Some(true));
+    let mut state = ResponseSendState::AwaitingFinal(http::Method::HEAD);
+    state.prepare_head(&mut response).unwrap();
+    assert_eq!(state, ResponseSendState::Complete);
     assert_eq!(
         response
             .headers()
@@ -108,4 +112,26 @@ fn sanitize_streaming_response_preserves_valid_content_length() {
     );
     assert!(!response.headers().contains_key(http::header::TRAILER));
     assert!(!response.headers().contains_key(http::header::TE));
+}
+
+#[test]
+fn connect_switches_to_tunnel_only_on_success() {
+    for status in [200, 204, 205, 403] {
+        let mut state = ResponseSendState::AwaitingFinal(http::Method::CONNECT);
+        let mut interim = http::Response::builder().status(103).body(()).unwrap();
+        state.prepare_head(&mut interim).unwrap();
+        let mut response = http::Response::builder()
+            .status(status)
+            .header("content-length", "3")
+            .body(())
+            .unwrap();
+        state.prepare_head(&mut response).unwrap();
+        if status == 403 {
+            assert_eq!(state, ResponseSendState::Body { remaining: Some(3) });
+            assert_eq!(response.headers()["content-length"], "3");
+        } else {
+            assert_eq!(state, ResponseSendState::Tunnel);
+            assert!(!response.headers().contains_key("content-length"));
+        }
+    }
 }

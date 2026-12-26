@@ -56,13 +56,13 @@ pub(super) async fn send_simple_response(
         )
         .header(http::header::VIA, via)
         .header(http::header::CONTENT_LENGTH, body.len().to_string())
-        .body(())
-        .unwrap_or_else(|_| http::Response::new(()));
+        .body(())?;
     let head = encode_response_head(&response);
     write_frame(send, FRAME_HEADERS, &head).await?;
     if !body.is_empty() {
         write_frame(send, FRAME_DATA, body).await?;
     }
+    send.finish()?;
     Ok(())
 }
 

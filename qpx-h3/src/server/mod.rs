@@ -169,8 +169,7 @@ pub trait RequestHandler: Clone + Send + Sync + 'static {
                 b"extended CONNECT is not supported",
                 via_received_by.as_ref(),
             )
-            .await?;
-            req_stream.finish().await
+            .await
         }
     }
 }

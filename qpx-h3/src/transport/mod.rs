@@ -29,18 +29,9 @@ pub(crate) struct RequestStreamConfig {
     pub(crate) max_request_body_bytes: Option<usize>,
 }
 
-#[derive(Debug)]
-pub(super) struct ResponseSendState {
-    response_started: bool,
-    final_sent: bool,
-    body_allowed: bool,
-    head_request: bool,
-    declared_content_length: Option<u64>,
-    sent_body_bytes: u64,
-}
-
 use crate::qpack::encode_response_head;
 use crate::qpack::encode_trailers;
+use crate::response::ResponseSendState;
 use bytes::Bytes;
 
 /// Sends the response head of an HTTP/3 request stream.
@@ -58,24 +49,11 @@ pub(super) async fn send_response_head(
             anyhow!("HTTP/3 response HEADERS can only be sent by server response streams").into(),
         );
     };
-    if state.final_sent {
-        return Err(anyhow!("HTTP/3 final response HEADERS already sent").into());
-    }
     // Sanitize only wire fields; response extensions belong to the caller.
     let mut head = http::Response::new(());
     *head.status_mut() = response.status();
     *head.headers_mut() = response.headers().clone();
-    let body_allowed = crate::response::sanitize_streaming_response_head_for_h3(&mut head)?;
-    state.response_started = true;
-    if let Some(body_allowed) = body_allowed {
-        state.final_sent = true;
-        state.body_allowed = body_allowed && !state.head_request;
-        state.declared_content_length = if state.body_allowed {
-            crate::response::parse_content_length(head.headers())?
-        } else {
-            None
-        };
-    }
+    state.prepare_head(&mut head)?;
     let payload = encode_response_head(&head);
     send_headers(send, &payload).await
 }
@@ -86,19 +64,23 @@ pub(super) async fn send_response_data(
     response_state: &mut Option<ResponseSendState>,
     payload: Bytes,
 ) -> Result<()> {
-    if let Some(state) = response_state.as_ref() {
-        if !state.final_sent {
+    match response_state {
+        Some(ResponseSendState::AwaitingFinal(_)) => {
             return Err(anyhow!("HTTP/3 DATA cannot precede final response HEADERS").into());
         }
-        if !state.body_allowed {
+        Some(ResponseSendState::Complete) => {
             return Err(anyhow!("HTTP/3 DATA is not allowed for this response").into());
         }
-    }
-    if let Some(state) = response_state.as_mut()
-        && let Err(err) = enforce_response_content_length_send(state, payload.len())
-    {
-        reset_send_stream(send, H3_MESSAGE_ERROR);
-        return Err(err);
+        Some(ResponseSendState::Body {
+            remaining: Some(remaining),
+        }) => {
+            let Some(next) = remaining.checked_sub(payload.len() as u64) else {
+                reset_send_stream(send, H3_MESSAGE_ERROR);
+                return Err(anyhow!("HTTP/3 response body exceeds Content-Length").into());
+            };
+            *remaining = next;
+        }
+        _ => {}
     }
     write_frame(send, FRAME_DATA, payload.as_ref()).await
 }
@@ -109,21 +91,18 @@ pub(super) async fn send_response_trailers(
     response_state: &mut Option<ResponseSendState>,
     trailers: &http::HeaderMap,
 ) -> Result<()> {
-    let mut trailers = trailers.clone();
-    if let Some(state) = response_state.as_ref() {
-        if !state.final_sent {
-            return Err(anyhow!("HTTP/3 trailers cannot precede final response HEADERS").into());
-        }
-        if !state.body_allowed {
+    let payload = if let Some(state) = response_state {
+        if !matches!(state, ResponseSendState::Body { .. }) {
             return Err(anyhow!("HTTP/3 trailers are not allowed for this response").into());
         }
-        if let Err(err) = enforce_response_content_length_complete(state) {
-            reset_send_stream(send, H3_MESSAGE_ERROR);
-            return Err(err);
-        }
+        check_response_complete(send, state)?;
+        let mut trailers = trailers.clone();
         crate::response::sanitize_trailers_for_h3(&mut trailers)?;
-    }
-    let payload = encode_trailers(&trailers);
+        *state = ResponseSendState::Complete;
+        encode_trailers(&trailers)
+    } else {
+        encode_trailers(trailers)
+    };
     send_headers(send, &payload).await
 }
 
@@ -132,17 +111,8 @@ pub(super) async fn finish_response(
     send: &mut quinn::SendStream,
     response_state: &Option<ResponseSendState>,
 ) -> Result<()> {
-    if let Some(state) = response_state.as_ref()
-        && state.response_started
-        && !state.final_sent
-    {
-        return Err(anyhow!("HTTP/3 response ended without final response HEADERS").into());
-    }
-    if let Some(state) = response_state.as_ref()
-        && let Err(err) = enforce_response_content_length_complete(state)
-    {
-        reset_send_stream(send, H3_MESSAGE_ERROR);
-        return Err(err);
+    if let Some(state) = response_state {
+        check_response_complete(send, state)?;
     }
     send.finish()?;
     Ok(())
@@ -317,37 +287,17 @@ fn declared_response_body_length(
     }
 }
 
-fn enforce_response_content_length_send(
-    state: &mut ResponseSendState,
-    next_len: usize,
-) -> Result<()> {
-    state.sent_body_bytes = state
-        .sent_body_bytes
-        .checked_add(next_len as u64)
-        .ok_or_else(|| anyhow!("HTTP/3 response body size overflow"))?;
-    if let Some(declared) = state.declared_content_length
-        && state.sent_body_bytes > declared
-    {
-        return Err(anyhow!(
-            "HTTP/3 response body exceeds Content-Length: Content-Length={declared}, sent={}",
-            state.sent_body_bytes
-        )
-        .into());
+fn check_response_complete(send: &mut quinn::SendStream, state: &ResponseSendState) -> Result<()> {
+    match state {
+        ResponseSendState::AwaitingFinal(_) => {
+            Err(anyhow!("HTTP/3 response ended without final response HEADERS").into())
+        }
+        ResponseSendState::Body { remaining: Some(n) } if *n != 0 => {
+            reset_send_stream(send, H3_MESSAGE_ERROR);
+            Err(anyhow!("HTTP/3 response body length mismatch: {n} bytes missing").into())
+        }
+        _ => Ok(()),
     }
-    Ok(())
-}
-
-fn enforce_response_content_length_complete(state: &ResponseSendState) -> Result<()> {
-    if let Some(declared) = state.declared_content_length
-        && state.sent_body_bytes != declared
-    {
-        return Err(anyhow!(
-            "HTTP/3 response body length mismatch: Content-Length={declared}, sent={}",
-            state.sent_body_bytes
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn max_message_frame_payload_bytes(

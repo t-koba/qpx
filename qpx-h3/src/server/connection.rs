@@ -98,9 +98,7 @@ async fn respond_to_request_timeout(
         b"",
         via_received_by,
     )
-    .await?;
-    send.finish()?;
-    Ok(())
+    .await
 }
 
 /// Decodes a request head far enough to learn its initial RFC 9218 urgency.

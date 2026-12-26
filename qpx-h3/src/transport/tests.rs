@@ -74,25 +74,6 @@ fn response_framing_depends_on_request_method_and_status() {
 }
 
 #[test]
-fn response_content_length_tracks_send_and_finish() {
-    let mut state = ResponseSendState {
-        response_started: true,
-        final_sent: true,
-        body_allowed: true,
-        head_request: false,
-        declared_content_length: Some(5),
-        sent_body_bytes: 0,
-    };
-    enforce_response_content_length_send(&mut state, 3).expect("first chunk");
-    assert!(enforce_response_content_length_complete(&state).is_err());
-    enforce_response_content_length_send(&mut state, 2).expect("second chunk");
-    enforce_response_content_length_complete(&state).expect("complete body");
-    let err = enforce_response_content_length_send(&mut state, 1)
-        .expect_err("extra response body byte should fail");
-    assert!(err.to_string().contains("exceeds Content-Length"));
-}
-
-#[test]
 fn message_frame_payload_limits_keep_data_and_unknown_frames_separate() {
     assert_eq!(max_message_frame_payload_bytes(FRAME_DATA, 16, 4, 8), 16);
     assert_eq!(max_message_frame_payload_bytes(FRAME_HEADERS, 16, 4, 8), 8);

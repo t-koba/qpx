@@ -18,8 +18,9 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
-  Successful HTTP/3 CONNECT tunnels ignore `Content-Length`, so a stray zero
-  length no longer cuts off tunnel data. Failed CONNECT responses still enforce it.
+  Successful HTTP/3 CONNECT tunnels omit `Content-Length` and ignore it from
+  upstreams, so a stray zero length no longer cuts off tunnel data.
+  Failed CONNECT responses still enforce it.
   HTTP/3 avoids extra header copies when receiving and streaming responses.
   HTTP/2 and HTTP/3 preserve empty leading fields when joining split `Cookie` values.
   HTTP/3 joins them once per response instead of rebuilding the value for each field.

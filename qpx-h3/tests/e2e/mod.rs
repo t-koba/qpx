@@ -71,7 +71,16 @@ impl RequestHandler for ExtendedEchoHandler {
             Protocol::Other(name) if name == "websocket" => {}
             other => return Err(anyhow!("unexpected protocol: {other:?}").into()),
         }
-        req_stream.send_response_head(&ok_head(false)).await?;
+        let mut head = ok_head(false);
+        head.headers_mut()
+            .insert("content-length", http::HeaderValue::from_static("0"));
+        req_stream.send_response_head(&head).await?;
+        assert!(
+            req_stream
+                .send_trailers(&http::HeaderMap::new())
+                .await
+                .is_err()
+        );
         let chunk = timeout(TEST_TIMEOUT, req_stream.recv_data())
             .await
             .map_err(|_| anyhow!("timed out waiting for extended CONNECT request data"))??

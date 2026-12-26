@@ -78,14 +78,7 @@ impl RequestStream {
                 stream_id,
                 cancel_on_drop: false,
                 _active_priority_guard: params.priority_guard.clone(),
-                response_state: Some(ResponseSendState {
-                    response_started: false,
-                    final_sent: false,
-                    body_allowed: true,
-                    head_request: params.request_method == http::Method::HEAD,
-                    declared_content_length: None,
-                    sent_body_bytes: 0,
-                }),
+                response_state: Some(ResponseSendState::AwaitingFinal(params.request_method)),
             },
             recv: RequestRecvStream {
                 recv,
