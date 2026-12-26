@@ -167,38 +167,41 @@ async fn dns_discovery_retries_truncated_ipv6_response_over_tcp() -> Result<()> 
 }
 
 #[tokio::test]
-async fn dns_discovery_falls_back_after_resolver_error_rcode() -> Result<()> {
-    let mut answers = HashMap::new();
-    answers.insert(
-        ("service.example".to_string(), DNS_TYPE_A),
-        vec![TestDnsRecord::A {
-            addr: Ipv4Addr::new(127, 0, 0, 10),
-            ttl_secs: 30,
-        }],
-    );
-    answers.insert(("service.example".to_string(), DNS_TYPE_AAAA), Vec::new());
-    let (bad_nameserver, bad_server) = spawn_fake_dns_rcode_server(2).await?;
-    let (good_nameserver, good_server) = spawn_fake_dns_server(answers).await?;
-
-    let config = discovery_config(UpstreamDiscoveryKind::Dns);
-    let result = discover_origin_endpoints_with_nameservers(
-        "https://service.example:9443",
-        &config,
-        &[bad_nameserver, good_nameserver],
+async fn dns_query_accepts_another_resolver_after_servfail_and_stalled_tcp() -> Result<()> {
+    let (udp, addr, tcp) = bind_fake_dns_udp_tcp_pair().await?;
+    let failed = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let good = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peers = [failed.local_addr()?, addr, good.local_addr()?];
+    let query = super::super::dns::query_raw_dns(
+        "service.example",
+        DNS_TYPE_A,
+        &peers,
         test_dns_tuning().0,
-        test_dns_tuning().1,
-        false,
-    )
-    .await;
-
-    bad_server.abort();
-    good_server.abort();
-    let _ = bad_server.await;
-    let _ = good_server.await;
-
-    let (endpoints, _) = result?;
-    assert_eq!(endpoints.len(), 1);
-    assert_eq!(endpoints[0].connect_authority(443)?, "127.0.0.10:9443");
+    );
+    tokio::pin!(query);
+    let resolvers = async {
+        let mut buf = [0; 512];
+        let (len, peer) = failed.recv_from(&mut buf).await?;
+        let mut response = build_test_dns_response(&buf[..len], &HashMap::new())?;
+        response[3] |= 2;
+        failed.send_to(&response, peer).await?;
+        let (len, peer) = udp.recv_from(&mut buf).await?;
+        let mut response = build_test_dns_response(&buf[..len], &HashMap::new())?;
+        response[2] |= 0x02;
+        udp.send_to(&response, peer).await?;
+        // The healthy reply must arrive only after TCP fallback has started.
+        let (stalled, _) = tcp.accept().await?;
+        let (len, peer) = good.recv_from(&mut buf).await?;
+        let expected = build_test_dns_response(&buf[..len], &service_a_answers())?;
+        good.send_to(&expected, peer).await?;
+        anyhow::Ok((stalled, expected))
+    };
+    let (_stalled, expected) = tokio::select! {
+        result = resolvers => result?,
+        early = &mut query => panic!("unexpected result before healthy answer: {early:?}"),
+    };
+    let answer = query.await?;
+    assert_eq!(answer, expected);
     Ok(())
 }
 

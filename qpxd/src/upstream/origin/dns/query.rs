@@ -1,6 +1,7 @@
 //! DNS wire query transport: one deadline across UDP and TCP fallback.
 
 use super::*;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 
 pub(crate) type DnsSocketBinder =
     fn(bool) -> Pin<Box<dyn Future<Output = std::io::Result<UdpSocket>> + Send>>;
@@ -59,83 +60,40 @@ async fn exchange(
     request.extend_from_slice(&qtype.to_be_bytes());
     request.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
 
-    if nameservers.is_empty() {
-        return Err(anyhow!("no DNS nameservers configured"));
-    }
-    let mut ipv4_socket = None;
-    let mut ipv6_socket = None;
-    let mut last_rcode = None;
-    let mut pending = HashSet::new();
-    let mut last_send_err = None;
-    for nameserver in nameservers.iter().copied() {
-        let slot = if nameserver.is_ipv4() {
-            &mut ipv4_socket
-        } else {
-            &mut ipv6_socket
-        };
-        let socket = match slot {
-            Some(socket) => socket,
-            None => match bind_socket(nameserver.is_ipv6()).await {
-                Ok(socket) => slot.insert(socket),
-                Err(err) => {
-                    last_send_err = Some(err);
-                    continue;
+    // Each peer owns its UDP socket and any TCP retry. Returning or timing
+    // out drops all outstanding exchanges, including stalled TCP reads.
+    let request = request.as_slice();
+    let mut replies = nameservers
+        .iter()
+        .map(|&peer| async move {
+            let socket = bind_socket(peer.is_ipv6()).await?;
+            socket.connect(peer).await?;
+            socket.send(request).await?;
+            let mut buf = [0; 2048];
+            loop {
+                let len = socket.recv(&mut buf).await?;
+                let response = &buf[..len];
+                match dns_response_query_status(response, id, name, qtype) {
+                    Ok(DnsResponseStatus::Success) => return Ok(response.to_vec()),
+                    Ok(DnsResponseStatus::Truncated) => {
+                        return query_raw_dns_tcp(request, id, name, qtype, peer, deadline).await;
+                    }
+                    Ok(DnsResponseStatus::ErrorRcode(rcode)) => {
+                        return Err(anyhow!("DNS query failed for {name} with RCODE {rcode}"));
+                    }
+                    Ok(DnsResponseStatus::Mismatch) | Err(_) => continue,
                 }
-            },
-        };
-        match socket.send_to(request.as_slice(), nameserver).await {
-            Ok(_) => {
-                pending.insert(nameserver);
             }
-            Err(err) => {
-                last_send_err = Some(err);
-            }
+        })
+        .collect::<FuturesUnordered<_>>();
+    let mut last_error = None;
+    while let Some(result) = replies.next().await {
+        match result {
+            Ok(response) => return Ok(response),
+            Err(err) => last_error = Some(err),
         }
     }
-    if pending.is_empty() {
-        if let Some(err) = last_send_err {
-            return Err(err.into());
-        }
-        return Err(anyhow!("DNS query timed out for {}", name));
-    }
-
-    let mut ipv4_buf = [0u8; 2048];
-    let mut ipv6_buf = [0u8; 2048];
-    while !pending.is_empty() {
-        let (peer, response) = tokio::select! {
-            result = receive(ipv4_socket.as_ref(), &mut ipv4_buf) => result?,
-            result = receive(ipv6_socket.as_ref(), &mut ipv6_buf) => result?,
-        };
-        if !pending.contains(&peer) {
-            continue;
-        }
-        if dns_response_is_truncated_match(response, id, name, qtype).unwrap_or(false) {
-            return query_raw_dns_tcp(request.as_slice(), id, name, qtype, peer, deadline).await;
-        }
-        match dns_response_query_status(response, id, name, qtype) {
-            Ok(DnsResponseStatus::Success) => return Ok(response.to_vec()),
-            Ok(DnsResponseStatus::ErrorRcode(rcode)) => {
-                last_rcode = Some(rcode);
-                pending.remove(&peer);
-            }
-            Ok(DnsResponseStatus::Mismatch) | Err(_) => continue,
-        }
-    }
-    if let Some(rcode) = last_rcode {
-        return Err(anyhow!("DNS query failed for {name} with RCODE {rcode}"));
-    }
-    Err(anyhow!("DNS query timed out for {}", name))
-}
-
-async fn receive<'a>(
-    socket: Option<&UdpSocket>,
-    buf: &'a mut [u8],
-) -> std::io::Result<(SocketAddr, &'a [u8])> {
-    let Some(socket) = socket else {
-        return std::future::pending().await;
-    };
-    let (len, peer) = socket.recv_from(buf).await?;
-    Ok((peer, &buf[..len]))
+    Err(last_error.unwrap_or_else(|| anyhow!("no DNS nameservers configured")))
 }
 
 async fn query_raw_dns_tcp(
@@ -165,7 +123,7 @@ async fn query_raw_dns_tcp(
                 "DNS TCP query failed for {name} with RCODE {rcode}"
             ));
         }
-        DnsResponseStatus::Mismatch => {}
+        DnsResponseStatus::Truncated | DnsResponseStatus::Mismatch => {}
     }
     Err(anyhow!("DNS TCP response did not match query for {}", name))
 }

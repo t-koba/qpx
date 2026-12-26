@@ -469,9 +469,9 @@ async fn query_dns_https_records(
 mod parser;
 mod query;
 use self::parser::{
-    DnsARecord, DnsHttpsRecord, DnsResponseStatus, DnsSrvRecord, dns_response_is_truncated_match,
-    dns_response_query_status, encode_dns_name as encode_dns_name_inner, normalize_dns_name,
-    parse_address_records, parse_https_records, parse_srv_records,
+    DnsARecord, DnsHttpsRecord, DnsResponseStatus, DnsSrvRecord, dns_response_query_status,
+    encode_dns_name as encode_dns_name_inner, normalize_dns_name, parse_address_records,
+    parse_https_records, parse_srv_records,
 };
 #[cfg(test)]
 pub(super) use self::parser::{dns_response_matches_query, encode_dns_name, parse_dns_name};

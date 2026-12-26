@@ -77,21 +77,6 @@ async fn spawn_fake_dns_ipv6_server(
     Ok((addr, task))
 }
 
-async fn spawn_fake_dns_rcode_server(rcode: u8) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
-    let socket = UdpSocket::bind("127.0.0.1:0").await?;
-    let addr = socket.local_addr()?;
-    let task = tokio::spawn(async move {
-        let mut buf = [0u8; 2048];
-        loop {
-            let (n, peer) = socket.recv_from(&mut buf).await?;
-            let mut response = build_test_dns_response(&buf[..n], &HashMap::new())?;
-            response[3] = (response[3] & 0xf0) | (rcode & 0x0f);
-            socket.send_to(response.as_slice(), peer).await?;
-        }
-    });
-    Ok((addr, task))
-}
-
 async fn spawn_fake_dns_server_with_failing_qtypes(
     answers: HashMap<(String, u16), Vec<TestDnsRecord>>,
     failing_qtypes: Vec<u16>,

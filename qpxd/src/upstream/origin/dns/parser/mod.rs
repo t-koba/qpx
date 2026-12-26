@@ -49,6 +49,7 @@ pub(in crate::upstream::origin) fn dns_response_matches_query(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DnsResponseStatus {
     Mismatch,
+    Truncated,
     Success,
     ErrorRcode(u8),
 }
@@ -67,7 +68,7 @@ pub(super) fn dns_response_query_status(
         return Ok(DnsResponseStatus::Mismatch);
     }
     let flags = u16::from_be_bytes([response[2], response[3]]);
-    if flags & 0x8000 == 0 || flags & 0x0200 != 0 || flags & 0x7800 != 0 {
+    if flags & 0x8000 == 0 || flags & 0x7800 != 0 {
         return Ok(DnsResponseStatus::Mismatch);
     }
     let qdcount = u16::from_be_bytes([response[4], response[5]]);
@@ -86,45 +87,14 @@ pub(super) fn dns_response_query_status(
     {
         return Ok(DnsResponseStatus::Mismatch);
     }
+    if flags & 0x0200 != 0 {
+        return Ok(DnsResponseStatus::Truncated);
+    }
     let rcode = (flags & 0x000f) as u8;
     match rcode {
         0 | 3 => Ok(DnsResponseStatus::Success),
         other => Ok(DnsResponseStatus::ErrorRcode(other)),
     }
-}
-
-pub(super) fn dns_response_is_truncated_match(
-    response: &[u8],
-    expected_id: u16,
-    expected_name: &str,
-    expected_qtype: u16,
-) -> Result<bool> {
-    if response.len() < 12 {
-        return Ok(false);
-    }
-    let id = u16::from_be_bytes([response[0], response[1]]);
-    if id != expected_id {
-        return Ok(false);
-    }
-    let flags = u16::from_be_bytes([response[2], response[3]]);
-    if flags & 0x8000 == 0 || flags & 0x0200 == 0 || flags & 0x7800 != 0 {
-        return Ok(false);
-    }
-    let qdcount = u16::from_be_bytes([response[4], response[5]]);
-    if qdcount != 1 {
-        return Ok(false);
-    }
-    let (question_name, next) = parse_dns_name(response, 12)?;
-    if next + 4 > response.len() {
-        return Ok(false);
-    }
-    let qtype = u16::from_be_bytes([response[next], response[next + 1]]);
-    let qclass = u16::from_be_bytes([response[next + 2], response[next + 3]]);
-    Ok(
-        normalize_dns_name(question_name.as_str()) == normalize_dns_name(expected_name)
-            && qtype == expected_qtype
-            && qclass == DNS_CLASS_IN,
-    )
 }
 
 pub(super) fn normalize_dns_name(name: &str) -> String {
