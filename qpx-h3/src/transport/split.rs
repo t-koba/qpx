@@ -104,13 +104,10 @@ pub struct RequestRecvStream {
     pub(super) max_non_data_frame_payload_bytes: usize,
     pub(super) max_field_section_bytes: usize,
     pub(super) max_request_body_bytes: Option<usize>,
-    pub(super) declared_request_body_bytes: Option<u64>,
-    pub(super) received_request_body_bytes: usize,
-    pub(super) receives_response_body: bool,
-    pub(super) response_head_request: bool,
+    pub(super) declared_body_bytes: Option<u64>,
+    pub(super) received_body_bytes: usize,
+    pub(super) client_method: Option<http::Method>,
     pub(super) response_head_received: bool,
-    pub(super) declared_response_body_bytes: Option<u64>,
-    pub(super) received_response_body_bytes: usize,
     pub(super) pending_data_frame_bytes: usize,
     pub(super) pending_trailers: Option<http::HeaderMap>,
     pub(super) closed: bool,
@@ -160,6 +157,9 @@ impl RequestRecvStream {
     }
 
     pub(super) async fn recv_response_head(&mut self) -> Result<Option<http::Response<()>>> {
+        if self.response_head_received {
+            return Err(anyhow!("not expecting HTTP/3 response headers").into());
+        }
         loop {
             let Some((ty, len)) = self.read_next_frame_header().await? else {
                 self.closed = true;
@@ -182,7 +182,7 @@ impl RequestRecvStream {
                 }
                 continue;
             }
-            let decoded = match self
+            let mut decoded = match self
                 .qpack
                 .decode_response_head_from_reader(
                     self.stream_id,
@@ -201,10 +201,19 @@ impl RequestRecvStream {
                     return Err(anyhow!(err.to_string()).into());
                 }
             };
-            self.response_head_received = true;
-            self.declared_response_body_bytes =
-                declared_response_body_length(&decoded.response, self.response_head_request)?;
-            self.received_response_body_bytes = 0;
+            let method = self
+                .client_method
+                .as_ref()
+                .ok_or_else(|| anyhow!("missing HTTP/3 request method"))?;
+            self.declared_body_bytes =
+                match declared_response_body_length(&mut decoded.response, method) {
+                    Ok(length) => length,
+                    Err(err) => {
+                        stop_recv_stream(&mut self.recv, H3_MESSAGE_ERROR);
+                        return Err(err);
+                    }
+                };
+            self.response_head_received = !decoded.response.status().is_informational();
             return Ok(Some(decoded.response));
         }
     }
@@ -339,25 +348,34 @@ impl RequestRecvStream {
     }
 
     fn enforce_received_data_frame_len(&mut self, len: usize) -> Result<()> {
-        super::enforce_received_data_frame_len(
-            self.receives_response_body,
-            self.response_head_received,
+        if self.client_method.is_some() && !self.response_head_received {
+            return Err(
+                anyhow!("HTTP/3 response DATA cannot be received before response HEADERS").into(),
+            );
+        }
+        let direction = self.message_name();
+        super::enforce_body_frame(
             self.max_request_body_bytes,
-            self.declared_request_body_bytes,
-            &mut self.received_request_body_bytes,
-            self.declared_response_body_bytes,
-            &mut self.received_response_body_bytes,
+            self.declared_body_bytes,
+            &mut self.received_body_bytes,
             len,
+            direction,
         )
     }
 
-    pub(super) fn enforce_received_content_length_complete(&self) -> Result<()> {
-        super::enforce_received_content_length_complete(
-            self.receives_response_body,
-            self.declared_request_body_bytes,
-            self.received_request_body_bytes,
-            self.declared_response_body_bytes,
-            self.received_response_body_bytes,
+    fn message_name(&self) -> &'static str {
+        if self.client_method.is_some() {
+            "response"
+        } else {
+            "request"
+        }
+    }
+
+    fn enforce_received_content_length_complete(&self) -> Result<()> {
+        super::enforce_body_content_length_complete(
+            self.declared_body_bytes,
+            self.received_body_bytes,
+            self.message_name(),
         )
     }
 

@@ -902,3 +902,34 @@ async fn session_releases_inflight_stream_slot_on_drop_and_failed_open() -> anyh
     let _ = task.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn successful_connect_length_does_not_limit_tunnel_data() -> anyhow::Result<()> {
+    let response = http::Response::builder()
+        .status(200)
+        .header("content-length", "0")
+        .body(())?;
+    let head = crate::qpack::encode_response_head(&response);
+    let mut frames = Vec::new();
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, head.len(), &head);
+    append_frame_with_declared_len(&mut frames, FRAME_DATA, 1, b"x");
+    let (session, server_task) = raw_response_session(frames).await?;
+    let request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri("localhost:443")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    let stream = &mut exchange.request_stream;
+    stream.finish().await?;
+    let head = timeout(TEST_TIMEOUT, stream.recv_response_head())
+        .await??
+        .unwrap();
+    assert!(!head.headers().contains_key("content-length"));
+    assert_eq!(
+        timeout(TEST_TIMEOUT, stream.recv_data()).await??.as_deref(),
+        Some(&b"x"[..])
+    );
+    assert!(timeout(TEST_TIMEOUT, stream.recv_data()).await??.is_none());
+    server_task.abort();
+    Ok(())
+}

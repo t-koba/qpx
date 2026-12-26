@@ -294,73 +294,22 @@ fn enforce_body_content_length_complete(
     }
     Ok(())
 }
-#[allow(clippy::too_many_arguments)]
-pub(super) fn enforce_received_data_frame_len(
-    receives_response_body: bool,
-    response_head_received: bool,
-    max_request_body_bytes: Option<usize>,
-    declared_request_body_bytes: Option<u64>,
-    received_request_body_bytes: &mut usize,
-    declared_response_body_bytes: Option<u64>,
-    received_response_body_bytes: &mut usize,
-    len: usize,
-) -> Result<()> {
-    if receives_response_body {
-        if !response_head_received {
-            return Err(
-                anyhow!("HTTP/3 response DATA cannot be received before response HEADERS").into(),
-            );
-        }
-        enforce_body_frame(
-            None,
-            declared_response_body_bytes,
-            received_response_body_bytes,
-            len,
-            "response",
-        )
-    } else {
-        enforce_body_frame(
-            max_request_body_bytes,
-            declared_request_body_bytes,
-            received_request_body_bytes,
-            len,
-            "request",
-        )
-    }
-}
-
-pub(super) fn enforce_received_content_length_complete(
-    receives_response_body: bool,
-    declared_request_body_bytes: Option<u64>,
-    received_request_body_bytes: usize,
-    declared_response_body_bytes: Option<u64>,
-    received_response_body_bytes: usize,
-) -> Result<()> {
-    if receives_response_body {
-        enforce_body_content_length_complete(
-            declared_response_body_bytes,
-            received_response_body_bytes,
-            "response",
-        )
-    } else {
-        enforce_body_content_length_complete(
-            declared_request_body_bytes,
-            received_request_body_bytes,
-            "request",
-        )
-    }
-}
-
 fn declared_response_body_length(
-    response: &http::Response<()>,
-    head_request: bool,
+    response: &mut http::Response<()>,
+    request_method: &http::Method,
 ) -> Result<Option<u64>> {
+    let status = response.status();
+    if *request_method == http::Method::CONNECT && status.is_success() {
+        // RFC 9110 §9.3.6: DATA carries tunnel traffic, not response content.
+        response.headers_mut().remove(http::header::CONTENT_LENGTH);
+        return Ok(None);
+    }
     let declared = crate::response::parse_content_length(response.headers())?;
-    if head_request
-        || response.status().is_informational()
-        || response.status() == http::StatusCode::NO_CONTENT
-        || response.status() == http::StatusCode::RESET_CONTENT
-        || response.status() == http::StatusCode::NOT_MODIFIED
+    if status == http::StatusCode::RESET_CONTENT && declared.is_some_and(|length| length != 0) {
+        return Err(anyhow!("HTTP/3 upstream 205 response has nonzero Content-Length").into());
+    }
+    if *request_method == http::Method::HEAD
+        || qpx_http::protocol::semantics::response_status_has_no_body(status, false)
     {
         Ok(Some(0))
     } else {

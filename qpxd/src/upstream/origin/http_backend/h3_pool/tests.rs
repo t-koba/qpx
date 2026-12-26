@@ -3,13 +3,7 @@ use crate::upstream::origin::http_backend::h3_pool::alt_svc::{
     MAX_H3_ALT_SVC_MAX_AGE, alt_svc_effective_remaining, alt_svc_response_age,
     cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint, record_h3_alt_svc,
 };
-use crate::upstream::origin::http_backend::h3_pool::response::{
-    declared_h3_response_body_length, enforce_h3_body_content_length_complete,
-    record_h3_body_content_length,
-};
 use crate::upstream::origin::http_backend::h3_pool::*;
-use hyper::StatusCode;
-use qpx_core::http_message::Response as OwnerResponse;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -154,102 +148,6 @@ fn alt_svc_h3_auto_upgrade_only_uses_definitely_empty_safe_requests() {
             .expect("request"),
     );
     assert!(!request_can_use_alt_svc_h3(&post));
-}
-
-#[test]
-fn h3_upstream_body_content_length_rejects_overflow_before_exposure() {
-    let mut received = 0;
-    record_h3_body_content_length(Some(5), &mut received, 5, "response")
-        .expect("exact first frame");
-    let err = record_h3_body_content_length(Some(5), &mut received, 1, "response")
-        .expect_err("extra response body bytes must be rejected");
-    assert!(err.to_string().contains("exceeds Content-Length"));
-}
-
-#[test]
-fn h3_upstream_body_content_length_rejects_underflow_on_completion() {
-    enforce_h3_body_content_length_complete(Some(5), 5, "response").expect("complete body");
-    let err = enforce_h3_body_content_length_complete(Some(5), 4, "response")
-        .expect_err("short response body must be rejected");
-    assert!(err.to_string().contains("length mismatch"));
-}
-
-fn owned_h3_response_head(status: StatusCode, headers: &http::HeaderMap) -> OwnerResponse<()> {
-    let mut response = ::http::Response::new(());
-    *response.status_mut() = status;
-    *response.headers_mut() = headers.clone();
-    OwnerResponse::from_http(response)
-}
-
-#[test]
-fn h3_upstream_response_head_and_no_body_statuses_expect_zero_data() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert(http::header::CONTENT_LENGTH, "10".parse().unwrap());
-
-    assert_eq!(
-        declared_h3_response_body_length(
-            &http::Method::HEAD,
-            &owned_h3_response_head(StatusCode::OK, &headers),
-        )
-        .expect("declared"),
-        Some(0)
-    );
-    assert_eq!(
-        declared_h3_response_body_length(
-            &http::Method::GET,
-            &owned_h3_response_head(StatusCode::NOT_MODIFIED, &headers),
-        )
-        .expect("declared"),
-        Some(0)
-    );
-    let mut reset_content_headers = http::HeaderMap::new();
-    reset_content_headers.insert(
-        http::header::CONTENT_LENGTH,
-        http::HeaderValue::from_static("0"),
-    );
-    assert_eq!(
-        declared_h3_response_body_length(
-            &http::Method::GET,
-            &owned_h3_response_head(StatusCode::RESET_CONTENT, &reset_content_headers),
-        )
-        .expect("zero-length 205"),
-        Some(0)
-    );
-
-    let err = declared_h3_response_body_length(
-        &http::Method::GET,
-        &owned_h3_response_head(StatusCode::RESET_CONTENT, &headers),
-    )
-    .expect_err("nonzero 205 Content-Length must be rejected");
-    assert!(err.to_string().contains("nonzero Content-Length"));
-    assert_eq!(
-        declared_h3_response_body_length(
-            &http::Method::GET,
-            &owned_h3_response_head(StatusCode::OK, &headers),
-        )
-        .expect("declared"),
-        Some(10)
-    );
-    // RFC 9110 section 9.3.6: successful CONNECT responses ignore
-    // Content-Length entirely, so it cannot trip the 205 restriction.
-    for status in [StatusCode::OK, StatusCode::RESET_CONTENT] {
-        assert_eq!(
-            declared_h3_response_body_length(
-                &http::Method::CONNECT,
-                &owned_h3_response_head(status, &headers),
-            )
-            .expect("successful CONNECT ignores Content-Length"),
-            Some(0)
-        );
-    }
-    assert_eq!(
-        declared_h3_response_body_length(
-            &http::Method::CONNECT,
-            &owned_h3_response_head(StatusCode::BAD_GATEWAY, &headers),
-        )
-        .expect("declared for unsuccessful CONNECT"),
-        Some(10)
-    );
 }
 
 fn alt_svc_test_origin(suffix: &str) -> OriginEndpoint {

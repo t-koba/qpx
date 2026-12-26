@@ -216,7 +216,6 @@ pub(super) async fn proxy_h3_origin(
     options: HttpOriginOptions<'_>,
 ) -> Result<crate::upstream::raw_http1::Http1ResponseWithInterim> {
     let timeout_dur = options.timeout;
-    let request_method = req.method().clone();
     let host_authority = origin.host_header_authority(origin.default_port_hint())?;
     let key = origin_key(origin, trust, verify_upstream_cert)?;
     let inflight_guard = pool.acquire(key, trust, timeout_dur).await?;
@@ -237,7 +236,6 @@ pub(super) async fn proxy_h3_origin(
     let upstream_cert = Some(pooled.upstream_cert.clone());
     let response = h3_response_to_owner(
         response,
-        &request_method,
         req_recv,
         inflight_guard,
         options.response_body_read_timeout,

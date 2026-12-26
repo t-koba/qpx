@@ -47,25 +47,30 @@ fn response_content_length_excess_is_rejected_before_payload_exposure() {
 }
 
 #[test]
-fn no_body_response_declares_zero_received_length() {
-    let response = http::Response::builder()
-        .status(http::StatusCode::NO_CONTENT)
-        .header(http::header::CONTENT_LENGTH, "10")
-        .body(())
-        .expect("response");
-    assert_eq!(
-        declared_response_body_length(&response, false).expect("declared"),
-        Some(0)
-    );
-
-    let reset_content = http::Response::builder()
-        .status(http::StatusCode::RESET_CONTENT)
-        .body(())
-        .expect("response");
-    assert_eq!(
-        declared_response_body_length(&reset_content, false).expect("declared"),
-        Some(0)
-    );
+fn response_framing_depends_on_request_method_and_status() {
+    use http::Method;
+    for (method, status, value, expected) in [
+        (Method::GET, 200, "10", Ok(Some(10))),
+        (Method::HEAD, 200, "10", Ok(Some(0))),
+        (Method::GET, 204, "10", Ok(Some(0))),
+        (Method::GET, 304, "10", Ok(Some(0))),
+        (Method::GET, 205, "0", Ok(Some(0))),
+        (Method::GET, 205, "10", Err(())),
+        (Method::CONNECT, 205, "invalid", Ok(None)),
+        (Method::CONNECT, 502, "10", Ok(Some(10))),
+        (Method::CONNECT, 502, "invalid", Err(())),
+    ] {
+        let mut response = http::Response::builder()
+            .status(status)
+            .header("content-length", value)
+            .body(())
+            .unwrap();
+        assert_eq!(
+            declared_response_body_length(&mut response, &method).map_err(|_| ()),
+            expected,
+            "{method} {status}"
+        );
+    }
 }
 
 #[test]
