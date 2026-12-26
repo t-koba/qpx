@@ -1,9 +1,8 @@
 use super::decision_service::apply_connect_decision_service;
-use super::extended::prepare_h2_upstream_connect_request;
 use super::*;
 use crate::http::protocol::l7::finalize_response_with_headers_in_place;
 use crate::tls::TlsClientHelloInfo;
-use http::{Response, StatusCode, Uri};
+use http::{Response, StatusCode};
 use qpx_core::config::{
     ActionConfig, ActionKind, CertificateMatchConfig, Config, IngressEdgeConfig, IngressEdgeMode,
     MatchConfig, RuleConfig, TlsFingerprintMatchConfig,

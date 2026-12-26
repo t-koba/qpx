@@ -1,49 +1,55 @@
 use super::*;
 
-#[test]
-fn prepare_h2_upstream_connect_request_strips_proxy_auth_and_adds_via() {
-    use qpx_core::http_message::{Headers, OrdinaryHeaderName};
+use crate::forward::request::{prepare_extended_connect_request, resolve_extended_proxy};
 
-    let uri: Uri = "https://example.com:443/chat".parse().expect("uri");
+#[test]
+fn extended_connect_only_sends_next_hop_credentials() -> anyhow::Result<()> {
+    use qpx_core::http_message::OrdinaryHeaderName;
+    let runtime = connect_runtime();
+    let action = ActionConfig {
+        kind: ActionKind::Proxy,
+        upstream: Some("https://a%40b@proxy.test".into()),
+        local_response: None,
+    };
+    let proxy = resolve_extended_proxy(&action, &runtime.state(), "forward")?;
+    let uri = "https://example.com:443/chat".parse()?;
     let mut headers = Headers::new();
+    let auth = OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION)?;
+    let connection = OrdinaryHeaderName::try_from(http::header::CONNECTION)?;
+    headers.insert(auth.clone(), http::HeaderValue::from_static("client"));
     headers.insert(
-        OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION).expect("ordinary"),
-        http::HeaderValue::from_static("Basic abc"),
-    );
-    headers.insert(
-        OrdinaryHeaderName::try_from(http::header::CONNECTION).expect("ordinary"),
+        connection.clone(),
         http::HeaderValue::from_static("keep-alive"),
     );
-
-    let normalized = prepare_h2_upstream_connect_request(&uri, &headers, "qpx")
-        .expect("prepared CONNECT request");
-    assert_eq!(normalized.method(), http::Method::CONNECT);
-    assert_eq!(normalized.version(), http::Version::HTTP_2);
-    let normalized = normalized.headers();
-    assert!(
-        normalized
-            .get(
-                &OrdinaryHeaderName::try_from(http::header::PROXY_AUTHORIZATION).expect("ordinary")
-            )
-            .is_none()
-    );
-    assert!(
-        normalized
-            .get(&OrdinaryHeaderName::try_from(http::header::CONNECTION).expect("ordinary"))
-            .is_none()
-    );
-    assert_eq!(
-        normalized
-            .get(&OrdinaryHeaderName::try_from(http::header::VIA).expect("ordinary"))
-            .and_then(|value| value.to_str().ok()),
-        Some("2 qpx")
-    );
-    assert_eq!(
-        normalized
-            .get(&OrdinaryHeaderName::try_from(http::header::HOST).expect("ordinary"))
-            .and_then(|value| value.to_str().ok()),
-        Some("example.com:443")
-    );
+    for (version, via) in [
+        (http::Version::HTTP_2, "2 qpx"),
+        (http::Version::HTTP_3, "3 qpx"),
+    ] {
+        let prepare =
+            |proxy| prepare_extended_connect_request(&uri, &headers, "qpx", version, proxy);
+        assert!(prepare(None).headers().get(&auth).is_none());
+        let request = prepare(proxy.as_ref());
+        assert_eq!(request.method(), http::Method::CONNECT);
+        assert_eq!(request.version(), version);
+        let fields = request.headers();
+        assert!(fields.get(&connection).is_none());
+        let value = fields.get(&auth).expect("next hop authorization");
+        assert!(value.is_sensitive());
+        assert_eq!(value, "Basic YUBiOg==");
+        assert_eq!(
+            fields
+                .get(&OrdinaryHeaderName::try_from(http::header::VIA)?)
+                .unwrap(),
+            via
+        );
+        assert_eq!(
+            fields
+                .get(&OrdinaryHeaderName::try_from(http::header::HOST)?)
+                .unwrap(),
+            "example.com:443"
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -185,7 +191,7 @@ async fn extended_proxy_uses_discovered_address_and_holds_capacity() -> anyhow::
     config.upstreams = serde_yaml::from_str(&format!(
         r#"
 - name: chain
-  url: https://proxy.invalid
+  url: https://a@proxy.invalid
   discovery: {{nameservers: ["{resolver}"], port: 8443}}
   resilience: {{max_upstream_concurrency: 1}}
 "#
@@ -196,8 +202,7 @@ async fn extended_proxy_uses_discovered_address_and_holds_capacity() -> anyhow::
         upstream: Some("chain".into()),
         local_response: None,
     };
-    let select =
-        || crate::forward::request::resolve_extended_proxy(&action, &runtime.state(), "forward");
+    let select = || resolve_extended_proxy(&action, &runtime.state(), "forward");
     let proxy = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(Some(proxy)) = select() {
@@ -209,7 +214,16 @@ async fn extended_proxy_uses_discovered_address_and_holds_capacity() -> anyhow::
     .await?;
     server.abort();
     assert_eq!(proxy.address, Some("127.0.0.1:8443".parse()?));
-    assert_eq!(proxy.url, "https://proxy.invalid");
+    let request = prepare_extended_connect_request(
+        &"https://origin.test/".parse()?,
+        &Headers::new(),
+        "qpx",
+        http::Version::HTTP_2,
+        Some(&proxy),
+    );
+    assert!(
+        request.into_http_for_codec()?.headers()[http::header::PROXY_AUTHORIZATION].is_sensitive()
+    );
     assert!(select().is_err());
     drop(proxy);
     assert!(select()?.is_some());

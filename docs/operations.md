@@ -193,7 +193,10 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   waiting for admission does not count against the proxy's health. Discovery
   and reloads retain shared admission for overlapping endpoints; idle proxy
   senders retire with the last endpoint or request using that slot.
-  For HTTP/1 proxy chaining, qpx decodes URL userinfo once for Basic authentication.
+  For proxy chaining, including HTTP/2 and HTTP/3 extended CONNECT, qpx
+  replaces client proxy credentials with the configured next hop's Basic
+  authorization, if any. URL userinfo is decoded once and excluded from
+  the CONNECT-UDP request authority, including for URI templates.
   Encode a literal percent sign as `%25`; `+` remains a plus. A colon is valid in
   the password only, and neither field may contain ASCII controls. Use an HTTPS
   proxy to protect the credentials in transit.

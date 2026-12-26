@@ -161,6 +161,36 @@ impl ExtendedProxy {
     }
 }
 
+pub(in crate::forward) fn prepare_extended_connect_request(
+    uri: &http::Uri,
+    headers: &qpx_core::http_message::Headers,
+    proxy_name: &str,
+    version: http::Version,
+    upstream: Option<&ExtendedProxy>,
+) -> OwnerRequest<()> {
+    let mut request = OwnerRequest::new(Body::empty());
+    *request.method_mut() = Method::CONNECT;
+    *request.uri_mut() = uri.clone();
+    *request.version_mut() = version;
+    *request.headers_mut() = headers.clone();
+    crate::http::protocol::l7::prepare_request_with_headers_in_place(
+        &mut request,
+        proxy_name,
+        None,
+        false,
+    );
+    // Only after removing client hop fields, install credentials for the
+    // selected transport peer, never for the authority inside the tunnel.
+    let authorization = upstream
+        .and_then(|proxy| proxy.selected.as_ref())
+        .and_then(|selected| selected.endpoint().proxy_authorization.as_ref());
+    crate::http::protocol::header_control::set_proxy_authorization_header(
+        request.headers_mut(),
+        authorization,
+    );
+    request.map_body(|_| ())
+}
+
 pub(crate) fn resolve_extended_proxy(
     action: &qpx_core::config::ActionConfig,
     state: &crate::runtime::RuntimeState,
@@ -172,7 +202,14 @@ pub(crate) fn resolve_extended_proxy(
         .ok_or_else(|| anyhow!("listener not found"))?;
     let (url, selected) = match proxy_reference(action, listener.upstream_proxy.as_deref())? {
         None => return Ok(None),
-        Some(ProxyReference::Literal(url)) => (url.into_owned(), None),
+        Some(ProxyReference::Literal(url)) => {
+            // Literal proxies have no cluster to supply their hop credentials.
+            let selected = url
+                .contains('@')
+                .then(|| crate::upstream::pool::ResolvedUpstreamProxy::direct(&url))
+                .transpose()?;
+            (url.into_owned(), selected)
+        }
         Some(ProxyReference::Named(name)) => {
             let cfg = state
                 .resources

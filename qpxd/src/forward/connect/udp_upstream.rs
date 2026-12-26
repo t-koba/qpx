@@ -17,33 +17,13 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
     target_host: &str,
     target_port: u16,
 ) -> Result<(String, u16, http::Uri)> {
-    if upstream.contains('{') || upstream.contains('}') {
-        let (scheme, authority, path_query_tmpl) = split_uri_template(upstream)?;
-        match scheme {
-            "https" | "h3" => {}
-            _ => {
-                return Err(anyhow!(
-                    "CONNECT-UDP upstream URI template requires https/h3 scheme"
-                ));
-            }
-        }
-        let (connect_host, connect_port) =
-            qpx_http::protocol::address::parse_authority_host_port(authority, 443)
-                .ok_or_else(|| anyhow!("invalid CONNECT-UDP upstream authority"))?;
-        let request_scheme = if scheme == "h3" { "https" } else { scheme };
-        let path_and_query = UriTemplate::parse(path_query_tmpl)?.expand(|name| match name {
-            "target_host" => Some(target_host.to_string()),
-            "target_port" => Some(target_port.to_string()),
-            _ => None,
-        })?;
-        let uri = http::Uri::builder()
-            .scheme(request_scheme)
-            .authority(authority)
-            .path_and_query(path_and_query.as_str())
-            .build()?;
-        return Ok((connect_host, connect_port, uri));
-    }
-
+    // Parse the peer exactly as for a non-template proxy URL. Expand only
+    // the original path/query, since URL serialization escapes braces.
+    let template = if upstream.contains('{') || upstream.contains('}') {
+        Some(template_path(upstream)?)
+    } else {
+        None
+    };
     let (host, port) = if upstream.contains("://") {
         let parsed = Url::parse(upstream)?;
         if !matches!(parsed.scheme(), "https" | "h3") {
@@ -51,7 +31,7 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
                 "CONNECT-UDP upstream chain requires https/h3 proxy URL"
             ));
         }
-        if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() {
+        if template.is_none() && (!matches!(parsed.path(), "" | "/") || parsed.query().is_some()) {
             return Err(anyhow!(
                 "CONNECT-UDP upstream URL must be a URI template when it includes path/query"
             ));
@@ -69,30 +49,36 @@ pub(in crate::forward) fn build_upstream_connect_udp_uri(
     } else {
         qpx_http::protocol::address::format_authority_host_port(&host, port)
     };
-    let encoded_host = utf8_percent_encode(target_host, TARGET_HOST_ENCODE_SET);
+    let path_and_query = if let Some(template) = template {
+        UriTemplate::parse(template)?.expand(|name| match name {
+            "target_host" => Some(target_host.to_string()),
+            "target_port" => Some(target_port.to_string()),
+            _ => None,
+        })?
+    } else {
+        let encoded_host = utf8_percent_encode(target_host, TARGET_HOST_ENCODE_SET);
+        format!("/.well-known/masque/udp/{encoded_host}/{target_port}/")
+    };
     let uri = http::Uri::builder()
         .scheme("https")
         .authority(authority)
-        .path_and_query(format!(
-            "/.well-known/masque/udp/{encoded_host}/{target_port}/"
-        ))
+        .path_and_query(path_and_query)
         .build()?;
     Ok((host, port, uri))
 }
 
-fn split_uri_template(template: &str) -> Result<(&str, &str, &str)> {
+fn template_path(template: &str) -> Result<&str> {
     let scheme_end = template
         .find("://")
         .ok_or_else(|| anyhow!("CONNECT-UDP upstream URI template must be absolute"))?;
-    let scheme = &template[..scheme_end];
     let rest = &template[scheme_end + 3..];
     let slash = rest
         .find('/')
         .ok_or_else(|| anyhow!("CONNECT-UDP upstream URI template must include a path"))?;
     let authority = &rest[..slash];
-    if authority.is_empty() {
+    if authority.is_empty() || authority.contains(['?', '#', '\\']) {
         return Err(anyhow!(
-            "CONNECT-UDP upstream URI template authority is empty"
+            "CONNECT-UDP upstream URI template has invalid authority"
         ));
     }
     if authority.contains('{') || authority.contains('}') {
@@ -100,7 +86,7 @@ fn split_uri_template(template: &str) -> Result<(&str, &str, &str)> {
             "CONNECT-UDP upstream URI template must not contain variables in authority"
         ));
     }
-    Ok((scheme, authority, &rest[slash..]))
+    Ok(&rest[slash..])
 }
 
 #[cfg(test)]
@@ -139,7 +125,7 @@ mod tests {
     #[test]
     fn build_upstream_connect_udp_uri_supports_rfc6570_operators() {
         let (host, port, uri) = build_upstream_connect_udp_uri(
-            "https://proxy.example/masque{/target_host}{;target_port}{?target_host,target_port}",
+            "https://a%40b@proxy.example/masque{/target_host}{;target_port}{?target_host,target_port}",
             "2001:db8::42",
             8443,
         )

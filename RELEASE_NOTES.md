@@ -49,7 +49,8 @@
   falling back to system DNS. Named HTTP(S) proxy chains now use discovery for
   extended CONNECT, including CONNECT-UDP. HTTP/3 certificate verification
   exceptions match the proxy host, not the target inside a chained tunnel.
-  HTTP/1 proxy chaining now decodes percent escapes in Basic credentials once.
+  HTTP/2 and HTTP/3 extended CONNECT now use the configured proxy's Basic
+  credentials, never the client's. Proxy chaining decodes percent escapes once.
   Encode literal percent signs as `%25`. Configuration rejects control characters
   and colons in user IDs, and control characters in passwords.
   Ordinary HTTP/1 proxy requests and background refreshes now share the configured

@@ -1,8 +1,6 @@
-use crate::http::codec::h2::{
-    http_uri_to_http1_uri, recv_h2_response_with_interim, tuned_h2_client_builder,
-};
-use crate::http::protocol::l7::prepare_request_with_headers_in_place;
-use ::http::{Method, Response as Http1Response, Uri};
+use crate::forward::request::prepare_extended_connect_request;
+use crate::http::codec::h2::{recv_h2_response_with_interim, tuned_h2_client_builder};
+use ::http::{Response as Http1Response, Uri};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use h2::ext::Protocol as H2Protocol;
@@ -61,18 +59,24 @@ pub(super) async fn open_upstream_h2_extended_connect_stream(
         }
         Ok(tls)
     };
-    let mut request = prepare_h2_upstream_connect_request(uri, sanitized_headers, proxy_name)?;
+    let mut request = prepare_extended_connect_request(
+        uri,
+        sanitized_headers,
+        proxy_name,
+        http::Version::HTTP_2,
+        upstream,
+    );
     request.extensions_mut().insert(protocol);
     establish_extended_connect(connect, request, deadline).await
 }
 
 async fn establish_extended_connect(
     connect: impl Future<Output = Result<BoxTlsStream>>,
-    request: Request<Body>,
+    request: Request<()>,
     deadline: Instant,
 ) -> Result<H2ExtendedConnectUpstream> {
     timeout_at(deadline, async {
-        let request = request.map_body(|_| ()).into_http_for_codec()?;
+        let request = request.into_http_for_codec()?;
         let (sender, connection) = tuned_h2_client_builder().handshake(connect.await?).await?;
         let mut connection = Box::pin(connection);
         poll_fn(|cx| match connection.as_mut().poll(cx) {
@@ -111,20 +115,6 @@ async fn establish_extended_connect(
     })
     .await
     .map_err(|_| anyhow!("HTTP/2 extended CONNECT establishment timed out"))?
-}
-
-pub(super) fn prepare_h2_upstream_connect_request(
-    uri: &Uri,
-    headers: &Headers,
-    proxy_name: &str,
-) -> Result<Request<Body>> {
-    let mut request = Request::new(Body::empty());
-    *request.method_mut() = Method::CONNECT;
-    *request.uri_mut() = http_uri_to_http1_uri(uri, "invalid HTTP/2 extended CONNECT uri")?;
-    *request.version_mut() = http::Version::HTTP_2;
-    *request.headers_mut() = headers.clone();
-    prepare_request_with_headers_in_place(&mut request, proxy_name, None, false);
-    Ok(request)
 }
 
 fn parse_h2_extended_connect_upstream(
@@ -346,11 +336,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn extended_connect_setup_and_early_hints_share_one_deadline() -> Result<()> {
         let (client, server) = tokio::io::duplex(4096);
-        let mut request = prepare_h2_upstream_connect_request(
+        let mut request = prepare_extended_connect_request(
             &"https://origin.test/chat".parse()?,
             &Headers::new(),
             "qpx",
-        )?;
+            http::Version::HTTP_2,
+            None,
+        );
         request
             .extensions_mut()
             .insert(H2Protocol::from_static("websocket"));
