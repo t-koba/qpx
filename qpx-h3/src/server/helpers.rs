@@ -1,31 +1,10 @@
 use super::{Protocol, Settings};
 use crate::H3Result as Result;
-use crate::protocol::{FRAME_DATA, FRAME_HEADERS, read_varint, write_frame};
+use crate::protocol::{FRAME_DATA, FRAME_HEADERS, write_frame};
 use crate::qpack::encode_response_head;
 use crate::transport::RequestStreamConfig;
 use anyhow::anyhow;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::timeout;
-
-pub(super) async fn read_known_frame_len(
-    recv: &mut quinn::RecvStream,
-    frame_type: u64,
-    read_timeout: Duration,
-    max_payload_bytes: usize,
-) -> Result<usize> {
-    let len = timeout(read_timeout, read_varint(recv))
-        .await
-        .map_err(|_| anyhow!("timed out reading frame length"))??
-        .ok_or_else(|| anyhow!("truncated frame length"))?;
-    if len > max_payload_bytes as u64 {
-        return Err(anyhow!(
-            "HTTP/3 frame 0x{frame_type:x} payload length {len} exceeds limit {max_payload_bytes}"
-        )
-        .into());
-    }
-    Ok(len as usize)
-}
 
 pub(super) fn field_section_limit(settings: &Settings) -> usize {
     settings.max_field_section_size.min(usize::MAX as u64) as usize

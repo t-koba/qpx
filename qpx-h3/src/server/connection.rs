@@ -1,18 +1,21 @@
 use super::helpers::{
-    abort_stream_with_code, field_section_limit, parse_protocol, read_known_frame_len,
-    request_stream_config, send_simple_response,
+    abort_stream_with_code, field_section_limit, parse_protocol, request_stream_config,
+    send_simple_response,
 };
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, ConnectionClose, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR,
-    H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
+    ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS,
+    H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
     SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
     SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
-    close_quic_connection, discard_frame_payload, parse_priority_fields, read_varint,
+    close_quic_connection, parse_priority_fields,
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
-use crate::transport::{DatagramDispatch, RequestStream, ServerResponseParams};
+use crate::transport::{
+    DatagramDispatch, RequestStream, ServerResponseParams, discard_frame_payload,
+    read_frame_length, read_frame_varint, truncated_frame,
+};
 use anyhow::anyhow;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -123,7 +126,7 @@ pub(super) async fn decode_request_for_admission(
     }
 
     let mut prefetched_first_frame = Some(prefetched_first_frame);
-    loop {
+    let first_len = loop {
         let frame_type = match prefetched_first_frame.take() {
             Some(PrefetchedFrame::Type(frame_type)) => Some(frame_type),
             Some(PrefetchedFrame::End) => None,
@@ -132,7 +135,12 @@ pub(super) async fn decode_request_for_admission(
                 respond_to_request_timeout(&mut send, via_received_by).await?;
                 return Ok(DecodeOutcome::Complete);
             }
-            None => match timeout(ctx.settings.read_timeout, read_varint(&mut recv)).await {
+            None => match timeout(
+                ctx.settings.read_timeout,
+                read_frame_varint(&ctx.connection, &mut recv),
+            )
+            .await
+            {
                 Ok(result) => result?,
                 Err(_) => {
                     ensure_processing_permit!();
@@ -146,9 +154,6 @@ pub(super) async fn decode_request_for_admission(
             send.finish()?;
             return Ok(DecodeOutcome::Complete);
         };
-        if frame_type == FRAME_HEADERS {
-            break;
-        }
         if let Err(close) = crate::protocol::validate_message_stream_frame(
             frame_type,
             crate::protocol::MessagePhase::Head,
@@ -157,30 +162,29 @@ pub(super) async fn decode_request_for_admission(
             close_quic_connection(&ctx.connection, &close);
             return Ok(DecodeOutcome::Complete);
         }
-        let frame_len = match read_known_frame_len(
-            &mut recv,
-            frame_type,
-            ctx.settings.read_timeout,
-            ctx.settings.max_control_frame_payload_bytes,
+        let limit = if frame_type == FRAME_HEADERS {
+            field_section_limit(&ctx.settings)
+        } else {
+            ctx.settings.max_control_frame_payload_bytes
+        };
+        let budget = ctx.settings.read_timeout;
+        let Ok(Ok(len)) = timeout(
+            budget,
+            read_frame_length(&ctx.connection, &mut recv, frame_type, limit),
         )
         .await
-        {
-            Ok(len) => len,
-            Err(err) => {
-                ensure_processing_permit!();
-                warn!(error = ?err, "qpx-h3 rejected malformed leading request frame");
-                abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
-                return Ok(DecodeOutcome::Complete);
-            }
+        else {
+            ensure_processing_permit!();
+            abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
+            return Ok(DecodeOutcome::Complete);
         };
+        if frame_type == FRAME_HEADERS {
+            break len;
+        }
         if !matches!(
             timeout(
-                ctx.settings.read_timeout,
-                discard_frame_payload(
-                    &mut recv,
-                    frame_len as u64,
-                    ctx.settings.max_control_frame_payload_bytes,
-                ),
+                budget,
+                discard_frame_payload(&ctx.connection, &mut recv, budget, len)
             )
             .await,
             Ok(Ok(()))
@@ -189,7 +193,7 @@ pub(super) async fn decode_request_for_admission(
             abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
             return Ok(DecodeOutcome::Complete);
         }
-    }
+    };
     let peer_settings =
         match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
             Ok(settings) => settings,
@@ -199,22 +203,6 @@ pub(super) async fn decode_request_for_admission(
                 return Ok(DecodeOutcome::Complete);
             }
         };
-    let first_len = match read_known_frame_len(
-        &mut recv,
-        FRAME_HEADERS,
-        ctx.settings.read_timeout,
-        field_section_limit(&ctx.settings),
-    )
-    .await
-    {
-        Ok(len) => len,
-        Err(err) => {
-            ensure_processing_permit!();
-            warn!(error = ?err, "qpx-h3 rejected malformed first request frame");
-            abort_stream_with_code(&mut send, &mut recv, H3_FRAME_ERROR).await?;
-            return Ok(DecodeOutcome::Complete);
-        }
-    };
     let stream_id: u64 = send.id().into();
 
     let mut decoded = match ctx
@@ -224,15 +212,11 @@ pub(super) async fn decode_request_for_admission(
     {
         Ok(decoded) => decoded,
         Err(err) => {
+            if err.is_frame_truncated() {
+                return Err(truncated_frame(&ctx.connection, "payload"));
+            }
             ensure_processing_permit!();
             warn!(error = ?err, "qpx-h3 failed to decode request head");
-            if err.is_frame_truncated() {
-                close_quic_connection(
-                    &ctx.connection,
-                    &ConnectionClose::new(H3_FRAME_ERROR, "truncated HTTP/3 HEADERS frame payload"),
-                );
-                return Ok(DecodeOutcome::Complete);
-            }
             abort_stream_with_code(&mut send, &mut recv, err.code()).await?;
             return Ok(DecodeOutcome::Complete);
         }

@@ -219,83 +219,41 @@ impl RequestHandler for RequestBodyUnderflowHandler {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn truncated_request_frame_payload_closes_with_h3_frame_error() -> Result<()> {
-    for frame_type in [FRAME_DATA, 0x21] {
+async fn clean_fin_inside_request_frame_closes_with_h3_frame_error() -> Result<()> {
+    // A blocked QPACK section must still notice truncation.
+    let mut blocked = Vec::new();
+    push_varint(&mut blocked, FRAME_HEADERS);
+    push_varint(&mut blocked, 240 * 1024);
+    encode_header_prefix(&mut blocked, 1, 1);
+    blocked.resize(blocked.len() + 8 * 1024, 0);
+
+    // Before HEADERS, both type and length can be cut short. After HEADERS,
+    // the streaming reader must also distinguish a partial frame from EOF.
+    for (after_head, partial) in [
+        (false, &[0x40][..]),
+        (false, &[FRAME_HEADERS as u8]),
+        (false, &[0x21, 2, 0]),
+        (false, blocked.as_slice()),
+        (true, &[FRAME_DATA as u8, 0x40]),
+        (true, &[FRAME_DATA as u8, 4, 1, 2, 3]),
+        (true, &[0x21, 4, 1, 2, 3]),
+        (true, &[FRAME_HEADERS as u8, 3, 0, 0]),
+    ] {
         let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
         let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
         open_client_control_stream(&connection).await?;
         open_client_qpack_streams(&connection).await?;
-
         let authority = format!("localhost:{}", addr.port());
         let (mut send, _recv) = connection.open_bi().await?;
-        write_frame_raw(
-            &mut send,
-            FRAME_HEADERS,
-            &build_head_request_headers(&authority),
-        )
-        .await?;
-        // The frame declares four payload bytes, then the stream ends after three.
-        send.write_all(&[frame_type as u8, 4, b'a', b'b', b'c'])
-            .await?;
-        send.finish()?;
-
-        let close = timeout(TEST_TIMEOUT, connection.closed()).await?;
-        server_task.abort();
-        let _ = server_task.await;
-        match close {
-            quinn::ConnectionError::ApplicationClosed(reason) => {
-                assert_eq!(u64::from(reason.error_code), H3_FRAME_ERROR);
-            }
-            other => {
-                return Err(anyhow!(
-                    "expected H3_FRAME_ERROR connection close, got {other:?}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn write_frame_with_declared_len(
-    send: &mut quinn::SendStream,
-    frame_type: u64,
-    declared_len: usize,
-    payload: &[u8],
-) -> Result<()> {
-    let mut encoded = Vec::new();
-    push_varint(&mut encoded, frame_type);
-    push_varint(&mut encoded, declared_len as u64);
-    encoded.extend_from_slice(payload);
-    send.write_all(&encoded).await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn truncated_request_headers_payload_closes_with_h3_frame_error() -> Result<()> {
-    for truncate_initial_headers in [true, false] {
-        let (addr, client_config, server_task) = start_server(RequestBodyUnderflowHandler).await?;
-        let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
-        open_client_control_stream(&connection).await?;
-        open_client_qpack_streams(&connection).await?;
-
-        let authority = format!("localhost:{}", addr.port());
-        let (mut send, _recv) = connection.open_bi().await?;
-        if truncate_initial_headers {
-            let mut headers = build_dynamic_request_headers(&authority);
-            headers.truncate(2);
-            headers.resize(2 + 8 * 1024, 0);
-            write_frame_with_declared_len(&mut send, FRAME_HEADERS, 240 * 1024, &headers).await?;
-        } else {
+        if after_head {
             write_frame_raw(
                 &mut send,
                 FRAME_HEADERS,
                 &build_head_request_headers(&authority),
             )
             .await?;
-            // An empty QPACK field section is two bytes; the declared frame
-            // payload has one more byte than the peer sends before clean FIN.
-            write_frame_with_declared_len(&mut send, FRAME_HEADERS, 3, &[0, 0]).await?;
         }
+        send.write_all(partial).await?;
         send.finish()?;
 
         let close = timeout(TEST_TIMEOUT, connection.closed()).await?;

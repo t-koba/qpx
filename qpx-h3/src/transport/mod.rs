@@ -1,5 +1,8 @@
 use crate::H3Result as Result;
-use crate::protocol::{FRAME_DATA, FRAME_HEADERS, H3_MESSAGE_ERROR, write_frame};
+use crate::protocol::{
+    ConnectionClose, FRAME_DATA, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR,
+    close_quic_connection, read_varint, write_frame,
+};
 use anyhow::anyhow;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -118,64 +121,73 @@ pub(super) async fn finish_response(
     Ok(())
 }
 
-/// A frame payload ended before its declared length, or its read otherwise failed.
-#[derive(Debug)]
-pub(super) enum FramePayloadReadError {
-    Truncated,
-    Other(anyhow::Error),
+// RFC 9114 §7.1: a clean FIN inside a frame is a connection error. A
+// RESET_STREAM or local read timeout does not establish truncation.
+pub(crate) fn truncated_frame(
+    connection: &quinn::Connection,
+    part: &'static str,
+) -> crate::H3Error {
+    let close = ConnectionClose::new(H3_FRAME_ERROR, format!("truncated HTTP/3 frame {part}"));
+    close_quic_connection(connection, &close);
+    anyhow!(close.message).into()
 }
 
-/// Discards a frame's payload in bounded chunks.
-pub(super) async fn discard_frame_payload(
+/// None is a clean FIN before the first byte of the integer.
+pub(crate) async fn read_frame_varint(
+    connection: &quinn::Connection,
+    recv: &mut quinn::RecvStream,
+) -> Result<Option<u64>> {
+    match read_varint(recv).await {
+        Err(crate::H3Error::Io(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err(truncated_frame(connection, "header"))
+        }
+        result => result,
+    }
+}
+
+pub(crate) async fn read_frame_length(
+    connection: &quinn::Connection,
+    recv: &mut quinn::RecvStream,
+    ty: u64,
+    limit: usize,
+) -> Result<usize> {
+    let len = read_frame_varint(connection, recv)
+        .await?
+        .ok_or_else(|| truncated_frame(connection, "length"))?;
+    if len > limit as u64 {
+        return Err(
+            anyhow!("HTTP/3 frame 0x{ty:x} payload length {len} exceeds limit {limit}").into(),
+        );
+    }
+    Ok(len as usize)
+}
+
+async fn read_payload_chunk(
+    connection: &quinn::Connection,
     recv: &mut quinn::RecvStream,
     read_timeout: Duration,
-    len: usize,
-) -> std::result::Result<(), FramePayloadReadError> {
-    let mut remaining = len;
+    remaining: &mut usize,
+) -> Result<Bytes> {
+    let want = (*remaining).min(MESSAGE_DATA_CHUNK_BYTES);
+    let chunk = timeout(read_timeout, recv.read_chunk(want, true))
+        .await
+        .map_err(|_| anyhow!("timed out reading HTTP/3 frame payload"))??
+        .filter(|chunk| !chunk.bytes.is_empty())
+        .ok_or_else(|| truncated_frame(connection, "payload"))?;
+    *remaining -= chunk.bytes.len();
+    Ok(chunk.bytes)
+}
+
+pub(crate) async fn discard_frame_payload(
+    connection: &quinn::Connection,
+    recv: &mut quinn::RecvStream,
+    read_timeout: Duration,
+    mut remaining: usize,
+) -> Result<()> {
     while remaining > 0 {
-        let want = remaining.min(8192);
-        let chunk = match timeout(read_timeout, recv.read_chunk(want, true)).await {
-            Err(_) => {
-                return Err(FramePayloadReadError::Other(anyhow!(
-                    "timed out discarding frame payload"
-                )));
-            }
-            Ok(Err(err)) => return Err(FramePayloadReadError::Other(err.into())),
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => return Err(FramePayloadReadError::Truncated),
-        };
-        if chunk.bytes.is_empty() {
-            return Err(FramePayloadReadError::Truncated);
-        }
-        remaining -= chunk.bytes.len();
+        read_payload_chunk(connection, recv, read_timeout, &mut remaining).await?;
     }
     Ok(())
-}
-
-pub(super) async fn read_pending_data_chunk(
-    recv: &mut quinn::RecvStream,
-    read_timeout: Duration,
-    pending_data_frame_bytes: &mut usize,
-) -> std::result::Result<Option<Bytes>, FramePayloadReadError> {
-    if *pending_data_frame_bytes == 0 {
-        return Ok(None);
-    }
-    let want = (*pending_data_frame_bytes).min(MESSAGE_DATA_CHUNK_BYTES);
-    let chunk = match timeout(read_timeout, recv.read_chunk(want, true)).await {
-        Err(_) => {
-            return Err(FramePayloadReadError::Other(anyhow!(
-                "timed out reading DATA frame payload"
-            )));
-        }
-        Ok(Err(err)) => return Err(FramePayloadReadError::Other(err.into())),
-        Ok(Ok(Some(chunk))) => chunk,
-        Ok(Ok(None)) => return Err(FramePayloadReadError::Truncated),
-    };
-    if chunk.bytes.is_empty() {
-        return Err(FramePayloadReadError::Truncated);
-    }
-    *pending_data_frame_bytes = (*pending_data_frame_bytes).saturating_sub(chunk.bytes.len());
-    Ok(Some(chunk.bytes))
 }
 
 /// Writes one HEADERS frame.

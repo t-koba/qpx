@@ -334,7 +334,7 @@ pub async fn serve_connection<H: RequestHandler>(
         tokio::spawn(async move {
             let first_frame = match tokio::time::timeout(
                 decode_ctx.settings.read_timeout,
-                crate::protocol::read_varint(&mut recv),
+                crate::transport::read_frame_varint(&decode_ctx.connection, &mut recv),
             )
             .await
             {
