@@ -118,14 +118,14 @@ pub fn conditional_not_modified(
     }
 
     if !req.if_none_match.is_empty() {
-        if req.if_none_match.iter().any(|tag| tag == "*") {
+        if req.if_none_match.iter().any(|tag| tag == b"*") {
             return true;
         }
         if let Some(etag) = envelope.etag()
             && req
                 .if_none_match
                 .iter()
-                .any(|candidate| weak_etag_eq(candidate, etag))
+                .any(|candidate| weak_etag_eq(candidate, etag.as_bytes()))
         {
             return true;
         }
@@ -183,41 +183,8 @@ pub fn active_range<'a>(
     Some(range)
 }
 
-pub fn parse_if_none_match(headers: &OwnedHeaders) -> Vec<String> {
-    parse_entity_tag_list(headers, "if-none-match")
-}
-
-pub fn parse_entity_tag_list(headers: &OwnedHeaders, name: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for value in headers.get_all(&ord(name)) {
-        let Ok(raw) = value.to_str() else {
-            continue;
-        };
-        let mut start = 0;
-        let mut quoted = false;
-        for (index, character) in raw.char_indices() {
-            match character {
-                '"' => quoted = !quoted,
-                ',' if !quoted => {
-                    let token = raw[start..index].trim();
-                    if !token.is_empty() {
-                        out.push(token.to_string());
-                    }
-                    start = index + 1;
-                }
-                _ => {}
-            }
-        }
-        let token = raw[start..].trim();
-        if !token.is_empty() {
-            out.push(token.to_string());
-        }
-    }
-    out
-}
-
 fn if_match_succeeds(req: &RequestDirectives, envelope: &CachedResponseEnvelope) -> bool {
-    if req.if_match.iter().any(|tag| tag == "*") {
+    if req.if_match.iter().any(|tag| tag == b"*") {
         return true;
     }
     let Some(etag) = envelope.etag() else {
@@ -225,28 +192,28 @@ fn if_match_succeeds(req: &RequestDirectives, envelope: &CachedResponseEnvelope)
     };
     req.if_match
         .iter()
-        .any(|candidate| strong_etag_eq(candidate, etag))
+        .any(|candidate| strong_etag_eq(candidate, etag.as_bytes()))
 }
 
-fn weak_etag_eq(lhs: &str, rhs: &str) -> bool {
-    fn normalize(tag: &str) -> &str {
-        let tag = tag.trim();
-        tag.strip_prefix("W/").unwrap_or(tag)
+fn weak_etag_eq(lhs: &[u8], rhs: &[u8]) -> bool {
+    fn normalize(tag: &[u8]) -> &[u8] {
+        let tag = tag.trim_ascii();
+        tag.strip_prefix(b"W/").unwrap_or(tag)
     }
     normalize(lhs) == normalize(rhs)
 }
 
-fn strong_etag_eq(lhs: &str, rhs: &str) -> bool {
-    let lhs = lhs.trim();
-    let rhs = rhs.trim();
-    !lhs.starts_with("W/") && !rhs.starts_with("W/") && lhs == rhs
+fn strong_etag_eq(lhs: &[u8], rhs: &[u8]) -> bool {
+    let lhs = lhs.trim_ascii();
+    let rhs = rhs.trim_ascii();
+    !lhs.starts_with(b"W/") && !rhs.starts_with(b"W/") && lhs == rhs
 }
 
 fn if_range_matches(condition: &IfRangeCondition, envelope: &CachedResponseEnvelope) -> bool {
     match condition {
         IfRangeCondition::Etag(expected) => envelope
             .etag()
-            .is_some_and(|etag| strong_etag_eq(expected, etag)),
+            .is_some_and(|etag| strong_etag_eq(expected, etag.as_bytes())),
         // RFC 9110 §§13.1.5, 8.8.2.2: an If-Range date matches only on
         // exact equality (unlike If-Unmodified-Since's <= test), and only
         // when Last-Modified is strong. Require a valid origin Date strictly

@@ -1,7 +1,4 @@
-use super::freshness::{
-    DeltaSeconds, parse_delta_seconds, parse_entity_tag_list, parse_http_date_secs,
-    parse_if_none_match,
-};
+use super::freshness::{DeltaSeconds, parse_delta_seconds, parse_http_date_secs};
 use super::types::{ByteRangeSpec, IfRangeCondition, RequestDirectives, ResponseDirectives};
 use http::HeaderName;
 use http::header::CACHE_CONTROL;
@@ -36,8 +33,8 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     let mut directives = RequestDirectives {
         has_conditional: headers.contains_key(&ord("if-none-match"))
             || headers.contains_key(&ord("if-modified-since")),
-        if_match: parse_if_match(headers),
-        if_none_match: parse_if_none_match(headers),
+        if_match: parse_entity_tag_list(headers, "if-match"),
+        if_none_match: parse_entity_tag_list(headers, "if-none-match"),
         if_modified_since: headers
             .get(&ord("if-modified-since"))
             .and_then(|v| v.to_str().ok())
@@ -46,11 +43,10 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
             .get(&ord("if-unmodified-since"))
             .and_then(|v| v.to_str().ok())
             .and_then(parse_http_date_secs),
+        has_unsupported_conditionals: headers.contains_key(&ord("range")) && range.is_none()
+            || headers.contains_key(&ord("if-range")) && if_range.is_none(),
         if_range,
         range,
-        has_unsupported_conditionals: headers.contains_key(&ord("range"))
-            && directives_range_invalid(headers)
-            || headers.contains_key(&ord("if-range")) && directives_if_range_invalid(headers),
         ..RequestDirectives::default()
     };
 
@@ -111,8 +107,24 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     directives
 }
 
-pub fn parse_if_match(headers: &OwnedHeaders) -> Vec<String> {
-    parse_entity_tag_list(headers, "if-match")
+// RFC 9110 §8.8.3: opaque tags can contain commas and obs-text.
+fn parse_entity_tag_list(headers: &OwnedHeaders, name: &str) -> Vec<Vec<u8>> {
+    let mut tags = Vec::new();
+    for value in headers.get_all(&ord(name)) {
+        let mut quoted = false;
+        for token in value.as_bytes().split(|&byte| {
+            if byte == b'"' {
+                quoted = !quoted;
+            }
+            byte == b',' && !quoted
+        }) {
+            let tag = token.trim_ascii();
+            if !tag.is_empty() {
+                tags.push(tag.to_vec());
+            }
+        }
+    }
+    tags
 }
 
 pub fn parse_response_directives(
@@ -510,9 +522,8 @@ fn parse_decimal_u64(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn valid_if_range_entity_tag(value: &str) -> bool {
-    let opaque = value.strip_prefix("W/").unwrap_or(value);
-    let bytes = opaque.as_bytes();
+pub(crate) fn valid_entity_tag(value: &[u8]) -> bool {
+    let bytes = value.strip_prefix(b"W/").unwrap_or(value);
     bytes.len() >= 2
         && bytes.first() == Some(&b'"')
         && bytes.last() == Some(&b'"')
@@ -523,22 +534,14 @@ fn valid_if_range_entity_tag(value: &str) -> bool {
 
 fn parse_if_range_header(headers: &OwnedHeaders) -> Option<IfRangeCondition> {
     let mut values = headers.get_all(&ord("if-range"));
-    let raw = trim_http_ows(values.next()?.to_str().ok()?);
+    let raw = values.next()?.as_bytes().trim_ascii();
     if raw.is_empty() || values.next().is_some() {
         return None;
     }
-    if valid_if_range_entity_tag(raw) {
-        return Some(IfRangeCondition::Etag(raw.to_string()));
+    if valid_entity_tag(raw) {
+        return Some(IfRangeCondition::Etag(raw.to_vec()));
     }
-    parse_http_date_secs(raw).map(IfRangeCondition::Date)
-}
-
-fn directives_range_invalid(headers: &OwnedHeaders) -> bool {
-    headers.contains_key(&ord("range")) && parse_single_range_header(headers).is_none()
-}
-
-fn directives_if_range_invalid(headers: &OwnedHeaders) -> bool {
-    headers.contains_key(&ord("if-range")) && parse_if_range_header(headers).is_none()
+    parse_http_date_secs(std::str::from_utf8(raw).ok()?).map(IfRangeCondition::Date)
 }
 
 #[cfg(test)]

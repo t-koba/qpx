@@ -159,10 +159,10 @@ pub(crate) struct CachedResponseHeaderValues {
 
 impl CachedResponseEnvelope {
     /// First case-insensitive ETag value from the hydrated headers.
-    pub fn etag(&self) -> Option<&str> {
+    pub fn etag(&self) -> Option<&http::HeaderValue> {
         self.headers
             .get(http::header::ETAG)
-            .and_then(|value| value.to_str().ok())
+            .filter(|value| crate::directives::valid_entity_tag(value.as_bytes().trim_ascii()))
     }
 
     /// First case-insensitive Last-Modified value from the hydrated headers.

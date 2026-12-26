@@ -479,18 +479,15 @@ pub fn attach_revalidation_headers(
     }
 
     if state.same_uri {
-        let etag = state.envelope.etag();
-        let last_modified = state.envelope.last_modified();
-
-        if let Some(v) = etag
-            && let Ok(hv) = http::HeaderValue::from_str(v)
-        {
-            request_headers.insert(ord("if-none-match"), hv);
+        if let Some(tag) = state.envelope.etag() {
+            request_headers.insert(ord("if-none-match"), tag.clone());
         }
-        if let Some(v) = last_modified
-            && let Ok(hv) = http::HeaderValue::from_str(v)
+        if let Some(date) = state.envelope.headers.get(http::header::LAST_MODIFIED)
+            && date
+                .to_str()
+                .is_ok_and(|value| httpdate::parse_http_date(value).is_ok())
         {
-            request_headers.insert(ord("if-modified-since"), hv);
+            request_headers.insert(ord("if-modified-since"), date.clone());
         }
     }
     true

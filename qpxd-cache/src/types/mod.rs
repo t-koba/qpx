@@ -229,8 +229,8 @@ pub struct RequestDirectives {
     pub max_stale: Option<Option<u64>>,
     pub min_fresh: Option<u64>,
     pub has_conditional: bool,
-    pub if_match: Vec<String>,
-    pub if_none_match: Vec<String>,
+    pub if_match: Vec<Vec<u8>>,
+    pub if_none_match: Vec<Vec<u8>>,
     pub if_modified_since: Option<u64>,
     pub if_unmodified_since: Option<u64>,
     pub if_range: Option<IfRangeCondition>,
@@ -240,7 +240,7 @@ pub struct RequestDirectives {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IfRangeCondition {
-    Etag(String),
+    Etag(Vec<u8>),
     Date(u64),
 }
 

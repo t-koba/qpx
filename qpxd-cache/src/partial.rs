@@ -35,7 +35,12 @@ pub(crate) fn canonical_range_text(spec: &ByteRangeSpec) -> String {
 
 fn canonical_if_range_text(condition: &IfRangeCondition) -> String {
     match condition {
-        IfRangeCondition::Etag(tag) => format!("etag:{tag}"),
+        // Map each octet to one code point without lossy UTF-8 decoding.
+        IfRangeCondition::Etag(tag) => {
+            let mut key = String::from("etag:");
+            key.extend(tag.iter().copied().map(char::from));
+            key
+        }
         IfRangeCondition::Date(secs) => format!("date:{secs}"),
     }
 }
@@ -69,7 +74,7 @@ pub(crate) fn request_partial_selectors(
     if req.has_unsupported_conditionals
         || matches!(
             &req.if_range,
-            Some(IfRangeCondition::Etag(tag)) if tag.starts_with("W/")
+            Some(IfRangeCondition::Etag(tag)) if tag.starts_with(b"W/")
         )
     {
         // If-Range uses strong comparison; a weak entity-tag cannot validate a

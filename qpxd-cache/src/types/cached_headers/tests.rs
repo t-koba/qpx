@@ -19,7 +19,7 @@ fn test_envelope() -> CachedResponseEnvelope {
 fn metadata_round_trips_without_changing_stored_fields() {
     let envelope = test_envelope();
     assert_eq!(envelope.headers.declared_content_length(), Some(42));
-    assert_eq!(envelope.etag(), Some("\"v1\""));
+    assert_eq!(envelope.etag().unwrap(), "\"v1\"");
     assert!(envelope.headers.targets_cdn_cache_control());
     assert_eq!(envelope.response_directives().max_age, Some(60));
     assert_eq!(

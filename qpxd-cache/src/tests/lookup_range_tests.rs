@@ -9,7 +9,7 @@ async fn lookup_serves_single_range_from_cache() {
     let mut response = make_response(StatusCode::OK, "public, max-age=60", "hello world");
     response
         .headers_mut()
-        .insert(ETAG, http::HeaderValue::from_static("\"v1\""));
+        .insert(ETAG, http::HeaderValue::from_bytes(b"\"v\xff\"").unwrap());
     response.headers_mut().insert(
         LAST_MODIFIED,
         http::HeaderValue::from_static("Tue, 02 Jan 2024 00:00:00 GMT"),
@@ -34,9 +34,10 @@ async fn lookup_serves_single_range_from_cache() {
     ranged
         .headers_mut()
         .insert(ord("range"), http::HeaderValue::from_static("bytes=6-10"));
-    ranged
-        .headers_mut()
-        .insert(ord("if-range"), http::HeaderValue::from_static("\"v1\""));
+    ranged.headers_mut().insert(
+        ord("if-range"),
+        http::HeaderValue::from_bytes(b"\"v\xff\"").unwrap(),
+    );
     let out = lookup(&ranged, &key, &policy(), &backends, &test_revalidations())
         .await
         .expect("lookup");
@@ -270,7 +271,7 @@ async fn lookup_parses_comma_containing_entity_tag_lists() {
     let mut response = make_response(StatusCode::OK, "public, max-age=60", "hello");
     response
         .headers_mut()
-        .insert(ETAG, http::HeaderValue::from_static("\"a,b\""));
+        .insert(ETAG, http::HeaderValue::from_bytes(b"\"a,\xff\"").unwrap());
     let backends = backend_map();
     let _ = store_and_drain(
         &req,
@@ -288,23 +289,23 @@ async fn lookup_parses_comma_containing_entity_tag_lists() {
     .expect("store");
 
     for (name, value, expected_status) in [
-        ("if-match", "\"a,b\"", StatusCode::OK),
-        ("if-match", "\"missing,tag\", \"a,b\"", StatusCode::OK),
-        ("if-match", "W/\"a,b\"", StatusCode::PRECONDITION_FAILED),
-        ("if-match", "*", StatusCode::OK),
-        ("if-none-match", "\"a,b\"", StatusCode::NOT_MODIFIED),
-        ("if-none-match", "W/\"a,b\"", StatusCode::NOT_MODIFIED),
+        ("if-match", b"\"a,\xff\"".as_slice(), StatusCode::OK),
+        ("if-match", b"\"missing,tag\", \"a,\xff\"", StatusCode::OK),
+        ("if-match", b"W/\"a,\xff\"", StatusCode::PRECONDITION_FAILED),
+        ("if-match", b"*", StatusCode::OK),
+        ("if-none-match", b"\"a,\xff\"", StatusCode::NOT_MODIFIED),
+        ("if-none-match", b"W/\"a,\xff\"", StatusCode::NOT_MODIFIED),
         (
             "if-none-match",
-            "\"missing,tag\", W/\"a,b\"",
+            b"\"missing,tag\", W/\"a,\xff\"",
             StatusCode::NOT_MODIFIED,
         ),
-        ("if-none-match", "*", StatusCode::NOT_MODIFIED),
+        ("if-none-match", b"*", StatusCode::NOT_MODIFIED),
     ] {
         let mut conditional = make_get_request("/etag-comma");
         conditional
             .headers_mut()
-            .insert(ord(name), http::HeaderValue::from_static(value));
+            .insert(ord(name), http::HeaderValue::from_bytes(value).unwrap());
         let out = lookup(
             &conditional,
             &key,
@@ -318,7 +319,7 @@ async fn lookup_parses_comma_containing_entity_tag_lists() {
             LookupOutcome::Hit(response) => response,
             _ => panic!("expected cache hit"),
         };
-        assert_eq!(response.status(), expected_status, "{name}: {value}");
+        assert_eq!(response.status(), expected_status, "{name}: {value:?}");
     }
 
     let mut repeated = make_get_request("/etag-comma");
@@ -328,7 +329,7 @@ async fn lookup_parses_comma_containing_entity_tag_lists() {
     );
     repeated.headers_mut().append(
         ord("if-none-match"),
-        http::HeaderValue::from_static("W/\"a,b\""),
+        http::HeaderValue::from_bytes(b"W/\"a,\xff\"").unwrap(),
     );
     let out = lookup(&repeated, &key, &policy(), &backends, &test_revalidations())
         .await

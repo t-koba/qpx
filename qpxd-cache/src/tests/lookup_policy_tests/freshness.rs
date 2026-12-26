@@ -460,9 +460,9 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
         .expect("key")
         .expect("some key");
     let mut response = make_response(StatusCode::OK, "no-cache, max-age=60", "body-a");
-    response
-        .headers_mut()
-        .insert(ETAG, http::HeaderValue::from_static("\"v1\""));
+    let mut tag = http::HeaderValue::from_bytes(b"\"v\xff\"").unwrap();
+    tag.set_sensitive(true);
+    response.headers_mut().insert(ETAG, tag.clone());
 
     let backends = backend_map();
     let _ = store_and_drain(
@@ -488,7 +488,9 @@ async fn stale_no_cache_entry_revalidates_and_updates() {
         _ => panic!("expected revalidation"),
     };
     attach_revalidation_headers(req.headers_mut(), &state);
-    assert!(req.headers().contains_key(&ord("if-none-match")));
+    let validator = req.headers().get(&ord("if-none-match")).unwrap();
+    assert_eq!(validator, &tag);
+    assert!(validator.is_sensitive());
 
     let not_modified = Response::builder()
         .status(StatusCode::NOT_MODIFIED)

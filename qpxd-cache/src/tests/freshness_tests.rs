@@ -957,7 +957,7 @@ fn fixed_envelope_accessors_preserve_first_value_and_invalid_text_behavior() {
     );
     let envelope = envelope_with_hydrated_headers(headers);
 
-    assert_eq!(envelope.etag(), Some("\"first\""));
+    assert_eq!(envelope.etag().unwrap(), "\"first\"");
     assert_eq!(
         envelope.last_modified(),
         Some("Mon, 01 Jan 2024 00:00:00 GMT")
