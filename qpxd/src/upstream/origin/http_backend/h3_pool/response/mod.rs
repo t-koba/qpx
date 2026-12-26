@@ -35,7 +35,7 @@ pub(super) fn h3_response_to_owner(
     upstream: RequestRecvStream,
     inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    upload: UploadTaskAbort,
+    upload: Option<UploadTaskAbort>,
 ) -> Result<OwnerResponse<Body>> {
     let (response, declared_length) = own_h3_response_head(response, request_method)?;
     Ok(response.map_body(|()| {
@@ -100,7 +100,7 @@ fn body_from_h3_stream(
     upstream: RequestRecvStream,
     inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    upload: UploadTaskAbort,
+    upload: Option<UploadTaskAbort>,
     declared_content_length: Option<u64>,
 ) -> Body {
     let (sender, body) = Body::channel();
@@ -119,7 +119,7 @@ async fn relay_h3_response_body(
     mut upstream: RequestRecvStream,
     _inflight_guard: InflightStreamGuard,
     timeout_dur: Duration,
-    _upload: UploadTaskAbort,
+    _upload: Option<UploadTaskAbort>,
     declared_content_length: Option<u64>,
     mut sender: Sender,
 ) {

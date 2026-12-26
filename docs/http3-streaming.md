@@ -50,6 +50,8 @@ Request-body drain metrics use `listener` and `reason` where applicable; respons
 - `qpx_h3_origin_pool_evictions_total`
 - `qpx_h3_origin_pool_connection_errors_total`
 
+An origin that interrupts an upload with `STOP_SENDING` and `H3_NO_ERROR` can still return a final response. Other upload failures before the final head fail the attempt without waiting for the head timeout.
+
 ## HTTP/3 DATAGRAM metrics
 
 The qpx-h3 stream-DATAGRAM metrics measure application payloads separately

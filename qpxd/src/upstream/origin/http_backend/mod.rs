@@ -246,6 +246,24 @@ impl Drop for UploadTaskAbort {
     }
 }
 
+// An upload failure must wake an attempt even when the origin withholds
+// the head. If the head wins, transfer cancellation to the response body.
+async fn response_during_upload<T>(
+    upload: tokio::task::JoinHandle<Result<()>>,
+    response: impl Future<Output = Result<T>>,
+) -> Result<(T, Option<UploadTaskAbort>)> {
+    let guard = UploadTaskAbort(upload.abort_handle());
+    tokio::pin!(response);
+    tokio::select! {
+        biased;
+        result = upload => {
+            result.map_err(|err| anyhow::anyhow!("request upload task failed: {err}"))??;
+            Ok((response.await?, None))
+        }
+        head = &mut response => Ok((head?, Some(guard))),
+    }
+}
+
 async fn proxy_h3(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,

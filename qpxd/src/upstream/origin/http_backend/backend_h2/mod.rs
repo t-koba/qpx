@@ -1,4 +1,4 @@
-use super::UploadTaskAbort;
+use super::response_during_upload;
 use crate::http::codec::h2::{
     H2_BODY_IDLE_TIMEOUT, InflightCounterGuard, h2_response_to_owner_with_inflight_and_timeout,
     http_uri_to_http1_uri, parse_declared_content_length,
@@ -85,43 +85,18 @@ pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
     *request.version_mut() = ::http::Version::HTTP_2;
 
     let (mut response, mut send_stream) = sender.send_request(request, false)?;
-    let mut upload = tokio::spawn(async move {
+    let upload = tokio::spawn(async move {
         stream_request_body_to_h2(&mut body, &mut send_stream, declared_length).await
     });
-    let mut upload_abort = Some(UploadTaskAbort(upload.abort_handle()));
-    let mut recv = Box::pin(recv_h2_response_with_interim(&mut response));
-    let mut upload_error = None;
-    let mut upload_consumed = false;
-    let (interim, response) = poll_fn(|cx| {
-        // `is_finished()` reports task completion, not whether the join result
-        // was observed. Keep polling until the result is consumed so a failed
-        // upload is returned even when response reception stays pending.
-        if !upload_consumed && let Poll::Ready(joined) = Pin::new(&mut upload).poll(cx) {
-            upload_consumed = true;
-            upload_error = Some(match joined {
-                Ok(Ok(())) => return recv.as_mut().poll(cx),
-                Ok(Err(err)) => err,
-                Err(err) => anyhow!("HTTP/2 request upload task failed: {err}"),
-            });
-        }
-        if let Some(err) = upload_error.take() {
-            return Poll::Ready(Err(err));
-        }
-        recv.as_mut().poll(cx)
-    })
-    .await?;
+    let ((interim, response), upload_abort) =
+        response_during_upload(upload, recv_h2_response_with_interim(&mut response)).await?;
     let mut response = h2_response_to_owner_with_inflight_and_timeout(
         response,
         inflight,
         response_body_read_timeout,
     )?;
-    if !upload_consumed {
-        // A final response can precede upload EOF. Keep the upload alive with
-        // the response body; dropping that body aborts the upload instead of
-        // detaching the task.
-        response
-            .body_mut()
-            .retain_resource(upload_abort.take().expect("upload abort guard"));
+    if let Some(guard) = upload_abort {
+        response.body_mut().retain_resource(guard);
     }
     Ok(Http1ResponseWithInterim {
         interim,

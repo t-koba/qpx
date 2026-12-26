@@ -770,6 +770,7 @@ mod e2e {
     #[derive(Clone)]
     struct EarlyResponseHandler {
         withhold_body: bool,
+        wait_for_stop: Option<Arc<Notify>>,
     }
 
     impl RequestHandler for EarlyResponseHandler {
@@ -784,8 +785,13 @@ mod e2e {
             &self,
             _request: H3Request,
             _conn: ConnectionInfo,
-            mut stream: RequestStream,
+            stream: RequestStream,
         ) -> H3Result<()> {
+            let (mut stream, mut recv) = stream.split();
+            if let Some(stopped) = &self.wait_for_stop {
+                recv.stop_receiving_unneeded_request_body();
+                stopped.notified().await;
+            }
             let response = http::Response::builder()
                 .status(http::StatusCode::PAYLOAD_TOO_LARGE)
                 .body(())?;
@@ -903,23 +909,35 @@ mod e2e {
 
     #[tokio::test]
     async fn h3_origin_early_final_response_is_not_delayed_by_open_upload() -> Result<()> {
-        let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
-            withhold_body: false,
-        })
-        .await?;
-        let pool = H3OriginPool::new();
-        let (mut body_sender, body) = Body::channel_with_capacity(1);
-        body_sender
-            .send_data(Bytes::from_static(b"partial"))
+        for stop in [false, true] {
+            let stopped = Arc::new(Notify::new());
+            let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
+                withhold_body: false,
+                wait_for_stop: stop.then(|| stopped.clone()),
+            })
             .await?;
-        let mut request = OwnerRequest::new(body);
-        *request.method_mut() = hyper::Method::POST;
-        *request.uri_mut() = "/early".parse()?;
-        request.headers_mut().set_content_length(65_536);
+            let pool = H3OriginPool::new();
+            let (mut body_sender, body) = Body::channel_with_capacity(1);
+            body_sender
+                .send_data(Bytes::from_static(b"partial"))
+                .await?;
+            let mut request = OwnerRequest::new(body);
+            *request.method_mut() = hyper::Method::POST;
+            *request.uri_mut() = "/early".parse()?;
+            if !stop {
+                request.headers_mut().set_content_length(65_536);
+            }
+            let upload = async {
+                if stop {
+                    // Keep writing until STOP_SENDING reaches the client, then
+                    // allow the origin to send the final head.
+                    let chunk = Bytes::from_static(&[0; 16384]);
+                    while body_sender.send_data(chunk.clone()).await.is_ok() {}
+                    stopped.notify_one();
+                }
+            };
 
-        let proxied = timeout(
-            TEST_TIMEOUT,
-            proxy_h3_origin(
+            let proxy = proxy_h3_origin(
                 &pool,
                 request,
                 &origin,
@@ -927,20 +945,22 @@ mod e2e {
                 Some(&trust),
                 false,
                 options(),
-            ),
-        )
-        .await??;
-        assert_eq!(
-            proxied.response.status(),
-            http::StatusCode::PAYLOAD_TOO_LARGE
-        );
-        let (_head, body) = proxied.response.into_head_and_body();
-        let body = timeout(TEST_TIMEOUT, to_bytes(body)).await??;
-        assert_eq!(body.as_ref(), b"too large");
+            );
+            let (proxied, ()) =
+                timeout(TEST_TIMEOUT, async { tokio::join!(proxy, upload) }).await?;
+            let proxied = proxied?;
+            assert_eq!(
+                proxied.response.status(),
+                http::StatusCode::PAYLOAD_TOO_LARGE
+            );
+            let (_head, body) = proxied.response.into_head_and_body();
+            let body = timeout(TEST_TIMEOUT, to_bytes(body)).await??;
+            assert_eq!(body.as_ref(), b"too large");
 
-        drop(body_sender);
-        drop(pool);
-        timeout(TEST_TIMEOUT, server).await???;
+            drop(body_sender);
+            drop(pool);
+            timeout(TEST_TIMEOUT, server).await???;
+        }
         Ok(())
     }
 
@@ -948,6 +968,7 @@ mod e2e {
     async fn quiet_h3_response_observes_body_timeout_and_cancellation() -> Result<()> {
         let (origin, trust, server) = start_h3_origin(EarlyResponseHandler {
             withhold_body: true,
+            wait_for_stop: None,
         })
         .await?;
         let pool = H3OriginPool::new();

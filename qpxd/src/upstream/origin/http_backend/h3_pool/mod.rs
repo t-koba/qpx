@@ -237,15 +237,11 @@ pub(super) async fn proxy_h3_origin(
     let upload = tokio::spawn(async move {
         stream_h3_request_body(&mut req_send, body, declared_request_length, timeout_dur).await
     });
-    // An outer attempt deadline can cancel any await. Transfer ownership
-    // to the response relay only after a valid final head arrives.
-    let upload_abort = UploadTaskAbort(upload.abort_handle());
-    let (interim, response) = recv_h3_response_with_interim(&mut req_recv, timeout_dur).await?;
-    if upload.is_finished() {
-        upload
-            .await
-            .map_err(|err| anyhow!("HTTP/3 upstream request body relay task failed: {err}"))??;
-    }
+    let ((interim, response), upload_abort) = super::response_during_upload(
+        upload,
+        recv_h3_response_with_interim(&mut req_recv, timeout_dur),
+    )
+    .await?;
     let response = h3_response_to_owner(
         response,
         &request_method,
@@ -405,6 +401,22 @@ fn prepare_h3_origin_request(
     Ok((out, body, declared_length))
 }
 
+// RFC 9114 §4.1: an origin can decline the remaining upload without
+// cancelling its response. Only classify writes, never errors from Body.
+fn upload_write_failure(err: qpx_h3::H3Error) -> Result<()> {
+    let write = match &err {
+        qpx_h3::H3Error::Io(io) => io.get_ref().and_then(|e| e.downcast_ref()),
+        qpx_h3::H3Error::Write(write) => Some(write),
+        _ => None,
+    };
+    const H3_NO_ERROR: u64 = 0x100;
+    if matches!(write, Some(quinn::WriteError::Stopped(code)) if code.into_inner() == H3_NO_ERROR) {
+        Ok(())
+    } else {
+        Err(err.into())
+    }
+}
+
 async fn stream_h3_request_body(
     req_stream: &mut H3ClientSendStream,
     mut body: Body,
@@ -427,10 +439,12 @@ async fn stream_h3_request_body(
                 "HTTP/3 upstream request body exceeded declared content-length"
             ));
         }
-        if !chunk.is_empty() {
-            timeout(timeout_dur, req_stream.send_data(chunk))
+        if !chunk.is_empty()
+            && let Err(err) = timeout(timeout_dur, req_stream.send_data(chunk))
                 .await
-                .map_err(|_| anyhow!("HTTP/3 upstream request body send timed out"))??;
+                .map_err(|_| anyhow!("HTTP/3 upstream request body send timed out"))?
+        {
+            return upload_write_failure(err);
         }
     }
     let trailers = timeout(timeout_dur, body.trailers())
@@ -446,12 +460,15 @@ async fn stream_h3_request_body(
     if let Some(trailers) = trailers {
         validate_request_trailers(&trailers)
             .map_err(|err| anyhow!("invalid HTTP/3 request trailers: {err:?}"))?;
-        timeout(
+        if let Err(err) = timeout(
             timeout_dur,
             req_stream.send_trailers(&http_headers_to_h1(&trailers)?),
         )
         .await
-        .map_err(|_| anyhow!("HTTP/3 upstream request trailers send timed out"))??;
+        .map_err(|_| anyhow!("HTTP/3 upstream request trailers send timed out"))?
+        {
+            return upload_write_failure(err);
+        }
     }
     timeout(timeout_dur, req_stream.finish())
         .await
