@@ -68,6 +68,7 @@ serde_json_path.workspace = true
 regex.workspace = true
 cidr.workspace = true
 globset.workspace = true
+hashbrown.workspace = true
 url.workspace = true
 percent-encoding.workspace = true
 httpdate.workspace = true

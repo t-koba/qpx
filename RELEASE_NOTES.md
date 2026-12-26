@@ -78,7 +78,8 @@
   HTTP/1 connections opened on retry get their full lifetime.
   Before reusing an idle HTTP/1 origin connection, qpx checks for closure or unexpected data.
   Concurrent HTTPS requests share the first TLS negotiation and can reuse an HTTP/1
-  connection returned while they wait.
+  connection returned while they wait. Plain HTTP origin lookups no longer scan
+  neighboring entries or reuse evicted slots through thread-local hints.
 - The QUIC socket broker preserves destination addresses and congestion marks
   across upgrades, separates coalesced datagrams before routing and drops oversized
   packets instead of truncating them. It queues packet-sized buffers and waits for

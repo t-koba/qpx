@@ -46,6 +46,7 @@ serde_json_path = { version = "0.7.2", default-features = false }
 regex = "1"
 cidr = "0.2"
 globset = "0.4"
+hashbrown = { version = "0.17.1", default-features = false, features = ["equivalent"] }
 url = "2"
 percent-encoding = "2"
 httpdate = "1"

@@ -18,6 +18,7 @@ pub(crate) const MAX_ACTIVE_HTTP1_CONNECTIONS_PER_ORIGIN: usize = 128;
 pub(super) const MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN: usize = 4;
 
 pub(crate) struct PlainHttpOriginSlot {
+    pub(super) key: super::key::PlainHttpOriginPoolKey,
     pub(crate) idle: Http1IdleShards<PlainHttp1OriginConnection>,
     pub(crate) max_header_bytes: Arc<AtomicUsize>,
     pub(crate) max_http1_idle: Arc<AtomicUsize>,

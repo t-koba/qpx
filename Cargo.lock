@@ -2911,6 +2911,7 @@ dependencies = [
  "h3",
  "h3-datagram",
  "h3-quinn",
+ "hashbrown 0.17.1",
  "http",
  "http-body",
  "http-body-util",

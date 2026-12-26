@@ -30,15 +30,21 @@ pub(super) struct PlainHttpOriginPoolLookup<'a> {
     pub(super) pins: Option<&'a [SocketAddr]>,
 }
 
-pub(super) fn plain_http_origin_pool_key(
-    connect_authority: &str,
-    host_authority: &str,
-    pins: Option<&[SocketAddr]>,
-) -> PlainHttpOriginPoolKey {
-    PlainHttpOriginPoolKey {
-        connect_authority: Arc::from(connect_authority),
-        host_authority: Arc::from(host_authority),
-        pins: pins.map(Arc::from),
+impl hashbrown::Equivalent<PlainHttpOriginPoolKey> for PlainHttpOriginPoolLookup<'_> {
+    fn equivalent(&self, key: &PlainHttpOriginPoolKey) -> bool {
+        self.connect_authority == key.connect_authority.as_ref()
+            && self.host_authority == key.host_authority.as_ref()
+            && self.pins == key.pins.as_deref()
+    }
+}
+
+impl From<PlainHttpOriginPoolLookup<'_>> for PlainHttpOriginPoolKey {
+    fn from(key: PlainHttpOriginPoolLookup<'_>) -> Self {
+        Self {
+            connect_authority: key.connect_authority.into(),
+            host_authority: key.host_authority.into(),
+            pins: key.pins.map(Arc::from),
+        }
     }
 }
 

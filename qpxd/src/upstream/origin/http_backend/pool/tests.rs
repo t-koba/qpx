@@ -31,14 +31,6 @@ fn test_h2_shared(sender: SharedOriginH2Sender) -> Arc<SharedTlsH2OriginConnecti
 }
 
 #[test]
-fn plain_origin_borrowed_lookup_reuses_existing_slot() {
-    let pools = DirectOriginPools::new();
-    let first = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
-    let second = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
-    assert!(Arc::ptr_eq(&first, &second));
-}
-
-#[test]
 fn pooled_connections_stay_within_the_validated_address_list() {
     let pools = DirectOriginPools::new();
     let addresses = [
@@ -50,21 +42,26 @@ fn pooled_connections_stay_within_the_validated_address_list() {
     let plain = |pins| pools.plain_slot_for(connect, host, pins);
     let tls = |pins| pools.https_slot(https_origin_pool_key(connect, host, pins, host, true, None));
     let both = Some(addresses.as_slice());
+    let first = plain(both);
     for other in [Some(&addresses[..1]), None] {
-        assert!(!Arc::ptr_eq(&plain(both), &plain(other)));
+        assert!(!Arc::ptr_eq(&first, &plain(other)));
+        assert!(Arc::ptr_eq(&first, &plain(both)));
         assert!(!Arc::ptr_eq(&tls(both), &tls(other)));
     }
 }
 
 #[test]
-fn clearing_plain_origin_pool_invalidates_thread_cache() {
+fn plain_origin_reuse_is_scoped_to_the_live_pool() {
     let pools = DirectOriginPools::new();
     let first = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
 
+    let lookup =
+        |pool: &DirectOriginPools| pool.plain_slot_for("127.0.0.1:80", "example.test", None);
+    assert!(Arc::ptr_eq(&first, &lookup(&pools)));
+    assert!(!Arc::ptr_eq(&first, &lookup(&DirectOriginPools::new())));
+    assert!(Arc::ptr_eq(&first, &lookup(&pools)));
     pools.clear();
-
-    let second = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
-    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(!Arc::ptr_eq(&first, &lookup(&pools)));
 }
 
 #[test]
