@@ -156,3 +156,37 @@ fn h3_bidi_stream_credit_covers_active_and_bounded_pending_requests() {
         assert_eq!(h3_bidi_stream_limit(over_u32), u32::MAX);
     }
 }
+
+#[tokio::test]
+async fn upstream_dial_skips_a_quic_peer_that_never_sends_settings() -> Result<()> {
+    use tokio::time::{Duration, Instant};
+
+    qpx_core::tls::init_rustls_crypto_provider()?;
+    let tls = configure_h3_server_tls(test_h3_server_tls_config()?);
+    let config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+    let bind = SocketAddr::from(([127, 0, 0, 1], 0));
+    let stalled = quinn::Endpoint::server(config.clone(), bind)?;
+    let ready = quinn::Endpoint::server(config, bind)?;
+    let addresses = [stalled.local_addr()?, ready.local_addr()?];
+    let peers = async {
+        let first = stalled.accept().await.unwrap().await?;
+        let _client_control = first.accept_uni().await?;
+        let second = ready.accept().await.unwrap().await?;
+        let mut control = second.open_uni().await?;
+        // Control stream type, SETTINGS frame, empty payload.
+        control.write_all(&[0, 4, 0]).await?;
+        Ok::<_, anyhow::Error>((first, second, control))
+    };
+    let dial = dial_h3_session(
+        Some(&addresses),
+        "unused.invalid:443",
+        "localhost",
+        false,
+        None,
+        Default::default(),
+        Instant::now() + Duration::from_secs(5),
+    );
+    let (_peers, (_session, connection)) = tokio::try_join!(peers, dial)?;
+    assert_eq!(connection.remote_address(), addresses[1]);
+    Ok(())
+}

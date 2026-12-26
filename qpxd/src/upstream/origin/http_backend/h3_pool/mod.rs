@@ -1,10 +1,7 @@
 use super::{HttpOriginOptions, OriginEndpoint, UploadTaskAbort};
 use crate::http::codec::h2::parse_declared_content_length;
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
-use crate::http3::quic::{
-    build_h3_client_config, enforce_h3_connection_trust, extract_h3_connection_certificate_info,
-    upstream_client_bind_addr,
-};
+use crate::http3::quic::{dial_h3_session, extract_h3_connection_certificate_info};
 use anyhow::{Result, anyhow};
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::tls::{CompiledUpstreamTlsTrust, UpstreamCertificateInfo};
@@ -12,10 +9,8 @@ use qpx_h3::{ClientRequestStream, ClientSession, RequestSendStream, Settings};
 use qpx_http::body::Body;
 use qpx_http::protocol::semantics::validate_request_trailers;
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::net::lookup_host;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Duration, Instant, timeout};
 
@@ -73,7 +68,6 @@ struct H3PooledConnection {
     inflight_below_threshold: Notify,
     created_at: Instant,
     upstream_cert: UpstreamCertificateInfo,
-    _endpoint: quinn::Endpoint,
 }
 
 pub(super) fn h3_connection_expired(created_at: Instant, max_age: Option<Duration>) -> bool {
@@ -275,108 +269,28 @@ pub(super) fn alt_svc_request(
     Ok(out)
 }
 
-fn h3_dial_remaining(deadline: Instant, now: Instant) -> Duration {
-    deadline.saturating_duration_since(now)
-}
-
-fn h3_dial_phase_remaining(deadline: Instant, timeout_message: &'static str) -> Result<Duration> {
-    let remaining = h3_dial_remaining(deadline, Instant::now());
-    if remaining.is_zero() {
-        return Err(anyhow!(timeout_message));
-    }
-    Ok(remaining)
-}
-
-/// Runs one dial phase bounded by what remains of the shared checkout
-/// deadline. Every phase of `connect_h3_origin` goes through here, so time
-/// consumed by earlier phases (or by pool waits before dialing) reduces the
-/// budget of later ones instead of restarting it.
-async fn h3_dial_phase<T, E>(
-    deadline: Instant,
-    timeout_message: &'static str,
-    future: impl std::future::Future<Output = Result<T, E>>,
-) -> Result<T>
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    let remaining = h3_dial_phase_remaining(deadline, timeout_message)?;
-    timeout(remaining, future)
-        .await
-        .map_err(|_| anyhow!(timeout_message))?
-        .map_err(anyhow::Error::from)
-}
-
-/// Dials the origin, trying every address the authority resolves to.
-///
-/// A first address that fails quickly (an unreachable address family, a
-/// refused port) must not hide one that serves, so the next address is tried
-/// while the shared deadline still has time; an attempt that consumes the
-/// deadline is final and its error is returned.
 async fn connect_h3_origin(
     key: &OriginKey,
     trust: Option<&CompiledUpstreamTlsTrust>,
     deadline: Instant,
 ) -> Result<H3PooledConnection> {
-    let addresses = match key.connect_addrs.as_deref() {
-        Some(addrs) => addrs.to_vec(),
-        None => h3_dial_phase(
-            deadline,
-            "HTTP/3 upstream DNS resolution timed out",
-            lookup_host(key.connect_authority.as_str()),
-        )
-        .await?
-        .collect::<Vec<_>>(),
-    };
-    match qpx_core::dial::connect_first_staggered(
-        addresses,
-        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
+    let (session, connection) = dial_h3_session(
+        key.connect_addrs.as_deref(),
+        key.connect_authority.as_str(),
+        &key.server_name,
+        key.verify_upstream_cert,
+        trust,
+        Settings::default(),
         deadline,
-        |upstream_addr| connect_h3_origin_at(key, trust, upstream_addr, deadline),
-    )
-    .await
-    {
-        Ok(connection) => Ok(connection),
-        Err(qpx_core::dial::DialError::Failed(error)) => Err(error),
-        Err(qpx_core::dial::DialError::TimedOut(error)) => Err(anyhow::Error::new(error)),
-        Err(qpx_core::dial::DialError::NoAddress) => Err(anyhow!("no address to connect to")),
-    }
-}
-
-async fn connect_h3_origin_at(
-    key: &OriginKey,
-    trust: Option<&CompiledUpstreamTlsTrust>,
-    upstream_addr: SocketAddr,
-    deadline: Instant,
-) -> Result<H3PooledConnection> {
-    let bind_addr = upstream_client_bind_addr(upstream_addr);
-    let mut endpoint = quinn::Endpoint::client(bind_addr)?;
-    endpoint.set_default_client_config(build_h3_client_config(key.verify_upstream_cert, trust)?);
-    let connection = h3_dial_phase(
-        deadline,
-        "HTTP/3 upstream connect timed out",
-        endpoint.connect(upstream_addr, key.server_name.as_str())?,
     )
     .await?;
     let upstream_cert = extract_h3_connection_certificate_info(&connection);
-    enforce_h3_connection_trust(&connection, key.server_name.as_str(), trust)?;
-    let session = h3_dial_phase(
-        deadline,
-        "HTTP/3 upstream setup timed out",
-        ClientSession::new(
-            endpoint.clone(),
-            connection,
-            Settings::default(),
-            h3_dial_remaining(deadline, Instant::now()),
-        ),
-    )
-    .await?;
     Ok(H3PooledConnection {
         session,
         inflight_streams: AtomicUsize::new(0),
         inflight_below_threshold: Notify::new(),
         created_at: Instant::now(),
         upstream_cert,
-        _endpoint: endpoint,
     })
 }
 

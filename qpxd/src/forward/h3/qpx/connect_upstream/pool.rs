@@ -1,7 +1,6 @@
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::hash::Hash;
-use tokio::net::lookup_host;
 use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -151,69 +150,23 @@ impl QpxH3UpstreamSessionPool {
     }
 }
 
-async fn connect_qpx_h3_upstream_at(
-    key: &QpxH3UpstreamSessionKey,
-    trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
-    upstream_addr: std::net::SocketAddr,
-    deadline: Instant,
-) -> Result<(quinn::Endpoint, quinn::Connection)> {
-    let bind_addr = crate::http3::quic::upstream_client_bind_addr(upstream_addr);
-    let mut endpoint = quinn::Endpoint::client(bind_addr)?;
-    endpoint.set_default_client_config(crate::http3::quic::build_h3_client_config(
-        key.verify_upstream,
-        trust,
-    )?);
-    let connection = timeout_at(
-        deadline,
-        endpoint.connect(upstream_addr, &key.connect_host)?,
-    )
-    .await
-    .map_err(|_| anyhow!("qpx-h3 upstream connect timed out"))??;
-    Ok((endpoint, connection))
-}
-
 async fn connect_qpx_h3_upstream_session(
     key: &QpxH3UpstreamSessionKey,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
     deadline: Instant,
 ) -> Result<qpx_h3::ClientSession> {
-    let addresses: Vec<std::net::SocketAddr> = if let Some(address) = key.address {
-        vec![address]
-    } else {
-        lookup_host((key.connect_host.as_str(), key.connect_port))
-            .await?
-            .collect()
-    };
-    if addresses.is_empty() {
-        return Err(anyhow!("failed to resolve qpx-h3 upstream"));
-    }
-    let (endpoint, connection) = match qpx_core::dial::connect_first_staggered(
-        addresses,
-        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
-        deadline,
-        |upstream_addr| connect_qpx_h3_upstream_at(key, trust, upstream_addr, deadline),
-    )
-    .await
-    {
-        Ok(connection) => connection,
-        Err(qpx_core::dial::DialError::Failed(error)) => return Err(error),
-        Err(qpx_core::dial::DialError::TimedOut(error)) => {
-            return Err(anyhow::Error::new(error));
-        }
-        Err(qpx_core::dial::DialError::NoAddress) => {
-            return Err(anyhow!("no address to connect to"));
-        }
-    };
-    crate::http3::quic::enforce_h3_connection_trust(&connection, &key.connect_host, trust)?;
-    qpx_h3::ClientSession::new(
-        endpoint,
-        connection,
+    let (session, _) = crate::http3::quic::dial_h3_session(
+        key.address.as_ref().map(std::slice::from_ref),
+        (key.connect_host.as_str(), key.connect_port),
+        &key.connect_host,
+        key.verify_upstream,
+        trust,
         qpx_h3_upstream_session_settings(key, timeout_dur),
-        timeout_dur,
+        deadline,
     )
-    .await
-    .map_err(Into::into)
+    .await?;
+    Ok(session)
 }
 
 fn qpx_h3_upstream_session_settings(

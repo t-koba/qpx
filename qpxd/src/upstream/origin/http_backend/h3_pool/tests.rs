@@ -13,40 +13,6 @@ use qpx_core::http_message::Response as OwnerResponse;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::Duration;
 
-#[tokio::test(start_paused = true)]
-async fn h3_dial_phases_share_one_absolute_deadline() {
-    let started = Instant::now();
-    let deadline = started + Duration::from_millis(100);
-    // The DNS phase consumes 70ms of the shared deadline through the
-    // same helper the real dial uses.
-    h3_dial_phase(deadline, "dns timed out", async {
-        tokio::time::sleep(Duration::from_millis(70)).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect("dns phase within deadline");
-    assert_eq!(started.elapsed(), Duration::from_millis(70));
-    // The handshake phase needs 50ms but only the remaining 30ms is
-    // available: it must time out at the shared deadline, not run to
-    // 120ms on a fresh budget.
-    let err = h3_dial_phase(deadline, "connect timed out", async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect_err("handshake phase must share the remaining budget");
-    assert_eq!(err.to_string(), "connect timed out");
-    assert_eq!(started.elapsed(), Duration::from_millis(100));
-    // With the deadline spent, the setup phase fails immediately
-    // without running its future.
-    let err = h3_dial_phase(deadline, "setup timed out", async {
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .expect_err("setup phase must not start past the shared deadline");
-    assert_eq!(err.to_string(), "setup timed out");
-}
-
 #[test]
 fn h3_origin_request_export_preserves_cookie_occurrences_and_sensitivity() {
     let mut request = ::http::Request::builder()
@@ -811,9 +777,6 @@ mod e2e {
                 .ok_or_else(|| anyhow!("test endpoint closed before accept"))?;
             qpx_h3::serve_connection(connecting, addr.port(), handler).await
         });
-        // The QUIC server listens on IPv4 loopback only, and the h3 origin dial
-        // uses the first resolved address, so name the address the server bound
-        // instead of letting `localhost` resolve to `::1` first elsewhere.
         Ok((
             OriginEndpoint::direct(format!("h3://127.0.0.1:{}", addr.port())),
             trust,

@@ -1,18 +1,18 @@
+mod dial;
+pub(crate) use dial::dial_h3_session;
+
 use crate::runtime::H3ChannelLimits;
 use anyhow::{Result, anyhow};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_core::tls::UpstreamCertificateInfo;
 #[cfg(feature = "tls-rustls")]
 use qpx_core::tls::extract_upstream_certificate_info;
-#[cfg(feature = "http3")]
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::crypto::rustls::QuicServerConfig;
-#[cfg(feature = "http3")]
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-#[cfg(feature = "http3")]
-pub(crate) fn upstream_client_bind_addr(remote_addr: SocketAddr) -> SocketAddr {
+fn upstream_client_bind_addr(remote_addr: SocketAddr) -> SocketAddr {
     if remote_addr.is_ipv4() {
         SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
@@ -20,8 +20,7 @@ pub(crate) fn upstream_client_bind_addr(remote_addr: SocketAddr) -> SocketAddr {
     }
 }
 
-#[cfg(feature = "http3")]
-pub(crate) fn build_h3_client_config(
+fn build_h3_client_config(
     verify_upstream: bool,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<quinn::ClientConfig> {
@@ -45,7 +44,6 @@ pub(crate) fn build_h3_client_config(
     Ok(quinn::ClientConfig::new(Arc::new(quic_crypto)))
 }
 
-#[cfg(feature = "http3")]
 pub(crate) fn extract_h3_connection_certificate_info(
     connection: &quinn::Connection,
 ) -> UpstreamCertificateInfo {
@@ -72,8 +70,7 @@ pub(crate) fn extract_h3_connection_certificate_info(
     }
 }
 
-#[cfg(feature = "http3")]
-pub(crate) fn enforce_h3_connection_trust(
+fn enforce_h3_connection_trust(
     connection: &quinn::Connection,
     peer_name: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,

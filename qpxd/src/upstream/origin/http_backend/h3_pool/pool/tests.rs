@@ -18,7 +18,7 @@ async fn dummy_h3_connection(tasks: &mut JoinSet<()>, age: Duration) -> Arc<H3Po
             .await
             .expect("loopback connection");
     let session = ClientSession::new(
-        endpoint.clone(),
+        endpoint,
         connection,
         Settings::default(),
         Duration::from_secs(5),
@@ -31,7 +31,6 @@ async fn dummy_h3_connection(tasks: &mut JoinSet<()>, age: Duration) -> Arc<H3Po
         inflight_below_threshold: Notify::new(),
         created_at: Instant::now() - age,
         upstream_cert: UpstreamCertificateInfo::default(),
-        _endpoint: endpoint,
     })
 }
 
