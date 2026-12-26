@@ -236,7 +236,7 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
 pub(super) async fn relay_qpx_connect_ip_device(
     req_stream: qpx_h3::RequestStream,
     mut datagrams: Option<qpx_h3::StreamDatagrams>,
-    device: crate::connect_ip::SystemIpDevice,
+    mut device: crate::connect_ip::SystemIpDevice,
     downstream_policy: ConnectIpPacketPolicy,
     upstream_policy: ConnectIpPacketPolicy,
     max_capsule_buffer_bytes: usize,
@@ -244,7 +244,6 @@ pub(super) async fn relay_qpx_connect_ip_device(
 ) -> Result<()> {
     let (mut req_send, mut req_recv) = req_stream.split();
     let mut req_chunks = Box::pin(req_recv.chunks());
-    let (mut device_reader, mut device_writer) = device.split();
     let mut capsules = CapsuleBuffer::new();
     let mut datagram_scratch = BytesMut::new();
     let mut packet = vec![0u8; 65_535];
@@ -275,7 +274,7 @@ pub(super) async fn relay_qpx_connect_ip_device(
                     if capsule_type == 0 {
                         let (_, offset) = decode_quic_varint(&payload)
                             .ok_or_else(|| anyhow!("CONNECT-IP capsule context is invalid"))?;
-                        device_writer.send_packet(&payload[offset..]).await?;
+                        device.send_packet(&payload[offset..]).await?;
                     } else if capsule_type == ADDRESS_REQUEST_CAPSULE {
                         let assignments = decode_ip_prefix_records(&payload, true)?;
                         let payload = qpx_http::connect_ip::encode_ip_prefix_records(&assignments)?;
@@ -303,10 +302,10 @@ pub(super) async fn relay_qpx_connect_ip_device(
                 validate_connect_ip_datagram(&payload, &downstream_policy)?;
                 let (_, offset) = decode_quic_varint(&payload)
                     .ok_or_else(|| anyhow!("CONNECT-IP datagram context is invalid"))?;
-                device_writer.send_packet(&payload[offset..]).await?;
+                device.send_packet(&payload[offset..]).await?;
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
-            read = device_reader.recv_packet(&mut packet), if !device_eof => {
+            read = device.recv_packet(&mut packet), if !device_eof => {
                 let read = read?;
                 if read == 0 {
                     device_eof = true;

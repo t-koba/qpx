@@ -2,7 +2,9 @@ use anyhow::{Context, Result, anyhow};
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use tokio::io::{Interest, unix::AsyncFd};
 
 #[cfg(unix)]
 const DARWIN_AF_INET: u32 = 2;
@@ -12,20 +14,8 @@ const DARWIN_AF_INET6: u32 = 30;
 #[cfg(unix)]
 pub(crate) struct SystemIpDevice {
     name: String,
-    reader: tokio::fs::File,
-    writer: tokio::fs::File,
-    framing: DeviceFraming,
-}
-
-#[cfg(unix)]
-pub(crate) struct IpDeviceReader {
-    file: tokio::fs::File,
-    framing: DeviceFraming,
-}
-
-#[cfg(unix)]
-pub(crate) struct IpDeviceWriter {
-    file: tokio::fs::File,
+    file: AsyncFd<File>,
+    read_frame: Vec<u8>,
     framing: DeviceFraming,
 }
 
@@ -46,27 +36,25 @@ impl SystemIpDevice {
     pub(crate) fn test_pair() -> Result<(Self, std::os::unix::net::UnixStream)> {
         use std::os::fd::OwnedFd;
         let (socket, peer) = std::os::unix::net::UnixStream::pair()?;
-        let reader = File::from(OwnedFd::from(socket));
-        let writer = reader.try_clone()?;
-        Ok((
-            Self {
-                name: "capsule-test".to_owned(),
-                reader: tokio::fs::File::from_std(reader),
-                writer: tokio::fs::File::from_std(writer),
-                framing: DeviceFraming::Raw,
-            },
-            peer,
-        ))
+        let device = Self::register(
+            File::from(OwnedFd::from(socket)),
+            "capsule-test".to_owned(),
+            DeviceFraming::Raw,
+        )?;
+        Ok((device, peer))
     }
 
     pub(crate) fn open(requested_name: Option<&str>, _wintun_dll: Option<&str>) -> Result<Self> {
         let (file, name, framing) = open_platform_device(requested_name)?;
-        file.set_nonblocking(true)?;
-        let writer = file.try_clone()?;
+        Self::register(file, name, framing)
+    }
+
+    fn register(file: File, name: String, framing: DeviceFraming) -> Result<Self> {
+        set_nonblocking(&file)?;
         Ok(Self {
             name,
-            reader: tokio::fs::File::from_std(file),
-            writer: tokio::fs::File::from_std(writer),
+            file: AsyncFd::new(file)?,
+            read_frame: Vec::new(),
             framing,
         })
     }
@@ -75,45 +63,41 @@ impl SystemIpDevice {
         &self.name
     }
 
-    pub(crate) fn split(self) -> (IpDeviceReader, IpDeviceWriter) {
-        (
-            IpDeviceReader {
-                file: self.reader,
-                framing: self.framing,
-            },
-            IpDeviceWriter {
-                file: self.writer,
-                framing: self.framing,
-            },
-        )
-    }
-}
-
-#[cfg(unix)]
-impl IpDeviceReader {
     pub(crate) async fn recv_packet(&mut self, buffer: &mut [u8]) -> Result<usize> {
         match self.framing {
-            DeviceFraming::Raw => self.file.read(buffer).await.map_err(Into::into),
+            DeviceFraming::Raw => Ok(self
+                .file
+                .async_io(Interest::READABLE, |mut file| file.read(buffer))
+                .await?),
             DeviceFraming::DarwinAddressFamily => {
-                let mut framed = vec![0u8; buffer.len().saturating_add(4)];
-                let read = self.file.read(&mut framed).await?;
+                let framed = &mut self.read_frame;
+                framed.resize(buffer.len() + 4, 0);
+                let read = self
+                    .file
+                    .async_io(Interest::READABLE, |mut file| file.read(framed))
+                    .await?;
                 decode_device_packet(self.framing, &framed[..read], buffer)
             }
         }
     }
-}
 
-#[cfg(unix)]
-impl IpDeviceWriter {
     pub(crate) async fn send_packet(&mut self, packet: &[u8]) -> Result<()> {
-        match self.framing {
-            DeviceFraming::Raw => self.file.write_all(packet).await?,
+        let framed;
+        let packet = match self.framing {
+            DeviceFraming::Raw => packet,
             DeviceFraming::DarwinAddressFamily => {
-                let framed = encode_device_packet(self.framing, packet)?;
-                self.file.write_all(&framed).await?;
+                framed = encode_device_packet(self.framing, packet)?;
+                &framed
             }
+        };
+        // A second write would inject the remainder as a separate IP packet.
+        let written = self
+            .file
+            .async_io(Interest::WRITABLE, |mut file| file.write(packet))
+            .await?;
+        if written != packet.len() {
+            return Err(anyhow!("short CONNECT-IP device packet write"));
         }
-        self.file.flush().await?;
         Ok(())
     }
 }
@@ -159,30 +143,19 @@ fn encode_device_packet(framing: DeviceFraming, packet: &[u8]) -> Result<Vec<u8>
 }
 
 #[cfg(unix)]
-trait NonblockingFile {
-    fn set_nonblocking(&self, enabled: bool) -> std::io::Result<()>;
-}
-
-#[cfg(unix)]
-impl NonblockingFile for File {
-    fn set_nonblocking(&self, enabled: bool) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: as_raw_fd returns the live descriptor owned by this File.
-        let flags = unsafe { libc::fcntl(self.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let next = if enabled {
-            flags | libc::O_NONBLOCK
-        } else {
-            flags & !libc::O_NONBLOCK
-        };
-        // SAFETY: the descriptor remains owned and open for the duration of the call.
-        if unsafe { libc::fcntl(self.as_raw_fd(), libc::F_SETFL, next) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+fn set_nonblocking(file: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: as_raw_fd returns the live descriptor owned by this File.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    let next = flags | libc::O_NONBLOCK;
+    // SAFETY: the descriptor remains owned and open for the duration of the call.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, next) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -394,9 +367,6 @@ mod wintun {
         inner: Arc<Inner>,
     }
 
-    pub(crate) struct IpDeviceReader(Arc<Inner>);
-    pub(crate) struct IpDeviceWriter(Arc<Inner>);
-
     impl SystemIpDevice {
         pub(crate) fn open(name: Option<&str>, dll: Option<&str>) -> Result<Self> {
             let name = name.ok_or_else(|| anyhow!("Wintun adapter name is required"))?;
@@ -441,17 +411,8 @@ mod wintun {
             &self.name
         }
 
-        pub(crate) fn split(self) -> (IpDeviceReader, IpDeviceWriter) {
-            (
-                IpDeviceReader(self.inner.clone()),
-                IpDeviceWriter(self.inner),
-            )
-        }
-    }
-
-    impl IpDeviceReader {
         pub(crate) async fn recv_packet(&mut self, output: &mut [u8]) -> Result<usize> {
-            let inner = self.0.clone();
+            let inner = self.inner.clone();
             let packet = tokio::task::spawn_blocking(move || receive(&inner)).await??;
             if packet.len() > output.len() {
                 return Err(anyhow!("Wintun packet exceeds receive buffer"));
@@ -459,11 +420,9 @@ mod wintun {
             output[..packet.len()].copy_from_slice(&packet);
             Ok(packet.len())
         }
-    }
 
-    impl IpDeviceWriter {
         pub(crate) async fn send_packet(&mut self, packet: &[u8]) -> Result<()> {
-            let inner = self.0.clone();
+            let inner = self.inner.clone();
             let packet = packet.to_vec();
             tokio::task::spawn_blocking(move || send(&inner, &packet)).await??;
             Ok(())
