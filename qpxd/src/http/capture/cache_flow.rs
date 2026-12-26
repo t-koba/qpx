@@ -72,12 +72,6 @@ pub enum CacheLookupDecision {
     Miss,
 }
 
-pub(crate) struct DeferredSnapshotCacheLookup {
-    pub(crate) decision: CacheLookupDecision,
-    pub(crate) revalidation_state: Option<RevalidationState>,
-    pub(crate) request_head_snapshot: Option<OwnerRequest<()>>,
-}
-
 /// Cache timing sampled at the upstream response head, before local processing.
 #[derive(Clone, Copy)]
 pub(crate) struct CacheResponseReceipt {
@@ -153,71 +147,6 @@ pub(crate) async fn lookup_with_revalidation(
         )),
         LookupOutcome::Miss => Ok((CacheLookupDecision::Miss, None)),
     }
-}
-
-pub(crate) async fn lookup_with_deferred_snapshot(
-    req: &mut OwnerRequest<Body>,
-    cache_lookup_key: Option<&CacheRequestKey>,
-    cache_policy: Option<&CachePolicyConfig>,
-    backends: &HashMap<String, Arc<dyn CacheBackend>>,
-    background_revalidations: &Arc<cache::InFlightRevalidations>,
-    cache_miss_message: &str,
-) -> Result<DeferredSnapshotCacheLookup> {
-    let Some(policy) = cache_policy else {
-        return Ok(DeferredSnapshotCacheLookup {
-            decision: CacheLookupDecision::Miss,
-            revalidation_state: None,
-            request_head_snapshot: None,
-        });
-    };
-    let Some(key) = cache_lookup_key else {
-        return Ok(DeferredSnapshotCacheLookup {
-            decision: CacheLookupDecision::Miss,
-            revalidation_state: None,
-            request_head_snapshot: None,
-        });
-    };
-
-    // Send-safe snapshot: `Request<Body>` is not `Sync`, so the shared lookup
-    // sees only the owned `()` head while the live body stays with `req`.
-    let snapshot = clone_request_head_for_revalidation(req);
-    let outcome = cache::lookup(&snapshot, key, policy, backends, background_revalidations).await?;
-    Ok(match outcome {
-        LookupOutcome::Hit(hit) => DeferredSnapshotCacheLookup {
-            decision: CacheLookupDecision::Hit(hit),
-            revalidation_state: None,
-            request_head_snapshot: None,
-        },
-        LookupOutcome::StaleWhileRevalidate(hit, state) => {
-            let request_head_snapshot = clone_request_head_for_revalidation(req);
-            DeferredSnapshotCacheLookup {
-                decision: CacheLookupDecision::StaleWhileRevalidate(hit, Box::new(state)),
-                revalidation_state: None,
-                request_head_snapshot: Some(request_head_snapshot),
-            }
-        }
-        LookupOutcome::Revalidate(state) => {
-            let request_head_snapshot = clone_request_head_for_revalidation(req);
-            let cache_owned = cache::attach_revalidation_headers(req.headers_mut(), &state);
-            DeferredSnapshotCacheLookup {
-                decision: CacheLookupDecision::Miss,
-                revalidation_state: cache_owned.then_some(state),
-                request_head_snapshot: Some(request_head_snapshot),
-            }
-        }
-        LookupOutcome::OnlyIfCachedMiss => DeferredSnapshotCacheLookup {
-            decision: CacheLookupDecision::OnlyIfCachedMiss(
-                cache::build_only_if_cached_miss_response(cache_miss_message),
-            ),
-            revalidation_state: None,
-            request_head_snapshot: None,
-        },
-        LookupOutcome::Miss => DeferredSnapshotCacheLookup {
-            decision: CacheLookupDecision::Miss,
-            revalidation_state: None,
-            request_head_snapshot: Some(clone_request_head_for_revalidation(req)),
-        },
-    })
 }
 
 pub(crate) async fn refresh_cache(

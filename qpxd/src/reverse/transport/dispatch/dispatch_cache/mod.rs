@@ -1,7 +1,7 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, clone_request_head_for_revalidation, lookup_with_deferred_snapshot,
-    lookup_with_revalidation, prepare_background_revalidation_request, refresh_cache,
+    CacheLookupDecision, clone_request_head_for_revalidation, lookup_with_revalidation,
+    prepare_background_revalidation_request, refresh_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -212,8 +212,12 @@ async fn reverse_cache_lookup(
         audit_ctx,
     } = input;
     let lookup_started = qpx_observability::metrics_enabled().then(Instant::now);
-    let lookup_result = lookup_with_deferred_snapshot(
+    // Snapshot before lookup attaches cache validators to the outgoing request.
+    // Misses and background refreshes use the same unmodified head for writeback.
+    let request_headers_snapshot = clone_request_head_for_revalidation(req);
+    let lookup_result = lookup_with_revalidation(
         req,
+        &request_headers_snapshot,
         cache_lookup_key,
         Some(policy),
         &state.cache.backends,
@@ -224,10 +228,7 @@ async fn reverse_cache_lookup(
     if let Some(started) = lookup_started {
         record_cache_lookup_duration(audit_ctx.kind, started.elapsed());
     }
-    let lookup_result = lookup_result?;
-    let lookup_decision = lookup_result.decision;
-    let revalidation_state = lookup_result.revalidation_state;
-    let request_headers_snapshot = lookup_result.request_head_snapshot;
+    let (lookup_decision, revalidation_state) = lookup_result?;
     if !http_modules.is_empty() {
         http_modules
             .on_cache_lookup(cache_decision_is_hit(&lookup_decision))
@@ -235,33 +236,27 @@ async fn reverse_cache_lookup(
     }
     let response_version = Some(request_version);
     match &lookup_decision {
-        CacheLookupDecision::Hit(_) | CacheLookupDecision::OnlyIfCachedMiss(_) => {}
+        CacheLookupDecision::Hit(_) | CacheLookupDecision::OnlyIfCachedMiss(_) => {
+            drop(request_headers_snapshot)
+        }
         CacheLookupDecision::StaleWhileRevalidate(_, stale) => {
-            let snapshot = request_headers_snapshot
-                .as_ref()
-                .ok_or_else(|| anyhow!("stale cache response is missing request headers"))?;
-            maybe_spawn_reverse_revalidation(
-                req,
-                ReverseRevalidationInput {
-                    runtime_state: state,
-                    route,
-                    request_method,
-                    policy,
-                    snapshot,
-                    lookup_key: cache_lookup_key,
-                    override_upstream,
-                    seed,
-                    sticky_seed,
-                    route_timeout,
-                    proxy_name,
-                    state: stale.as_ref().clone(),
-                },
-            );
+            maybe_spawn_reverse_revalidation(ReverseRevalidationInput {
+                runtime_state: state,
+                route,
+                request_method,
+                policy,
+                snapshot: request_headers_snapshot,
+                lookup_key: cache_lookup_key,
+                override_upstream,
+                seed,
+                sticky_seed,
+                route_timeout,
+                proxy_name,
+                state: stale,
+            });
         }
         CacheLookupDecision::Miss => {
             record_cache_lookup_result(audit_ctx.kind, "miss");
-            let request_headers_snapshot = request_headers_snapshot
-                .ok_or_else(|| anyhow!("cache miss is missing request headers"))?;
             return Ok(ReverseCacheLookupOutcome::Continue(Box::new(
                 ReverseCacheContinuation {
                     revalidation_state,
@@ -283,14 +278,9 @@ async fn reverse_cache_lookup(
         audit: audit_ctx,
     })
     .await?;
-    Ok(match response {
-        Some(response) => ReverseCacheLookupOutcome::Response(Box::new(response)),
-        None => ReverseCacheLookupOutcome::Continue(Box::new(ReverseCacheContinuation {
-            revalidation_state,
-            request_headers_snapshot: request_headers_snapshot
-                .ok_or_else(|| anyhow!("cache continuation is missing request headers"))?,
-        })),
-    })
+    response
+        .map(|response| ReverseCacheLookupOutcome::Response(Box::new(response)))
+        .ok_or_else(|| anyhow!("cache hit finalized without a response"))
 }
 
 struct ReverseRevalidationInput<'a> {
@@ -298,17 +288,17 @@ struct ReverseRevalidationInput<'a> {
     route: &'a HttpRoute,
     request_method: &'a Method,
     policy: &'a qpx_core::config::CachePolicyConfig,
-    snapshot: &'a OwnerRequest<()>,
+    snapshot: OwnerRequest<()>,
     lookup_key: Option<&'a CacheRequestKey>,
     override_upstream: Option<&'a str>,
     seed: u64,
     sticky_seed: u64,
     route_timeout: Duration,
     proxy_name: &'a str,
-    state: qpxd_cache::RevalidationState,
+    state: &'a qpxd_cache::RevalidationState,
 }
 
-fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseRevalidationInput<'_>) {
+fn maybe_spawn_reverse_revalidation(input: ReverseRevalidationInput<'_>) {
     let ReverseRevalidationInput {
         runtime_state,
         route,
@@ -349,11 +339,11 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
     let runtime_state = runtime_state.clone();
     let proxy_name = proxy_name.to_string();
     let policy = policy.clone();
-    let snapshot = clone_request_head_for_revalidation(snapshot);
     let lookup_key = lookup_key.clone();
     let upstream_trust = route.upstream_trust.clone();
-    let mut bg_req = clone_request_head_for_revalidation(req);
-    prepare_background_revalidation_request(&mut bg_req, &state);
+    let mut bg_req = clone_request_head_for_revalidation(&snapshot);
+    prepare_background_revalidation_request(&mut bg_req, state);
+    let state = state.clone();
     let bg_req = bg_req.map_body(|()| Body::empty());
     tokio::spawn(async move {
         let _guard = guard;
