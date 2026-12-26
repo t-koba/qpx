@@ -112,12 +112,17 @@ async fn original_destination_and_cid_sessions_have_separate_owners() {
             .find_session_for_client_packet(addr, dst, &packet)
             .map(|(id, _)| id)
     };
-    for (id, original_target) in [(1, None), (2, target), (3, target)] {
+    for (id, client_addr, original_target) in [
+        (1, client, None),
+        (2, client, target),
+        (3, client, target),
+        (4, other, None),
+    ] {
         let limits = AppliedRateLimits::default();
         let rate_limit_ctx = RateLimitContext::default();
         let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
             socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
-            client_addr: client,
+            client_addr,
             original_target,
             matched_rule: None,
             rate_limit_profile: None,
@@ -128,13 +133,28 @@ async fn original_destination_and_cid_sessions_have_separate_owners() {
         }));
         index.insert(id, session);
         index.observe_client_packet(id, &packet);
-        assert_eq!(lookup(client, original_target), Some(id));
-        assert_eq!(lookup(other, original_target), None);
+        assert_eq!(lookup(client_addr, original_target), Some(id));
+        if client_addr == client {
+            assert_eq!(lookup(other, original_target), None);
+        }
+        index.observe_upstream_packet(id, &packet);
         assert_eq!(
             lookup(client, Some("198.51.100.8:443".parse().unwrap())),
             None
         );
     }
+    let short = [0x40, 5, 6, 7, 8];
+    for (addr, expected) in [(client, 1), (other, 4)] {
+        assert_eq!(
+            index
+                .find_session_for_client_packet(addr, None, &short)
+                .unwrap()
+                .0,
+            expected
+        );
+    }
+    index.remove_session(4);
+    assert_eq!(lookup(other, None), None);
     index.remove_session(2);
     assert_eq!(lookup(client, target), Some(3));
     assert_eq!(lookup(client, None), Some(1));

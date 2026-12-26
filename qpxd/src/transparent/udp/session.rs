@@ -1,10 +1,11 @@
-use crate::http3::cid_index::CidState;
+use self::cid_index::CidState;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
 use crate::relay_task::RelayTask;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::net::UdpSocket;
 
+mod cid_index;
 mod index;
 
 pub(super) use self::index::SharedSessionIndex;

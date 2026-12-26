@@ -1,24 +1,20 @@
-//! Connection-id bookkeeping shared by the QUIC datapath session indexes.
-//!
-//! A QUIC packet is routed to its session by the connection ids it carries, so
-//! every datapath that terminates or passes QUIC through keeps the same state:
-//! per session, the peer CID lengths learned so far and the set of registered
-//! CIDs; globally, a sharded CID-to-session map and the server CID lengths seen
-//! on the wire. The reverse H3 passthrough and the transparent UDP listener
-//! both need exactly that, so it lives here once instead of in each of them.
+//! QUIC fallback for packets without an original UDP destination.
+//! Connection IDs are not unique across client endpoints.
 
+use super::TransparentUdpSession;
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, RwLock};
 
-use super::quic_packet::{
+use crate::http3::quic_packet::{
     QuicConnectionId, client_packet_needs_cid_index_update, decode_cid_len, encode_cid_len,
     find_by_known_connection_id_len, observe_client_quic_packet, observe_upstream_quic_packet,
     record_known_connection_id_len, upstream_packet_needs_cid_index_update,
 };
 
 /// The most connection ids one session may register.
-pub(crate) const MAX_CIDS_PER_SESSION: usize = 32;
+const MAX_CIDS_PER_SESSION: usize = 32;
 
 const CID_INDEX_SHARDS: usize = 64;
 
@@ -79,10 +75,12 @@ impl CidState {
     }
 }
 
+type CidKey = (SocketAddr, QuicConnectionId);
+
 /// Sharded connection-id to session index, plus the server CID lengths observed
 /// on the wire so short-header packets can be routed without a full parse.
 pub(crate) struct CidIndex {
-    shards: Vec<RwLock<HashMap<QuicConnectionId, u64>>>,
+    shards: Vec<RwLock<HashMap<CidKey, u64>>>,
     known_server_cid_len_bits: AtomicU32,
 }
 
@@ -96,12 +94,13 @@ impl CidIndex {
         }
     }
 
-    fn shard(&self, cid: QuicConnectionId) -> &RwLock<HashMap<QuicConnectionId, u64>> {
-        &self.shards[qpx_http::sharding::modulo(&cid, self.shards.len())]
+    fn shard(&self, key: CidKey) -> &RwLock<HashMap<CidKey, u64>> {
+        &self.shards[qpx_http::sharding::modulo(&key, self.shards.len())]
     }
 
-    pub(crate) fn owner(&self, cid: QuicConnectionId) -> Option<u64> {
-        crate::index_read::read_cloned(self.shard(cid), &cid)
+    pub(crate) fn owner(&self, client: SocketAddr, cid: QuicConnectionId) -> Option<u64> {
+        let key = (client, cid);
+        crate::index_read::read_cloned(self.shard(key), &key)
     }
 
     pub(crate) fn record_server_cid_len(&self, len: Option<u8>) {
@@ -122,11 +121,12 @@ impl CidIndex {
         )
     }
 
-    pub(crate) fn register<I>(&self, session_id: u64, state: &CidState, cids: I)
+    pub(crate) fn register<I>(&self, session_id: u64, session: &TransparentUdpSession, cids: I)
     where
         I: IntoIterator<Item = QuicConnectionId>,
     {
-        let mut session_cids = state
+        let mut session_cids = session
+            .cid_state
             .cids
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -137,35 +137,48 @@ impl CidIndex {
             if session_cids.len() >= MAX_CIDS_PER_SESSION {
                 break;
             }
+            let key = (session.client_addr, cid);
             let mut by_cid = self
-                .shard(cid)
+                .shard(key)
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(existing) = by_cid.get(&cid).copied()
+            if let Some(existing) = by_cid.get(&key).copied()
                 && existing != session_id
             {
                 continue;
             }
             session_cids.insert(cid);
-            by_cid.insert(cid, session_id);
+            by_cid.insert(key, session_id);
         }
     }
 
-    pub(crate) fn observe_client_packet(&self, session_id: u64, state: &CidState, packet: &[u8]) {
+    pub(crate) fn observe_client_packet(
+        &self,
+        session_id: u64,
+        session: &TransparentUdpSession,
+        packet: &[u8],
+    ) {
+        let state = &session.cid_state;
         let observation = observe_client_quic_packet(packet, state.server_cid_len());
         self.register(
             session_id,
-            state,
+            session,
             observation.connection_ids.into_iter().flatten(),
         );
         state.set_client_cid_len_if_some(observation.client_cid_len);
     }
 
-    pub(crate) fn observe_upstream_packet(&self, session_id: u64, state: &CidState, packet: &[u8]) {
+    pub(crate) fn observe_upstream_packet(
+        &self,
+        session_id: u64,
+        session: &TransparentUdpSession,
+        packet: &[u8],
+    ) {
+        let state = &session.cid_state;
         let observation = observe_upstream_quic_packet(packet, state.client_cid_len());
         self.register(
             session_id,
-            state,
+            session,
             observation.connection_ids.into_iter().flatten(),
         );
         if let Some(len) = observation.server_cid_len {
@@ -179,14 +192,15 @@ impl CidIndex {
         }
     }
 
-    pub(crate) fn forget_session(&self, session_id: u64, cids: &[QuicConnectionId]) {
-        for cid in cids {
+    pub(crate) fn forget_session(&self, session_id: u64, session: &TransparentUdpSession) {
+        for cid in session.cid_state.snapshot_cids() {
+            let key = (session.client_addr, cid);
             let mut by_cid = self
-                .shard(*cid)
+                .shard(key)
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if by_cid.get(cid).copied() == Some(session_id) {
-                by_cid.remove(cid);
+            if by_cid.get(&key).copied() == Some(session_id) {
+                by_cid.remove(&key);
             }
         }
     }
@@ -194,30 +208,32 @@ impl CidIndex {
     pub(crate) fn client_packet_needs_index_update(
         &self,
         session_id: u64,
-        state: &CidState,
+        session: &TransparentUdpSession,
         packet: &[u8],
     ) -> bool {
+        let state = &session.cid_state;
         client_packet_needs_cid_index_update(
             packet,
             session_id,
             || state.client_cid_len(),
             || state.server_cid_len(),
-            |cid| self.owner(cid),
+            |cid| self.owner(session.client_addr, cid),
         )
     }
 
     pub(crate) fn upstream_packet_needs_index_update(
         &self,
         session_id: u64,
-        state: &CidState,
+        session: &TransparentUdpSession,
         packet: &[u8],
     ) -> bool {
+        let state = &session.cid_state;
         upstream_packet_needs_cid_index_update(
             packet,
             session_id,
             || state.server_cid_len(),
             || state.client_cid_len(),
-            |cid| self.owner(cid),
+            |cid| self.owner(session.client_addr, cid),
         )
     }
 

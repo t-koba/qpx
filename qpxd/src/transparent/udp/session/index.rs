@@ -1,5 +1,5 @@
 use super::TransparentUdpSession;
-use crate::http3::cid_index::CidIndex;
+use super::cid_index::CidIndex;
 use crate::http3::quic_packet::{QuicConnectionId, parse_quic_long_header};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -74,8 +74,7 @@ impl SharedSessionIndex {
         if session.original_target.is_none() {
             self.cid_index
                 .record_server_cid_len(session.cid_state.server_cid_len());
-            self.cid_index
-                .register(session_id, &session.cid_state, cids);
+            self.cid_index.register(session_id, &session, cids);
         }
         self.insert(session_id, session);
     }
@@ -101,8 +100,7 @@ impl SharedSessionIndex {
                 targets.remove(&key);
             }
         } else {
-            self.cid_index
-                .forget_session(session_id, &session.cid_state.snapshot_cids());
+            self.cid_index.forget_session(session_id, &session);
         }
         Some(session)
     }
@@ -119,10 +117,9 @@ impl SharedSessionIndex {
             && session.original_target.is_none()
             && self
                 .cid_index
-                .client_packet_needs_index_update(id, &session.cid_state, packet)
+                .client_packet_needs_index_update(id, session, packet)
         {
-            self.cid_index
-                .observe_client_packet(id, &session.cid_state, packet);
+            self.cid_index.observe_client_packet(id, session, packet);
         }
     }
 
@@ -136,10 +133,9 @@ impl SharedSessionIndex {
             && session.original_target.is_none()
             && self
                 .cid_index
-                .upstream_packet_needs_index_update(id, &session.cid_state, packet)
+                .upstream_packet_needs_index_update(id, session, packet)
         {
-            self.cid_index
-                .observe_upstream_packet(id, &session.cid_state, packet);
+            self.cid_index.observe_upstream_packet(id, session, packet);
         }
     }
 
@@ -156,30 +152,18 @@ impl SharedSessionIndex {
             return self.session(id).map(|session| (id, session));
         }
 
-        if let Some(long) = parse_quic_long_header(packet) {
-            for cid in [long.dcid, long.scid].into_iter().flatten() {
-                if let Some((session_id, session)) = self.session_by_cid(cid)
-                    && session.client_addr == client_addr
-                {
-                    return Some((session_id, session));
-                }
-            }
+        let lookup = |cid| {
+            let id = self.cid_index.owner(client_addr, cid)?;
+            self.session(id).map(|session| (id, session))
+        };
+        if packet.first()? & 0x80 == 0 {
+            return self.cid_index.find_by_known_server_cid_len(packet, lookup);
         }
-
-        let first = *packet.first()?;
-        if (first & 0x80) == 0 {
-            return self.cid_index.find_by_known_server_cid_len(packet, |cid| {
-                let (session_id, session) = self.session_by_cid(cid)?;
-                (session.client_addr == client_addr).then_some((session_id, session))
-            });
-        }
-        None
-    }
-
-    fn session_by_cid(&self, cid: QuicConnectionId) -> Option<(u64, Arc<TransparentUdpSession>)> {
-        let session_id = self.cid_index.owner(cid)?;
-        self.session(session_id)
-            .map(|session| (session_id, session))
+        let long = parse_quic_long_header(packet)?;
+        [long.dcid, long.scid]
+            .into_iter()
+            .flatten()
+            .find_map(lookup)
     }
 
     pub(in crate::transparent::udp) fn evict_expired(
