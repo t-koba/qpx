@@ -45,13 +45,14 @@ egress. Cache hits, collapsed hits, stale fallbacks and 304 revalidation produce
 owned responses directly. MITM and transparent consumers share the same response
 policy without adding caching. Generated local responses are separate sources.
 
-Cache persistence keeps its historical textual field-pair JSON schema and
-fixtures. The owner-backed `CacheFields` carrier has only fixed-format
+Cache persistence uses JSON field pairs with text or opaque byte values.
+Sensitive occurrences use tagged `never_index` bytes, including 304 updates.
+The owner-backed `CacheFields` carrier has only fixed-format
 `to_cache_json`/`from_cache_json` persistence operations; it does not implement
 generic serde traits or hand framing values to a caller-supplied serializer. The
 qpxd-cache metadata codec embeds the fixed JSON array directly with `RawValue`,
-so hot admission captures fields without a JSON round trip and persistence bytes
-retain their prior shape. 304 revalidation merges fields inside `CacheFields`;
+so hot admission captures fields without a JSON round trip.
+304 revalidation merges fields inside `CacheFields`;
 no live path recovers cached pairs. Restored fields hydrate into opaque headers,
 and cache hits replace stored framing with the computed representation length.
 Raw-cache InMemory responses export only at that serializer boundary. Raw-H1/interim

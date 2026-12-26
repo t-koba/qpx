@@ -824,7 +824,7 @@ fn response_library_export_is_lossless_even_for_invalid_framing() {
 }
 
 #[test]
-fn closed_cache_fields_match_historical_pairs_without_mutating_the_head() {
+fn cache_fields_preserve_sensitivity_and_framing_without_mutating_the_head() {
     use std::collections::HashSet;
     for lengths in [
         vec![],
@@ -841,32 +841,35 @@ fn closed_cache_fields_match_historical_pairs_without_mutating_the_head() {
         }
         for value in [b"first".as_slice(), b"\xff", b"\"quoted\"\tvalue\\suffix"] {
             let mut value = HeaderValue::from_bytes(value).unwrap();
-            value.set_sensitive(true);
+            value.set_sensitive(value == "first");
             raw.headers_mut().append("X-Repeat", value);
         }
-        let historical: Vec<(String, String)> = raw
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
-            })
-            .collect();
-        let expected = serde_json::to_vec(&historical).unwrap();
         let owned = Response::from_http(raw);
         let before = owned.headers().clone();
         let excluded = HashSet::new();
         let fields = owned.headers().cache_fields(&excluded);
-        assert_eq!(fields.to_cache_json().unwrap().into_bytes(), expected);
+        let restored =
+            qpx_core::http_message::CacheFields::from_cache_json(&fields.to_cache_json().unwrap())
+                .unwrap()
+                .hydrate();
+        let repeat = name("x-repeat");
+        assert_eq!(
+            restored
+                .get_all(&repeat)
+                .map(|v| (v.as_bytes(), v.is_sensitive()))
+                .collect::<Vec<_>>(),
+            vec![
+                (b"first".as_slice(), true),
+                (b"\"quoted\"\tvalue\\suffix".as_slice(), false)
+            ]
+        );
         assert_eq!(owned.headers(), &before);
         assert_eq!(
             owned.headers().declared_content_length(),
             before.declared_content_length()
         );
         assert_eq!(
-            fields.hydrate().declared_content_length().ok().flatten(),
+            restored.declared_content_length().ok().flatten(),
             fields.declared_content_length()
         );
         assert_eq!(
@@ -877,13 +880,10 @@ fn closed_cache_fields_match_historical_pairs_without_mutating_the_head() {
         let mut excluded = HashSet::new();
         excluded.insert("x-repeat".to_owned());
         let filtered = owned.headers().cache_fields(&excluded);
-        let expected_filtered: Vec<(String, String)> = historical
-            .into_iter()
-            .filter(|(name, _)| name != "x-repeat")
-            .collect();
+        assert!(filtered.hydrate().get(&repeat).is_none());
         assert_eq!(
-            filtered.to_cache_json().unwrap().into_bytes(),
-            serde_json::to_vec(&expected_filtered).unwrap()
+            filtered.declared_content_length(),
+            fields.declared_content_length()
         );
         assert_eq!(owned.headers(), &before);
     }
@@ -942,7 +942,7 @@ fn cache_revalidation_keeps_stored_framing_and_spelling_inside_the_owner() {
             serde_json::to_string(&pairs).unwrap()
         );
     }
-    // The fixed persistence decoder rejects non-historical schemas.
+    // The fixed persistence decoder rejects malformed pairs.
     for json in [
         "null",
         "{}",

@@ -332,14 +332,13 @@ impl Headers {
 
     /// Closed cache persistence fields without a hot-path JSON round trip.
     ///
-    /// Collects the historical textual field pairs directly (names and values
+    /// Collects textual field pairs with sensitivity (names and values
     /// as text, per-name duplicate order, literal Content-Length spellings,
     /// non-text omitted) while filtering the caller-supplied excluded names
     /// (cache `no-cache`/`private` fields). No pairs, maps or message parts
     /// escape; no caller-supplied serializer or field/value callback receives
     /// the framing declarations. The live head is not changed. The returned
-    /// carrier offers only fixed JSON persistence operations with the historical
-    /// array schema, so persisted metadata bytes are unchanged.
+    /// carrier offers only fixed JSON persistence operations.
     ///
     /// The former arbitrary pair projection is deliberately unavailable:
     /// ```compile_fail,E0599

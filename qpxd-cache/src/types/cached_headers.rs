@@ -1,4 +1,4 @@
-//! Stored response heads. Historical wire pairs keep their persistence schema;
+//! Stored response heads. Stored field pairs retain sensitivity;
 //! hydration and live responses use opaque headers with owner-backed framing.
 use super::*;
 use crate::directives::{CDN_CACHE_CONTROL, parse_response_directives};

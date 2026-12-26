@@ -1,12 +1,8 @@
 use super::*;
 
-/// Opaque historical cache field pairs for persistence.
-///
-/// Holds textual field names and values with per-name duplicate order and
-/// literal Content-Length spellings; non-text values are omitted at capture.
-/// The inner pairs never escape: hydration and length reads stay inside the
-/// owner. Fixed JSON persistence operations retain the historical array of pairs,
-/// so persisted metadata bytes and schema are unchanged. No pairs, maps or
+/// Opaque cache fields for persistence. Duplicate order, sensitivity and literal
+/// Content-Length spellings survive capture. Non-text values require explicit
+/// selection. Hydration and length reads stay inside the owner. No pairs, maps or
 /// message parts are returned, and no caller-supplied serializer or
 /// field/value callback receives the framing declarations.
 ///
@@ -42,10 +38,16 @@ pub struct CacheFields {
 pub(super) enum CacheFieldValue {
     Text(String),
     Opaque(Vec<u8>),
+    Sensitive { never_index: Vec<u8> },
 }
 
 impl CacheFieldValue {
     pub(super) fn capture(value: &HeaderValue, preserve_opaque: bool) -> Option<Self> {
+        if value.is_sensitive() {
+            return (preserve_opaque || value.to_str().is_ok()).then(|| Self::Sensitive {
+                never_index: value.as_bytes().to_vec(),
+            });
+        }
         match value.to_str() {
             Ok(text) => Some(Self::Text(text.to_owned())),
             Err(_) if preserve_opaque => Some(Self::Opaque(value.as_bytes().to_vec())),
@@ -56,7 +58,7 @@ impl CacheFieldValue {
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Text(text) => text.as_bytes(),
-            Self::Opaque(bytes) => bytes,
+            Self::Opaque(bytes) | Self::Sensitive { never_index: bytes } => bytes,
         }
     }
 }
@@ -68,8 +70,8 @@ impl fmt::Debug for CacheFields {
 }
 
 impl CacheFields {
-    /// Encode field pairs at the cache persistence boundary. Text retains the
-    /// historical JSON string form; selected opaque values are byte arrays.
+    /// Encode text as strings, opaque bytes as arrays and sensitive values
+    /// as tagged bytes so their never-index indication survives storage.
     pub fn to_cache_json(&self) -> serde_json::Result<String> {
         serde_json::to_string(&self.inner)
     }
@@ -164,10 +166,11 @@ impl CacheFields {
             let Ok(name) = http::header::HeaderName::from_bytes(name.as_bytes()) else {
                 continue;
             };
-            let Ok(value) = http::HeaderValue::from_bytes(value.as_bytes()) else {
+            let Ok(mut header) = http::HeaderValue::from_bytes(value.as_bytes()) else {
                 continue;
             };
-            inner.append(name, value);
+            header.set_sensitive(matches!(value, CacheFieldValue::Sensitive { .. }));
+            inner.append(name, header);
         }
         Headers { inner }
     }
@@ -177,7 +180,9 @@ impl CacheFields {
     pub fn declared_content_length(&self) -> Option<u64> {
         crate::http_content_length::declared_content_length_in_named_values(
             self.inner.iter().filter_map(|(name, value)| match value {
-                CacheFieldValue::Text(text) => Some((name, text)),
+                CacheFieldValue::Text(_) | CacheFieldValue::Sensitive { .. } => {
+                    Some((name, value.as_bytes()))
+                }
                 CacheFieldValue::Opaque(_) => None,
             }),
         )
