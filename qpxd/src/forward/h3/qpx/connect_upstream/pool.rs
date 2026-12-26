@@ -232,14 +232,17 @@ pub(super) async fn open_pooled_qpx_h3_extended_connect_stream(
                 .acquire(&pools.h3_origin, &key, trust, timeout_dur, deadline)
                 .await?;
             match session
-                .open_extended_connect_stream(
+                .try_open_extended_connect_stream(
                     request.clone().into_http_for_codec()?,
                     protocol.clone(),
                     timeout_dur,
+                    pools.h3_origin.max_inflight_streams_per_connection(),
                 )
                 .await
             {
-                Ok(stream) => return Ok(stream),
+                Ok(Some(stream)) => return Ok(stream),
+                // Another checkout claimed the last slot after selection.
+                Ok(None) => continue,
                 // Acquire prunes the unusable session without discarding healthy siblings.
                 Err(_) if retry && (session.is_closed() || session.is_draining()) => retry = false,
                 Err(err) => return Err(err.into()),

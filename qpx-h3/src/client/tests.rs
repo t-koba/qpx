@@ -866,6 +866,13 @@ async fn session_releases_inflight_stream_slot_on_drop_and_failed_open() -> anyh
     let exchange = session.open_request_stream(request(), TEST_TIMEOUT).await?;
     assert_eq!(session.inflight_streams(), 1);
     assert!(
+        session
+            .try_open_extended_connect_stream(request(), None, TEST_TIMEOUT, 1)
+            .await?
+            .is_none()
+    );
+    assert_eq!(session.inflight_streams(), 1);
+    assert!(
         !session
             .wait_for_inflight_below(1, Duration::from_millis(25))
             .await,

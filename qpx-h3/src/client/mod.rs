@@ -167,6 +167,23 @@ impl Drop for ClientConnectionUse {
 }
 
 impl ClientSessionInner {
+    fn try_reserve(&self, limit: usize) -> Option<ClientSessionStreamUse> {
+        self.inflight_streams
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < limit).then(|| n + 1)
+            })
+            .ok()?;
+        Some(ClientSessionStreamUse {
+            inflight_streams: self.inflight_streams.clone(),
+            stream_available: self.stream_available.clone(),
+        })
+    }
+
+    fn reserve(&self) -> Result<ClientSessionStreamUse> {
+        self.try_reserve(usize::MAX)
+            .ok_or_else(|| anyhow!("HTTP/3 stream count exhausted").into())
+    }
+
     async fn new(
         endpoint: quinn::Endpoint,
         connection: quinn::Connection,
@@ -295,11 +312,9 @@ impl ClientSession {
         request: http::Request<()>,
         timeout_dur: Duration,
     ) -> Result<ClientRequestStream> {
-        let SessionRequestSetup {
-            request_stream,
-            session_stream_use,
-            ..
-        } = open_session_request_stream(&self.inner, &request, None, timeout_dur).await?;
+        let session_stream_use = self.inner.reserve()?;
+        let (request_stream, _) =
+            open_session_request_stream(&self.inner, &request, None, timeout_dur).await?;
         Ok(ClientRequestStream {
             request_stream,
             _session: self.clone(),
@@ -314,10 +329,28 @@ impl ClientSession {
         protocol: Option<Protocol>,
         timeout_dur: Duration,
     ) -> Result<ExtendedConnectStream> {
+        self.try_open_extended_connect_stream(request, protocol, timeout_dur, usize::MAX)
+            .await?
+            .ok_or_else(|| anyhow!("HTTP/3 stream count exhausted").into())
+    }
+
+    /// Atomically claims a slot before opening CONNECT. Returns `Ok(None)`
+    /// without sending anything if `limit` streams are already in flight.
+    pub async fn try_open_extended_connect_stream(
+        &self,
+        request: http::Request<()>,
+        protocol: Option<Protocol>,
+        timeout_dur: Duration,
+        limit: usize,
+    ) -> Result<Option<ExtendedConnectStream>> {
+        let Some(slot) = self.inner.try_reserve(limit) else {
+            return Ok(None);
+        };
         let mut stream =
-            open_extended_connect_on_session(&self.inner, request, protocol, timeout_dur).await?;
+            open_extended_connect_on_session(&self.inner, request, protocol, timeout_dur, slot)
+                .await?;
         stream._session = Some(self.clone());
-        Ok(stream)
+        Ok(Some(stream))
     }
 }
 
@@ -331,23 +364,24 @@ pub async fn open_extended_connect_stream(
     timeout_dur: Duration,
 ) -> Result<ExtendedConnectStream> {
     let inner = ClientSessionInner::new(endpoint, connection, settings, timeout_dur).await?;
-    let mut stream =
-        match open_extended_connect_on_session(&inner, request, protocol, timeout_dur).await {
-            Ok(stream) => stream,
-            Err(err) => return fail_client_setup(&inner.connection, err),
-        };
+    let mut stream = match open_extended_connect_on_session(
+        &inner,
+        request,
+        protocol,
+        timeout_dur,
+        inner.reserve()?,
+    )
+    .await
+    {
+        Ok(stream) => stream,
+        Err(err) => return fail_client_setup(&inner.connection, err),
+    };
     // A fresh stream owns the driver directly rather than retaining a pool session.
     stream._critical_streams = Some(inner._critical_streams);
     stream.driver = Some(inner.driver);
     stream.datagram_task = inner.datagram_task;
     stream._connection_use = Some(inner._connection_use);
     Ok(stream)
-}
-
-struct SessionRequestSetup {
-    request_stream: RequestStream,
-    stream_id: u64,
-    session_stream_use: ClientSessionStreamUse,
 }
 
 /// Opens one request stream on `inner` and sends the request head.
@@ -360,12 +394,7 @@ async fn open_session_request_stream(
     request: &http::Request<()>,
     protocol: Option<Protocol>,
     timeout_dur: Duration,
-) -> Result<SessionRequestSetup> {
-    inner.inflight_streams.fetch_add(1, Ordering::Relaxed);
-    let session_stream_use = ClientSessionStreamUse {
-        inflight_streams: inner.inflight_streams.clone(),
-        stream_available: inner.stream_available.clone(),
-    };
+) -> Result<(RequestStream, u64)> {
     let (bidi_send, bidi_recv) = timeout(timeout_dur, inner.connection.open_bi())
         .await
         .map_err(|_| anyhow!("HTTP/3 request open_bi timed out"))??;
@@ -389,11 +418,7 @@ async fn open_session_request_stream(
         request.method().clone(),
     );
     request_stream.send_headers(&payload).await?;
-    Ok(SessionRequestSetup {
-        request_stream,
-        stream_id,
-        session_stream_use,
-    })
+    Ok((request_stream, stream_id))
 }
 
 async fn open_extended_connect_on_session(
@@ -401,13 +426,11 @@ async fn open_extended_connect_on_session(
     request: http::Request<()>,
     protocol: Option<Protocol>,
     timeout_dur: Duration,
+    session_stream_use: ClientSessionStreamUse,
 ) -> Result<ExtendedConnectStream> {
     validate_peer_settings_for_protocol(&inner.peer_settings, protocol.as_ref())?;
-    let SessionRequestSetup {
-        mut request_stream,
-        stream_id,
-        session_stream_use,
-    } = open_session_request_stream(inner, &request, protocol, timeout_dur).await?;
+    let (mut request_stream, stream_id) =
+        open_session_request_stream(inner, &request, protocol, timeout_dur).await?;
     let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
     let datagrams = if inner.settings.enable_datagram
         && inner.peer_settings.enable_datagram

@@ -20,7 +20,8 @@
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
   HTTP/3 connection reuse skips checks on unrelated origins, including for extended
   CONNECT. Low request limits no longer block HTTP/3 control or QPACK streams.
-  Extended CONNECT can use another address if the first peer stalls before
+  Concurrent extended CONNECT requests respect the per-connection stream
+  limit and can use another address if the first peer stalls before
   SETTINGS. If a peer disconnects during setup, qpx stops waiting immediately. Requests
   waiting for capacity can switch connections on GOAWAY or disconnect without
   waiting for active streams to finish.
