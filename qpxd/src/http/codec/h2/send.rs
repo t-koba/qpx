@@ -378,7 +378,7 @@ pub(crate) fn h2_send_pipeline_budget(active_streams: usize) -> usize {
         .clamp(H2_SEND_PIPELINE_MIN_BYTES, H2_SEND_PIPELINE_MAX_BYTES)
 }
 
-async fn send_h2_data(
+pub(crate) async fn send_h2_data(
     send_stream: &mut h2::SendStream<Bytes>,
     mut data: Bytes,
     end_stream: bool,
@@ -410,11 +410,13 @@ async fn send_h2_data(
         send_stream.reserve_capacity(want);
         let mut capacity = send_stream.capacity();
         if capacity == 0 {
-            capacity = poll_fn(|cx| send_stream.poll_capacity(cx))
-                .await
-                .ok_or_else(|| {
-                    anyhow!("HTTP/2 response stream closed while awaiting capacity")
-                })??;
+            // A closed stream is the peer cancelling or going away, the
+            // same terminal state `handle_h2_send_result` reports as
+            // `Ok(false)`; there is nothing left to deliver to.
+            capacity = match poll_fn(|cx| send_stream.poll_capacity(cx)).await {
+                Some(capacity) => capacity?,
+                None => return Ok(false),
+            };
             if capacity == 0 {
                 continue;
             }
@@ -437,7 +439,7 @@ async fn send_h2_data(
     Ok(true)
 }
 
-async fn handle_h2_send_result(
+pub(crate) async fn handle_h2_send_result(
     send_stream: &mut h2::SendStream<Bytes>,
     result: std::result::Result<(), h2::Error>,
 ) -> Result<bool> {
@@ -446,7 +448,7 @@ async fn handle_h2_send_result(
     };
     match poll_send_stream_reset_now(send_stream).await {
         Some(Ok(reason)) => {
-            debug!(?reason, "HTTP/2 response stream cancelled by peer");
+            debug!(?reason, "HTTP/2 stream cancelled by peer");
             Ok(false)
         }
         Some(Err(reset_error)) => Err(reset_error.into()),

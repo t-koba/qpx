@@ -69,8 +69,9 @@
   longer hold an FTP slot indefinitely, and disconnecting cancels a pending download.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
-  flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing
-  cap. Buffered informational responses now share a header limit instead of growing
+  flow-controlled sends in both directions, so an origin that stops reading an
+  upload no longer lets it buffer unboundedly in memory, and large HTTP/1 chunked
+  bodies stream without the old 1 GiB framing cap. Buffered informational responses now share a header limit instead of growing
   without bound. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
   Content-Length. Such streams can use chunked framing, now also supported by the HTTP/1.1
   profiling client. HTTP/1.1 origins can receive announced HTTP/2 and HTTP/3 upload trailers even

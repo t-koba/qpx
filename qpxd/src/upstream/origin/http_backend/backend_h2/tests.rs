@@ -352,3 +352,126 @@ async fn h2_upload_failure_is_returned_while_response_is_pending() -> Result<()>
     server_task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
+    use std::future::Future;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    const TOTAL: usize = 256 * 1024;
+
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client, client_connection) = h2::client::handshake(client_io).await?;
+    tokio::spawn(async move {
+        let _ = client_connection.await;
+    });
+    let server_task = tokio::spawn(async move {
+        let mut server_connection = h2::server::handshake(server_io).await?;
+        let (mut request, mut respond) =
+            server_connection.accept().await.expect("accept request")?;
+        let mut request_data = Box::pin(request.body_mut().data());
+
+        // Read without releasing flow-control capacity: the origin
+        // withholds WINDOW_UPDATE, so the client must stall inside its
+        // initial window instead of buffering the whole body.
+        let mut stalled_at = 0usize;
+        loop {
+            let next = timeout(
+                Duration::from_secs(1),
+                poll_fn(|cx| {
+                    if let Poll::Ready(data) = request_data.as_mut().poll(cx) {
+                        return Poll::Ready(data);
+                    }
+                    match server_connection.poll_closed(cx) {
+                        Poll::Ready(Ok(())) => Poll::Ready(None),
+                        Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+                        Poll::Pending => request_data.as_mut().poll(cx),
+                    }
+                }),
+            )
+            .await;
+            match next {
+                Err(_elapsed) => break,
+                Ok(Ok(Some(chunk))) => stalled_at += chunk.len(),
+                Ok(Ok(None)) => break,
+                Ok(Err(err)) => return Err(err.into()),
+            }
+        }
+        assert!(
+            stalled_at > 0 && stalled_at < TOTAL,
+            "upload must stall inside the peer window, origin saw {stalled_at} of {TOTAL} bytes"
+        );
+        request
+            .body_mut()
+            .flow_control()
+            .release_capacity(stalled_at)?;
+
+        let mut received = stalled_at;
+        loop {
+            let chunk = poll_fn(|cx| {
+                if let Poll::Ready(data) = request_data.as_mut().poll(cx) {
+                    return Poll::Ready(data);
+                }
+                match server_connection.poll_closed(cx) {
+                    Poll::Ready(Ok(())) => Poll::Ready(None),
+                    Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+                    Poll::Pending => request_data.as_mut().poll(cx),
+                }
+            })
+            .await
+            .expect("request stream stays open while draining")?;
+            match chunk {
+                None => break,
+                Some(chunk) => {
+                    received += chunk.len();
+                    request
+                        .body_mut()
+                        .flow_control()
+                        .release_capacity(chunk.len())?;
+                }
+            }
+        }
+        assert_eq!(received, TOTAL, "origin must receive the whole upload");
+        let response = ::http::Response::builder()
+            .status(::http::StatusCode::OK)
+            .body(())
+            .expect("final response");
+        let mut send_stream = respond.send_response(response, false)?;
+        send_stream.send_data(Bytes::from_static(b"done"), true)?;
+        poll_fn(|cx| match server_connection.poll_closed(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(()),
+            Poll::Ready(Err(err)) => panic!("server connection failed: {err}"),
+            Poll::Pending => Poll::Pending,
+        })
+        .await;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let (mut upload_sender, body) = Body::channel();
+    upload_sender
+        .send_data(Bytes::from(vec![b'x'; TOTAL]))
+        .await?;
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("https://origin.test/upload")
+        .body(body)?;
+    let exchange = timeout(
+        Duration::from_secs(10),
+        send_h2_request_with_sender(request, client, None, None),
+    )
+    .await
+    .expect("exchange completes once the origin releases capacity")?;
+    assert_eq!(exchange.response.status(), ::http::StatusCode::OK);
+    let bytes = timeout(
+        Duration::from_secs(2),
+        qpx_http::body::to_bytes(exchange.response.into_head_and_body().1),
+    )
+    .await
+    .expect("response body readable")?;
+    assert_eq!(bytes.as_ref(), b"done");
+
+    drop(upload_sender);
+    server_task.await??;
+    Ok(())
+}

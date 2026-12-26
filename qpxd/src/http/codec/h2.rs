@@ -181,9 +181,10 @@ pub(crate) struct ClassicConnectTunnel;
 
 mod send;
 
-pub(crate) use send::send_h2_response_with_interim;
 #[cfg(test)]
-pub(crate) use send::{h2_send_pipeline_budget, prepare_h2_response_content_length};
+pub(crate) use send::prepare_h2_response_content_length;
+pub(crate) use send::send_h2_response_with_interim;
+pub(crate) use send::{h2_send_pipeline_budget, handle_h2_send_result, send_h2_data};
 
 pub(crate) fn h1_headers_to_http(src: &::http::HeaderMap) -> Result<http::HeaderMap> {
     if src.get_all(COOKIE).iter().count() <= 1 {

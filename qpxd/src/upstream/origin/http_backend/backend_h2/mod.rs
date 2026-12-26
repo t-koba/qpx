@@ -1,7 +1,8 @@
 use super::response_during_upload;
 use crate::http::codec::h2::{
     H2_BODY_IDLE_TIMEOUT, InflightCounterGuard, h2_response_to_owner_with_inflight_and_timeout,
-    http_uri_to_http1_uri, parse_declared_content_length, recv_h2_response_with_interim,
+    h2_send_pipeline_budget, handle_h2_send_result, http_uri_to_http1_uri,
+    parse_declared_content_length, recv_h2_response_with_interim, send_h2_data,
 };
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use crate::upstream::raw_http1::Http1ResponseWithInterim;
@@ -12,7 +13,7 @@ use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::tls::UpstreamCertificateInfo;
 use qpx_http::body::Body;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) fn prepare_proxy_h2_request(
     req: OwnerRequest<Body>,
@@ -58,6 +59,9 @@ pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
     inflight_streams: Option<Arc<AtomicUsize>>,
     response_body_read_timeout: std::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
+    let active_streams = inflight_streams
+        .as_ref()
+        .map_or(1, |counter| counter.load(Ordering::Relaxed) + 1);
     let inflight = InflightCounterGuard::reserve(inflight_streams);
     let (parts, mut body) = req.into_parts();
     let declared_length = parse_declared_content_length(&parts.headers)?;
@@ -82,8 +86,17 @@ pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
     *request.version_mut() = ::http::Version::HTTP_2;
 
     let (mut response, mut send_stream) = sender.send_request(request, false)?;
+    let send_slice_cap = h2_send_pipeline_budget(active_streams);
+    let yield_after_initial = active_streams > 1;
     let upload = tokio::spawn(async move {
-        stream_request_body_to_h2(&mut body, &mut send_stream, declared_length).await
+        stream_request_body_to_h2(
+            &mut body,
+            &mut send_stream,
+            declared_length,
+            send_slice_cap,
+            yield_after_initial,
+        )
+        .await
     });
     let ((interim, response), upload_abort) =
         response_during_upload(upload, recv_h2_response_with_interim(&mut response)).await?;
@@ -107,6 +120,8 @@ async fn stream_request_body_to_h2(
     body: &mut Body,
     send_stream: &mut h2::SendStream<Bytes>,
     declared_length: Option<u64>,
+    send_slice_cap: usize,
+    yield_after_initial: bool,
 ) -> Result<()> {
     let mut sent_len = 0u64;
     while let Some(chunk) = body.data().await {
@@ -123,7 +138,24 @@ async fn stream_request_body_to_h2(
             ));
         }
         if !chunk.is_empty() {
-            send_stream.send_data(chunk, false)?;
+            // Window-backed like the downstream sender: `send_data`
+            // without reserved capacity buffers unboundedly inside h2
+            // when the origin withholds WINDOW_UPDATE. A peer that
+            // resets or closes the stream ends the upload quietly; the
+            // response side then reports the reset or the final headers
+            // that arrived with it.
+            if !send_h2_data(
+                send_stream,
+                chunk,
+                false,
+                true,
+                send_slice_cap,
+                yield_after_initial,
+            )
+            .await?
+            {
+                return Ok(());
+            }
         }
     }
 
@@ -139,9 +171,18 @@ async fn stream_request_body_to_h2(
     if let Some(trailers) = trailers {
         qpx_http::protocol::semantics::validate_request_trailers(&trailers)
             .map_err(|err| anyhow!("{}", err))?;
-        send_stream.send_trailers(trailers)?;
+        let result = send_stream.send_trailers(trailers);
+        handle_h2_send_result(send_stream, result).await?;
     } else {
-        send_stream.send_data(Bytes::new(), true)?;
+        send_h2_data(
+            send_stream,
+            Bytes::new(),
+            true,
+            true,
+            send_slice_cap,
+            yield_after_initial,
+        )
+        .await?;
     }
     Ok(())
 }
