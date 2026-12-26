@@ -165,6 +165,7 @@ pub(crate) async fn send_via_upstream_proxy_with_interim(
     .await
 }
 
+#[cfg(test)]
 #[tokio::test(start_paused = true)]
 async fn foreground_and_refresh_share_admission_and_request_deadline() -> Result<()> {
     use tokio::io::AsyncReadExt;
@@ -177,20 +178,17 @@ async fn foreground_and_refresh_share_admission_and_request_deadline() -> Result
         .await;
     let held = slot.acquire().await?;
     let request = || {
-        OwnerRequest::from_http(
-            http::Request::builder()
-                .uri("http://origin.test/")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        http::Request::get("http://origin.test/")
+            .body(Body::empty())
+            .map(OwnerRequest::from_http)
     };
     let budget = Duration::from_secs(10);
     let start = Instant::now();
     let Err(err) =
-        send_via_upstream_proxy_with_interim(request(), &upstream, budget, budget, budget, &pools)
+        send_via_upstream_proxy_with_interim(request()?, &upstream, budget, budget, budget, &pools)
             .await
     else {
-        panic!("foreground request bypassed admission");
+        anyhow::bail!("foreground request bypassed admission");
     };
     assert!(err.to_string().contains("admission timed out"), "{err}");
     assert_eq!(start.elapsed(), budget);
@@ -210,11 +208,11 @@ async fn foreground_and_refresh_share_admission_and_request_deadline() -> Result
         drop(held);
     };
     let (result, ()) = tokio::join!(
-        send_via_upstream_proxy(request(), &upstream, budget, pool, limit),
+        send_via_upstream_proxy(request()?, &upstream, budget, pool, limit),
         release
     );
     let Err(err) = result else {
-        panic!("missing response must time out")
+        anyhow::bail!("missing response must time out")
     };
     assert!(err.to_string().contains("request timed out"), "{err}");
     assert_eq!(start.elapsed(), budget);
