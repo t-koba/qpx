@@ -9,7 +9,7 @@ const SESSION_INDEX_SHARDS: usize = 64;
 
 struct SessionIndexShard {
     sessions: RwLock<HashMap<u64, Arc<TransparentUdpSession>>>,
-    by_target: RwLock<HashMap<SocketAddr, HashMap<Arc<str>, u64>>>,
+    by_target: RwLock<HashMap<(SocketAddr, SocketAddr), u64>>,
 }
 
 pub(in crate::transparent::udp) struct SharedSessionIndex {
@@ -34,8 +34,8 @@ impl SharedSessionIndex {
         &self.shards[qpx_http::sharding::modulo_u64(session_id, self.shards.len())]
     }
 
-    fn target_shard(&self, client_addr: SocketAddr, target_key: &str) -> &SessionIndexShard {
-        &self.shards[qpx_http::sharding::modulo(&(client_addr, target_key), self.shards.len())]
+    fn target_shard(&self, key: &(SocketAddr, SocketAddr)) -> &SessionIndexShard {
+        &self.shards[qpx_http::sharding::modulo(key, self.shards.len())]
     }
 
     pub(in crate::transparent::udp) fn session(
@@ -50,13 +50,14 @@ impl SharedSessionIndex {
         session_id: u64,
         session: Arc<TransparentUdpSession>,
     ) {
-        self.target_shard(session.current_client_addr(), session.target_key.as_str())
-            .by_target
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(session.current_client_addr())
-            .or_default()
-            .insert(Arc::<str>::from(session.target_key.as_str()), session_id);
+        if let Some(target) = session.original_target {
+            let key = (session.client_addr, target);
+            self.target_shard(&key)
+                .by_target
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(key, session_id);
+        }
         self.session_shard(session_id)
             .sessions
             .write()
@@ -70,10 +71,13 @@ impl SharedSessionIndex {
         session: Arc<TransparentUdpSession>,
         cids: Vec<QuicConnectionId>,
     ) {
-        self.cid_index
-            .record_server_cid_len(session.cid_state.server_cid_len());
+        if session.original_target.is_none() {
+            self.cid_index
+                .record_server_cid_len(session.cid_state.server_cid_len());
+            self.cid_index
+                .register(session_id, &session.cid_state, cids);
+        }
         self.insert(session_id, session);
-        self.register_cids(session_id, cids);
     }
 
     pub(in crate::transparent::udp) fn remove_session(
@@ -86,75 +90,76 @@ impl SharedSessionIndex {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&session_id)?;
-        self.target_shard(session.current_client_addr(), session.target_key.as_str())
-            .by_target
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove_target(session.current_client_addr(), session.target_key.as_str());
-        self.cid_index
-            .forget_session(session_id, &session.cid_state.snapshot_cids());
+        if let Some(target) = session.original_target {
+            let key = (session.client_addr, target);
+            let mut targets = self
+                .target_shard(&key)
+                .by_target
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if targets.get(&key) == Some(&session_id) {
+                targets.remove(&key);
+            }
+        } else {
+            self.cid_index
+                .forget_session(session_id, &session.cid_state.snapshot_cids());
+        }
         Some(session)
     }
 
-    fn register_cids<I>(&self, session_id: u64, cids: I)
-    where
-        I: IntoIterator<Item = QuicConnectionId>,
-    {
-        let Some(session) = self.session(session_id) else {
-            return;
-        };
-        self.cid_index
-            .register(session_id, &session.cid_state, cids);
+    // Keep membership stable through CID publication so removal cannot
+    // forget a session and then have its identifiers published again.
+    pub(in crate::transparent::udp) fn observe_client_packet(&self, id: u64, packet: &[u8]) {
+        let sessions = self
+            .session_shard(id)
+            .sessions
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = sessions.get(&id)
+            && session.original_target.is_none()
+            && self
+                .cid_index
+                .client_packet_needs_index_update(id, &session.cid_state, packet)
+        {
+            self.cid_index
+                .observe_client_packet(id, &session.cid_state, packet);
+        }
     }
 
-    pub(in crate::transparent::udp) fn observe_client_packet(
-        &self,
-        session_id: u64,
-        packet: &[u8],
-    ) {
-        let Some(session) = self.session(session_id) else {
-            return;
-        };
-        self.cid_index
-            .observe_client_packet(session_id, &session.cid_state, packet);
-    }
-
-    pub(in crate::transparent::udp) fn observe_upstream_packet(
-        &self,
-        session_id: u64,
-        packet: &[u8],
-    ) {
-        let Some(session) = self.session(session_id) else {
-            return;
-        };
-        self.cid_index
-            .observe_upstream_packet(session_id, &session.cid_state, packet);
+    pub(in crate::transparent::udp) fn observe_upstream_packet(&self, id: u64, packet: &[u8]) {
+        let sessions = self
+            .session_shard(id)
+            .sessions
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = sessions.get(&id)
+            && session.original_target.is_none()
+            && self
+                .cid_index
+                .upstream_packet_needs_index_update(id, &session.cid_state, packet)
+        {
+            self.cid_index
+                .observe_upstream_packet(id, &session.cid_state, packet);
+        }
     }
 
     pub(in crate::transparent::udp) fn find_session_for_client_packet(
         &self,
         client_addr: SocketAddr,
-        target_key: Option<&str>,
+        original_target: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<(u64, Arc<TransparentUdpSession>)> {
-        if let Some(target_key) = target_key
-            && let Some(session_id) = self
-                .target_shard(client_addr, target_key)
-                .by_target
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .get(&client_addr)
-                .and_then(|targets| targets.get(target_key))
-                .copied()
-            && let Some(session) = self.session(session_id)
-        {
-            return Some((session_id, session));
+        // A known kernel destination is authoritative, including on a miss.
+        if let Some(target) = original_target {
+            let key = (client_addr, target);
+            let id = crate::index_read::read_cloned(&self.target_shard(&key).by_target, &key)?;
+            return self.session(id).map(|session| (id, session));
         }
 
         if let Some(long) = parse_quic_long_header(packet) {
             for cid in [long.dcid, long.scid].into_iter().flatten() {
                 if let Some((session_id, session)) = self.session_by_cid(cid)
-                    && session.current_client_addr() == client_addr
+                    && session.client_addr == client_addr
                 {
                     return Some((session_id, session));
                 }
@@ -165,7 +170,7 @@ impl SharedSessionIndex {
         if (first & 0x80) == 0 {
             return self.cid_index.find_by_known_server_cid_len(packet, |cid| {
                 let (session_id, session) = self.session_by_cid(cid)?;
-                (session.current_client_addr() == client_addr).then_some((session_id, session))
+                (session.client_addr == client_addr).then_some((session_id, session))
             });
         }
         None
@@ -175,50 +180,6 @@ impl SharedSessionIndex {
         let session_id = self.cid_index.owner(cid)?;
         self.session(session_id)
             .map(|session| (session_id, session))
-    }
-
-    pub(in crate::transparent::udp) fn update_client_address(
-        &self,
-        session_id: u64,
-        client_addr: SocketAddr,
-    ) {
-        let Some(session) = self.session(session_id) else {
-            return;
-        };
-        if let Some(old_addr) = session.update_client_addr(client_addr) {
-            self.target_shard(old_addr, session.target_key.as_str())
-                .by_target
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove_target(old_addr, session.target_key.as_str());
-            self.target_shard(client_addr, session.target_key.as_str())
-                .by_target
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .entry(client_addr)
-                .or_default()
-                .insert(Arc::<str>::from(session.target_key.as_str()), session_id);
-        }
-    }
-
-    pub(in crate::transparent::udp) fn client_packet_needs_index_update(
-        &self,
-        session_id: u64,
-        session: &TransparentUdpSession,
-        packet: &[u8],
-    ) -> bool {
-        self.cid_index
-            .client_packet_needs_index_update(session_id, &session.cid_state, packet)
-    }
-
-    pub(in crate::transparent::udp) fn upstream_packet_needs_index_update(
-        &self,
-        session_id: u64,
-        session: &TransparentUdpSession,
-        packet: &[u8],
-    ) -> bool {
-        self.cid_index
-            .upstream_packet_needs_index_update(session_id, &session.cid_state, packet)
     }
 
     pub(in crate::transparent::udp) fn evict_expired(
@@ -264,20 +225,5 @@ impl SharedSessionIndex {
         }
         self.cid_index.clear();
         drained
-    }
-}
-
-trait TargetIndexExt {
-    fn remove_target(&mut self, client_addr: SocketAddr, target_key: &str);
-}
-
-impl TargetIndexExt for HashMap<SocketAddr, HashMap<Arc<str>, u64>> {
-    fn remove_target(&mut self, client_addr: SocketAddr, target_key: &str) {
-        if let Some(targets) = self.get_mut(&client_addr) {
-            targets.remove(target_key);
-            if targets.is_empty() {
-                self.remove(&client_addr);
-            }
-        }
     }
 }

@@ -20,7 +20,7 @@ pub(crate) struct TransparentUdpSessionRestore {
     pub(crate) upstream_local_addr: SocketAddr,
     pub(crate) upstream_peer_addr: SocketAddr,
     pub(crate) client_addr: SocketAddr,
-    pub(crate) target_key: String,
+    pub(crate) original_target: Option<SocketAddr>,
     pub(crate) last_seen_ms: u64,
     pub(crate) client_cid_len: Option<u8>,
     pub(crate) server_cid_len: Option<u8>,
@@ -85,6 +85,7 @@ pub(super) struct PersistedTransparentUdpListenerRestore {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct PersistedTransparentUdpSessionRestore {
     pub(super) session_id: u64,
     #[cfg(unix)]
@@ -94,7 +95,7 @@ pub(super) struct PersistedTransparentUdpSessionRestore {
     pub(super) upstream_local_addr: SocketAddr,
     pub(super) upstream_peer_addr: SocketAddr,
     pub(super) client_addr: SocketAddr,
-    pub(super) target_key: String,
+    pub(super) original_target: Option<SocketAddr>,
     pub(super) last_seen_ms: u64,
     pub(super) client_cid_len: Option<u8>,
     pub(super) server_cid_len: Option<u8>,
@@ -112,7 +113,7 @@ impl PersistedTransparentUdpSessionRestore {
             upstream_local_addr: self.upstream_local_addr,
             upstream_peer_addr: self.upstream_peer_addr,
             client_addr: self.client_addr,
-            target_key: self.target_key,
+            original_target: self.original_target,
             last_seen_ms: self.last_seen_ms,
             client_cid_len: self.client_cid_len,
             server_cid_len: self.server_cid_len,
@@ -187,7 +188,7 @@ pub(super) struct WindowsTransparentUdpSessionRestore {
     pub(super) upstream_local_addr: SocketAddr,
     pub(super) upstream_peer_addr: SocketAddr,
     pub(super) client_addr: SocketAddr,
-    pub(super) target_key: String,
+    pub(super) original_target: Option<SocketAddr>,
     pub(super) last_seen_ms: u64,
     pub(super) client_cid_len: Option<u8>,
     pub(super) server_cid_len: Option<u8>,

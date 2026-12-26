@@ -19,10 +19,6 @@ use tracing::{info, warn};
 mod dispatch;
 mod session;
 use self::dispatch::{NewUdpSessionContext, apply_udp_bandwidth_controls, handle_new_udp_session};
-#[cfg(test)]
-use self::session::SessionIndex;
-#[cfg(test)]
-use self::session::parse_quic_long_header;
 use self::session::{SharedSessionIndex, TransparentUdpSession, TransparentUdpSessionInit};
 use super::udp_socket::{bind_udp_listener, recv_transparent_datagram};
 
@@ -120,21 +116,9 @@ pub(super) async fn run_transparent_udp_listener(
                     Err(err) => break Err(err),
                 };
                 let packet = &buf[..n];
-                let target_key = original_target
-                    .filter(|target| Some(*target) != socket.local_addr().ok())
-                    .map(|target| target.to_string());
                 let existing = sessions
-                    .find_session_for_client_packet(client_addr, target_key.as_deref(), packet)
-                    .map(|(session_id, session)| {
-                        let needs_index_update = sessions.client_packet_needs_index_update(
-                            session_id,
-                            session.as_ref(),
-                            packet,
-                        );
-                        (session_id, session, needs_index_update)
-                    });
-
-                let result = if let Some((session_id, session, needs_index_update)) = existing {
+                    .find_session_for_client_packet(client_addr, original_target, packet);
+                let result = if let Some((session_id, session)) = existing {
                     let now_ms = run_started.elapsed().as_millis() as u64;
                     session.mark_client_seen(now_ms);
                     let bandwidth = apply_udp_bandwidth_controls(
@@ -142,9 +126,7 @@ pub(super) async fn run_transparent_udp_listener(
                         &session.limits,
                         packet.len() as u64,
                     );
-                    if let Err(()) = bandwidth {
-                        "blocked"
-                    } else if let Ok(delay) = bandwidth {
+                    if let Ok(delay) = bandwidth {
                         if !delay.is_zero() {
                             tokio::time::sleep(delay).await;
                         }
@@ -152,7 +134,7 @@ pub(super) async fn run_transparent_udp_listener(
                             warn!(
                                 error = ?err,
                                 client = %client_addr,
-                                target = %session.target_key,
+                                target = ?session.socket.peer_addr().ok(),
                                 "transparent UDP upstream send failed"
                             );
                             if let Some(session) = sessions.remove_session(session_id) {
@@ -160,21 +142,13 @@ pub(super) async fn run_transparent_udp_listener(
                             }
                             "error"
                         } else {
-                            if session.current_client_addr() != client_addr || needs_index_update {
-                                sessions.update_client_address(session_id, client_addr);
-                                if needs_index_update {
-                                    sessions.observe_client_packet(session_id, packet);
-                                }
+                            if original_target.is_none() {
+                                sessions.observe_client_packet(session_id, packet);
                             }
                             "tunneled"
                         }
                     } else {
-                        warn!(
-                            client = %client_addr,
-                            target = %session.target_key,
-                            "transparent UDP bandwidth evaluation reached unexpected state"
-                        );
-                        "error"
+                        "blocked"
                     }
                 } else {
                     let session_id = next_session_id;
@@ -263,7 +237,7 @@ async fn drain_transparent_udp_sessions(
                     .socket
                     .peer_addr()
                     .context("failed to resolve transparent UDP upstream peer addr")?,
-                client_addr: session.current_client_addr(),
+                client_addr: session.client_addr,
                 last_seen_ms: session.last_seen_ms(),
                 client_cid_len: session.cid_state.client_cid_len(),
                 server_cid_len: session.cid_state.server_cid_len(),
@@ -277,7 +251,7 @@ async fn drain_transparent_udp_sessions(
                     })
                     .collect(),
                 socket: session.socket.into_std()?,
-                target_key: session.target_key,
+                original_target: session.original_target,
                 matched_rule: session.matched_rule,
                 rate_limit_profile: session.rate_limit_profile,
                 rate_limit_ctx: session.rate_limit_ctx,
@@ -331,7 +305,7 @@ async fn restore_transparent_udp_sessions(
         let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
             socket,
             client_addr: restored.client_addr,
-            target_key: restored.target_key,
+            original_target: restored.original_target,
             matched_rule: restored.matched_rule,
             rate_limit_profile: restored.rate_limit_profile,
             seen_ms: restored.last_seen_ms,
@@ -411,17 +385,10 @@ fn spawn_transparent_udp_relay(
             } else {
                 break;
             }
-            let needs_index_update = sessions.session(session_id).is_some_and(|current| {
-                sessions.upstream_packet_needs_index_update(
-                    session_id,
-                    current.as_ref(),
-                    &recv_buf[..n],
-                )
-            });
-            if needs_index_update {
+            if session.original_target.is_none() {
                 sessions.observe_upstream_packet(session_id, &recv_buf[..n]);
             }
-            let client_addr = session.current_client_addr();
+            let client_addr = session.client_addr;
             if listener_socket
                 .send_to(&recv_buf[..n], client_addr)
                 .await

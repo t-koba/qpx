@@ -36,7 +36,7 @@ fn udp_session_handoff_round_trip_restores_connected_sockets() {
                 upstream_peer_addr: transparent_socket.peer_addr().expect("peer"),
                 socket: transparent_socket,
                 client_addr: "127.0.0.1:39001".parse().expect("client"),
-                target_key: "example.com:443".to_string(),
+                original_target: None,
                 last_seen_ms: 37,
                 client_cid_len: Some(8),
                 server_cid_len: Some(4),

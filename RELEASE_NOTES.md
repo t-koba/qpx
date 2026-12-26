@@ -5,6 +5,8 @@
   them active even when the backend is silent. A backend UDP error no longer stops
   the listener. Failed session attempts count toward the new-session rate limit.
   Use a dedicated edge with static upstreams; mixed routes and dynamic discovery are rejected.
+- Transparent UDP sessions now match the original destination as well as the client.
+  A QUIC connection ID cannot override a destination supplied by the kernel.
 - Windows upgrades can now transfer active transparent UDP and HTTP/3 passthrough
   sockets to the new process.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and

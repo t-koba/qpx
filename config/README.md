@@ -138,6 +138,9 @@ examples.
 ## Security defaults (important)
 
 - Forward-proxy samples default to `default_action: block` and only allow traffic via explicit allow rules (typically `src_ip` allowlists and/or `auth`). This prevents accidental open-proxy deployments.
+- Transparent UDP identifies sessions by client and original destination address and
+  port. When the kernel supplies no original destination, qpx uses QUIC SNI for
+  new sessions and connection IDs for subsequent packets from the same client.
 - Transparent-mode samples also default to `default_action: block` and require explicit allow rules (typically `src_ip` allowlists) because a transparent listener can be abused as a generic proxy if exposed.
 - When changing a sample from loopback-only (`127.0.0.1`) to `0.0.0.0`, review the allow rules first and add an explicit client allowlist or authentication.
 - Metrics endpoint defaults to loopback-only; to bind `metrics.listen` to non-loopback, configure `metrics.allow` (CIDR allowlist).

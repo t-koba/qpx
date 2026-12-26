@@ -30,7 +30,7 @@ pub(super) fn prepare_handoff(
                 upstream_local_addr: session.upstream_local_addr,
                 upstream_peer_addr: session.upstream_peer_addr,
                 client_addr: session.client_addr,
-                target_key: session.target_key.clone(),
+                original_target: session.original_target,
                 last_seen_ms: session.last_seen_ms,
                 client_cid_len: session.client_cid_len,
                 server_cid_len: session.server_cid_len,
