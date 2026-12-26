@@ -179,9 +179,12 @@ pub trait RequestHandler: Clone + Send + Sync + 'static {
 const CONNECTION_AGE_DRAIN_LINGER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Serves one incoming QUIC connection as HTTP/3.
+///
+/// The stable listener name labels server-side stream-DATAGRAM metrics.
 pub async fn serve_connection<H: RequestHandler>(
     connecting: quinn::Incoming,
     dst_port: u16,
+    listener: Arc<str>,
     handler: H,
 ) -> Result<()> {
     // Accept-side capture: start the age clock at entry, before the
@@ -228,9 +231,13 @@ pub async fn serve_connection<H: RequestHandler>(
     let _critical_streams = (control, encoder);
     let control_state = PeerControlState::default();
 
-    let datagram_dispatch = settings
-        .enable_datagram
-        .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
+    let datagram_dispatch = settings.enable_datagram.then(|| {
+        DatagramDispatch::new(
+            connection.clone(),
+            settings.datagram_channel_capacity,
+            listener,
+        )
+    });
     if let Some(dispatch) = datagram_dispatch.as_ref() {
         let dispatch = dispatch.clone();
         tokio::spawn(async move {

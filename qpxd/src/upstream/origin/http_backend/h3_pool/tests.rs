@@ -672,7 +672,8 @@ mod e2e {
                 .accept()
                 .await
                 .ok_or_else(|| anyhow!("test endpoint closed before accept"))?;
-            qpx_h3::serve_connection(connecting, addr.port(), handler).await
+            qpx_h3::serve_connection(connecting, addr.port(), Arc::from("test-origin"), handler)
+                .await
         });
         Ok((
             OriginEndpoint::direct(format!("h3://127.0.0.1:{}", addr.port())),

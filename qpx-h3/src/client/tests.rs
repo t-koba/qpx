@@ -268,6 +268,7 @@ async fn response_priority_is_set_before_handler_writes() -> anyhow::Result<()> 
             let task = tokio::spawn(crate::serve_connection(
                 incoming,
                 addr.port(),
+                Arc::from("h3-test"),
                 Probe(enabled, tx),
             ));
             let connection = connecting.await?;
@@ -401,6 +402,7 @@ async fn second_request_completes_while_first_handler_suspended() -> anyhow::Res
         let task = tokio::spawn(crate::serve_connection(
             incoming,
             addr.port(),
+            Arc::from("h3-test"),
             ContentionHandler { gate: gate.clone() },
         ));
         let connection = connecting.await?;
@@ -600,7 +602,12 @@ async fn response_priority_orders_pending_data_under_constraint() -> anyhow::Res
         };
         let connecting = client.connect(addr, "localhost")?;
         let incoming = server.accept().await.unwrap();
-        let task = tokio::spawn(crate::serve_connection(incoming, addr.port(), handler));
+        let task = tokio::spawn(crate::serve_connection(
+            incoming,
+            addr.port(),
+            Arc::from("h3-test"),
+            handler,
+        ));
         let connection = connecting.await?;
         let (_control, _encoder, decoder) =
             open_critical_streams(&connection, &Settings::default()).await?;
@@ -790,7 +797,12 @@ async fn session_opens_an_ordinary_request_stream() -> anyhow::Result<()> {
     let addr = server.local_addr()?;
     let connecting = client.connect(addr, "localhost")?;
     let incoming = server.accept().await.unwrap();
-    let task = tokio::spawn(crate::serve_connection(incoming, addr.port(), HelloHandler));
+    let task = tokio::spawn(crate::serve_connection(
+        incoming,
+        addr.port(),
+        Arc::from("h3-test"),
+        HelloHandler,
+    ));
     let connection = connecting.await?;
     let session = ClientSession::new(client, connection, Settings::default(), TEST_TIMEOUT).await?;
     let request = http::Request::builder()
@@ -863,6 +875,7 @@ async fn session_releases_inflight_stream_slot_on_drop_and_failed_open() -> anyh
     let task = tokio::spawn(crate::serve_connection(
         incoming,
         addr.port(),
+        Arc::from("h3-test"),
         NoContentHandler,
     ));
     let connection = connecting.await?;

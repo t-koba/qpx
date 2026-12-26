@@ -79,7 +79,8 @@ from the QUIC socket-broker metrics described in `docs/performance.md`:
   `qpx_datagram_prefix_copy_payload_bytes` measure the payload copy path used
   to add a stream prefix; they are copy-work metrics, not wire-volume metrics.
 
-These qpx-h3 metrics use `transport=qpx_h3`; the stream counters and channel
-utilization currently use the literal `listener=unknown`, so they are not
-split by listener. Broker metrics describe separate socket-broker work and do
-not replace these stream-payload metrics.
+These qpx-h3 metrics use `transport=qpx_h3`. Server-side stream counters and
+channel utilization use the configured listener name. Client-side H3 session
+metrics retain `listener=unknown` because they do not belong to an ingress
+listener; prefix-copy metrics remain transport-only. Broker metrics describe
+separate socket-broker work and do not replace these stream-payload metrics.

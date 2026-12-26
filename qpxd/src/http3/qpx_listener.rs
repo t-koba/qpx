@@ -11,6 +11,7 @@ use tracing::warn;
 pub(crate) async fn serve_qpx_h3_endpoint<H: qpx_h3::RequestHandler>(
     endpoint: quinn::Endpoint,
     listen_addr: SocketAddr,
+    listener_name: Arc<str>,
     handler: H,
     connection_semaphore: Arc<Semaphore>,
     mut shutdown: watch::Receiver<SidecarControl>,
@@ -44,10 +45,12 @@ pub(crate) async fn serve_qpx_h3_endpoint<H: qpx_h3::RequestHandler>(
             break;
         };
         let handler = handler.clone();
+        let listener_name = listener_name.clone();
         tokio::spawn(async move {
             let _permit = permit;
             if let Err(err) =
-                qpx_h3::serve_connection(connecting, listen_addr.port(), handler).await
+                qpx_h3::serve_connection(connecting, listen_addr.port(), listener_name, handler)
+                    .await
             {
                 warn!(error = ?err, "{connection_failure_message}");
             }

@@ -75,9 +75,14 @@ pub(crate) async fn qpx_loopback(
     let (tx, rx) = mpsc::channel(1);
     tasks.spawn(async move {
         let incoming = endpoint.accept().await.unwrap();
-        qpx_h3::serve_connection(incoming, addr.port(), CaptureStream(tx))
-            .await
-            .unwrap();
+        qpx_h3::serve_connection(
+            incoming,
+            addr.port(),
+            Arc::from("stream-test"),
+            CaptureStream(tx),
+        )
+        .await
+        .unwrap();
     });
     let mut roots = quinn::rustls::RootCertStore::empty();
     roots.add(der)?;

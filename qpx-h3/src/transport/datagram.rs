@@ -17,12 +17,17 @@ const DATAGRAM_ROUTE_SHARDS: usize = 64;
 pub struct DatagramSender {
     conn: quinn::Connection,
     prefix: Bytes,
+    listener: Arc<str>,
 }
 
 impl DatagramSender {
-    fn new(conn: quinn::Connection, stream_id: u64) -> Result<Self> {
+    fn new(conn: quinn::Connection, stream_id: u64, listener: Arc<str>) -> Result<Self> {
         let prefix = datagram_prefix_for_stream(stream_id)?;
-        Ok(Self { conn, prefix })
+        Ok(Self {
+            conn,
+            prefix,
+            listener,
+        })
     }
 
     /// Returns the encoded DATAGRAM stream prefix.
@@ -35,7 +40,7 @@ impl DatagramSender {
         self.conn
             .send_datagram(datagram)
             .context("failed to send QUIC datagram")?;
-        metrics::datagram_sent(payload_len);
+        metrics::datagram_sent(self.listener.as_ref(), payload_len);
         Ok(())
     }
 
@@ -149,6 +154,7 @@ enum DatagramRoute {
 
 pub(crate) struct DatagramDispatch {
     conn: quinn::Connection,
+    listener: Arc<str>,
     streams: Vec<DatagramRouteShard>,
     channel_capacity: usize,
     utilization_samples: AtomicU64,
@@ -169,9 +175,14 @@ impl DatagramRouteShard {
 }
 
 impl DatagramDispatch {
-    pub(crate) fn new(conn: quinn::Connection, channel_capacity: usize) -> Arc<Self> {
+    pub(crate) fn new(
+        conn: quinn::Connection,
+        channel_capacity: usize,
+        listener: Arc<str>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             conn,
+            listener,
             streams: (0..DATAGRAM_ROUTE_SHARDS)
                 .map(|_| DatagramRouteShard::new())
                 .collect(),
@@ -232,7 +243,7 @@ impl DatagramDispatch {
         stream_id: u64,
         channel_capacity: usize,
     ) -> Result<StreamDatagrams> {
-        let sender = DatagramSender::new(self.conn.clone(), stream_id)?;
+        let sender = DatagramSender::new(self.conn.clone(), stream_id, self.listener.clone())?;
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
         let state = Arc::new(DatagramStreamState::new());
         self.insert_route(
@@ -295,25 +306,25 @@ impl DatagramDispatch {
             match route {
                 Some(DatagramRoute::Enabled { tx, state }) => {
                     if !state.is_open() {
-                        metrics::datagram_dropped("unknown_stream");
+                        metrics::datagram_dropped(self.listener.as_ref(), "unknown_stream");
                         continue;
                     }
                     let len = payload.len() as u64;
                     if self.should_record_utilization() {
-                        record_datagram_channel_utilization(&tx);
+                        record_datagram_channel_utilization(self.listener.as_ref(), &tx);
                     }
                     match tx.try_send(payload) {
                         Ok(()) => {
-                            metrics::datagram_received(len);
+                            metrics::datagram_received(self.listener.as_ref(), len);
                         }
                         Err(mpsc::error::TrySendError::Full(_)) => {
-                            metrics::datagram_dropped("channel_full");
+                            metrics::datagram_dropped(self.listener.as_ref(), "channel_full");
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => {}
                     }
                 }
                 Some(DatagramRoute::Disabled(state)) => {
-                    metrics::datagram_dropped("disabled");
+                    metrics::datagram_dropped(self.listener.as_ref(), "disabled");
                     // RFC 9297 §2 makes this a request-stream error, not a
                     // connection error. The state transition also drops a
                     // datagram if request FIN already closed the receive side.
@@ -322,15 +333,15 @@ impl DatagramDispatch {
                     }
                 }
                 None => {
-                    metrics::datagram_dropped("unknown_stream");
+                    metrics::datagram_dropped(self.listener.as_ref(), "unknown_stream");
                 }
             }
         }
     }
 }
 
-fn record_datagram_channel_utilization(tx: &mpsc::Sender<Bytes>) {
-    metrics::datagram_channel_utilization(tx);
+fn record_datagram_channel_utilization(listener: &str, tx: &mpsc::Sender<Bytes>) {
+    metrics::datagram_channel_utilization(listener, tx);
 }
 
 pub(crate) struct DatagramRegistration {

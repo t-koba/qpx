@@ -95,6 +95,7 @@ pub(crate) async fn run_http3_listener(
     serve_qpx_h3_endpoint(
         endpoint,
         listen_addr,
+        Arc::clone(&handler.listener_name),
         handler,
         connection_semaphore,
         shutdown,

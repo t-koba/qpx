@@ -15,6 +15,7 @@ use qpx_core::config::ReverseEdgeConfig;
 use qpx_core::http_message::{OrdinaryHeaderName, Response as OwnerResponse};
 use qpx_http::body::Body;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -44,6 +45,7 @@ pub(crate) async fn run_http3_terminate(
     serve_qpx_h3_endpoint(
         endpoint,
         listen_addr,
+        Arc::clone(&handler.reverse.name),
         handler,
         connection_semaphore,
         shutdown,

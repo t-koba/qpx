@@ -310,7 +310,7 @@ async fn start_server<H: RequestHandler>(
             .await
             .map_err(|_| anyhow!("timed out waiting for inbound QUIC connection"))?
             .ok_or_else(|| anyhow!("server endpoint closed before accept"))?;
-        qpx_h3::serve_connection(connecting, addr.port(), handler).await
+        qpx_h3::serve_connection(connecting, addr.port(), Arc::from("e2e-test"), handler).await
     });
     Ok((addr, client_config, task))
 }

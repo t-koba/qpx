@@ -410,7 +410,7 @@ async fn start_qpx_h3_server<H: qpx_h3::RequestHandler>(
             .await
             .map_err(|_| anyhow!("timed out waiting for inbound QUIC connection"))?
             .ok_or_else(|| anyhow!("server endpoint closed before accept"))?;
-        qpx_h3::serve_connection(connecting, addr.port(), handler).await
+        qpx_h3::serve_connection(connecting, addr.port(), Arc::from("perf-test"), handler).await
     });
     Ok((addr, task))
 }

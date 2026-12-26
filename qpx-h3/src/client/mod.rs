@@ -204,9 +204,13 @@ impl ClientSessionInner {
             settings.max_encoder_stream_buffer_bytes,
         );
         let control_state = PeerControlState::default();
-        let datagram_dispatch = settings
-            .enable_datagram
-            .then(|| DatagramDispatch::new(connection.clone(), settings.datagram_channel_capacity));
+        let datagram_dispatch = settings.enable_datagram.then(|| {
+            DatagramDispatch::new(
+                connection.clone(),
+                settings.datagram_channel_capacity,
+                Arc::from("unknown"),
+            )
+        });
         let datagram_task = datagram_dispatch.as_ref().map(|dispatch| {
             let dispatch = dispatch.clone();
             tokio::spawn(async move { dispatch.run().await })

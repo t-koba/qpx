@@ -1288,7 +1288,12 @@ async fn connection_age_cap_handshake_stall_serves_nothing() -> Result<()> {
         .await
         .map_err(|_| anyhow!("timed out waiting for inbound QUIC connection"))?
         .ok_or_else(|| anyhow!("server endpoint closed before accept"))?;
-    let mut server_task = Box::pin(qpx_h3::serve_connection(incoming, addr.port(), handler));
+    let mut server_task = Box::pin(qpx_h3::serve_connection(
+        incoming,
+        addr.port(),
+        Arc::from("e2e-test"),
+        handler,
+    ));
     // First poll only: captures the accept-side start, arms the absolute
     // deadline and drives the handshake to pending.
     poll_fn(|cx| {

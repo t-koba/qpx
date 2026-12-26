@@ -99,8 +99,13 @@ async fn stream_pair() -> Result<(
     let (datagram_tx, mut datagram_rx) = mpsc::channel(1);
     let server = tokio::spawn(async move {
         let incoming = endpoint.accept().await.unwrap();
-        let _ =
-            qpx_h3::serve_connection(incoming, addr.port(), CaptureStream(tx, datagram_tx)).await;
+        let _ = qpx_h3::serve_connection(
+            incoming,
+            addr.port(),
+            Arc::from("relay-test"),
+            CaptureStream(tx, datagram_tx),
+        )
+        .await;
     });
     let mut roots = quinn::rustls::RootCertStore::empty();
     roots.add(der)?;
