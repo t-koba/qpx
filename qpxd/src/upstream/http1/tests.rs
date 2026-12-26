@@ -105,14 +105,9 @@ async fn configured_http1_header_limit_bounds_upstream_response_head() {
         let _ = stream.write_all(b"\r\ncontent-length: 0\r\n\r\n").await;
     });
     let limit = 1024;
-    let mut sender = open_http1_sender(
-        &addr.to_string(),
-        Some(Duration::from_secs(3)),
-        "test",
-        limit,
-    )
-    .await
-    .unwrap();
+    let mut sender = open_http1_sender(&addr.to_string(), "test", limit)
+        .await
+        .unwrap();
     let req = http::Request::builder()
         .uri("/")
         .body(Body::empty())

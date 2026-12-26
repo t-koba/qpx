@@ -185,7 +185,13 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   because the credit is advertised by the QUIC transport.
 - `runtime.upstream_http_timeout_ms` is the default dial/request timeout for
   upstream HTTP, including HTTP-module absolute-request subrequests, and reverse
-  route proxying. It also bounds each idle read of forward HTTP/1 response bodies
+  route proxying. Ordinary HTTP/1 requests through an upstream proxy, including
+  background cache refreshes, use one request budget from admission through
+  connection setup, any pre-dispatch retry and final response headers.
+  `runtime.upstream_proxy_max_concurrent_per_endpoint` (default 8) limits these
+  exchanges per proxy endpoint and TLS identity through final headers. Time spent
+  waiting for admission does not count against the proxy's health.
+  The HTTP timeout also bounds each idle read of forward HTTP/1 response bodies
   from a direct origin, upstream proxy, or module subrequest (not their total
   lifetime), and the total lifetime of non-gRPC HTTP/3 qpx request-body relays
   when no route-specific timeout is known before body inspection; a selected

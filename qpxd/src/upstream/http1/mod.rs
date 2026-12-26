@@ -15,7 +15,7 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use qpx_http::tls::builder::connect_client_http1;
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::timeout_at;
 use tracing::warn;
 use url::Url;
 
@@ -254,101 +254,47 @@ pub(crate) fn parse_upstream_proxy_endpoint(upstream: &str) -> Result<UpstreamPr
     })
 }
 
+pub(crate) async fn open_upstream_proxy_stream(
+    endpoint: &UpstreamProxyEndpoint,
+    trust: Option<&CompiledUpstreamTlsTrust>,
+) -> Result<qpx_http::tls::builder::BoxTlsStream> {
+    let tcp = qpx_core::dial::connect_authority_staggered(&endpoint.authority, None).await?;
+    let _ = tcp.set_nodelay(true);
+    match endpoint.scheme {
+        UpstreamProxyScheme::Http => Ok(Box::new(tcp)),
+        UpstreamProxyScheme::Https => Ok(connect_client_http1(&endpoint.host, tcp, true, trust)
+            .await?
+            .0),
+    }
+}
+
 pub(crate) async fn open_upstream_proxy_sender(
     endpoint: &UpstreamProxyEndpoint,
-    timeout_dur: Option<Duration>,
     context: &str,
     trust: Option<&CompiledUpstreamTlsTrust>,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let tcp = qpx_core::dial::connect_authority_staggered(endpoint.authority.as_str(), timeout_dur)
-        .await?;
-    match endpoint.scheme {
-        UpstreamProxyScheme::Http => {
-            let (sender, conn) = match timeout_dur {
-                Some(dur) => {
-                    timeout(
-                        dur,
-                        qpx_http::protocol::common::handshake_http1(tcp, max_header_bytes),
-                    )
-                    .await??
-                }
-                None => qpx_http::protocol::common::handshake_http1(tcp, max_header_bytes).await?,
-            };
-            let authority = endpoint.authority.clone();
-            let context = context.to_string();
-            tokio::spawn(async move {
-                if let Err(err) = conn.with_upgrades().await {
-                    warn!(
-                        error = ?err,
-                        upstream = %authority,
-                        context = %context,
-                        "http/1.1 upstream proxy connection closed"
-                    );
-                }
-            });
-            Ok(sender)
-        }
-        UpstreamProxyScheme::Https => {
-            let tls = match timeout_dur {
-                Some(dur) => {
-                    timeout(
-                        dur,
-                        connect_client_http1(endpoint.host.as_str(), tcp, true, trust),
-                    )
-                    .await??
-                    .0
-                }
-                None => {
-                    connect_client_http1(endpoint.host.as_str(), tcp, true, trust)
-                        .await?
-                        .0
-                }
-            };
-            let (sender, conn) = match timeout_dur {
-                Some(dur) => {
-                    timeout(
-                        dur,
-                        qpx_http::protocol::common::handshake_http1(tls, max_header_bytes),
-                    )
-                    .await??
-                }
-                None => qpx_http::protocol::common::handshake_http1(tls, max_header_bytes).await?,
-            };
-            let authority = endpoint.authority.clone();
-            let context = context.to_string();
-            tokio::spawn(async move {
-                if let Err(err) = conn.with_upgrades().await {
-                    warn!(
-                        error = ?err,
-                        upstream = %authority,
-                        context = %context,
-                        "https upstream proxy connection closed"
-                    );
-                }
-            });
-            Ok(sender)
-        }
-    }
+    let stream = open_upstream_proxy_stream(endpoint, trust).await?;
+    start_http1_sender(stream, &endpoint.authority, context, max_header_bytes).await
 }
 
 pub(crate) async fn open_http1_sender(
     authority: &str,
-    timeout_dur: Option<Duration>,
     context: &str,
     max_header_bytes: usize,
 ) -> Result<qpx_http::protocol::common::Http1SendRequest> {
-    let stream = qpx_core::dial::connect_authority_staggered(authority, timeout_dur).await?;
-    let (sender, conn) = match timeout_dur {
-        Some(dur) => {
-            timeout(
-                dur,
-                qpx_http::protocol::common::handshake_http1(stream, max_header_bytes),
-            )
-            .await??
-        }
-        None => qpx_http::protocol::common::handshake_http1(stream, max_header_bytes).await?,
-    };
+    let stream = qpx_core::dial::connect_authority_staggered(authority, None).await?;
+    start_http1_sender(stream, authority, context, max_header_bytes).await
+}
+
+async fn start_http1_sender(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    authority: &str,
+    context: &str,
+    max_header_bytes: usize,
+) -> Result<qpx_http::protocol::common::Http1SendRequest> {
+    let (sender, conn) =
+        qpx_http::protocol::common::handshake_http1(stream, max_header_bytes).await?;
     let authority = authority.to_string();
     let context = context.to_string();
     tokio::spawn(async move {
@@ -384,36 +330,37 @@ pub(crate) async fn proxy_websocket_http1_owned(
         crate::http::protocol::websocket::websocket_response_expectation(req.headers())?;
     let client_upgrade = crate::http::protocol::upgrade::on(req.extensions_mut());
 
+    let deadline = crate::runtime::tokio_deadline_after(timeout_dur);
     let mut sender = if let Some(upstream_proxy) = upstream_proxy {
         let endpoint = upstream_proxy.endpoint();
         set_proxy_authorization_header(req.headers_mut(), endpoint.proxy_authorization.as_ref());
-        let sender = open_upstream_proxy_sender(
-            endpoint,
-            Some(timeout_dur),
-            upstream_context,
-            upstream_proxy.trust(),
-            max_header_bytes,
+        let sender = timeout_at(
+            deadline,
+            open_upstream_proxy_sender(
+                endpoint,
+                upstream_context,
+                upstream_proxy.trust(),
+                max_header_bytes,
+            ),
         )
-        .await?;
+        .await??;
         if req.uri().scheme().is_none() || req.uri().authority().is_none() {
             set_absolute_uri(&mut req, "http", direct_connect_authority)?;
         }
         sender
     } else {
-        let sender = open_http1_sender(
-            direct_connect_authority,
-            Some(timeout_dur),
-            direct_context,
-            max_header_bytes,
+        let sender = timeout_at(
+            deadline,
+            open_http1_sender(direct_connect_authority, direct_context, max_header_bytes),
         )
-        .await?;
+        .await??;
         ensure_origin_form_uri(&mut req)?;
         ensure_host_header(&mut req, direct_host_header)?;
         sender
     };
 
     let hyper_req = into_http1_for_codec(req)?;
-    let response = timeout(timeout_dur, sender.send_request(hyper_req))
+    let response = timeout_at(deadline, sender.send_request(hyper_req))
         .await??
         .map(Body::from);
     let mut response = OwnerResponse::from_http(response);
@@ -446,17 +393,16 @@ pub(crate) async fn proxy_http1_request(
     let response = if let Some(upstream) = upstream_proxy {
         send_via_upstream_proxy(req, upstream, timeout_dur, proxy_pool, max_header_bytes).await?
     } else {
-        let mut sender = open_http1_sender(
-            direct_authority,
-            Some(timeout_dur),
-            "direct http1 origin",
-            max_header_bytes,
+        let deadline = crate::runtime::tokio_deadline_after(timeout_dur);
+        let mut sender = timeout_at(
+            deadline,
+            open_http1_sender(direct_authority, "direct http1 origin", max_header_bytes),
         )
-        .await?;
+        .await??;
         ensure_origin_form_uri(&mut req)?;
         ensure_host_header(&mut req, direct_authority)?;
         let hyper_req = into_http1_for_codec(req)?;
-        timeout(timeout_dur, sender.send_request(hyper_req))
+        timeout_at(deadline, sender.send_request(hyper_req))
             .await??
             .map(Body::from)
     };
@@ -481,13 +427,13 @@ pub(crate) async fn proxy_http1_request_with_interim(
             timeout_dur,
             head_idle_timeout,
             response_body_read_timeout,
-            pools.direct_origin.http1_max_header_bytes(),
+            pools,
         )
         .await;
     }
 
-    timeout(
-        timeout_dur,
+    timeout_at(
+        crate::runtime::tokio_deadline_after(timeout_dur),
         crate::upstream::origin::proxy_direct_plain_http1_with_interim(
             pools,
             req,

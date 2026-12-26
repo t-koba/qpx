@@ -49,6 +49,9 @@
   falling back to system DNS. Named HTTP(S) proxy chains now use discovery for
   extended CONNECT, including CONNECT-UDP. HTTP/3 certificate verification
   exceptions match the proxy host, not the target inside a chained tunnel.
+  Ordinary HTTP/1 proxy requests and background refreshes now share the configured
+  upstream proxy concurrency limit. Queueing, dialing and any pre-dispatch retry
+  count toward the same response header deadline.
   HTTP/2 and HTTP/3 extended CONNECT share one setup timeout across connection
   waits, retries and response headers. HTTP/2 tunnels preserve buffered early hints.
   IPv6 literals in upstream URLs now work as dial and TLS addresses, including

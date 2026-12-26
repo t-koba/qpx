@@ -61,7 +61,6 @@ async fn probe_http_plain(
     let host_header = origin.host_header_authority(80)?;
     let mut sender = crate::upstream::http1::open_http1_sender(
         connect_authority.as_str(),
-        None,
         "reverse health check conn",
         max_header_bytes,
     )
