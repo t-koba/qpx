@@ -354,6 +354,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
     let pool_key = https_origin_pool_key(
         connect_authority.as_str(),
         host_authority.as_str(),
+        origin.connect_addrs(),
         server_name.as_str(),
         verify_upstream_cert,
         trust,

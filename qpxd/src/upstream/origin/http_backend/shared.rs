@@ -35,6 +35,7 @@ pub(crate) async fn shared_reverse_https_request_with_trust(
     let slot = pools.direct_origin.https_slot(https_origin_pool_key(
         authority.as_str(),
         authority.as_str(),
+        None,
         host.as_str(),
         true,
         trust,

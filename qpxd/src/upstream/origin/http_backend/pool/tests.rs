@@ -33,19 +33,37 @@ fn test_h2_shared(sender: SharedOriginH2Sender) -> Arc<SharedTlsH2OriginConnecti
 #[test]
 fn plain_origin_borrowed_lookup_reuses_existing_slot() {
     let pools = DirectOriginPools::new();
-    let first = pools.plain_slot_for("127.0.0.1:80", "example.test");
-    let second = pools.plain_slot_for("127.0.0.1:80", "example.test");
+    let first = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
+    let second = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
     assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn pooled_connections_stay_within_the_validated_address_list() {
+    let pools = DirectOriginPools::new();
+    let addresses = [
+        "192.0.2.1:443".parse().unwrap(),
+        "192.0.2.2:443".parse().unwrap(),
+    ];
+    let connect = "192.0.2.1:443";
+    let host = "example.test";
+    let plain = |pins| pools.plain_slot_for(connect, host, pins);
+    let tls = |pins| pools.https_slot(https_origin_pool_key(connect, host, pins, host, true, None));
+    let both = Some(addresses.as_slice());
+    for other in [Some(&addresses[..1]), None] {
+        assert!(!Arc::ptr_eq(&plain(both), &plain(other)));
+        assert!(!Arc::ptr_eq(&tls(both), &tls(other)));
+    }
 }
 
 #[test]
 fn clearing_plain_origin_pool_invalidates_thread_cache() {
     let pools = DirectOriginPools::new();
-    let first = pools.plain_slot_for("127.0.0.1:80", "example.test");
+    let first = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
 
     pools.clear();
 
-    let second = pools.plain_slot_for("127.0.0.1:80", "example.test");
+    let second = pools.plain_slot_for("127.0.0.1:80", "example.test", None);
     assert!(!Arc::ptr_eq(&first, &second));
 }
 
@@ -179,6 +197,7 @@ fn https_origin_pool_key_uses_stable_trust_policy_key() {
         https_origin_pool_key(
             "127.0.0.1:443",
             "example.test",
+            None,
             "example.test",
             true,
             Some(&trust_a)
@@ -186,6 +205,7 @@ fn https_origin_pool_key_uses_stable_trust_policy_key() {
         https_origin_pool_key(
             "127.0.0.1:443",
             "example.test",
+            None,
             "example.test",
             true,
             Some(&trust_b)
@@ -195,6 +215,7 @@ fn https_origin_pool_key_uses_stable_trust_policy_key() {
         https_origin_pool_key(
             "127.0.0.1:443",
             "example.test",
+            None,
             "example.test",
             true,
             Some(&trust_a)
@@ -202,6 +223,7 @@ fn https_origin_pool_key_uses_stable_trust_policy_key() {
         https_origin_pool_key(
             "127.0.0.1:443",
             "example.test",
+            None,
             "example.test",
             true,
             Some(&trust_a)

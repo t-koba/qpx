@@ -12,7 +12,7 @@ pub(crate) async fn proxy_direct_plain_http1_raw_response_with_interim(
 ) -> Result<Http1ResponseWithInterim> {
     let slot = pools
         .direct_origin
-        .plain_slot_for(connect_authority, host_authority);
+        .plain_slot_for(connect_authority, host_authority, None);
     debug_assert_eq!(req.version(), http::Version::HTTP_11);
     debug_assert!(req.uri().authority().is_none());
     debug_assert_eq!(
@@ -221,7 +221,7 @@ pub(crate) fn prepare_plain_http1_origin(
     PreparedPlainHttp1Origin {
         slot: pools
             .direct_origin
-            .plain_slot_for(connect_authority, host_authority),
+            .plain_slot_for(connect_authority, host_authority, None),
         connect_authority: Arc::from(connect_authority),
     }
 }

@@ -419,9 +419,11 @@ async fn proxy_plain_http_discards_closed_idle_connection_on_pop() -> Result<()>
     let default_port = origin.default_port_hint();
     let connect_authority = origin.connect_authority_ref(default_port)?;
     let host_authority = origin.host_header_authority_ref(default_port)?;
-    let slot = pools
-        .direct_origin
-        .plain_slot_for(connect_authority.as_ref(), host_authority.as_ref());
+    let slot = pools.direct_origin.plain_slot_for(
+        connect_authority.as_ref(),
+        host_authority.as_ref(),
+        None,
+    );
 
     let first = proxy_http_with_interim(
         &pools,

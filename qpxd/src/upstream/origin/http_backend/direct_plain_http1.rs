@@ -70,7 +70,7 @@ pub(crate) async fn proxy_direct_plain_http1_with_interim_inner(
 ) -> Result<Http1ResponseWithInterim> {
     let slot = pools
         .direct_origin
-        .plain_slot_for(connect_authority, host_authority);
+        .plain_slot_for(connect_authority, host_authority, pinned_addrs);
     let active_permit = slot.acquire_active().await?;
     crate::upstream::http1::ensure_origin_form_uri(&mut req)?;
     crate::upstream::http1::ensure_host_header(&mut req, host_authority)?;

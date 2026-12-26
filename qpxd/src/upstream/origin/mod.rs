@@ -134,7 +134,7 @@ impl OriginEndpoint {
     /// Pinned-address variant of [`Self::discovered`]: the dial path uses
     /// only these already-validated addresses (never re-resolves the name)
     /// and staggers over them, so one blackholed family cannot hide a
-    /// working one. The first address also keys pools/labels as before.
+    /// working one. Pools distinguish the full list; labels use the first address.
     pub(crate) fn discovered_pinned(
         base_upstream: &str,
         addrs: &[std::net::SocketAddr],

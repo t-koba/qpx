@@ -2,9 +2,9 @@
 
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
-  Address-pinned subrequests ignore Alt-Svc to stay on validated destinations. Optional CONNECT-TCP uses a
-  URI-template path; its legacy query target form is removed. The separate HTTP/3 backend
-  selection and draft-05 WebTransport relay are removed.
+  Address-pinned subrequests ignore Alt-Svc and reuse connections only for matching address lists.
+  Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
+  The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
   flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing

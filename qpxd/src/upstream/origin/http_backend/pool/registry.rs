@@ -111,7 +111,17 @@ impl DirectOriginPools {
         &self,
         connect_authority: &str,
         host_authority: &str,
+        pins: Option<&[std::net::SocketAddr]>,
     ) -> Arc<PlainHttpOriginSlot> {
+        // The thread cache only identifies unpinned authorities. A staggered
+        // dial can have connected to any candidate, not just the first.
+        if pins.is_some() {
+            return self.plain_slot(plain_http_origin_pool_key(
+                connect_authority,
+                host_authority,
+                pins,
+            ));
+        }
         let generation = self.generation.load(Ordering::Relaxed);
         if let Some(slot) =
             cached_plain_slot(self.id, generation, connect_authority, host_authority)
@@ -121,6 +131,7 @@ impl DirectOriginPools {
         let lookup = PlainHttpOriginPoolLookup {
             connect_authority,
             host_authority,
+            pins,
         };
         let shard = &self.plain[qpx_http::sharding::modulo(&lookup, DIRECT_ORIGIN_POOL_SHARDS)];
         let slot = if let Some(slot) = shard
@@ -130,6 +141,7 @@ impl DirectOriginPools {
             .find(|(key, _)| {
                 key.connect_authority.as_ref() == connect_authority
                     && key.host_authority.as_ref() == host_authority
+                    && key.pins.is_none()
             })
             .map(|(_, slot)| slot.clone())
         {
@@ -138,6 +150,7 @@ impl DirectOriginPools {
             self.plain_slot(plain_http_origin_pool_key(
                 connect_authority,
                 host_authority,
+                pins,
             ))
         };
         cache_plain_slot(
