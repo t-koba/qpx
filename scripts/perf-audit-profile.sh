@@ -225,52 +225,35 @@ run_http1_load() {
   local unique_miss="${5:-}"
   if ! python3 - "$port" "$requests" "$PROFILE_CONCURRENCY" "$expected_cache_status" "$unique_miss" >"$output" 2>&1 <<'PY'
 import concurrent.futures
+import http.client
 import socket
 import sys
 
 port = int(sys.argv[1])
 requests = int(sys.argv[2])
 concurrency = int(sys.argv[3])
-expected_cache_status = sys.argv[4].encode("ascii") if sys.argv[4] else None
+expected_cache_status = sys.argv[4].lower()
 unique_miss_prefix = sys.argv[5]
 
 
-def read_response(stream, buffered):
-    while b"\r\n\r\n" not in buffered:
-        chunk = stream.recv(64 * 1024)
-        if not chunk:
-            raise RuntimeError("connection closed while reading response head")
-        buffered += chunk
-    raw_head, buffered = buffered.split(b"\r\n\r\n", 1)
-    lines = raw_head.split(b"\r\n")
-    if lines[0] != b"HTTP/1.1 200 OK":
-        raise RuntimeError(f"unexpected response status: {lines[0]!r}")
-    headers = {}
-    for line in lines[1:]:
-        name, separator, value = line.partition(b":")
-        if not separator:
-            raise RuntimeError(f"malformed response header: {line!r}")
-        headers.setdefault(name.strip().lower(), []).append(value.strip().lower())
-    if headers.get(b"connection") == [b"close"]:
-        raise RuntimeError("profile response disabled HTTP/1.1 connection reuse")
-    lengths = headers.get(b"content-length", [])
-    if lengths != [b"1024"]:
-        raise RuntimeError(f"unexpected content-length: {lengths!r}")
-    if expected_cache_status is not None:
-        values = headers.get(b"cache-status", [])
-        if not any(expected_cache_status in value for value in values):
-            raise RuntimeError(
-                f"unexpected cache-status: {values!r}, expected token {expected_cache_status!r}"
-            )
-    while len(buffered) < 1024:
-        chunk = stream.recv(64 * 1024)
-        if not chunk:
-            raise RuntimeError("connection closed while reading response body")
-        buffered += chunk
-    body, buffered = buffered[:1024], buffered[1024:]
-    if body != bytes(1024):
-        raise RuntimeError("profile response body does not match the origin payload")
-    return buffered
+def read_response(stream):
+    # One outstanding request per socket. Decode either fixed or streamed
+    # framing without letting an HTTP client reconnect on our behalf.
+    with http.client.HTTPResponse(stream) as response:
+        response.begin()
+        if response.version != 11 or response.status != 200 or response.reason != "OK":
+            raise RuntimeError(f"unexpected response: {response.version} {response.status} {response.reason}")
+        if response.headers.defects or response.will_close:
+            raise RuntimeError("invalid response headers or non-reusable profile connection")
+        lengths = response.headers.get_all("content-length", [])
+        codings = [v.lower() for v in response.headers.get_all("transfer-encoding", [])]
+        if (lengths, codings) not in [(["1024"], []), ([], ["chunked"])]:
+            raise RuntimeError(f"unexpected response framing: {lengths!r}, {codings!r}")
+        values = response.headers.get_all("cache-status", [])
+        if expected_cache_status and not any(expected_cache_status in v.lower() for v in values):
+            raise RuntimeError(f"unexpected cache-status: {values!r}, expected {expected_cache_status!r}")
+        if response.read(1025) != bytes(1024):
+            raise RuntimeError("profile response body does not match the origin payload")
 
 
 def run_connection(connection_index):
@@ -292,7 +275,6 @@ def run_connection(connection_index):
             "\r\n"
         )
     completed = 0
-    buffered = b""
     with socket.create_connection(("127.0.0.1", port), timeout=30) as stream:
         stream.settimeout(30)
         for sequence in range(assigned):
@@ -301,7 +283,7 @@ def run_connection(connection_index):
             else:
                 request = request_template.encode("ascii")
             stream.sendall(request)
-            buffered = read_response(stream, buffered)
+            read_response(stream)
             completed += 1
     return completed
 
