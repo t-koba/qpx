@@ -319,7 +319,6 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
         }
     };
     let mut trailers_for_status = trailers.clone();
-    let sent_trailers = trailers.is_some();
     if let Some(mut trailers) = trailers {
         qpx_http::protocol::semantics::sanitize_response_trailers(&mut trailers);
         if let Err(err) = qpx_timeout_result(
@@ -341,11 +340,8 @@ async fn send_qpx_response_stream_observed_inner<R: ResponseCarrier>(
             abort_body_error!(err);
         }
     };
-    if sent_trailers {
-        // Trailer HEADERS terminate the HTTP/3 message; an extra FIN is redundant
-        // and can race trailer delivery in some clients.
-        return Ok(summary);
-    }
+    // Trailer HEADERS do not carry FIN. Close the response now (RFC 9114
+    // §4.1), even when the request relay still owns the receive half.
     if let Err(err) = qpx_timeout_result(
         req_stream.finish(),
         body_send_timeout,

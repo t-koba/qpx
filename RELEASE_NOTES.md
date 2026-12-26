@@ -6,6 +6,7 @@
   Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout both within
   and between frames. Cancelling an attempt or dropping its response resets any unfinished upload
   so the origin cannot mistake a partial body for a complete request.
+  HTTP/3 responses with trailers finish without waiting for the upload to end.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1

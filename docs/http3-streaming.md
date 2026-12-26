@@ -1,6 +1,6 @@
 # HTTP/3 Streaming
 
-HTTP/3 request and response bodies are relayed as bounded streams. `Content-Length` is checked against transmitted body bytes on supported ingress and upstream paths. Response send failures are stage-aware: qpx can send fallback responses only before final response headers have been sent.
+HTTP/3 request and response bodies are relayed as bounded streams. `Content-Length` is checked against transmitted body bytes on supported ingress and upstream paths. Responses with trailers close their send side immediately after the trailer fields, independently of any ongoing request drain. Response send failures are stage-aware: qpx can send fallback responses only before final response headers have been sent.
 
 Request body drain is controlled by:
 

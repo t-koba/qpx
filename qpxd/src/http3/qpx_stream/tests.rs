@@ -95,6 +95,50 @@ async fn qpx_content_length_mismatches_reset_response_stream_with_message_error(
     .await?
 }
 
+async fn open_post(conn: &quinn::Connection) -> Result<(quinn::SendStream, quinn::RecvStream)> {
+    let (mut send, recv) = conn.open_bi().await?;
+    // Static QPACK POST https://localhost/ without Content-Length. Length
+    // mismatch tests inject their own declaration at the relay boundary.
+    let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
+    send.write_all(&[0x01, headers.len() as u8]).await?;
+    send.write_all(headers).await?;
+    Ok((send, recv))
+}
+
+#[tokio::test]
+async fn response_trailers_finish_while_upload_remains_open() -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        let mut tasks = tokio::task::JoinSet::new();
+        let (_client, conn, mut rx) = qpx_loopback(&mut tasks, None).await?;
+        let mut control = conn.open_uni().await?;
+        control.write_all(&[0x00, 0x04, 0x00]).await?;
+        let (_upload, mut response) = open_post(&conn).await?;
+        let (mut send, _recv) = rx.recv().await.expect("captured request").split();
+        let (mut tx, body) = Body::channel();
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-end", "done".parse()?);
+        tx.try_send_trailers(trailers)?;
+        drop(tx);
+        send_qpx_response_stream_observed_to_send(
+            &mut send,
+            OwnerResponse::new(body),
+            &Method::POST,
+            H3ResponseSendOptions::unobserved_with_timeouts(
+                1024,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            ),
+        )
+        .await
+        .map_err(H3ResponseSendError::into_inner)?;
+        // Read through QUIC FIN before dropping the server's send half.
+        assert!(!response.read_to_end(4096).await?.is_empty());
+        drop(send);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn qpx_request_content_length_mismatches_abort_body_relay() -> Result<()> {
     timeout(Duration::from_secs(5), async {
@@ -114,15 +158,7 @@ async fn qpx_request_content_length_mismatches_abort_body_relay() -> Result<()> 
             ),
             (true, "qpx-h3 request body exceeds Content-Length"),
         ] {
-            let (mut remote, _response_recv) = conn.open_bi().await?;
-            // HEADERS: a static-only QPACK block (zero required insert count
-            // and delta base), :method POST, :scheme https, :path /, and a
-            // literal :authority localhost (static name index 0).
-            // Deliberately omit wire Content-Length: qpx-h3 validates it before
-            // the relay; this test isolates the relay's declared length of 4.
-            let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-            remote.write_all(&[0x01, headers.len() as u8]).await?;
-            remote.write_all(headers).await?;
+            let (mut remote, _response_recv) = open_post(&conn).await?;
             // DATA frame with an in-range prefix; defer FIN/overrun until the
             // body consumer confirms that the relay forwarded all three bytes.
             remote.write_all(b"\x00\x03abc").await?;
@@ -199,10 +235,7 @@ async fn request_body_relay_deadline_stops_trickle_after_consumer_closes() -> Re
         let mut control = conn.open_uni().await?;
         control.write_all(&[0x00, 0x04, 0x00]).await?;
 
-        let (mut remote, _response_recv) = conn.open_bi().await?;
-        let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-        remote.write_all(&[0x01, headers.len() as u8]).await?;
-        remote.write_all(headers).await?;
+        let (mut remote, _response_recv) = open_post(&conn).await?;
 
         let local = rx.recv().await.expect("captured QPX request stream");
         let (_response_send, mut local) = local.split();
@@ -272,10 +305,7 @@ async fn request_body_relay_deadline_stops_blocked_send() -> Result<()> {
         let mut control = conn.open_uni().await?;
         control.write_all(&[0x00, 0x04, 0x00]).await?;
 
-        let (mut remote, _response_recv) = conn.open_bi().await?;
-        let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-        remote.write_all(&[0x01, headers.len() as u8]).await?;
-        remote.write_all(headers).await?;
+        let (mut remote, _response_recv) = open_post(&conn).await?;
 
         let local = rx.recv().await.expect("captured QPX request stream");
         let (_response_send, mut local) = local.split();
@@ -364,10 +394,7 @@ async fn request_body_relay_deadline_stops_blocked_trailer_send() -> Result<()> 
         let mut control = conn.open_uni().await?;
         control.write_all(&[0x00, 0x04, 0x00]).await?;
 
-        let (mut remote, _response_recv) = conn.open_bi().await?;
-        let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-        remote.write_all(&[0x01, headers.len() as u8]).await?;
-        remote.write_all(headers).await?;
+        let (mut remote, _response_recv) = open_post(&conn).await?;
 
         let local = rx.recv().await.expect("captured QPX request stream");
         let (_response_send, mut local) = local.split();
@@ -456,10 +483,7 @@ async fn request_body_relay_without_deadline_stays_blocked_on_full_channel() -> 
         let mut control = conn.open_uni().await?;
         control.write_all(&[0x00, 0x04, 0x00]).await?;
 
-        let (mut remote, _response_recv) = conn.open_bi().await?;
-        let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-        remote.write_all(&[0x01, headers.len() as u8]).await?;
-        remote.write_all(headers).await?;
+        let (mut remote, _response_recv) = open_post(&conn).await?;
 
         let local = rx.recv().await.expect("captured QPX request stream");
         let (_response_send, mut local) = local.split();
@@ -544,10 +568,7 @@ async fn prime_relay(
     let (_client, conn, mut rx) = qpx_loopback(tasks, None).await?;
     let mut control = conn.open_uni().await?;
     control.write_all(&[0x00, 0x04, 0x00]).await?;
-    let (mut remote, _response_recv) = conn.open_bi().await?;
-    let headers = b"\x00\x00\xd4\xd7\xc1\x50\x09localhost";
-    remote.write_all(&[0x01, headers.len() as u8]).await?;
-    remote.write_all(headers).await?;
+    let (mut remote, _response_recv) = open_post(&conn).await?;
     let local = rx.recv().await.expect("captured QPX request stream");
     let (_response_send, mut local) = local.split();
     let (body_sender, mut body) = Body::channel();
