@@ -6,6 +6,7 @@
   Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout both within
   and between frames. Cancelling an attempt or dropping its response resets any unfinished upload
   so the origin cannot mistake a partial body for a complete request.
+  Like HTTP/2, HTTP/3 now reports upload failures without waiting for response headers.
   HTTP/3 origins can stop an upload without losing their early response.
   Responses with trailers finish independently of upload draining, which now preserves
   partially read HTTP/3 frames when a handler stops consuming the body.
