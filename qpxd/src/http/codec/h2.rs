@@ -314,6 +314,7 @@ pub(crate) fn h2_response_to_owner_with_inflight_and_timeout(
 mod recv;
 
 use recv::H2RecvBody;
+pub(crate) use recv::recv_h2_response_with_interim;
 
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,6 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use bytes::Bytes;
+use std::future::poll_fn;
 
 use h2::RecvStream;
 
@@ -303,4 +304,53 @@ fn poll_h2_idle_timeout<T>(
         return Poll::Ready(Err(BodyError::new(message)));
     }
     Poll::Pending
+}
+
+pub(crate) async fn recv_h2_response_with_interim(
+    response: &mut h2::client::ResponseFuture,
+) -> Result<(
+    Vec<crate::upstream::raw_http1::InterimResponseHead>,
+    http::Response<h2::RecvStream>,
+)> {
+    let mut interim = Vec::new();
+    loop {
+        enum H2ResponseEvent {
+            Informational(http::Response<()>),
+            Final(http::Response<h2::RecvStream>),
+        }
+
+        // h2 documents that informational responses must be polled before the
+        // main response: polling the final future first skips (and discards)
+        // any 1xx heads already queued on the stream.
+        let event = poll_fn(|cx| match response.poll_informational(cx) {
+            Poll::Ready(Some(Ok(response))) => {
+                Poll::Ready(Ok(H2ResponseEvent::Informational(response)))
+            }
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Err(anyhow!(err))),
+            Poll::Ready(None) | Poll::Pending => match Pin::new(&mut *response).poll(cx) {
+                Poll::Ready(Ok(response)) => Poll::Ready(Ok(H2ResponseEvent::Final(response))),
+                Poll::Ready(Err(err)) => Poll::Ready(Err(anyhow!(err))),
+                Poll::Pending => Poll::Pending,
+            },
+        })
+        .await?;
+
+        match event {
+            H2ResponseEvent::Informational(response) => {
+                let status = qpx_http::protocol::semantics::validate_http_status_class(
+                    response.status(),
+                    "HTTP/2 upstream interim response",
+                )?;
+                if status == http::StatusCode::SWITCHING_PROTOCOLS {
+                    return Err(anyhow!("HTTP/2 upstream must not send 101"));
+                }
+                let (parts, ()) = response.into_parts();
+                interim.push(crate::upstream::raw_http1::InterimResponseHead::new(
+                    status,
+                    parts.headers,
+                ));
+            }
+            H2ResponseEvent::Final(response) => return Ok((interim, response)),
+        }
+    }
 }

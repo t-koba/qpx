@@ -1,6 +1,8 @@
-use crate::http::codec::h2::{http_uri_to_http1_uri, tuned_h2_client_builder};
+use crate::http::codec::h2::{
+    http_uri_to_http1_uri, recv_h2_response_with_interim, tuned_h2_client_builder,
+};
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
-use ::http::{Method, Response as Http1Response, StatusCode, Uri};
+use ::http::{Method, Response as Http1Response, Uri};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use h2::ext::Protocol as H2Protocol;
@@ -10,9 +12,8 @@ use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_http::body::Body;
 use qpx_http::protocol::address::parse_authority_host_port;
 use qpx_http::tls::builder::{BoxTlsStream, connect_client_h2_h1};
-use std::{future::poll_fn, pin::Pin, task::Poll};
-use tokio::net::{TcpStream, lookup_host};
-use tokio::time::{Duration, Instant, timeout};
+use std::{future::poll_fn, task::Poll};
+use tokio::time::{Duration, Instant, timeout_at};
 use tracing::warn;
 
 mod relay;
@@ -22,96 +23,6 @@ pub(super) struct H2ExtendedConnectUpstream {
     pub(super) interim: Vec<crate::upstream::raw_http1::InterimResponseHead>,
     pub(super) response: Http1Response<H2RecvStream>,
     pub(super) send_stream: h2::SendStream<Bytes>,
-}
-
-pub(super) async fn recv_upstream_h2_response_with_interim(
-    response: &mut h2::client::ResponseFuture,
-    timeout_dur: Duration,
-    context: &str,
-) -> Result<(
-    Vec<crate::upstream::raw_http1::InterimResponseHead>,
-    Http1Response<H2RecvStream>,
-)> {
-    let mut interim = Vec::new();
-    loop {
-        enum H2ResponseEvent {
-            Informational(Http1Response<()>),
-            Final(Http1Response<H2RecvStream>),
-        }
-
-        let event = match timeout(
-            timeout_dur,
-            poll_fn(|cx| match Pin::new(&mut *response).poll(cx) {
-                Poll::Ready(Ok(response)) => Poll::Ready(Ok(H2ResponseEvent::Final(response))),
-                Poll::Ready(Err(err)) => Poll::Ready(Err(anyhow!(err))),
-                Poll::Pending => match response.poll_informational(cx) {
-                    Poll::Ready(Some(Ok(response))) => {
-                        Poll::Ready(Ok(H2ResponseEvent::Informational(response)))
-                    }
-                    Poll::Ready(Some(Err(err))) => Poll::Ready(Err(anyhow!(err))),
-                    Poll::Ready(None) | Poll::Pending => Poll::Pending,
-                },
-            }),
-        )
-        .await
-        {
-            Ok(Ok(event)) => event,
-            Ok(Err(err)) => return Err(err),
-            Err(_) => return Err(anyhow!("{context} timed out")),
-        };
-
-        match event {
-            H2ResponseEvent::Informational(response) => {
-                let status = qpx_http::protocol::semantics::validate_http_status_class(
-                    response.status(),
-                    "HTTP/2 extended CONNECT interim response",
-                )?;
-                if status == StatusCode::SWITCHING_PROTOCOLS {
-                    return Err(anyhow!("HTTP/2 interim responses must not use 101"));
-                }
-                let (parts, ()) = response.into_parts();
-                interim.push(crate::upstream::raw_http1::InterimResponseHead::new(
-                    status,
-                    parts.headers,
-                ))
-            }
-            H2ResponseEvent::Final(response) => return Ok((interim, response)),
-        }
-    }
-}
-
-type ConnectAttempt = Pin<Box<dyn std::future::Future<Output = std::io::Result<TcpStream>> + Send>>;
-
-async fn connect_extended_upstream_addrs(
-    addrs: impl Iterator<Item = std::net::SocketAddr>,
-    timeout_dur: Duration,
-) -> Result<TcpStream> {
-    connect_extended_upstream_addrs_with(addrs, timeout_dur, |addr| {
-        Box::pin(qpx_core::dial::connect_tcp_at(addr))
-    })
-    .await
-}
-
-async fn connect_extended_upstream_addrs_with(
-    addrs: impl Iterator<Item = std::net::SocketAddr>,
-    timeout_dur: Duration,
-    connect: impl Fn(std::net::SocketAddr) -> ConnectAttempt,
-) -> Result<TcpStream> {
-    let addrs: Vec<_> = addrs.collect();
-    if addrs.is_empty() {
-        return Err(anyhow!("failed to resolve extended CONNECT upstream"));
-    }
-    // One address must not consume the whole fallback window when it stalls
-    // (for example a SYN blackhole): the next attempt starts after a short
-    // delay while earlier ones keep running, and all of them are bounded by
-    // the overall budget.
-    Ok(qpx_core::dial::connect_first_staggered(
-        addrs,
-        qpx_core::dial::CONNECTION_ATTEMPT_DELAY,
-        Instant::now() + timeout_dur,
-        connect,
-    )
-    .await?)
 }
 
 pub(super) async fn open_upstream_h2_extended_connect_stream(
@@ -126,109 +37,80 @@ pub(super) async fn open_upstream_h2_extended_connect_stream(
     let (connect_host, connect_port, use_tls) =
         parse_h2_extended_connect_upstream(uri, upstream.map(|p| p.url.as_str()))?;
     let trust = upstream.and_then(|p| p.trust()).or(trust);
-    let tcp = if let Some(address) = upstream.and_then(|p| p.address) {
-        connect_extended_upstream_addrs(std::iter::once(address), timeout_dur).await?
-    } else {
-        let addrs = match timeout(
-            timeout_dur,
-            lookup_host((connect_host.as_str(), connect_port)),
-        )
-        .await
-        {
-            Ok(Ok(addrs)) => addrs,
-            Ok(Err(err)) => return Err(err.into()),
-            Err(_) => return Err(anyhow!("extended CONNECT upstream resolution timed out")),
+    let deadline = crate::runtime::tokio_deadline_after(timeout_dur);
+    let connect = async {
+        let tcp = if let Some(address) = upstream.and_then(|p| p.address) {
+            qpx_core::dial::connect_tcp_staggered([address], Some(deadline)).await?
+        } else {
+            qpx_core::dial::connect_host_staggered(
+                &connect_host,
+                connect_port,
+                Some(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await?
         };
-        connect_extended_upstream_addrs(addrs, timeout_dur).await?
-    };
-    let _ = tcp.set_nodelay(true);
-    let io: BoxTlsStream = if use_tls {
-        let (tls, negotiated_h2) = match timeout(
-            timeout_dur,
-            connect_client_h2_h1(connect_host.as_str(), tcp, true, trust),
-        )
-        .await
-        {
-            Ok(Ok((tls, negotiated_h2, _cert))) => (tls, negotiated_h2),
-            Ok(Err(err)) => return Err(err),
-            Err(_) => return Err(anyhow!("extended CONNECT upstream TLS handshake timed out")),
-        };
+        let _ = tcp.set_nodelay(true);
+        if !use_tls {
+            return Ok(Box::new(tcp) as BoxTlsStream);
+        }
+        let (tls, negotiated_h2, _) = connect_client_h2_h1(&connect_host, tcp, true, trust).await?;
         if !negotiated_h2 {
             return Err(anyhow!(
                 "extended CONNECT upstream did not negotiate HTTP/2"
             ));
         }
-        tls
-    } else {
-        Box::new(tcp)
+        Ok(tls)
     };
-    let (sender, connection) =
-        match timeout(timeout_dur, tuned_h2_client_builder().handshake(io)).await {
-            Ok(Ok(parts)) => parts,
-            Ok(Err(err)) => return Err(err.into()),
-            Err(_) => return Err(anyhow!("extended CONNECT upstream h2 setup timed out")),
-        };
-    let mut connection = Box::pin(connection);
-    match timeout(
-        timeout_dur,
-        poll_fn(|cx| {
-            if sender.is_extended_connect_protocol_enabled() {
-                return Poll::Ready(Ok(()));
-            }
-            match connection.as_mut().poll(cx) {
-                Poll::Ready(Ok(())) => Poll::Ready(Err(anyhow!(
-                    "extended CONNECT upstream h2 connection closed before enabling extended CONNECT"
-                ))),
-                Poll::Ready(Err(err)) => Poll::Ready(Err(err.into())),
-                Poll::Pending if sender.is_extended_connect_protocol_enabled() => {
-                    Poll::Ready(Ok(()))
-                }
-                Poll::Pending => Poll::Pending,
-            }
-        }),
-    )
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => return Err(err),
-        Err(_) => {
-            return Err(anyhow!(
-                "timed out waiting for upstream extended CONNECT support"
-            ));
-        }
-    }
-    tokio::spawn(async move {
-        if let Err(err) = connection.await {
-            warn!(error = ?err, "extended CONNECT upstream h2 connection closed");
-        }
-    });
-    let mut sender = match timeout(timeout_dur, sender.ready()).await {
-        Ok(Ok(sender)) => sender,
-        Ok(Err(err)) => return Err(err.into()),
-        Err(_) => {
-            return Err(anyhow!(
-                "extended CONNECT upstream request sender timed out"
-            ));
-        }
-    };
-
     let mut request = prepare_h2_upstream_connect_request(uri, sanitized_headers, proxy_name)?;
     request.extensions_mut().insert(protocol);
-    // Actual h2 client/codec egress: framing validation and export happen once.
-    let request = request.map_body(|_| ()).into_http_for_codec()?;
+    establish_extended_connect(connect, request, deadline).await
+}
 
-    let (mut response, send_stream) = sender.send_request(request, false)?;
-    let (interim, response) = recv_upstream_h2_response_with_interim(
-        &mut response,
-        timeout_dur,
-        "extended CONNECT upstream response",
-    )
-    .await?;
-    Ok(H2ExtendedConnectUpstream {
-        interim,
-        response,
-        send_stream,
+async fn establish_extended_connect(
+    connect: impl Future<Output = Result<BoxTlsStream>>,
+    request: Request<Body>,
+    deadline: Instant,
+) -> Result<H2ExtendedConnectUpstream> {
+    timeout_at(deadline, async {
+        let request = request.map_body(|_| ()).into_http_for_codec()?;
+        let (sender, connection) = tuned_h2_client_builder().handshake(connect.await?).await?;
+        let mut connection = Box::pin(connection);
+        poll_fn(|cx| match connection.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Err(anyhow!(
+                "upstream closed before enabling extended CONNECT"
+            ))),
+            Poll::Ready(Err(err)) => Poll::Ready(Err(err.into())),
+            Poll::Pending if sender.is_extended_connect_protocol_enabled() => Poll::Ready(Ok(())),
+            Poll::Pending => Poll::Pending,
+        })
+        .await?;
+
+        // Own the driver until the final head. Cancelling setup must also
+        // close the transport, even if the peer stops reading.
+        let exchange = async move {
+            let mut sender = sender.ready().await?;
+            let (mut response, send_stream) = sender.send_request(request, false)?;
+            let (interim, response) = recv_h2_response_with_interim(&mut response).await?;
+            Ok::<_, anyhow::Error>(H2ExtendedConnectUpstream {
+                interim,
+                response,
+                send_stream,
+            })
+        };
+        tokio::pin!(exchange);
+        let upstream = tokio::select! {
+            result = &mut exchange => result?,
+            _ = &mut connection => return exchange.await,
+        };
+        tokio::spawn(async move {
+            if let Err(err) = connection.await {
+                warn!(error = ?err, "extended CONNECT upstream h2 connection closed");
+            }
+        });
+        Ok(upstream)
     })
+    .await
+    .map_err(|_| anyhow!("HTTP/2 extended CONNECT establishment timed out"))?
 }
 
 pub(super) fn prepare_h2_upstream_connect_request(
@@ -461,48 +343,40 @@ pub(super) fn spawn_h2_connect_tcp_relay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
-
-    #[tokio::test]
-    async fn extended_connect_dial_times_out_stalled_address_and_falls_back() -> Result<()> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let live_addr = listener.local_addr()?;
-        let stalled_addr: std::net::SocketAddr = "127.0.0.1:9".parse()?;
-        let addrs = vec![stalled_addr, live_addr];
-
-        let tcp = tokio::time::timeout(
-            Duration::from_millis(500),
-            connect_extended_upstream_addrs_with(
-                addrs.into_iter(),
-                Duration::from_millis(50),
-                |addr| {
-                    if addr == stalled_addr {
-                        Box::pin(std::future::pending::<std::io::Result<TcpStream>>())
-                    } else {
-                        Box::pin(qpx_core::dial::connect_tcp_at(addr))
-                    }
-                },
-            ),
-        )
-        .await
-        .expect("a stalled address must not consume the whole fallback budget")?;
-        assert_eq!(tcp.peer_addr()?, live_addr);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn extended_connect_dial_falls_back_to_next_address() -> Result<()> {
-        let refused_listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let refused_addr = refused_listener.local_addr()?;
-        drop(refused_listener);
-
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let live_addr = listener.local_addr()?;
-        let addrs = vec![refused_addr, live_addr];
-
-        let tcp =
-            connect_extended_upstream_addrs(addrs.into_iter(), Duration::from_secs(1)).await?;
-        assert_eq!(tcp.peer_addr()?, live_addr);
+    #[tokio::test(start_paused = true)]
+    async fn extended_connect_setup_and_early_hints_share_one_deadline() -> Result<()> {
+        let (client, server) = tokio::io::duplex(4096);
+        let mut request = prepare_h2_upstream_connect_request(
+            &"https://origin.test/chat".parse()?,
+            &Headers::new(),
+            "qpx",
+        )?;
+        request
+            .extensions_mut()
+            .insert(H2Protocol::from_static("websocket"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let connect = async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            Ok(Box::new(client) as BoxTlsStream)
+        };
+        let peer = async {
+            let mut connection = h2::server::Builder::new()
+                .enable_connect_protocol()
+                .handshake::<_, Bytes>(server)
+                .await?;
+            let (_request, mut respond) = connection.accept().await.expect("CONNECT")?;
+            respond.send_informational(http::Response::builder().status(103).body(())?)?;
+            // Drive the pending response until cancellation closes the transport.
+            let _ = tokio::time::timeout(Duration::from_secs(5), connection.accept())
+                .await
+                .expect("setup cancellation must close the transport");
+            Ok::<_, anyhow::Error>(())
+        };
+        let (opened, peer) =
+            tokio::join!(establish_extended_connect(connect, request, deadline), peer);
+        peer?;
+        assert!(opened.is_err());
+        assert!(Instant::now() >= deadline && Instant::now() < deadline + Duration::from_secs(1));
         Ok(())
     }
 }

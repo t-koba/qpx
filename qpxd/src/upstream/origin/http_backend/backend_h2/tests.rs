@@ -1,6 +1,7 @@
 use super::*;
 use hyper::header::{HOST, VIA};
 use qpx_core::http_message::OrdinaryHeaderName;
+use std::{future::poll_fn, task::Poll};
 
 #[test]
 fn h2_request_preparation_keeps_proxy_headers_out_of_internal_path() -> Result<()> {

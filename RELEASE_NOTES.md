@@ -49,8 +49,8 @@
   falling back to system DNS. Named HTTP(S) proxy chains now use discovery for
   extended CONNECT, including CONNECT-UDP. HTTP/3 certificate verification
   exceptions match the proxy host, not the target inside a chained tunnel.
-  HTTP/3 extended CONNECT no longer restarts its timeout when waiting for a
-  pooled connection or retrying a draining session.
+  HTTP/2 and HTTP/3 extended CONNECT share one setup timeout across connection
+  waits, retries and response headers. HTTP/2 tunnels preserve buffered early hints.
   IPv6 literals in upstream URLs now work as dial and TLS addresses, including
   for FTP and extended CONNECT. CONNECT-UDP accepts `h3://` proxies without a trailing slash.
   Discovery follows CNAME and service aliases and

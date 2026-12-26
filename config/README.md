@@ -371,7 +371,7 @@ cargo build -p qpxd -p qpxf
   trailers or sanitizing response trailers, including for HTTP/1 responses. Other
   deadlines still apply. Forward raw HTTP/1 response-body reads,
   through direct origins or an upstream proxy, instead use
-  `runtime.upstream_http_timeout_ms`. Forward HTTP/3 extended CONNECT uses the
+  `runtime.upstream_http_timeout_ms`. Forward HTTP/2 and HTTP/3 extended CONNECT uses the
   upstream HTTP timeout once across pool waits, connection setup, retries and
   response headers.
   HTTP/2 tunnel idle limits use `runtime.tunnel_idle_timeout_ms`.
