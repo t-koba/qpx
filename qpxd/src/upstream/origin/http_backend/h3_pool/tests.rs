@@ -11,7 +11,6 @@ use crate::upstream::origin::http_backend::h3_pool::*;
 use hyper::StatusCode;
 use qpx_core::http_message::Response as OwnerResponse;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::time::Duration;
 
 #[test]
 fn h3_origin_request_export_preserves_cookie_occurrences_and_sensitivity() {
