@@ -589,10 +589,33 @@ pub(crate) fn control_frame_payload_is_known(frame_ty: u64) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MessagePhase {
+    Head,
+    Body,
+    Tunnel,
+    AfterTrailers,
+}
+
 pub(crate) fn validate_message_stream_frame(
     frame_ty: u64,
+    phase: MessagePhase,
+    client: bool,
 ) -> std::result::Result<(), ConnectionClose> {
+    use MessagePhase::*;
     match frame_ty {
+        FRAME_DATA if matches!(phase, Head | AfterTrailers) => Err(ConnectionClose::new(
+            H3_FRAME_UNEXPECTED,
+            "HTTP/3 DATA outside message body",
+        )),
+        FRAME_HEADERS if matches!(phase, Tunnel | AfterTrailers) => Err(ConnectionClose::new(
+            H3_FRAME_UNEXPECTED,
+            "unexpected HTTP/3 HEADERS in tunnel or after trailers",
+        )),
+        // qpx never advertises MAX_PUSH_ID (RFC 9114 §7.2.5).
+        FRAME_PUSH_PROMISE if client && !matches!(phase, Tunnel) => {
+            Err(ConnectionClose::new(H3_ID_ERROR, "HTTP/3 push not enabled"))
+        }
         FRAME_CANCEL_PUSH
         | FRAME_SETTINGS
         | FRAME_GOAWAY

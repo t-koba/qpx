@@ -705,21 +705,16 @@ async fn head_response_data_is_rejected_by_server_stream() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn malformed_request_stream_resets_with_h3_frame_unexpected() -> Result<()> {
+async fn data_before_request_headers_closes_connection_with_h3_frame_unexpected() -> Result<()> {
     let (addr, client_config, server_task) = start_server(ExtendedEchoHandler).await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
-    let (mut send, mut recv) = connection.open_bi().await?;
-
+    let (mut send, _recv) = connection.open_bi().await?;
     write_frame_raw(&mut send, FRAME_DATA, &[]).await?;
-    send.finish()?;
-
-    match recv.read_chunk(usize::MAX, true).await {
-        Err(quinn::ReadError::Reset(code)) => {
-            assert_eq!(u64::from(code), H3_FRAME_UNEXPECTED);
+    match timeout(TEST_TIMEOUT, connection.closed()).await? {
+        quinn::ConnectionError::ApplicationClosed(reason) => {
+            assert_eq!(u64::from(reason.error_code), H3_FRAME_UNEXPECTED);
         }
-        other => {
-            return Err(anyhow!("expected H3_FRAME_UNEXPECTED reset, got {other:?}"));
-        }
+        other => return Err(anyhow!("expected H3_FRAME_UNEXPECTED close, got {other:?}")),
     }
 
     server_task.abort();

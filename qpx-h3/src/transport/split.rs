@@ -2,7 +2,7 @@ use crate::H3Result as Result;
 use crate::protocol::{
     ActivePriorityGuard, ConnectionClose, FRAME_DATA, FRAME_HEADERS, H3_CONNECT_ERROR,
     H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_MESSAGE_ERROR, H3_NO_ERROR, H3_REQUEST_CANCELLED,
-    close_quic_connection, validate_message_stream_frame,
+    MessagePhase, close_quic_connection, read_varint, validate_message_stream_frame,
 };
 use crate::qpack::QpackConnection;
 use anyhow::anyhow;
@@ -14,9 +14,32 @@ use super::{
     stop_recv_stream,
 };
 
+// Only CONNECT needs to carry the response decision across split halves.
+#[derive(Clone, Debug)]
+pub(super) struct Tunnel(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+impl Tunnel {
+    pub(super) fn new(method: &http::Method) -> Self {
+        Self((*method == http::Method::CONNECT).then(Default::default))
+    }
+
+    fn establish(&self) {
+        if let Some(active) = &self.0 {
+            active.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
 /// Send half of an HTTP/3 request stream.
 /// Dropping an unfinished client upload cancels it instead of sending FIN.
 pub struct RequestSendStream {
+    pub(super) tunnel: Tunnel,
     pub(super) send: quinn::SendStream,
     pub(super) cancel_on_drop: bool,
     pub(super) stream_id: u64,
@@ -42,7 +65,11 @@ impl RequestSendStream {
 
     /// Sends response headers.
     pub async fn send_response_head(&mut self, response: &http::Response<()>) -> Result<()> {
-        super::send_response_head(&mut self.send, &mut self.response_state, response).await
+        super::send_response_head(&mut self.send, &mut self.response_state, response).await?;
+        if matches!(self.response_state, Some(ResponseSendState::Tunnel)) {
+            self.tunnel.establish();
+        }
+        Ok(())
     }
 
     /// Sends one DATA frame.
@@ -52,6 +79,9 @@ impl RequestSendStream {
 
     /// Sends response trailers.
     pub async fn send_trailers(&mut self, trailers: &http::HeaderMap) -> Result<()> {
+        if self.tunnel.active() {
+            return Err(anyhow!("HTTP/3 trailers are not allowed in a tunnel").into());
+        }
         super::send_response_trailers(&mut self.send, &mut self.response_state, trailers).await
     }
 
@@ -95,6 +125,7 @@ fn abort_on_recv_error(
 /// Receive half of an HTTP/3 request stream.
 #[derive(Debug)]
 pub struct RequestRecvStream {
+    pub(super) tunnel: Tunnel,
     pub(super) recv: quinn::RecvStream,
     pub(super) connection: quinn::Connection,
     pub(super) stream_id: u64,
@@ -166,16 +197,6 @@ impl RequestRecvStream {
                 self.enforce_received_content_length_complete()?;
                 return Ok(None);
             };
-            if ty == FRAME_DATA {
-                stop_recv_stream(&mut self.recv, H3_FRAME_UNEXPECTED);
-                return Err(
-                    anyhow!("received DATA before response HEADERS on HTTP/3 stream").into(),
-                );
-            }
-            if let Err(close) = validate_message_stream_frame(ty) {
-                stop_recv_stream(&mut self.recv, close.code);
-                return Err(anyhow!(close.message).into());
-            }
             if ty != FRAME_HEADERS {
                 if let Err(err) = self.discard_frame_payload(len).await {
                     return self.frame_payload_error(err);
@@ -213,22 +234,48 @@ impl RequestRecvStream {
                         return Err(err);
                     }
                 };
+            if decoded.response.status().is_success() {
+                self.tunnel.establish();
+            }
             self.response_head_received = !decoded.response.status().is_informational();
             return Ok(Some(decoded.response));
         }
     }
 
-    pub(super) async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
-        let limits = self.frame_payload_limits();
-        super::read_next_frame_header(&mut self.recv, limits).await
-    }
-
-    fn frame_payload_limits(&self) -> super::FramePayloadLimits {
-        super::FramePayloadLimits {
-            max_frame_payload_bytes: self.max_frame_payload_bytes,
-            max_non_data_frame_payload_bytes: self.max_non_data_frame_payload_bytes,
-            max_field_section_bytes: self.max_field_section_bytes,
+    async fn read_next_frame_header(&mut self) -> Result<Option<(u64, usize)>> {
+        let Some(ty) = read_varint(&mut self.recv).await? else {
+            return Ok(None);
+        };
+        let client = self.client_method.is_some();
+        let phase = if client && !self.response_head_received {
+            MessagePhase::Head
+        } else if self.pending_trailers.is_some() {
+            MessagePhase::AfterTrailers
+        } else if self.tunnel.active() {
+            MessagePhase::Tunnel
+        } else {
+            MessagePhase::Body
+        };
+        if let Err(close) = validate_message_stream_frame(ty, phase, client) {
+            close_quic_connection(&self.connection, &close);
+            return Err(anyhow!(close.message).into());
         }
+        let len = read_varint(&mut self.recv)
+            .await?
+            .ok_or_else(|| anyhow!("truncated frame length"))?;
+        let limit = super::max_message_frame_payload_bytes(
+            ty,
+            self.max_frame_payload_bytes,
+            self.max_non_data_frame_payload_bytes,
+            self.max_field_section_bytes,
+        );
+        if len > limit as u64 {
+            return Err(anyhow!(
+                "HTTP/3 frame 0x{ty:x} payload length {len} exceeds limit {limit}"
+            )
+            .into());
+        }
+        Ok(Some((ty, len as usize)))
     }
 
     pub(super) async fn discard_frame_payload(
@@ -277,6 +324,9 @@ impl RequestRecvStream {
         if self.closed {
             return Ok(None);
         }
+        if self.client_method.is_some() && !self.response_head_received {
+            return Err(anyhow!("read final HTTP/3 response HEADERS before DATA").into());
+        }
         loop {
             match self.read_pending_data_chunk().await {
                 Ok(Some(chunk)) => return Ok(Some(chunk)),
@@ -291,10 +341,6 @@ impl RequestRecvStream {
                 self.closed = true;
                 return Ok(None);
             };
-            if self.pending_trailers.is_some() && matches!(ty, FRAME_DATA | FRAME_HEADERS) {
-                abort_on_recv_error(send.as_deref_mut(), &mut self.recv, H3_FRAME_UNEXPECTED);
-                return Err(anyhow!("received HTTP/3 frame after trailers").into());
-            }
             match ty {
                 FRAME_DATA => {
                     if let Err(err) = self.enforce_received_data_frame_len(len) {
@@ -335,10 +381,6 @@ impl RequestRecvStream {
                     continue;
                 }
                 _ => {
-                    if let Err(close) = validate_message_stream_frame(ty) {
-                        abort_on_recv_error(send.as_deref_mut(), &mut self.recv, close.code);
-                        return Err(anyhow!(close.message).into());
-                    }
                     if let Err(err) = self.discard_frame_payload(len).await {
                         return self.frame_payload_error(err);
                     }
@@ -348,11 +390,6 @@ impl RequestRecvStream {
     }
 
     fn enforce_received_data_frame_len(&mut self, len: usize) -> Result<()> {
-        if self.client_method.is_some() && !self.response_head_received {
-            return Err(
-                anyhow!("HTTP/3 response DATA cannot be received before response HEADERS").into(),
-            );
-        }
         let direction = self.message_name();
         super::enforce_body_frame(
             self.max_request_body_bytes,
@@ -388,9 +425,6 @@ impl RequestRecvStream {
         &mut self,
         mut send: Option<&mut quinn::SendStream>,
     ) -> Result<Option<http::HeaderMap>> {
-        if self.pending_trailers.is_some() {
-            return Ok(self.pending_trailers.take());
-        }
         while !self.closed {
             if self.recv_data_inner(send.as_deref_mut()).await?.is_some() {
                 continue;

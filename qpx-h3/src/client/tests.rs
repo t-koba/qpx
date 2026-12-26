@@ -125,7 +125,8 @@ async fn raw_response_session(
     Ok((session, server_task))
 }
 
-async fn assert_h3_frame_error(
+async fn assert_peer_close(
+    code: u64,
     server_task: tokio::task::JoinHandle<anyhow::Result<quinn::ConnectionError>>,
 ) -> anyhow::Result<()> {
     let close = timeout(TEST_TIMEOUT, server_task)
@@ -134,14 +135,11 @@ async fn assert_h3_frame_error(
     let close = close?;
     match close {
         quinn::ConnectionError::ApplicationClosed(reason) => {
-            assert_eq!(
-                u64::from(reason.error_code),
-                crate::protocol::H3_FRAME_ERROR
-            );
+            assert_eq!(u64::from(reason.error_code), code);
         }
         other => {
             return Err(anyhow!(
-                "expected H3_FRAME_ERROR connection close, got {other:?}"
+                "expected {code:#x} connection close, got {other:?}"
             ));
         }
     }
@@ -171,7 +169,7 @@ async fn truncated_response_headers_payload_closes_connection_with_h3_frame_erro
         err.to_string().contains("truncated HTTP/3 frame payload"),
         "unexpected response HEADERS error: {err}"
     );
-    assert_h3_frame_error(server_task).await?;
+    assert_peer_close(crate::protocol::H3_FRAME_ERROR, server_task).await?;
     Ok(())
 }
 
@@ -208,7 +206,7 @@ async fn truncated_response_trailers_payload_closes_connection_with_h3_frame_err
         err.to_string().contains("truncated HTTP/3 frame payload"),
         "unexpected response trailers error: {err}"
     );
-    assert_h3_frame_error(server_task).await?;
+    assert_peer_close(crate::protocol::H3_FRAME_ERROR, server_task).await?;
     Ok(())
 }
 
@@ -904,7 +902,7 @@ async fn session_releases_inflight_stream_slot_on_drop_and_failed_open() -> anyh
 }
 
 #[tokio::test]
-async fn successful_connect_length_does_not_limit_tunnel_data() -> anyhow::Result<()> {
+async fn successful_connect_accepts_tunnel_data_but_not_trailers() -> anyhow::Result<()> {
     let response = http::Response::builder()
         .status(200)
         .header("content-length", "0")
@@ -913,6 +911,7 @@ async fn successful_connect_length_does_not_limit_tunnel_data() -> anyhow::Resul
     let mut frames = Vec::new();
     append_frame_with_declared_len(&mut frames, FRAME_HEADERS, head.len(), &head);
     append_frame_with_declared_len(&mut frames, FRAME_DATA, 1, b"x");
+    append_frame_with_declared_len(&mut frames, FRAME_HEADERS, 2, &[0, 0]);
     let (session, server_task) = raw_response_session(frames).await?;
     let request = http::Request::builder()
         .method(http::Method::CONNECT)
@@ -920,7 +919,6 @@ async fn successful_connect_length_does_not_limit_tunnel_data() -> anyhow::Resul
         .body(())?;
     let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
     let stream = &mut exchange.request_stream;
-    stream.finish().await?;
     let head = timeout(TEST_TIMEOUT, stream.recv_response_head())
         .await??
         .unwrap();
@@ -929,7 +927,8 @@ async fn successful_connect_length_does_not_limit_tunnel_data() -> anyhow::Resul
         timeout(TEST_TIMEOUT, stream.recv_data()).await??.as_deref(),
         Some(&b"x"[..])
     );
-    assert!(timeout(TEST_TIMEOUT, stream.recv_data()).await??.is_none());
-    server_task.abort();
+    assert!(stream.send_trailers(&http::HeaderMap::new()).await.is_err());
+    assert!(timeout(TEST_TIMEOUT, stream.recv_data()).await?.is_err());
+    assert_peer_close(crate::protocol::H3_FRAME_UNEXPECTED, server_task).await?;
     Ok(())
 }

@@ -3,6 +3,7 @@ use crate::protocol::{ActivePriorityGuard, H3_CONNECT_ERROR, H3_MESSAGE_ERROR};
 use crate::qpack::QpackConnection;
 use bytes::Bytes;
 
+use super::split::Tunnel;
 use super::{
     RequestRecvStream, RequestSendStream, RequestStreamConfig, ResponseSendState, abort_bidi_stream,
 };
@@ -33,8 +34,10 @@ impl RequestStream {
         request_method: http::Method,
     ) -> Self {
         let stream_id = send.id().into();
+        let tunnel = Tunnel::new(&request_method);
         Self {
             send: RequestSendStream {
+                tunnel: tunnel.clone(),
                 send,
                 stream_id,
                 response_state: None,
@@ -42,6 +45,7 @@ impl RequestStream {
                 _active_priority_guard: ActivePriorityGuard::default(),
             },
             recv: RequestRecvStream {
+                tunnel,
                 recv,
                 connection,
                 stream_id,
@@ -72,8 +76,10 @@ impl RequestStream {
         params: ServerResponseParams,
     ) -> Self {
         let stream_id = send.id().into();
+        let tunnel = Tunnel::new(&params.request_method);
         Self {
             send: RequestSendStream {
+                tunnel: tunnel.clone(),
                 send,
                 stream_id,
                 cancel_on_drop: false,
@@ -81,6 +87,7 @@ impl RequestStream {
                 response_state: Some(ResponseSendState::AwaitingFinal(params.request_method)),
             },
             recv: RequestRecvStream {
+                tunnel,
                 recv,
                 connection,
                 stream_id,

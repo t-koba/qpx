@@ -5,12 +5,11 @@ use super::helpers::{
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, ConnectionClose, FRAME_HEADERS, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED,
-    H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings,
-    PriorityUpdates, SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM,
-    SETTING_MAX_FIELD_SECTION_SIZE, SETTING_QPACK_MAX_BLOCKED_STREAMS,
-    SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority, close_quic_connection, discard_frame_payload,
-    parse_priority_fields, read_varint,
+    ActivePriorityGuard, ConnectionClose, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR,
+    H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
+    SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
+    SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
+    close_quic_connection, discard_frame_payload, parse_priority_fields, read_varint,
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{DatagramDispatch, RequestStream, ServerResponseParams};
@@ -150,14 +149,12 @@ pub(super) async fn decode_request_for_admission(
         if frame_type == FRAME_HEADERS {
             break;
         }
-        if frame_type == crate::protocol::FRAME_DATA {
-            ensure_processing_permit!();
-            abort_stream_with_code(&mut send, &mut recv, H3_FRAME_UNEXPECTED).await?;
-            return Ok(DecodeOutcome::Complete);
-        }
-        if let Err(close) = crate::protocol::validate_message_stream_frame(frame_type) {
-            ensure_processing_permit!();
-            abort_stream_with_code(&mut send, &mut recv, close.code).await?;
+        if let Err(close) = crate::protocol::validate_message_stream_frame(
+            frame_type,
+            crate::protocol::MessagePhase::Head,
+            false,
+        ) {
+            close_quic_connection(&ctx.connection, &close);
             return Ok(DecodeOutcome::Complete);
         }
         let frame_len = match read_known_frame_len(

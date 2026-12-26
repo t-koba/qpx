@@ -9,7 +9,7 @@ mod settings;
 mod uni_stream;
 
 pub(crate) use control::{
-    ActivePriorityGuard, ConnectionClose, PeerControlState, close_quic_connection,
+    ActivePriorityGuard, ConnectionClose, MessagePhase, PeerControlState, close_quic_connection,
     control_frame_payload_is_known, discard_uni_stream, parse_priority_fields,
     validate_message_stream_frame,
 };

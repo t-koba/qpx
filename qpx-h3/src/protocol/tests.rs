@@ -96,19 +96,32 @@ fn priority_parser_ignores_invalid_urgency_and_tracks_incremental() {
 
 #[test]
 fn message_stream_rejects_control_only_frames() {
+    use super::MessagePhase;
+    for ty in [FRAME_DATA, super::FRAME_HEADERS] {
+        let err =
+            validate_message_stream_frame(ty, MessagePhase::AfterTrailers, false).unwrap_err();
+        assert_eq!(err.code, H3_FRAME_UNEXPECTED);
+    }
+    let request = |ty| validate_message_stream_frame(ty, MessagePhase::Head, false);
+    assert_eq!(
+        validate_message_stream_frame(FRAME_PUSH_PROMISE, MessagePhase::Body, true)
+            .unwrap_err()
+            .code,
+        super::H3_ID_ERROR
+    );
     for endpoint_is_client in [false, true] {
         assert!(validate_control_stream_frame(0x21, endpoint_is_client).is_ok());
     }
-    assert!(validate_message_stream_frame(0x21).is_ok());
-    let err = validate_message_stream_frame(FRAME_CANCEL_PUSH).unwrap_err();
+    assert!(request(0x21).is_ok());
+    let err = request(FRAME_CANCEL_PUSH).unwrap_err();
     assert_eq!(err.code, H3_FRAME_UNEXPECTED);
-    let err = validate_message_stream_frame(FRAME_PUSH_PROMISE).unwrap_err();
+    let err = request(FRAME_PUSH_PROMISE).unwrap_err();
     assert_eq!(err.code, H3_FRAME_UNEXPECTED);
-    let err = validate_message_stream_frame(FRAME_WINDOW_UPDATE).unwrap_err();
+    let err = request(FRAME_WINDOW_UPDATE).unwrap_err();
     assert_eq!(err.code, H3_FRAME_UNEXPECTED);
     let err = validate_control_stream_frame(FRAME_PING, false).unwrap_err();
     assert_eq!(err.code, H3_FRAME_UNEXPECTED);
-    let err = validate_message_stream_frame(FRAME_PRIORITY_UPDATE_REQUEST).unwrap_err();
+    let err = request(FRAME_PRIORITY_UPDATE_REQUEST).unwrap_err();
     assert_eq!(err.code, H3_FRAME_UNEXPECTED);
     assert!(validate_control_stream_frame(FRAME_PRIORITY_UPDATE_REQUEST, false).is_ok());
     let err = validate_control_stream_frame(FRAME_PRIORITY_UPDATE_REQUEST, true).unwrap_err();
