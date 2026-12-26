@@ -137,7 +137,7 @@ pub(crate) async fn proxy_prepared_plain_http1_head_raw_response_with_interim(
     // idle/dial path. Birth is the pool checkout birth preserved via
     // `pending_birth` through the session stash/recycle closures.
     let mut stashed = session.take_connection().filter(|connection| {
-        !pool::connection_birth_expired(connection.birth, origin.slot.max_connection_age())
+        !pool::connection_birth_expired(connection.birth, origin.slot.max_connection_age.load())
     });
     let mut pooled =
         take_reusable_plain_http_stream(|| stashed.take().or_else(|| origin.slot.pop_idle())).await;

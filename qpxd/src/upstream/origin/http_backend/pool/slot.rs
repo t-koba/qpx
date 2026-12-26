@@ -4,13 +4,12 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 use super::connection::{
     PlainHttp1OriginConnection, SharedTlsH2OriginConnection, TlsHttp1OriginConnection,
-    connection_birth_expired, max_connection_age_from_millis,
+    connection_birth_expired,
 };
 use super::idle::{Http1IdleShards, current_http1_idle_shard, trim_recycled_http1_buffers};
 
@@ -23,7 +22,7 @@ pub(crate) struct PlainHttpOriginSlot {
     pub(crate) idle: Http1IdleShards<PlainHttp1OriginConnection>,
     pub(crate) max_header_bytes: Arc<AtomicUsize>,
     pub(crate) max_http1_idle: Arc<AtomicUsize>,
-    pub(crate) max_connection_age: Arc<AtomicU64>,
+    pub(crate) max_connection_age: Arc<crate::pool::OriginAgeLimit>,
     pub(crate) active: Arc<Semaphore>,
 }
 
@@ -40,7 +39,7 @@ pub(crate) struct HttpsOriginSlot {
     pub(crate) http1_idle: Http1IdleShards<TlsHttp1OriginConnection>,
     pub(crate) max_header_bytes: Arc<AtomicUsize>,
     pub(crate) max_http1_idle: Arc<AtomicUsize>,
-    pub(crate) max_connection_age: Arc<AtomicU64>,
+    pub(crate) max_connection_age: Arc<crate::pool::OriginAgeLimit>,
     pub(crate) h2: Mutex<H2PoolState>,
     pub(crate) changed: Notify,
 }
@@ -54,12 +53,8 @@ impl HttpsOriginSlot {
         self.max_header_bytes.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn max_connection_age(&self) -> Option<Duration> {
-        max_connection_age_from_millis(&self.max_connection_age)
-    }
-
     fn http1_expired(&self, entry: &TlsHttp1OriginConnection) -> bool {
-        connection_birth_expired(entry.birth, self.max_connection_age())
+        connection_birth_expired(entry.birth, self.max_connection_age.load())
     }
 
     pub(crate) fn pop_http1_idle(&self) -> Option<TlsHttp1OriginConnection> {
@@ -83,7 +78,7 @@ impl HttpsOriginSlot {
 
     pub(super) fn h2_snapshot(&self) -> H2Connections {
         let mut guard = self.h2.lock();
-        if let Some(age) = self.max_connection_age() {
+        if let Some(age) = self.max_connection_age.load() {
             guard
                 .connections
                 .retain(|shared| shared.created_at.elapsed() < age);
@@ -154,12 +149,8 @@ impl PlainHttpOriginSlot {
         }
     }
 
-    pub(crate) fn max_connection_age(&self) -> Option<Duration> {
-        max_connection_age_from_millis(&self.max_connection_age)
-    }
-
     fn http1_expired(&self, connection: &PlainHttp1OriginConnection) -> bool {
-        connection_birth_expired(connection.birth, self.max_connection_age())
+        connection_birth_expired(connection.birth, self.max_connection_age.load())
     }
 
     pub(crate) fn pop_idle(&self) -> Option<PlainHttp1OriginConnection> {

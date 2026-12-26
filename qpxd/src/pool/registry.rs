@@ -11,6 +11,27 @@ use crate::ipc_client::IpcConnectionPool;
 use crate::upstream::origin::DirectOriginPools;
 use crate::upstream::pool::UpstreamProxyPool;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Shared by all origin protocols across reloads. Configured milliseconds
+/// are strictly positive, so zero alone represents an unset limit.
+#[derive(Default)]
+pub(crate) struct OriginAgeLimit(AtomicU64);
+
+impl OriginAgeLimit {
+    pub(crate) fn load(&self) -> Option<Duration> {
+        let ms = self.0.load(Ordering::Relaxed);
+        (ms != 0).then(|| Duration::from_millis(ms))
+    }
+
+    pub(crate) fn store(&self, age: Option<Duration>) {
+        let ms = age.map_or(0, |d| {
+            u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1)
+        });
+        self.0.store(ms, Ordering::Relaxed);
+    }
+}
 
 /// Holds the runtime's connection pools.
 pub(crate) struct PoolRegistry {
@@ -36,7 +57,7 @@ pub(crate) struct PoolLimits {
     pub(crate) http1_max_header_bytes: usize,
     pub(crate) direct_origin_http1_max_idle_per_origin: usize,
     pub(crate) direct_origin_h2_tuning: H2TransportTuning,
-    pub(crate) upstream_max_connection_age: Option<std::time::Duration>,
+    pub(crate) upstream_max_connection_age: Option<Duration>,
     pub(crate) h3_origin_max_connections_per_origin: usize,
     pub(crate) h3_origin_max_inflight_streams_per_connection: usize,
 }
@@ -49,12 +70,15 @@ impl Default for PoolRegistry {
 
 impl PoolRegistry {
     pub(crate) fn new() -> Self {
+        let direct_origin = DirectOriginPools::new();
         Self {
             upstream_proxy: UpstreamProxyPool::new(),
-            direct_origin: DirectOriginPools::new(),
             ipc: Arc::new(IpcConnectionPool::new()),
             #[cfg(feature = "http3")]
-            h3_origin: crate::upstream::origin::H3OriginPool::new(),
+            h3_origin: crate::upstream::origin::H3OriginPool::new(
+                direct_origin.max_connection_age.clone(),
+            ),
+            direct_origin,
             #[cfg(feature = "http3")]
             qpx_h3: crate::forward::h3::QpxH3UpstreamSessionPool::new(),
         }
@@ -70,7 +94,8 @@ impl PoolRegistry {
         self.direct_origin
             .set_http1_max_idle_per_origin(limits.direct_origin_http1_max_idle_per_origin);
         self.direct_origin
-            .set_max_connection_age(limits.upstream_max_connection_age);
+            .max_connection_age
+            .store(limits.upstream_max_connection_age);
         self.direct_origin
             .set_h2_tuning(limits.direct_origin_h2_tuning);
         #[cfg(feature = "http3")]
@@ -79,8 +104,6 @@ impl PoolRegistry {
                 limits.h3_origin_max_connections_per_origin,
                 limits.h3_origin_max_inflight_streams_per_connection,
             );
-            self.h3_origin
-                .set_max_connection_age(limits.upstream_max_connection_age);
         }
         #[cfg(not(feature = "http3"))]
         {
@@ -101,7 +124,8 @@ impl PoolRegistry {
         self.direct_origin
             .set_http1_max_idle_per_origin(other.direct_origin.http1_max_idle_per_origin());
         self.direct_origin
-            .set_max_connection_age(other.direct_origin.max_connection_age());
+            .max_connection_age
+            .store(other.direct_origin.max_connection_age.load());
         self.direct_origin
             .set_h2_tuning(other.direct_origin.h2_tuning());
         #[cfg(feature = "http3")]
@@ -110,8 +134,6 @@ impl PoolRegistry {
                 other.h3_origin.max_connections_per_origin(),
                 other.h3_origin.max_inflight_streams_per_connection(),
             );
-            self.h3_origin
-                .set_max_connection_age(other.h3_origin.max_connection_age());
         }
     }
 }

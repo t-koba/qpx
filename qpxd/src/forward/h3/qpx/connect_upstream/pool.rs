@@ -68,7 +68,7 @@ impl QpxH3UpstreamSessionPool {
             let saturated = {
                 let shard = self.shard_for(&key);
                 let mut sessions = shard.sessions.lock().await;
-                let max_age = limits.max_connection_age();
+                let max_age = limits.max_connection_age.load();
                 prune_qpx_h3_upstream_sessions(&mut sessions, max_age);
                 let entries = sessions.get(&key).map(Vec::as_slice).unwrap_or_default();
                 if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
@@ -84,7 +84,7 @@ impl QpxH3UpstreamSessionPool {
             if let Some(sessions) = saturated {
                 if crate::pool::wait_for_capacity(
                     sessions,
-                    limits.max_connection_age(),
+                    limits.max_connection_age.load(),
                     deadline,
                     |session, duration| async move {
                         session.wait_for_inflight_below(max_streams, duration).await
@@ -128,7 +128,7 @@ impl QpxH3UpstreamSessionPool {
         };
         let shard = self.shard_for(&key);
         let mut sessions = shard.sessions.lock().await;
-        prune_qpx_h3_upstream_sessions(&mut sessions, limits.max_connection_age());
+        prune_qpx_h3_upstream_sessions(&mut sessions, limits.max_connection_age.load());
         evict_qpx_h3_upstream_session_if_full(&mut sessions, &key, self.max_keys_per_shard());
         let entry = sessions.entry(key.clone()).or_default();
         if entry.len() < limits.max_connections_per_origin() {
@@ -345,9 +345,11 @@ mod tests {
         let pools = crate::pool::PoolRegistry::new();
         let key = test_key();
         let shard = pools.qpx_h3.shard_for(&key);
-        pools.h3_origin.set_limits(1, 1);
+        let updated = crate::pool::PoolRegistry::new();
+        updated.h3_origin.set_limits(1, 1);
         let age = Duration::from_secs(1);
-        pools.h3_origin.set_max_connection_age(Some(age));
+        updated.direct_origin.max_connection_age.store(Some(age));
+        pools.copy_limits_from(&updated);
         tokio::time::pause();
         let start = Instant::now();
         shard.sessions.lock().await.insert(

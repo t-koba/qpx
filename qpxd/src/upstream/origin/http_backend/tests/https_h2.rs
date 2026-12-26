@@ -53,7 +53,8 @@ async fn proxy_https_h2_reuses_connection_below_age_cap() -> Result<()> {
     let pools = crate::pool::PoolRegistry::new();
     pools
         .direct_origin
-        .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
+        .max_connection_age
+        .store(Some(std::time::Duration::from_secs(60)));
 
     for path in ["/one", "/two"] {
         let proxied = proxy_https_get(
@@ -80,7 +81,8 @@ async fn proxy_https_h2_rotates_connection_beyond_age_cap() -> Result<()> {
     let pools = crate::pool::PoolRegistry::new();
     pools
         .direct_origin
-        .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
+        .max_connection_age
+        .store(Some(std::time::Duration::from_millis(50)));
 
     let first = proxy_https_get(
         &pools,

@@ -215,15 +215,15 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   including the decrypted inner chain of forward MITM inspections, never
   interrupts opaque CONNECT tunnels, upgrades or in-flight requests, and is
   distinct from idle timeouts (which close quiet connections) and per-stream
-  or per-route duration caps. On terminating HTTP/3 listeners (both
-  backends) the cap stops new streams at the boundary and closes the session
+  or per-route duration caps. On terminating HTTP/3 listeners the cap stops new streams at the boundary and closes the session
   once in-flight streams finish; opaque UDP passthrough sessions are not
   affected. Upstream origin rotation is controlled separately (next bullet),
   so client-session lifetime and origin-connection lifetime can be capped
   independently.
 - `runtime.max_upstream_connection_duration_ms` is an opt-in cap on pooled
   upstream origin connection age, unset by default (pooled connections are
-  reused indefinitely). A pooled connection older than the cap is dropped at
+  eligible for reuse regardless of age). Reload updates the shared limit for
+  existing pools. A connection at or beyond the cap is dropped at
   checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3, including HTTP/3 extended
   CONNECT sessions). In-flight streams run to completion. Saturated HTTP/3
   checkouts retry when any eligible connection frees capacity or reaches its age

@@ -2,29 +2,13 @@
 
 use bytes::{Bytes, BytesMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 use qpx_core::tls::UpstreamCertificateInfo;
 
 pub(crate) type SharedOriginH2Sender = h2::client::SendRequest<Bytes>;
-
-pub(crate) const MAX_CONNECTION_AGE_UNSET_MILLIS: u64 = u64::MAX;
-
-pub(crate) fn max_connection_age_from_millis(stored: &AtomicU64) -> Option<Duration> {
-    let millis = stored.load(Ordering::Relaxed);
-    (millis != MAX_CONNECTION_AGE_UNSET_MILLIS).then(|| Duration::from_millis(millis))
-}
-
-pub(crate) fn store_max_connection_age(stored: &AtomicU64, max_age: Option<Duration>) {
-    let millis = max_age
-        .map(|age| u64::try_from(age.as_millis()).unwrap_or(MAX_CONNECTION_AGE_UNSET_MILLIS - 1));
-    stored.store(
-        millis.unwrap_or(MAX_CONNECTION_AGE_UNSET_MILLIS),
-        Ordering::Relaxed,
-    );
-}
 
 pub(crate) fn connection_birth_expired(birth: Instant, max_age: Option<Duration>) -> bool {
     max_age.is_some_and(|max| birth.elapsed() >= max)

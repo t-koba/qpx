@@ -219,7 +219,8 @@ async fn proxy_plain_http_reuses_connection_below_age_cap() -> Result<()> {
     let pools = crate::pool::PoolRegistry::new();
     pools
         .direct_origin
-        .set_max_connection_age(Some(std::time::Duration::from_secs(60)));
+        .max_connection_age
+        .store(Some(std::time::Duration::from_secs(60)));
 
     for path in ["/one", "/two"] {
         let response = proxy_http_with_interim(
@@ -251,7 +252,8 @@ async fn proxy_plain_http_rotates_connection_beyond_age_cap() -> Result<()> {
     let pools = crate::pool::PoolRegistry::new();
     pools
         .direct_origin
-        .set_max_connection_age(Some(std::time::Duration::from_millis(50)));
+        .max_connection_age
+        .store(Some(std::time::Duration::from_millis(50)));
 
     let first = proxy_http_with_interim(
         &pools,
@@ -530,7 +532,8 @@ async fn bodyless_raw_response_discards_pending_data_and_retries_stale_connectio
     server.await??;
     pools
         .direct_origin
-        .set_max_connection_age(Some(std::time::Duration::from_secs(5)));
+        .max_connection_age
+        .store(Some(std::time::Duration::from_secs(5)));
     assert!(
         slot.pop_idle().is_some(),
         "replacement must not inherit the stale connection's age"

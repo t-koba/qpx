@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant, timeout_at};
 
 impl H3OriginPool {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(max_connection_age: Arc<crate::pool::OriginAgeLimit>) -> Self {
         let shards = (0..H3_ORIGIN_POOL_SHARDS)
             .map(|_| H3OriginPoolShard {
                 connections: Mutex::new(HashMap::new()),
@@ -26,9 +26,7 @@ impl H3OriginPool {
             max_inflight_streams_per_connection: AtomicUsize::new(
                 DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
             ),
-            max_connection_age_ms: std::sync::atomic::AtomicU64::new(
-                super::H3_MAX_CONNECTION_AGE_UNSET_MILLIS,
-            ),
+            max_connection_age,
             pooled_connection_count: AtomicUsize::new(0),
         }
     }
@@ -57,7 +55,7 @@ impl H3OriginPool {
             {
                 let mut connections = shard.connections.lock().await;
                 if let Some(entry) = connections.get_mut(&key) {
-                    self.pooled_connections_removed(entry.prune(self.max_connection_age()));
+                    self.pooled_connections_removed(entry.prune(self.max_connection_age.load()));
                     if entry.connections.is_empty() {
                         connections.remove(&key);
                     } else if let Some(existing) =
@@ -79,7 +77,7 @@ impl H3OriginPool {
                     let waited = Instant::now();
                     let retry = crate::pool::wait_for_capacity(
                         sessions,
-                        self.max_connection_age(),
+                        self.max_connection_age.load(),
                         overall_deadline,
                         |connection, duration| async move {
                             connection
@@ -132,7 +130,7 @@ impl H3OriginPool {
         let shard = self.shard_for(&key);
         let mut connections = shard.connections.lock().await;
         // Reclaim stale peers before capacity eviction, not on every reuse.
-        let max_age = self.max_connection_age();
+        let max_age = self.max_connection_age.load();
         let mut removed = 0;
         connections.retain(|_, entry| {
             removed += entry.prune(max_age);

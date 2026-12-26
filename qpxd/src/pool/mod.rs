@@ -13,7 +13,7 @@ mod single_flight;
 
 #[cfg(feature = "http3")]
 pub(crate) use evict::evict_oldest_if_full;
-pub(crate) use registry::{PoolLimits, PoolRegistry};
+pub(crate) use registry::{OriginAgeLimit, PoolLimits, PoolRegistry};
 pub(crate) use single_flight::{FlightRole, SingleFlight};
 
 /// On saturation, a release on any connection for this key or the first age

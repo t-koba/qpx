@@ -4,7 +4,7 @@ use bytes::{Bytes, BytesMut};
 use parking_lot::Mutex;
 use qpx_core::tls::{CompiledUpstreamTlsTrust, UpstreamCertificateInfo};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::duplex;
 use tokio::sync::Notify;
 
@@ -15,7 +15,7 @@ fn test_https_origin_slot() -> HttpsOriginSlot {
             qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
         )),
         max_http1_idle: Arc::new(AtomicUsize::new(MAX_POOLED_HTTP1_CONNECTIONS_PER_ORIGIN)),
-        max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
+        max_connection_age: Arc::default(),
         h2: Mutex::new(H2PoolState::default()),
         changed: Notify::new(),
     }
@@ -323,7 +323,8 @@ async fn checkout_scales_out_at_peer_limit_and_reuses_at_pool_limit() -> Result<
 #[tokio::test]
 async fn checkout_replaces_expired_h2_connection() -> Result<()> {
     let slot = test_https_origin_slot();
-    slot.max_connection_age.store(1000, Ordering::Relaxed);
+    slot.max_connection_age
+        .store(Some(std::time::Duration::from_secs(1)));
     let mut expired = test_connection(64).await?;
     Arc::get_mut(&mut expired).unwrap().created_at -= std::time::Duration::from_secs(2);
     dial(&slot).await.complete(expired);

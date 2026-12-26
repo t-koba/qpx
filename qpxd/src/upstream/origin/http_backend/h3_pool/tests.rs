@@ -839,7 +839,7 @@ mod e2e {
         );
         assert_eq!(discovered.tls_server_name()?, origin_name);
 
-        let pool = H3OriginPool::new();
+        let pool = H3OriginPool::new(Arc::default());
         let mut request = OwnerRequest::new(Body::from(Bytes::new()));
         *request.method_mut() = hyper::Method::GET;
         *request.uri_mut() = "/sni".parse()?;
@@ -908,7 +908,7 @@ mod e2e {
                 wait_for_stop: stop.then(|| stopped.clone()),
             })
             .await?;
-            let pool = H3OriginPool::new();
+            let pool = H3OriginPool::new(Arc::default());
             let (mut body_sender, body) = Body::channel_with_capacity(1);
             body_sender
                 .send_data(Bytes::from_static(b"partial"))
@@ -963,7 +963,7 @@ mod e2e {
             wait_for_stop: None,
         })
         .await?;
-        let pool = H3OriginPool::new();
+        let pool = H3OriginPool::new(Arc::default());
         for cancel in [false, true] {
             let (sender, body) = Body::channel();
             let mut request = OwnerRequest::new(body);
@@ -996,7 +996,7 @@ mod e2e {
     async fn cancelling_h3_attempt_stops_upload_before_response_head() -> Result<()> {
         let handler = EchoHandler::default();
         let (origin, trust, server) = start_h3_origin(handler.clone()).await?;
-        let pool = H3OriginPool::new();
+        let pool = H3OriginPool::new(Arc::default());
         let (mut sender, body) = Body::channel();
         sender.send_data(Bytes::from_static(b"partial")).await?;
         let mut request = OwnerRequest::new(body);
@@ -1016,7 +1016,7 @@ mod e2e {
     #[tokio::test]
     async fn h3_origin_relays_request_and_response_bodies() -> Result<()> {
         let (origin, trust, server) = start_h3_origin(EchoHandler::default()).await?;
-        let pool = H3OriginPool::new();
+        let pool = H3OriginPool::new(Arc::default());
         let mut request = OwnerRequest::new(Body::from(Bytes::from_static(b"hello")));
         *request.method_mut() = hyper::Method::POST;
         *request.uri_mut() = "/echo?x=1".parse()?;

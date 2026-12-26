@@ -61,8 +61,8 @@ async fn h3_prune_expired_connections_removes_aged_out_and_keeps_fresh() {
     let key = test_origin_key();
     let expired = dummy_h3_connection(&mut tasks, Duration::from_secs(60)).await;
     let fresh = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
-    let pool = H3OriginPool::new();
-    pool.set_max_connection_age(Some(Duration::from_secs(30)));
+    let pool = H3OriginPool::new(Arc::default());
+    pool.max_connection_age.store(Some(Duration::from_secs(30)));
     insert_h3_test_connection(&pool, &key, expired).await;
     insert_h3_test_connection(&pool, &key, fresh.clone()).await;
     let acquired = pool
@@ -100,9 +100,9 @@ async fn insert_h3_test_connection(
 #[tokio::test]
 async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
     let mut tasks = JoinSet::new();
-    let pool = H3OriginPool::new();
+    let pool = H3OriginPool::new(Arc::default());
     pool.set_limits(1, 1);
-    pool.set_max_connection_age(Some(Duration::from_secs(2)));
+    pool.max_connection_age.store(Some(Duration::from_secs(2)));
     let key = test_origin_key();
     let mut replacement = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
     let expiring = dummy_h3_connection(&mut tasks, Duration::from_secs(1)).await;
@@ -132,9 +132,9 @@ async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
 #[tokio::test]
 async fn h3_origin_checkout_honors_overall_timeout() {
     let mut tasks = JoinSet::new();
-    let pool = H3OriginPool::new();
+    let pool = H3OriginPool::new(Arc::default());
     pool.set_limits(1, 1);
-    pool.set_max_connection_age(Some(Duration::from_secs(60)));
+    pool.max_connection_age.store(Some(Duration::from_secs(60)));
     let key = test_origin_key();
     let saturated = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
     saturated_h3_connection(&saturated);
@@ -168,7 +168,7 @@ async fn h3_origin_checkout_honors_overall_timeout() {
 #[tokio::test]
 async fn h3_origin_checkout_counts_inflight_streams_and_releases_capacity() {
     let mut tasks = JoinSet::new();
-    let pool = H3OriginPool::new();
+    let pool = H3OriginPool::new(Arc::default());
     pool.set_limits(2, 1);
     let key = test_origin_key();
     let busy = dummy_h3_connection(&mut tasks, Duration::ZERO).await;

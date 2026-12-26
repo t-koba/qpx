@@ -7,15 +7,11 @@ use std::hash::Hash;
 use std::hash::RandomState;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
-use std::time::Duration;
 use tokio::sync::{Notify, Semaphore};
 use tracing::warn;
 
 use crate::http::codec::h2::H2TransportTuning;
 
-use super::connection::{
-    MAX_CONNECTION_AGE_UNSET_MILLIS, max_connection_age_from_millis, store_max_connection_age,
-};
 use super::idle::{Http1IdleShards, MAX_POOLED_HTTP1_CONNECTIONS_PER_ORIGIN};
 use super::key::{HttpsOriginPoolKey, PlainHttpOriginPoolKey, PlainHttpOriginPoolLookup};
 use super::slot::{
@@ -52,7 +48,7 @@ pub(crate) struct DirectOriginPools {
     https: Vec<HttpsOriginPoolShard>,
     http1_max_header_bytes: Arc<AtomicUsize>,
     http1_max_idle_per_origin: Arc<AtomicUsize>,
-    max_connection_age: Arc<AtomicU64>,
+    pub(crate) max_connection_age: Arc<crate::pool::OriginAgeLimit>,
     h2_tuning: Arc<Mutex<H2TransportTuning>>,
 }
 
@@ -74,7 +70,7 @@ impl DirectOriginPools {
                 qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES,
             )),
             http1_max_idle_per_origin,
-            max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
+            max_connection_age: Arc::default(),
             h2_tuning: Arc::new(Mutex::new(H2TransportTuning::default())),
         }
     }
@@ -161,14 +157,6 @@ impl DirectOriginPools {
 
     pub(crate) fn http1_max_idle_per_origin(&self) -> usize {
         self.http1_max_idle_per_origin.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn set_max_connection_age(&self, max_age: Option<Duration>) {
-        store_max_connection_age(&self.max_connection_age, max_age);
-    }
-
-    pub(crate) fn max_connection_age(&self) -> Option<Duration> {
-        max_connection_age_from_millis(&self.max_connection_age)
     }
 
     pub(crate) fn set_h2_tuning(&self, tuning: H2TransportTuning) {
