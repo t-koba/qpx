@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 #[cfg(feature = "http3")]
@@ -88,11 +88,18 @@ pub(crate) async fn discover_origin_endpoints(
     ttl_fallback: Duration,
     include_h3_alternatives: bool,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
-    let nameservers = system_nameservers(nameserver_ttl).await?;
+    let system;
+    let nameservers = match config.nameservers.as_deref() {
+        Some(servers) => servers,
+        None => {
+            system = system_nameservers(nameserver_ttl).await?;
+            &system
+        }
+    };
     discover_origin_endpoints_with_nameservers(
         base_upstream,
         config,
-        nameservers.as_slice(),
+        nameservers,
         query_timeout,
         ttl_fallback,
         include_h3_alternatives,
@@ -118,6 +125,22 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
     });
     let connect_port = config.port.unwrap_or(logical_port);
 
+    let endpoint = |addr: std::net::IpAddr, port| {
+        let mut origin = OriginEndpoint::discovered(
+            base_upstream,
+            addr.to_string(),
+            port,
+            logical_host.clone(),
+            logical_port,
+            logical_host.clone(),
+        );
+        // Do not let Alt-Svc replace a resolver-selected IP with a name
+        // that would be resolved outside the configured discovery scope.
+        if config.nameservers.is_some() {
+            origin.connect_addrs = Some(Arc::from([SocketAddr::new(addr, port)]));
+        }
+        origin
+    };
     match config.kind {
         UpstreamDiscoveryKind::Dns => {
             let (records, delay) = resolve_host_records(
@@ -129,16 +152,7 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
             .await?;
             let mut endpoints = records
                 .into_iter()
-                .map(|record| {
-                    OriginEndpoint::discovered(
-                        base_upstream,
-                        record.addr.to_string(),
-                        connect_port,
-                        logical_host.clone(),
-                        logical_port,
-                        logical_host.clone(),
-                    )
-                })
+                .map(|record| endpoint(record.addr, connect_port))
                 .collect::<Vec<_>>();
             let mut next_delay = delay;
             if include_h3_alternatives
@@ -193,16 +207,11 @@ pub(super) async fn discover_origin_endpoints_with_nameservers(
                     Some(current) => current.min(delay),
                     None => delay,
                 });
-                for address in records {
-                    endpoints.push(OriginEndpoint::discovered(
-                        base_upstream,
-                        address.addr.to_string(),
-                        port,
-                        logical_host.clone(),
-                        logical_port,
-                        logical_host.clone(),
-                    ));
-                }
+                endpoints.extend(
+                    records
+                        .into_iter()
+                        .map(|address| endpoint(address.addr, port)),
+                );
             }
             if endpoints.is_empty()
                 && let Some(err) = first_error
@@ -583,9 +592,6 @@ fn load_system_nameservers_blocking() -> Result<Vec<SocketAddr>> {
 }
 
 #[cfg(test)]
-use std::sync::Arc;
-
-#[cfg(test)]
 type TestSystemNameserverLoader = Arc<dyn Fn() -> Result<Vec<SocketAddr>> + Send + Sync + 'static>;
 
 #[cfg(test)]
@@ -602,21 +608,22 @@ fn test_system_nameserver_loader() -> Option<TestSystemNameserverLoader> {
 }
 
 fn parse_system_nameservers() -> Result<Vec<SocketAddr>> {
-    let mut out = Vec::new();
     let resolv = std::fs::read_to_string("/etc/resolv.conf")?;
+    let mut out = Vec::new();
     for line in resolv.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("nameserver") {
-            let host = rest.trim();
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next() == Some("nameserver")
+            && let Some(host) = fields.next()
+        {
             let addr = if host.contains(':') {
-                format!("[{}]:53", host)
+                format!("[{host}]:53")
             } else {
-                format!("{}:53", host)
+                format!("{host}:53")
             };
-            if let Ok(addr) = addr.parse() {
+            let Ok(addr) = addr.parse::<SocketAddr>() else {
+                continue;
+            };
+            if !out.contains(&addr) {
                 out.push(addr);
             }
         }

@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn explicit_resolvers_never_publish_a_direct_seed() -> Result<()> {
+    let mut config = reverse_discovery_config(1000, 0);
+    config.nameservers = Some(vec!["127.0.0.1:5353".parse()?]);
+    let upstream = UpstreamConfig {
+        name: "private".into(),
+        url: "https://service.example".into(),
+        discovery: Some(config.clone()),
+        resilience: None,
+        tls_trust: None,
+        tls_trust_profile: None,
+    };
+    let pool = super::super::compile::compile_upstream_pool(
+        vec![upstream.name.clone()],
+        &HashMap::from([("private", &upstream)]),
+        false,
+        &Default::default(),
+    )?;
+    assert!(pool.endpoints().is_empty());
+    let entry = reverse_entry(&upstream.url, &config);
+    assert!(discovery_origins(&[entry]).is_empty());
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn reverse_discovery_refresh_is_bounded_by_refresh_timeout() {
     let start = tokio::time::Instant::now();

@@ -146,6 +146,7 @@ impl Runtime {
             config,
             http_module_registry,
         )?);
+        state.resources.start_proxy_discovery();
         let connection_drain = Arc::new(Mutex::new(vec![TrackedConnectionSemaphore::for_state(
             &state,
         )]));
@@ -184,6 +185,7 @@ impl Runtime {
         let carried = self.state().pools.clone();
         carried.copy_limits_from(&new_state.pools);
         new_state.pools = carried;
+        new_state.resources.start_proxy_discovery();
         // Track the incoming generation's connection semaphore: pre-reload
         // connections hold permits from older semaphores that a fresh full
         // semaphore would otherwise hide from the upgrade drain.

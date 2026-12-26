@@ -32,10 +32,11 @@ async fn srv_discovery_uses_logical_sni_and_clamps_ttl() -> Result<()> {
     let mut config = discovery_config(UpstreamDiscoveryKind::Srv);
     config.name = Some("_https._tcp.service.example".to_string());
     config.min_ttl_ms = 5_000;
-    let result = discover_origin_endpoints_with_nameservers(
+    config.nameservers = Some(vec![nameserver]);
+    let result = discover_origin_endpoints(
         "https://service.example",
         &config,
-        &[nameserver],
+        Duration::from_secs(60),
         test_dns_tuning().0,
         test_dns_tuning().1,
         false,
@@ -55,6 +56,10 @@ async fn srv_discovery_uses_logical_sni_and_clamps_ttl() -> Result<()> {
     assert_eq!(authorities[0], "127.0.0.11:8443");
     assert_eq!(authorities[1], "[::1]:8443");
     for endpoint in &endpoints {
+        assert_eq!(
+            endpoint.connect_addrs(),
+            Some(&[endpoint.connect_authority(443)?.parse()?][..])
+        );
         assert_eq!(endpoint.host_header_authority(443)?, "service.example:443");
         assert_eq!(endpoint.tls_server_name()?, "service.example");
     }

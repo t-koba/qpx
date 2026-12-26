@@ -689,6 +689,18 @@ fn canonical_schema_upstream_discovery_bounds_match_loader() {
     };
     for (upstream, valid, label) in [
         (
+            with_discovery(serde_json::json!({"nameservers": []})),
+            false,
+            "empty resolver set",
+        ),
+        (
+            with_discovery(
+                serde_json::json!({"nameservers": ["192.0.2.1:53", "[2001:db8::1]:5353"]}),
+            ),
+            true,
+            "explicit resolver set",
+        ),
+        (
             with_discovery(serde_json::json!({"interval_ms": 0})),
             false,
             "interval_ms=0",

@@ -310,21 +310,21 @@ impl UpstreamEndpointSet {
         resolved: Vec<OriginEndpoint>,
         now_ms: u64,
     ) -> Vec<Arc<UpstreamEndpoint>> {
-        let static_labels = self
+        let static_origins = self
             .static_endpoints
             .iter()
-            .map(|endpoint| endpoint.target.clone())
+            .map(|e| &e.origin)
             .collect::<HashSet<_>>();
-        let mut reusable = self
-            .endpoints()
+        // Labels alone cannot distinguish pinned and unpinned discovery.
+        let current = self.endpoints();
+        let mut reusable = current
             .iter()
-            .filter(|endpoint| !static_labels.contains(endpoint.target.as_str()))
-            .map(|endpoint| (endpoint.target.clone(), endpoint.clone()))
+            .filter(|endpoint| !static_origins.contains(&endpoint.origin))
+            .map(|endpoint| (&endpoint.origin, endpoint.clone()))
             .collect::<HashMap<_, _>>();
         let mut combined = self.static_endpoints.as_ref().clone();
         for origin in resolved {
-            let label = origin.label();
-            if let Some(endpoint) = reusable.remove(label) {
+            if let Some(endpoint) = reusable.remove(&origin) {
                 endpoint.reactivate_at(&self.lifecycle, now_ms);
                 combined.push(endpoint);
             } else {
@@ -420,8 +420,8 @@ impl UpstreamEndpointSet {
 /// to `apply`, `remaining_ms` captures, sleep durations and expiry checks),
 /// mirroring forward `run_discovery_loop`. `refresh_for` builds one attempt's
 /// lookup future; attempt bounding (`min(refresh_timeout_ms, remaining hold)`)
-/// is unchanged. `shutdown` stops the loop; never-valid entries keep their
-/// seed endpoints and static endpoints are always preserved by reconcile.
+/// is unchanged. `shutdown` stops the loop; never-valid entries keep any
+/// configured seeds and static endpoints are always preserved by reconcile.
 ///
 /// Per-entry outcome handling costs only the changed entry: outcomes that do
 /// not change published membership (identical refresh, failure/empty within

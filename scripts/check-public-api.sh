@@ -95,7 +95,8 @@ check_crate() {
 # AdaptiveThresholdConfig exposes peer success-rate
 # interval, request-volume, host-count, deviation, local-failure and probe
 # recovery controls.
-# UpstreamDiscoveryConfig exposes stale_hold_ms (default 30000) to bound how
+# UpstreamDiscoveryConfig exposes nameservers for upstream-specific resolver selection
+# and stale_hold_ms (default 30000) to bound how
 # long forward-proxy discovery keeps dynamic endpoints without a valid answer.
 # qpx-core exposes constant_time::constant_time_eq, the shared hashed constant-time
 # byte equality used by qpxr token checks.
@@ -123,7 +124,7 @@ check_crate() {
 # qpx-core exposes the Connect RPC status code vocabulary (`connect::STATUS_CODE_NAMES`),
 # the one list that proxy action and decision-service validation both check.
 # OrdinaryHeaderName now also implements FromStr; keep TryFrom<&str> as its delegating API.
-check_crate qpx-core 907fed850453c72dff83d9a39ee5f298a3c58a046df60d9bc3f1033fc2b990a0
+check_crate qpx-core 3b93272f5aef5b5a9991238169b5daca6a1a512801061677abaf4a868a0be09c
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR, and

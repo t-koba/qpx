@@ -21,6 +21,10 @@ pub struct UpstreamConfig {
 pub struct UpstreamDiscoveryConfig {
     #[serde(default)]
     pub kind: UpstreamDiscoveryKind,
+    /// Exclusive DNS resolvers for this upstream. Omit to use the system list.
+    #[serde(default)]
+    #[schemars(length(min = 1))]
+    pub nameservers: Option<Vec<std::net::SocketAddr>>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]

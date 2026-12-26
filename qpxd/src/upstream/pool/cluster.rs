@@ -57,7 +57,15 @@ impl UpstreamProxyCluster {
         } else {
             vec![seed_endpoint.clone()]
         };
-        let seed_endpoints = vec![seed_endpoint];
+        let seed_endpoints = if cfg
+            .discovery
+            .as_ref()
+            .is_some_and(|d| d.nameservers.is_some())
+        {
+            Vec::new()
+        } else {
+            vec![seed_endpoint]
+        };
         Ok(Arc::new(Self {
             key: Arc::<str>::from(cfg.name.as_str()),
             static_endpoints: Arc::new(static_endpoints),
@@ -120,8 +128,8 @@ impl UpstreamProxyCluster {
         ))
     }
 
-    fn spawn_discovery(self: &Arc<Self>) {
-        let Some(discovery) = self.discovery.clone() else {
+    pub(crate) fn spawn_discovery(self: &Arc<Self>) {
+        let Some(discovery) = self.discovery.as_ref() else {
             return;
         };
         if self.discovery_started.swap(true, Ordering::Relaxed) {

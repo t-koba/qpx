@@ -174,6 +174,21 @@ pub(super) fn validate_upstream_configs(
             ));
         }
         if let Some(discovery) = upstream.discovery.as_ref() {
+            if let Some(servers) = &discovery.nameservers
+                && (servers.is_empty()
+                    || servers.iter().any(|s| {
+                        let ip = s.ip().to_canonical();
+                        s.port() == 0
+                            || ip.is_unspecified()
+                            || ip.is_multicast()
+                            || ip == std::net::Ipv4Addr::BROADCAST
+                    }))
+            {
+                return Err(anyhow!(
+                    "upstream {} discovery.nameservers requires a nonempty list of unicast IP addresses with nonzero ports",
+                    upstream.name
+                ));
+            }
             if discovery.interval_ms == 0 {
                 return Err(anyhow!(
                     "upstream {} discovery.interval_ms must be >= 1",

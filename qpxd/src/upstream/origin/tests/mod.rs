@@ -378,6 +378,7 @@ pub(super) fn test_dns_tuning() -> (Duration, Duration) {
 fn discovery_config(kind: UpstreamDiscoveryKind) -> UpstreamDiscoveryConfig {
     UpstreamDiscoveryConfig {
         kind,
+        nameservers: None,
         name: None,
         port: None,
         interval_ms: 30_000,

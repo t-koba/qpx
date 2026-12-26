@@ -101,6 +101,7 @@ fn discovery_sched_cluster(
         tls_trust: None,
         discovery: Some(qpx_core::config::UpstreamDiscoveryConfig {
             kind: Default::default(),
+            nameservers: None,
             name: None,
             port: None,
             interval_ms,

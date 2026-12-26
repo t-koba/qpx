@@ -92,11 +92,13 @@ pub(super) fn compile_upstream_pool(
         let resolved =
             resolve_route_upstream(upstream_ref.as_str(), upstream_configs, allow_authority)?;
         if let Some(config) = resolved.discovery {
+            if let Some(origin) = discovery_seed(&resolved.target, &config) {
+                seed_endpoints.push(Arc::new(UpstreamEndpoint::from_origin(origin)));
+            }
             discovery.push(DynamicDiscovery {
                 base_upstream: Arc::<str>::from(resolved.target.as_str()),
                 config,
             });
-            seed_endpoints.push(Arc::new(UpstreamEndpoint::new(resolved.target)));
         } else {
             let endpoint = Arc::new(UpstreamEndpoint::new(resolved.target));
             static_endpoints.push(endpoint.clone());
@@ -169,19 +171,26 @@ pub(super) struct ReverseDiscoveryEntry {
     stale_hold_ms: u64,
     interval_fallback: Duration,
     hold: DiscoveryStaleHold,
-    last_good: Vec<OriginEndpoint>,
+    published: Vec<OriginEndpoint>,
     normal_delay: Duration,
+}
+
+fn discovery_seed(target: &str, config: &UpstreamDiscoveryConfig) -> Option<OriginEndpoint> {
+    config
+        .nameservers
+        .is_none()
+        .then(|| OriginEndpoint::direct(target))
 }
 
 impl ReverseDiscoveryEntry {
     pub(super) fn new(base_upstream: Arc<str>, config: &UpstreamDiscoveryConfig) -> Self {
         let interval_fallback = Duration::from_millis(config.interval_ms.max(1));
         Self {
+            published: discovery_seed(&base_upstream, config).into_iter().collect(),
             base_upstream,
             stale_hold_ms: config.stale_hold_ms,
             interval_fallback,
             hold: DiscoveryStaleHold::new(),
-            last_good: Vec::new(),
             normal_delay: Duration::ZERO,
         }
     }
@@ -239,9 +248,9 @@ impl ReverseDiscoveryEntry {
             Ok((resolved, next_delay)) if !resolved.is_empty() => {
                 let changed = !self.hold.has_valid()
                     || self.hold.is_withdrawn()
-                    || self.last_good != *resolved;
+                    || self.published != *resolved;
                 self.hold.on_valid(now_ms);
-                self.last_good = resolved.clone();
+                self.published = resolved.clone();
                 self.normal_delay = *next_delay;
                 return changed;
             }
@@ -252,7 +261,7 @@ impl ReverseDiscoveryEntry {
         }
         self.normal_delay = self.interval_fallback;
         if self.hold.on_failure(now_ms, self.stale_hold_ms) {
-            self.last_good.clear();
+            self.published.clear();
             warn!(base_upstream = %self.base_upstream, stale_hold_ms = self.stale_hold_ms,
                 "reverse dynamic upstream discovery stale hold expired; withdrawing entry endpoints");
             return true;
@@ -262,15 +271,10 @@ impl ReverseDiscoveryEntry {
 }
 
 pub(super) fn discovery_origins(entries: &[ReverseDiscoveryEntry]) -> Vec<OriginEndpoint> {
-    let mut origins = Vec::new();
-    for entry in entries {
-        if !entry.hold.has_valid() {
-            origins.push(OriginEndpoint::direct(entry.base_upstream.as_ref()));
-        } else if !entry.hold.is_withdrawn() {
-            origins.extend_from_slice(&entry.last_good);
-        }
-    }
-    origins
+    entries
+        .iter()
+        .flat_map(|entry| entry.published.iter().cloned())
+        .collect()
 }
 
 pub(super) fn select_weighted_backend_idx(

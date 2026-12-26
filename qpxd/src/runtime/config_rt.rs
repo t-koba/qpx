@@ -49,6 +49,8 @@ impl RuntimeResources {
         let upstreams = operational
             .upstreams
             .iter()
+            // URL-only tunnel chains cannot honor an exclusive resolver set.
+            .filter(|u| u.discovery.as_ref().is_none_or(|d| d.nameservers.is_none()))
             .map(|u| (u.name.clone(), u.url.clone()))
             .collect();
         let upstream_proxies = build_named_upstream_proxies(
@@ -70,6 +72,33 @@ impl RuntimeResources {
             upstream_proxies,
             http_module_registry,
         })
+    }
+
+    // Explicit resolver sets have no system-resolved seed. Start referenced
+    // clusters on activation, not during configuration validation.
+    pub(super) fn start_proxy_discovery(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        for edge in self.operational.ingress_edges() {
+            let actions = edge
+                .rules
+                .iter()
+                .chain(&edge.connection_filter)
+                .filter_map(|rule| rule.action.as_ref());
+            let names = edge
+                .upstream_proxy
+                .iter()
+                .chain(edge.default_action.upstream.iter())
+                .chain(actions.filter_map(|action| action.upstream.as_ref()));
+            for name in names {
+                if let Some(cluster) = self.upstream_proxies.get(name)
+                    && !self.upstreams.contains_key(name)
+                {
+                    cluster.spawn_discovery();
+                }
+            }
+        }
     }
 
     pub(super) fn reverse_config(&self, name: &str) -> Option<&ReverseEdgeConfig> {

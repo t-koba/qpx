@@ -328,6 +328,7 @@ fn reverse_discovery_config(
 ) -> qpx_core::config::UpstreamDiscoveryConfig {
     qpx_core::config::UpstreamDiscoveryConfig {
         kind: Default::default(),
+        nameservers: None,
         name: None,
         port: None,
         interval_ms,
@@ -377,6 +378,7 @@ fn reverse_sched_config(
 ) -> qpx_core::config::UpstreamDiscoveryConfig {
     qpx_core::config::UpstreamDiscoveryConfig {
         kind: Default::default(),
+        nameservers: None,
         name: None,
         port: None,
         interval_ms,

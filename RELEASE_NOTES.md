@@ -3,11 +3,6 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
-  DNS discovery follows the queried name’s CNAME chain and looks up HTTPS records
-  for the origin port, following a single service alias chain before selecting endpoints.
-  `runtime.dns_query_timeout_ms` now bounds the entire DNS query, including any
-  TCP retry, rather than restarting at each step. A stalled retry no longer blocks
-  answers from other nameservers.
   Automatic HTTP/3 requests identify the alternative with `Alt-Used`. On a 421
   response, qpx forgets that alternative and retries over HTTPS. It ignores
   Alt-Svc advertisements in 421 responses.
@@ -34,6 +29,12 @@
   Windows Wintun waits no longer leave packet readers running after a tunnel closes.
   Optional CONNECT-TCP uses a URI-template path; its legacy query target form is removed.
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
+- Set `discovery.nameservers` per upstream for split DNS or discovery on Windows.
+  Until those resolvers return endpoints, the upstream is unavailable rather than
+  falling back to system DNS. Discovery follows CNAME and service aliases and
+  looks up HTTPS records for the origin port. `runtime.dns_query_timeout_ms`
+  covers the whole query, including TCP retries. A stalled retry no longer
+  blocks replies from other nameservers.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
   flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing
