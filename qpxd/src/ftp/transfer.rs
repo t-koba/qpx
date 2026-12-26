@@ -1,12 +1,11 @@
 use super::control::{BasicFtpClient, FtpDeadline};
-use super::{FTP_RESPONSE_STREAM_CHANNEL_CAPACITY, OperationTimedOut, ResponseBodyTooLarge};
+use super::{FTP_RESPONSE_STREAM_CHANNEL_CAPACITY, ResponseBodyTooLarge};
 use anyhow::{Result, anyhow};
 use bytes::{Bytes, BytesMut};
 use qpx_http::body::Body;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::time::timeout;
 use tracing::warn;
 
 pub(super) struct FtpDataTransfer {
@@ -22,28 +21,10 @@ pub(super) enum FtpResponseTransform {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum FtpBodyStreamOutcome {
+pub(super) enum FtpBodyStreamOutcome {
     Complete,
     DownstreamClosed,
 }
-#[cfg(test)]
-pub(super) fn normalize_ftp_listing_body(raw: Vec<u8>) -> Vec<u8> {
-    let mut out = Vec::new();
-    for mut line in raw.split(|byte| *byte == b'\n') {
-        if line.ends_with(b"\r") {
-            line = &line[..line.len() - 1];
-        }
-        if line.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(b'\n');
-        }
-        out.extend_from_slice(line);
-    }
-    out
-}
-
 pub(super) fn spawn_ftp_response_body(
     transfer: FtpDataTransfer,
     transform: FtpResponseTransform,
@@ -95,8 +76,8 @@ async fn stream_ftp_response_body(
     Ok(())
 }
 
-async fn stream_raw_ftp_data(
-    reader: &mut TcpStream,
+pub(super) async fn stream_raw_ftp_data(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
     max_bytes: usize,
     deadline: FtpDeadline,
     sender: &mut qpx_http::body::Sender,
@@ -105,22 +86,24 @@ async fn stream_raw_ftp_data(
     let mut chunk = BytesMut::with_capacity(16 * 1024);
     loop {
         chunk.clear();
-        let read = timeout(deadline.remaining()?, reader.read_buf(&mut chunk))
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
+        let read = deadline.run(reader.read_buf(&mut chunk)).await??;
         if read == 0 {
             return Ok(FtpBodyStreamOutcome::Complete);
         }
         sent = checked_ftp_download_size(sent, read, max_bytes)?;
-        if sender.send_data(chunk.split().freeze()).await.is_err() {
+        if deadline
+            .run(sender.send_data(chunk.split().freeze()))
+            .await?
+            .is_err()
+        {
             return Ok(FtpBodyStreamOutcome::DownstreamClosed);
         }
         chunk.reserve(16 * 1024);
     }
 }
 
-async fn stream_listing_ftp_data(
-    reader: &mut TcpStream,
+pub(super) async fn stream_listing_ftp_data(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
     max_bytes: usize,
     deadline: FtpDeadline,
     sender: &mut qpx_http::body::Sender,
@@ -130,9 +113,9 @@ async fn stream_listing_ftp_data(
     let mut line = Vec::new();
     let mut chunk = [0_u8; 16 * 1024];
     loop {
-        let read = read_ftp_data_chunk(reader, &mut chunk, deadline).await?;
+        let read = deadline.run(reader.read(&mut chunk)).await??;
         if read == 0 {
-            if flush_ftp_listing_line(sender, &mut line, &mut emitted)
+            if flush_ftp_listing_line(sender, &mut line, &mut emitted, deadline)
                 .await?
                 .is_err()
             {
@@ -143,7 +126,7 @@ async fn stream_listing_ftp_data(
         seen = checked_ftp_download_size(seen, read, max_bytes)?;
         for byte in &chunk[..read] {
             if *byte == b'\n' {
-                if flush_ftp_listing_line(sender, &mut line, &mut emitted)
+                if flush_ftp_listing_line(sender, &mut line, &mut emitted, deadline)
                     .await?
                     .is_err()
                 {
@@ -160,6 +143,7 @@ async fn flush_ftp_listing_line(
     sender: &mut qpx_http::body::Sender,
     line: &mut Vec<u8>,
     emitted: &mut bool,
+    deadline: FtpDeadline,
 ) -> Result<Result<(), ()>> {
     if line.ends_with(b"\r") {
         line.pop();
@@ -174,18 +158,10 @@ async fn flush_ftp_listing_line(
     out.extend_from_slice(line);
     line.clear();
     *emitted = true;
-    Ok(sender.send_data(Bytes::from(out)).await.map_err(|_| ()))
-}
-
-async fn read_ftp_data_chunk(
-    reader: &mut TcpStream,
-    buf: &mut [u8],
-    deadline: FtpDeadline,
-) -> Result<usize> {
-    timeout(deadline.remaining()?, reader.read(buf))
-        .await
-        .map_err(|_| anyhow::Error::new(OperationTimedOut))?
-        .map_err(Into::into)
+    Ok(deadline
+        .run(sender.send_data(Bytes::from(out)))
+        .await?
+        .map_err(|_| ()))
 }
 
 fn checked_ftp_download_size(current: usize, read: usize, max_bytes: usize) -> Result<usize> {

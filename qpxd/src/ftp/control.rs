@@ -1,11 +1,11 @@
 use super::transfer::FtpDataTransfer;
-use super::{MAX_FTP_CONTROL_LINE, MAX_FTP_DEADLINE, OperationTimedOut};
+use super::{MAX_FTP_CONTROL_LINE, OperationTimedOut};
 use anyhow::{Result, anyhow};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration as StdDuration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 use tracing::warn;
 
 pub(super) async fn open_list_with_mode_fallback(
@@ -53,17 +53,23 @@ pub(super) struct FtpDeadline {
 }
 
 impl FtpDeadline {
-    pub(super) fn new(duration: StdDuration) -> Self {
+    pub(super) fn new(duration: Duration) -> Self {
         Self {
-            expires_at: crate::runtime::std_deadline_after(duration.min(MAX_FTP_DEADLINE)),
+            expires_at: crate::runtime::tokio_deadline_after(duration),
         }
     }
 
-    pub(super) fn remaining(self) -> Result<StdDuration> {
-        self.expires_at
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or_else(|| anyhow::Error::new(OperationTimedOut))
+    fn check(self) -> Result<Instant> {
+        if Instant::now() >= self.expires_at {
+            return Err(OperationTimedOut.into());
+        }
+        Ok(self.expires_at)
+    }
+
+    pub(super) async fn run<F: Future>(self, operation: F) -> Result<F::Output> {
+        timeout_at(self.check()?, operation)
+            .await
+            .map_err(|_| OperationTimedOut.into())
     }
 
     pub(super) async fn connect(self, addr: SocketAddr) -> Result<TcpStream> {
@@ -71,8 +77,7 @@ impl FtpDeadline {
     }
 
     pub(super) async fn connect_staggered(self, addrs: &[SocketAddr]) -> Result<TcpStream> {
-        let deadline = tokio::time::Instant::now() + self.remaining()?;
-        qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), Some(deadline))
+        qpx_core::dial::connect_tcp_staggered(addrs.iter().copied(), Some(self.check()?))
             .await
             .map_err(|err| match err {
                 qpx_core::dial::DialError::TimedOut(_) => anyhow::Error::new(OperationTimedOut),
@@ -129,18 +134,11 @@ impl BasicFtpClient {
             return Err(anyhow!("FTP command contains a line break"));
         }
         let stream = self.reader.get_mut();
-        timeout(
-            self.deadline.remaining()?,
-            stream.write_all(command.as_bytes()),
-        )
-        .await
-        .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
-        timeout(self.deadline.remaining()?, stream.write_all(b"\r\n"))
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
-        timeout(self.deadline.remaining()?, stream.flush())
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
+        self.deadline
+            .run(stream.write_all(command.as_bytes()))
+            .await??;
+        self.deadline.run(stream.write_all(b"\r\n")).await??;
+        self.deadline.run(stream.flush()).await??;
         self.read_reply().await
     }
 
@@ -204,9 +202,7 @@ where
 {
     let mut line = Vec::new();
     loop {
-        let chunk = timeout(deadline.remaining()?, reader.fill_buf())
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
+        let chunk = deadline.run(reader.fill_buf()).await??;
         if chunk.is_empty() && line.is_empty() {
             return Err(anyhow!("FTP control connection closed"));
         }
@@ -507,21 +503,11 @@ pub(super) async fn accept_active_data(
     deadline: FtpDeadline,
 ) -> Result<TcpStream> {
     loop {
-        match timeout(deadline.remaining()?, listener.accept()).await {
-            Err(_) => return Err(anyhow::Error::new(OperationTimedOut)),
-            Ok(Ok((stream, peer))) => {
-                if !active_data_peer_allowed(expected_peer, peer.ip()) {
-                    warn!(
-                        expected = %expected_peer,
-                        actual = %peer.ip(),
-                        "rejecting FTP active-mode data connection from unexpected peer"
-                    );
-                    continue;
-                }
-                return Ok(stream);
-            }
-            Ok(Err(err)) => return Err(err.into()),
+        let (stream, peer) = deadline.run(listener.accept()).await??;
+        if active_data_peer_allowed(expected_peer, peer.ip()) {
+            return Ok(stream);
         }
+        warn!(expected = %expected_peer, actual = %peer.ip(), "rejecting FTP active-mode data connection from unexpected peer");
     }
 }
 

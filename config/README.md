@@ -232,7 +232,10 @@ explicitly requests it (requiring `http3.enabled` and root
 - `http-modules-advanced.yaml`: canonical built-in HTTP module sample with `id` / `order`, cache purge response tuning, subrequest header capture, and compression tuning.
 - `forward-header-rewrite.yaml`: request/response header rewrite testing.
 - `forward-websocket-debug.yaml`: WebSocket-oriented routing/debug profile.
-- `forward-ftp-over-http.yaml`: FTP-over-HTTP debug profile.
+- `forward-ftp-over-http.yaml`: FTP-over-HTTP debug profile. `ftp.timeout_ms` covers
+  waiting for `runtime.max_ftp_concurrency` capacity, DNS, setup and the full transfer,
+  including blocked response writes. Queue expiry returns 503; later timeouts return
+  504 before response headers or abort the response body after headers.
 
 ### 08-performance-and-xdp (`config/usecases/08-performance-and-xdp`)
 - `runtime-multicore-scaling.yaml`: runtime thread/backlog/reuse-port tuning, HTTP/3 stream caps, and default upstream HTTP timeout tuning.

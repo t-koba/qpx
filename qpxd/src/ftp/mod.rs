@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use thiserror::Error;
 use tokio::net::lookup_host;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::timeout;
+use tokio::sync::Semaphore;
 use tracing::warn;
 use url::Url;
 
@@ -46,7 +45,6 @@ struct TooManyConcurrentOperations;
 
 pub(super) const MAX_FTP_CONTROL_LINE: usize = 8 * 1024;
 pub(super) const FTP_RESPONSE_STREAM_CHANNEL_CAPACITY: usize = 8;
-pub(super) const MAX_FTP_DEADLINE: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
 
 /// FTP-only ingress value. Never include credentials in Debug or request metadata.
 pub(crate) struct FtpCredentials {
@@ -135,21 +133,31 @@ pub(crate) async fn handle_ftp(
     unsupported_method_message: Arc<str>,
     semaphore: Arc<Semaphore>,
 ) -> Result<OwnerResponse<Body>> {
+    Ok(transfer_request(
+        req,
+        credentials,
+        limits,
+        unsupported_method_message,
+        semaphore,
+    )
+    .await
+    .unwrap_or_else(ftp_error))
+}
+
+async fn transfer_request(
+    req: OwnerRequest<Body>,
+    credentials: FtpCredentials,
+    limits: FtpConfig,
+    unsupported_method_message: Arc<str>,
+    semaphore: Arc<Semaphore>,
+) -> Result<OwnerResponse<Body>> {
     let method = req.method().clone();
-    let uri = req.uri().to_string();
-    let timeout_dur = StdDuration::from_millis(limits.timeout_ms.max(1));
+    let url = Url::parse(&req.uri().to_string()).context("invalid ftp url")?;
     let (_, request_body) = req.into_head_and_body();
-    let url = match Url::parse(uri.as_str()).context("invalid ftp url") {
-        Ok(url) => url,
-        Err(err) => return Ok(ftp_error(err)),
-    };
-    let host = match crate::upstream::url_peer_host(&url) {
-        Ok(host) => host,
-        Err(err) => return Ok(ftp_error(err)),
-    };
+    let host = crate::upstream::url_peer_host(&url)?;
     let port = url.port().unwrap_or(21);
     let FtpCredentials { user, pass } = credentials;
-    let path = url.path().trim_start_matches('/').to_string();
+    let path = url.path().trim_start_matches('/');
     let is_dir_listing = url.path().ends_with('/');
     let is_list = method.as_str().eq_ignore_ascii_case("LIST");
     if method != Method::GET && method != Method::PUT && !is_list {
@@ -158,86 +166,23 @@ pub(crate) async fn handle_ftp(
             Body::from(unsupported_method_message.to_string()),
         ));
     }
-    if let Err(err) = ensure_safe_ftp_path(if path.is_empty() {
-        None
-    } else {
-        Some(path.as_str())
-    }) {
-        return Ok(ftp_error(err));
-    }
+    let path_opt = (!path.is_empty()).then_some(path);
+    ensure_safe_ftp_path(path_opt)?;
 
-    let addrs: Vec<SocketAddr> =
-        match timeout(timeout_dur, lookup_host((host.as_str(), port))).await {
-            Ok(Ok(iter)) => iter.collect(),
-            Ok(Err(err)) => return Ok(ftp_error(err.into())),
-            Err(_) => return Ok(ftp_error(anyhow::Error::new(OperationTimedOut))),
-        };
+    let deadline = FtpDeadline::new(StdDuration::from_millis(limits.timeout_ms));
+    let permit = deadline
+        .run(semaphore.acquire_owned())
+        .await
+        .map_err(|_| TooManyConcurrentOperations)??;
+    let addrs: Vec<SocketAddr> = deadline
+        .run(lookup_host((host.as_str(), port)))
+        .await??
+        .collect();
     if addrs.is_empty() {
-        return Ok(ftp_error(anyhow!("unable to resolve ftp host")));
+        return Err(anyhow!("unable to resolve ftp host"));
     }
-
-    let permit = match timeout(timeout_dur, semaphore.acquire_owned()).await {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(err)) => return Ok(ftp_error(err.into())),
-        Err(_) => return Ok(ftp_error(anyhow::Error::new(TooManyConcurrentOperations))),
-    };
-
     let max_download_bytes = limits.max_download_bytes;
     let max_request_body_bytes = limits.max_request_body_bytes;
-    let deadline = FtpDeadline::new(timeout_dur);
-    let result = handle_async(AsyncFtpJob {
-        method,
-        addrs,
-        user,
-        pass,
-        path,
-        is_dir_listing,
-        request_body,
-        max_request_body_bytes,
-        max_download_bytes,
-        deadline,
-        permit,
-    })
-    .await;
-    Ok(result.unwrap_or_else(ftp_error))
-}
-
-struct AsyncFtpJob {
-    method: Method,
-    addrs: Vec<SocketAddr>,
-    user: String,
-    pass: String,
-    path: String,
-    is_dir_listing: bool,
-    request_body: Body,
-    max_request_body_bytes: usize,
-    max_download_bytes: usize,
-    deadline: FtpDeadline,
-    permit: OwnedSemaphorePermit,
-}
-
-async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
-    let AsyncFtpJob {
-        method,
-        addrs,
-        user,
-        pass,
-        path,
-        is_dir_listing,
-        request_body,
-        max_request_body_bytes,
-        max_download_bytes,
-        deadline,
-        permit,
-    } = job;
-
-    let path_opt = if path.is_empty() {
-        None
-    } else {
-        Some(path.as_str())
-    };
-    let is_list = method.as_str().eq_ignore_ascii_case("LIST");
-
     if is_list || (method == Method::GET && is_dir_listing) {
         let transfer =
             open_list_with_mode_fallback(&addrs, user.as_str(), pass.as_str(), path_opt, deadline)
@@ -257,7 +202,7 @@ async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
                 &addrs,
                 user.as_str(),
                 pass.as_str(),
-                path.as_str(),
+                path,
                 deadline,
             )
             .await?;
@@ -275,7 +220,7 @@ async fn handle_async(job: AsyncFtpJob) -> Result<OwnerResponse<Body>> {
                 &addrs,
                 user.as_str(),
                 pass.as_str(),
-                path.as_str(),
+                path,
                 request_body,
                 max_request_body_bytes,
                 deadline,

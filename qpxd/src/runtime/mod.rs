@@ -4,7 +4,7 @@ use arc_swap::ArcSwap;
 use qpx_core::config::{Config, ReverseEdgeConfig};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant as StdInstant};
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant as TokioInstant;
 
@@ -64,12 +64,6 @@ pub(crate) fn clamped_seconds_duration(secs: u64) -> Duration {
 
 pub(crate) fn tokio_deadline_after(duration: Duration) -> TokioInstant {
     let now = TokioInstant::now();
-    now.checked_add(clamp_timer_duration(duration))
-        .unwrap_or(now)
-}
-
-pub(crate) fn std_deadline_after(duration: Duration) -> StdInstant {
-    let now = StdInstant::now();
     now.checked_add(clamp_timer_duration(duration))
         .unwrap_or(now)
 }

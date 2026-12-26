@@ -1,17 +1,15 @@
 use super::control::{
     FtpDeadline, active_data_peer_allowed, read_ftp_control_line, validate_pasv_data_endpoint,
 };
-use super::get_put::{read_to_end_limited, stream_ftp_upload_body};
-use super::transfer::normalize_ftp_listing_body;
+use super::get_put::stream_ftp_upload_to_data;
+use super::transfer::{stream_listing_ftp_data, stream_raw_ftp_data};
 use super::{
-    MAX_FTP_CONTROL_LINE, MAX_FTP_DEADLINE, OperationTimedOut, RequestBodyTooLarge,
-    ResponseBodyTooLarge, handle_ftp,
+    MAX_FTP_CONTROL_LINE, OperationTimedOut, RequestBodyTooLarge, ResponseBodyTooLarge, handle_ftp,
 };
 use hyper::{Method, Request, StatusCode};
 use qpx_core::config::FtpConfig;
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_http::body::Body;
-use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -19,31 +17,51 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-#[test]
-fn read_to_end_limited_accepts_within_limit() {
-    let mut cursor = Cursor::new(vec![1_u8, 2, 3, 4]);
-    let out = read_to_end_limited(&mut cursor, 4).expect("read");
-    assert_eq!(out, vec![1_u8, 2, 3, 4]);
+#[tokio::test]
+async fn ftp_download_limits_apply_before_listing_normalization() {
+    let deadline = FtpDeadline::new(StdDuration::from_secs(5));
+    for listing in [false, true] {
+        let input = b"one\r\n\r\ntwo\n";
+        for limit in [input.len(), input.len() - 1] {
+            let (mut tx, body) = Body::channel_with_capacity(4);
+            let mut reader = &input[..];
+            let result = if listing {
+                stream_listing_ftp_data(&mut reader, limit, deadline, &mut tx).await
+            } else {
+                stream_raw_ftp_data(&mut reader, limit, deadline, &mut tx).await
+            };
+            drop(tx);
+            if limit < input.len() {
+                assert!(result.unwrap_err().is::<ResponseBodyTooLarge>());
+            } else {
+                result.unwrap();
+                let bytes = qpx_http::body::to_bytes(body).await.unwrap();
+                assert_eq!(
+                    bytes.as_ref(),
+                    if listing {
+                        &b"one\ntwo"[..]
+                    } else {
+                        &input[..]
+                    }
+                );
+            }
+        }
+    }
 }
 
-#[test]
-fn read_to_end_limited_rejects_over_limit() {
-    let mut cursor = Cursor::new(vec![1_u8, 2, 3, 4, 5]);
-    let err = read_to_end_limited(&mut cursor, 4).expect_err("must fail");
-    assert!(err.downcast_ref::<ResponseBodyTooLarge>().is_some());
-}
-
-#[test]
-fn list_reader_rejects_over_limit_before_normalizing() {
-    let mut cursor = Cursor::new(b"123\r\n45\r\n".to_vec());
-    let err = read_to_end_limited(&mut cursor, 5).expect_err("must fail");
-    assert!(err.downcast_ref::<ResponseBodyTooLarge>().is_some());
-}
-
-#[test]
-fn normalize_ftp_listing_body_preserves_line_boundaries() {
-    let out = normalize_ftp_listing_body(b"one\r\n\r\ntwo\n".to_vec());
-    assert_eq!(out, b"one\ntwo");
+#[tokio::test(start_paused = true)]
+async fn ftp_stalled_downstream_uses_only_remaining_time() {
+    let deadline = FtpDeadline::new(StdDuration::from_secs(10));
+    tokio::time::advance(StdDuration::from_secs(9)).await;
+    let (mut tx, _body) = Body::channel_with_capacity(1);
+    let mut input = &b"a\nb\nc\nd\n"[..];
+    let result = timeout(
+        StdDuration::from_secs(2),
+        stream_listing_ftp_data(&mut input, 100, deadline, &mut tx),
+    )
+    .await
+    .unwrap();
+    assert!(result.unwrap_err().is::<OperationTimedOut>());
 }
 
 #[test]
@@ -83,29 +101,42 @@ async fn ftp_control_line_rejects_before_unbounded_allocation() {
     assert!(err.to_string().contains("FTP control line exceeded"));
 }
 
-#[test]
-fn ftp_deadline_clamps_oversized_duration_before_instant_add() {
-    let deadline = FtpDeadline::new(StdDuration::MAX);
-    let remaining = deadline.remaining().expect("remaining deadline");
-    assert!(remaining <= MAX_FTP_DEADLINE);
-}
-
-#[tokio::test]
-async fn stream_ftp_upload_body_rejects_over_limit() {
-    let body = Body::from("12345");
-    let err = stream_ftp_upload_body(body, 4, StdDuration::from_secs(1))
+#[tokio::test(start_paused = true)]
+async fn ftp_upload_respects_size_and_idle_limits() {
+    let deadline = FtpDeadline::new(StdDuration::from_secs(1));
+    let mut sink = tokio::io::sink();
+    let err = stream_ftp_upload_to_data(Body::from("12345"), &mut sink, 4, deadline)
         .await
-        .expect_err("must fail");
-    assert!(err.downcast_ref::<RequestBodyTooLarge>().is_some());
-}
-
-#[tokio::test]
-async fn stream_ftp_upload_body_times_out_idle_body() {
+        .unwrap_err();
+    assert!(err.is::<RequestBodyTooLarge>());
     let (_sender, body) = Body::channel();
-    let err = stream_ftp_upload_body(body, 4, StdDuration::from_millis(10))
+    let err = stream_ftp_upload_to_data(body, &mut sink, 4, deadline)
         .await
-        .expect_err("idle body must time out");
-    assert!(err.downcast_ref::<OperationTimedOut>().is_some());
+        .unwrap_err();
+    assert!(err.is::<OperationTimedOut>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ftp_admission_timeout_returns_busy() {
+    let req = OwnerRequest::from_http(
+        Request::builder()
+            .uri("ftp://127.0.0.1/file")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let response = handle_ftp(
+        req,
+        super::FtpCredentials::default(),
+        FtpConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        Arc::from("unsupported"),
+        Arc::new(Semaphore::new(0)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

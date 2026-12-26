@@ -1,18 +1,10 @@
-#[cfg(test)]
-use super::ResponseBodyTooLarge;
+use super::RequestBodyTooLarge;
 use super::control::{FtpDeadline, open_transfer_once_active, open_transfer_once_passive};
 use super::transfer::FtpDataTransfer;
-use super::{OperationTimedOut, RequestBodyTooLarge};
 use anyhow::{Result, anyhow};
 use qpx_http::body::Body;
-#[cfg(test)]
-use std::io::Read;
 use std::net::SocketAddr;
-#[cfg(test)]
-use std::time::Duration as StdDuration;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
 pub(super) async fn open_get_file_with_mode_fallback(
     addrs: &[SocketAddr],
@@ -111,78 +103,21 @@ async fn write_ftp_upload_body(
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn read_to_end_limited<R: Read>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        let next = out
-            .len()
-            .checked_add(read)
-            .ok_or_else(|| anyhow!("ftp response body length overflow"))?;
-        if next > max_bytes {
-            return Err(anyhow::Error::new(ResponseBodyTooLarge(max_bytes)));
-        }
-        out.extend_from_slice(&chunk[..read]);
-    }
-    Ok(out)
-}
-
-async fn stream_ftp_upload_to_data(
+pub(super) async fn stream_ftp_upload_to_data(
     mut body: Body,
-    writer: &mut TcpStream,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     max_bytes: usize,
     deadline: FtpDeadline,
 ) -> Result<()> {
     let mut seen = 0usize;
-    while let Some(frame) = timeout(deadline.remaining()?, body.data())
-        .await
-        .map_err(|_| anyhow::Error::new(OperationTimedOut))?
-    {
-        let chunk = match frame {
-            Ok(chunk) => chunk,
-            Err(err) => return Err(err.into()),
-        };
-        let next = seen
+    while let Some(frame) = deadline.run(body.data()).await? {
+        let chunk = frame?;
+        seen = seen
             .checked_add(chunk.len())
-            .ok_or_else(|| anyhow!("ftp request body length overflow"))?;
-        if next > max_bytes {
-            return Err(anyhow::Error::new(RequestBodyTooLarge(max_bytes)));
-        }
-        seen = next;
-        timeout(deadline.remaining()?, writer.write_all(chunk.as_ref()))
-            .await
-            .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
+            .filter(|n| *n <= max_bytes)
+            .ok_or(RequestBodyTooLarge(max_bytes))?;
+        deadline.run(writer.write_all(&chunk)).await??;
     }
-    timeout(deadline.remaining()?, writer.shutdown())
-        .await
-        .map_err(|_| anyhow::Error::new(OperationTimedOut))??;
-    Ok(())
-}
-
-#[cfg(test)]
-pub(super) async fn stream_ftp_upload_body(
-    mut body: Body,
-    max_bytes: usize,
-    body_read_timeout: StdDuration,
-) -> Result<()> {
-    let mut seen = 0usize;
-    while let Some(frame) = timeout(body_read_timeout, body.data())
-        .await
-        .map_err(|_| anyhow::Error::new(OperationTimedOut))?
-    {
-        let chunk = frame.map_err(anyhow::Error::from)?;
-        let next = seen
-            .checked_add(chunk.len())
-            .ok_or_else(|| anyhow!("ftp request body length overflow"))?;
-        if next > max_bytes {
-            return Err(anyhow::Error::new(RequestBodyTooLarge(max_bytes)));
-        }
-        seen = next;
-    }
+    deadline.run(writer.shutdown()).await??;
     Ok(())
 }
