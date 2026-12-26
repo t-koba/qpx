@@ -17,7 +17,7 @@ fn test_https_origin_slot() -> HttpsOriginSlot {
         max_http1_idle: Arc::new(AtomicUsize::new(MAX_POOLED_HTTP1_CONNECTIONS_PER_ORIGIN)),
         max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
         h2: Mutex::new(H2PoolState::default()),
-        h2_ready: Arc::new(Notify::new()),
+        changed: Notify::new(),
         h2_rr: AtomicUsize::new(0),
     }
 }
@@ -231,17 +231,11 @@ fn https_origin_pool_key_uses_stable_trust_policy_key() {
     );
 }
 
-async fn spawn_test_h2_sender_with_limits(
-    max_concurrent_streams: Option<u32>,
-    initial_max_send_streams: Option<usize>,
-) -> Result<SharedOriginH2Sender> {
+async fn test_connection(limit: u32) -> Result<Arc<SharedTlsH2OriginConnection>> {
     let (client_io, server_io) = duplex(16 * 1024);
     tokio::spawn(async move {
-        let mut builder = h2::server::Builder::new();
-        if let Some(max_concurrent_streams) = max_concurrent_streams {
-            builder.max_concurrent_streams(max_concurrent_streams);
-        }
-        let mut server = builder
+        let mut server = h2::server::Builder::new()
+            .max_concurrent_streams(limit)
             .handshake::<_, Bytes>(server_io)
             .await
             .expect("server handshake");
@@ -249,238 +243,89 @@ async fn spawn_test_h2_sender_with_limits(
             let _ = result.expect("server accept");
         }
     });
-    let mut builder = h2::client::Builder::new();
-    if let Some(initial_max_send_streams) = initial_max_send_streams {
-        builder.initial_max_send_streams(initial_max_send_streams);
-    }
-    let (sender, connection) = builder.handshake(client_io).await?;
+    let (sender, connection) = h2::client::Builder::new()
+        .initial_max_send_streams(limit as usize)
+        .handshake(client_io)
+        .await?;
     tokio::spawn(async move {
         let _ = connection.await;
     });
-    Ok(sender)
+    Ok(test_h2_shared(sender))
 }
 
-async fn spawn_test_h2_sender() -> Result<SharedOriginH2Sender> {
-    spawn_test_h2_sender_with_limits(None, None).await
+async fn dial(slot: &HttpsOriginSlot) -> H2ConnectionReservation<'_> {
+    let HttpsCheckout::Dial(reservation) = checkout_https(slot, "test").await else {
+        panic!("expected a new connection");
+    };
+    reservation
 }
 
-#[test]
-fn h2_connection_reservation_drop_releases_connecting_slot() {
-    let slot = test_https_origin_slot();
-    let reservation = slot
-        .try_reserve_h2_connection()
-        .expect("reservation should succeed");
-    assert_eq!(slot.h2.lock().connecting, 1);
-    drop(reservation);
-    let guard = slot.h2.lock();
-    assert_eq!(guard.connecting, 0);
-    assert!(guard.connections.is_empty());
-}
-
-#[tokio::test]
-async fn h2_connection_reservation_complete_moves_connection_into_pool() -> Result<()> {
-    let slot = test_https_origin_slot();
-    let reservation = slot
-        .try_reserve_h2_connection()
-        .expect("reservation should succeed");
-    let shared = test_h2_shared(spawn_test_h2_sender().await?);
-    reservation.complete(shared.clone());
-    let guard = slot.h2.lock();
-    assert_eq!(guard.connecting, 0);
-    assert_eq!(guard.connections.len(), 1);
-    assert!(Arc::ptr_eq(&guard.connections[0], &shared));
-    Ok(())
+async fn reuse(slot: &HttpsOriginSlot) -> Arc<SharedTlsH2OriginConnection> {
+    let HttpsCheckout::Reuse(HttpsConnectionAcquisition::H2Ready { shared, .. }) =
+        checkout_https(slot, "test").await
+    else {
+        panic!("expected a pooled sender");
+    };
+    shared
 }
 
 #[tokio::test]
-async fn try_take_ready_h2_sender_reuses_busy_connection_below_scale_out_threshold() -> Result<()> {
+async fn initial_checkout_waits_for_publication_or_cancellation() -> Result<()> {
     let slot = test_https_origin_slot();
-    let shared = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender_with_limits(Some(64), Some(64)).await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(63)),
-        std::time::Instant::now(),
-    ));
-    slot.add_h2_connection(shared.clone());
-
-    let selected = try_take_ready_h2_sender(&slot, "test-upstream")
-        .await
-        .expect("busy h2 connection should still be reused");
-    assert!(Arc::ptr_eq(&selected.0, &shared));
-    Ok(())
-}
-
-#[tokio::test]
-async fn try_take_ready_h2_sender_uses_large_peer_budget_without_premature_scale_out() -> Result<()>
-{
-    let slot = test_https_origin_slot();
-    let shared = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender_with_limits(Some(128), Some(128)).await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(96)),
-        std::time::Instant::now(),
-    ));
-    slot.add_h2_connection(shared.clone());
-
-    let selected = try_take_ready_h2_sender(&slot, "test-upstream")
-        .await
-        .expect("high-budget h2 connection should still be reused");
-    assert!(Arc::ptr_eq(&selected.0, &shared));
-    Ok(())
-}
-
-#[tokio::test]
-async fn try_take_ready_h2_sender_prefers_scale_out_for_saturated_connection() -> Result<()> {
-    let slot = test_https_origin_slot();
-    let shared = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender_with_limits(Some(1), Some(1)).await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(1)),
-        std::time::Instant::now(),
-    ));
-    slot.add_h2_connection(shared);
-
-    assert!(slot.can_open_additional_h2_connection());
+    let leader = dial(&slot).await;
+    let follower = dial(&slot);
+    tokio::pin!(follower);
     assert!(
-        try_take_ready_h2_sender(&slot, "test-upstream")
+        futures_util::future::poll_immediate(&mut follower)
             .await
             .is_none()
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn wait_for_h2_sender_prunes_expired_connection_at_age_boundary() -> Result<()> {
-    // Regression (seq714): the waiter must prune connections that outlived
-    // the upstream age cap and select a replacement (or none) instead of
-    // assigning work to the expired connection. Note on mechanism: h2's
-    // SendRequest::clone() drops the pending-stream marker, so
-    // `ready().await` on the pooled clone resolves immediately rather than
-    // pending until capacity — the age race in wait_for_h2_sender is
-    // therefore defensive, and the prune/re-select loop exercised here is
-    // the boundary behavior that can actually occur today.
-    let slot = test_https_origin_slot();
-    slot.max_connection_age
-        .store(600, std::sync::atomic::Ordering::Relaxed);
-    let expired = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender().await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(0)),
-        std::time::Instant::now() - std::time::Duration::from_secs(10),
-    ));
-    slot.add_h2_connection(expired);
-
-    let selected = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        wait_for_h2_sender(&slot, "test-upstream"),
-    )
-    .await
-    .expect("wait must resolve promptly once the only connection is pruned");
+    drop(leader);
+    let next = tokio::time::timeout(std::time::Duration::from_secs(1), follower).await?;
+    let shared = test_connection(64).await?;
+    let waiting = reuse(&slot);
+    tokio::pin!(waiting);
     assert!(
-        selected.is_none(),
-        "expired connection must be pruned, leaving nothing to select"
-    );
-    assert!(
-        slot.h2.lock().connections.is_empty(),
-        "expired connection must be pruned from the slot"
-    );
-
-    // A connection still below the cap is selected normally on the same slot.
-    let fresh = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender().await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(0)),
-        std::time::Instant::now(),
-    ));
-    slot.add_h2_connection(fresh.clone());
-    let selected = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        wait_for_h2_sender(&slot, "test-upstream"),
-    )
-    .await
-    .expect("bounded wait")
-    .expect("fresh connection must be selectable");
-    assert!(Arc::ptr_eq(&selected.0, &fresh));
-    Ok(())
-}
-
-#[tokio::test]
-async fn try_take_ready_h2_sender_prefers_reusable_connection_over_saturated_one() -> Result<()> {
-    let slot = test_https_origin_slot();
-    let saturated = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender_with_limits(Some(1), Some(1)).await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(1)),
-        std::time::Instant::now(),
-    ));
-    let reusable = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender().await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(2)),
-        std::time::Instant::now(),
-    ));
-    slot.add_h2_connection(saturated);
-    slot.add_h2_connection(reusable.clone());
-
-    let selected = try_take_ready_h2_sender(&slot, "test-upstream")
-        .await
-        .expect("reusable h2 connection should be selected");
-    assert!(Arc::ptr_eq(&selected.0, &reusable));
-    Ok(())
-}
-
-#[tokio::test]
-async fn try_take_ready_h2_sender_skips_age_expired_connection() -> Result<()> {
-    let slot = test_https_origin_slot();
-    slot.max_connection_age.store(50, Ordering::Relaxed);
-    let expired = Arc::new(SharedTlsH2OriginConnection::with_created_at(
-        spawn_test_h2_sender().await?,
-        UpstreamCertificateInfo::default(),
-        Arc::new(AtomicUsize::new(0)),
-        std::time::Instant::now() - std::time::Duration::from_secs(60),
-    ));
-    slot.add_h2_connection(expired);
-
-    assert!(
-        try_take_ready_h2_sender(&slot, "test-upstream")
+        futures_util::future::poll_immediate(&mut waiting)
             .await
             .is_none()
     );
-    assert!(slot.h2.lock().connections.is_empty());
+    next.complete(shared.clone());
+    let selected = tokio::time::timeout(std::time::Duration::from_secs(1), waiting).await?;
+    assert!(Arc::ptr_eq(&selected, &shared));
+    // Already published: no further notification is needed.
+    assert!(Arc::ptr_eq(&reuse(&slot).await, &shared));
     Ok(())
 }
 
 #[tokio::test]
-async fn try_take_ready_h2_sender_reuses_fresh_connection_below_age_cap() -> Result<()> {
+async fn checkout_scales_out_at_peer_limit_and_reuses_at_pool_limit() -> Result<()> {
     let slot = test_https_origin_slot();
-    slot.max_connection_age.store(50, Ordering::Relaxed);
-    let fresh = test_h2_shared(spawn_test_h2_sender().await?);
-    slot.add_h2_connection(fresh.clone());
-
-    let selected = try_take_ready_h2_sender(&slot, "test-upstream")
-        .await
-        .expect("fresh h2 connection should be reused");
-    assert!(Arc::ptr_eq(&selected.0, &fresh));
-    Ok(())
-}
-
-#[tokio::test]
-async fn reserve_h2_slot_after_wait_reuses_connections_from_missed_notification() -> Result<()> {
-    let slot = test_https_origin_slot();
-    for _ in 0..MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
-        let shared = test_h2_shared(spawn_test_h2_sender().await?);
-        slot.add_h2_connection(shared);
+    let first = test_connection(128).await?;
+    first.inflight_streams.store(96, Ordering::Relaxed);
+    dial(&slot).await.complete(first.clone());
+    assert!(Arc::ptr_eq(&reuse(&slot).await, &first));
+    first.inflight_streams.store(128, Ordering::Relaxed);
+    for _ in 1..MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
+        let next = test_connection(64).await?;
+        next.inflight_streams.store(63, Ordering::Relaxed);
+        dial(&slot).await.complete(next.clone());
+        assert!(Arc::ptr_eq(&reuse(&slot).await, &next));
+        next.inflight_streams.store(64, Ordering::Relaxed);
     }
-    // A connection published before the waiter installs its notification must
-    // still be reused instead of stranding the checkout.
-    slot.h2_ready.notify_waiters();
+    assert!(!Arc::ptr_eq(&reuse(&slot).await, &first));
+    Ok(())
+}
 
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        reserve_h2_slot_after_wait(&slot, "test-upstream"),
-    )
-    .await
-    .expect("pooled h2 connection should be reused without another notification");
-    assert!(matches!(outcome, H2SlotWaitOutcome::ReuseH2(_, _)));
+#[tokio::test]
+async fn checkout_replaces_expired_h2_connection() -> Result<()> {
+    let slot = test_https_origin_slot();
+    slot.max_connection_age.store(1000, Ordering::Relaxed);
+    let mut expired = test_connection(64).await?;
+    Arc::get_mut(&mut expired).unwrap().created_at -= std::time::Duration::from_secs(2);
+    dial(&slot).await.complete(expired);
+    let fresh = test_connection(64).await?;
+    dial(&slot).await.complete(fresh.clone());
+    assert!(Arc::ptr_eq(&reuse(&slot).await, &fresh));
     Ok(())
 }

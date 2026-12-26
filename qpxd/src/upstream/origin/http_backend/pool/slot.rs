@@ -37,7 +37,7 @@ pub(crate) struct HttpsOriginSlot {
     pub(crate) max_http1_idle: Arc<AtomicUsize>,
     pub(crate) max_connection_age: Arc<AtomicU64>,
     pub(crate) h2: Mutex<H2PoolState>,
-    pub(crate) h2_ready: Arc<Notify>,
+    pub(crate) changed: Notify,
     pub(crate) h2_rr: AtomicUsize,
 }
 
@@ -58,10 +58,6 @@ impl HttpsOriginSlot {
         connection_birth_expired(entry.birth, self.max_connection_age())
     }
 
-    fn h2_expired(&self, shared: &SharedTlsH2OriginConnection) -> bool {
-        connection_birth_expired(shared.created_at, self.max_connection_age())
-    }
-
     pub(crate) fn pop_http1_idle(&self) -> Option<TlsHttp1OriginConnection> {
         loop {
             let entry = self.http1_idle.pop()?;
@@ -78,71 +74,46 @@ impl HttpsOriginSlot {
         }
         trim_recycled_http1_buffers(&mut entry.read_buf, &mut entry.write_buf);
         self.http1_idle.push(entry, &self.max_http1_idle);
+        self.changed.notify_one();
     }
 
-    pub(crate) fn prune_expired_h2_connections(&self) {
-        if self.max_connection_age().is_none() {
-            return;
-        }
-        let expired: Vec<Arc<SharedTlsH2OriginConnection>> = {
-            let guard = self.h2.lock();
+    pub(super) fn h2_snapshot(&self) -> Vec<Arc<SharedTlsH2OriginConnection>> {
+        let mut guard = self.h2.lock();
+        if let Some(age) = self.max_connection_age() {
             guard
                 .connections
-                .iter()
-                .filter(|shared| self.h2_expired(shared))
-                .cloned()
-                .collect()
-        };
-        for shared in expired {
-            self.remove_h2_connection(&shared);
+                .retain(|shared| shared.created_at.elapsed() < age);
         }
+        guard.connections.clone()
     }
 
-    pub(crate) fn has_h2_connections(&self) -> bool {
-        !self.h2.lock().connections.is_empty()
-    }
-
-    pub(crate) fn has_h2_connecting(&self) -> bool {
-        self.h2.lock().connecting > 0
-    }
-
-    pub(crate) fn h2_snapshot(&self) -> Vec<Arc<SharedTlsH2OriginConnection>> {
-        self.h2.lock().connections.clone()
-    }
-
-    pub(crate) fn try_reserve_h2_connection(&self) -> Option<H2ConnectionReservation<'_>> {
+    pub(super) fn try_reserve_h2_connection(
+        &self,
+        scale_out: bool,
+    ) -> Option<H2ConnectionReservation<'_>> {
         let mut guard = self.h2.lock();
-        if guard.connections.len() + guard.connecting >= MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
+        // Only one initial negotiation. A sender published since the
+        // snapshot must be considered before opening another connection.
+        let limit = if scale_out {
+            MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN
+        } else {
+            1
+        };
+        if guard.connections.len() + guard.connecting >= limit {
             return None;
         }
         guard.connecting += 1;
         Some(H2ConnectionReservation { slot: Some(self) })
     }
 
-    pub(crate) fn can_open_additional_h2_connection(&self) -> bool {
-        let guard = self.h2.lock();
-        guard.connections.len() + guard.connecting < MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN
-    }
-
-    pub(crate) fn add_h2_connection(&self, connection: Arc<SharedTlsH2OriginConnection>) {
+    fn finish_reservation(&self, connection: Option<Arc<SharedTlsH2OriginConnection>>) {
         let mut guard = self.h2.lock();
-        guard.connecting = guard.connecting.saturating_sub(1);
-        if guard
-            .connections
-            .iter()
-            .any(|current| Arc::ptr_eq(current, &connection))
-        {
-            self.h2_ready.notify_waiters();
-            return;
+        guard.connecting -= 1;
+        if let Some(connection) = connection {
+            guard.connections.push(connection);
         }
-        guard.connections.push(connection);
-        self.h2_ready.notify_waiters();
-    }
-
-    fn release_h2_connection_reservation(&self) {
-        let mut guard = self.h2.lock();
-        guard.connecting = guard.connecting.saturating_sub(1);
-        self.h2_ready.notify_waiters();
+        drop(guard);
+        self.changed.notify_waiters();
     }
 
     pub(crate) fn remove_h2_connection(&self, connection: &Arc<SharedTlsH2OriginConnection>) {
@@ -150,7 +121,7 @@ impl HttpsOriginSlot {
         guard
             .connections
             .retain(|current| !Arc::ptr_eq(current, connection));
-        self.h2_ready.notify_waiters();
+        self.changed.notify_waiters();
     }
 }
 
@@ -244,7 +215,7 @@ impl PlainHttpOriginSlot {
 impl<'a> H2ConnectionReservation<'a> {
     pub(crate) fn complete(mut self, connection: Arc<SharedTlsH2OriginConnection>) {
         if let Some(slot) = self.slot.take() {
-            slot.add_h2_connection(connection);
+            slot.finish_reservation(Some(connection));
         }
     }
 }
@@ -252,7 +223,7 @@ impl<'a> H2ConnectionReservation<'a> {
 impl Drop for H2ConnectionReservation<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
-            slot.release_h2_connection_reservation();
+            slot.finish_reservation(None);
         }
     }
 }

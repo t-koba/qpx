@@ -76,7 +76,9 @@
   lifetimes can be bounded, including pooled HTTP/3 extended CONNECT sessions.
   Busy HTTP/3 pools now wake waiting requests when any matching connection frees capacity.
   HTTP/1 connections opened on retry get their full lifetime.
-  Before reusing an idle origin connection, qpx checks for closure or unexpected data.
+  Before reusing an idle HTTP/1 origin connection, qpx checks for closure or unexpected data.
+  Concurrent HTTPS requests share the first TLS negotiation and can reuse an HTTP/1
+  connection returned while they wait.
 - The QUIC socket broker preserves destination addresses and congestion marks
   across upgrades, separates coalesced datagrams before routing and drops oversized
   packets instead of truncating them. It queues packet-sized buffers and waits for

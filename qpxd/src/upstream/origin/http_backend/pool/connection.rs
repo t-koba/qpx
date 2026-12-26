@@ -104,21 +104,6 @@ impl SharedTlsH2OriginConnection {
             created_at: Instant::now(),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn with_created_at(
-        sender: SharedOriginH2Sender,
-        upstream_cert: UpstreamCertificateInfo,
-        inflight_streams: Arc<AtomicUsize>,
-        created_at: Instant,
-    ) -> Self {
-        Self {
-            sender,
-            upstream_cert,
-            inflight_streams,
-            created_at,
-        }
-    }
 }
 
 pub(crate) enum HttpsConnectionAcquisition {

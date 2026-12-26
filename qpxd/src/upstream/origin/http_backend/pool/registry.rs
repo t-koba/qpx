@@ -170,7 +170,7 @@ impl DirectOriginPools {
             max_http1_idle: self.http1_max_idle_per_origin.clone(),
             max_connection_age: self.max_connection_age.clone(),
             h2: Mutex::new(H2PoolState::default()),
-            h2_ready: Arc::new(Notify::new()),
+            changed: Notify::new(),
             h2_rr: AtomicUsize::new(0),
         })
     }
