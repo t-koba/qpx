@@ -571,3 +571,159 @@ async fn prepared_revalidation_head_sends_no_stale_cl_on_wire() {
         "stale Content-Length reached the wire: {wire:?}"
     );
 }
+
+// Distinct Vary selectors prove that the POST invalidates the old GET instead
+// of merely replacing a cache entry that happens to share its selector.
+#[tokio::test]
+async fn successful_cacheable_post_invalidates_old_get_before_seeding_new_variant() {
+    let timeout = Duration::from_secs(5);
+    let (writes, mut written) = mpsc::unbounded_channel();
+    let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
+        objects: Mutex::default(),
+        writes,
+    });
+    let backends = HashMap::from([("test".into(), backend)]);
+    let policy: CachePolicyConfig =
+        serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
+    let admission = CacheWritebackAdmission::with_default_capacity();
+    let get_request = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("http://example.test/post-cache")
+            .header("accept-language", "en")
+            .body(())
+            .unwrap(),
+    );
+    let get_key = CacheRequestKey::for_lookup(&get_request, "http")
+        .unwrap()
+        .unwrap();
+    let old = cache::maybe_store_at(
+        &get_request,
+        &get_key,
+        &policy,
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=60")
+                .header("vary", "accept-language")
+                .body(Body::from("old"))
+                .unwrap(),
+        ),
+        qpx_http::now_millis(),
+        cache::CacheStoreContext {
+            timing: cache::CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: timeout,
+                request_collapse_guard: None,
+            },
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    to_bytes(old.into_head_and_body().1).await.unwrap();
+    let index_key = format!("idx:{}", get_key.primary_hash());
+    tokio::time::timeout(timeout, async {
+        while written.recv().await.as_deref() != Some(index_key.as_str()) {}
+    })
+    .await
+    .expect("old GET response was published");
+
+    let post_request = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(http::Method::POST)
+            .uri("http://example.test/post-cache")
+            .header("accept-encoding", "gzip")
+            .body(())
+            .unwrap(),
+    );
+    let post_key = CacheRequestKey::for_target(&post_request, "http")
+        .unwrap()
+        .unwrap();
+    let response = process_upstream_response_for_cache(
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=60")
+                .header("content-location", "/post-cache")
+                .header("vary", "accept-encoding")
+                .body(Body::from("new"))
+                .unwrap(),
+        ),
+        CacheWritebackContext {
+            request_snapshot: &post_request,
+            response_receipt: Some(CacheResponseReceipt::capture(Instant::now())),
+            cache_target_key: Some(&post_key),
+            cache_lookup_key: Some(&post_key),
+            cache_policy: Some(&policy),
+            revalidation_state: None,
+            request_collapse_guard: None,
+            body_read_timeout: timeout,
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        to_bytes(response.into_head_and_body().1).await.unwrap(),
+        "new"
+    );
+    tokio::time::timeout(timeout, async {
+        while written.recv().await.as_deref() != Some(index_key.as_str()) {}
+    })
+    .await
+    .expect("POST response seeded the GET cache");
+
+    let revalidations = Arc::new(cache::InFlightRevalidations::with_default_shards());
+    let stale_variant_request = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("http://example.test/post-cache")
+            .header("accept-language", "en")
+            .header("accept-encoding", "br")
+            .header("cache-control", "only-if-cached")
+            .body(())
+            .unwrap(),
+    );
+    let stale_variant_key = CacheRequestKey::for_lookup(&stale_variant_request, "http")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        cache::lookup(
+            &stale_variant_request,
+            &stale_variant_key,
+            &policy,
+            &backends,
+            &revalidations,
+        )
+        .await
+        .unwrap(),
+        LookupOutcome::OnlyIfCachedMiss
+    ));
+
+    let seeded_variant_request = OwnerRequest::from_http(
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri("http://example.test/post-cache")
+            .header("accept-language", "en")
+            .header("accept-encoding", "gzip")
+            .header("cache-control", "only-if-cached")
+            .body(())
+            .unwrap(),
+    );
+    let seeded_variant_key = CacheRequestKey::for_lookup(&seeded_variant_request, "http")
+        .unwrap()
+        .unwrap();
+    let LookupOutcome::Hit(hit) = cache::lookup(
+        &seeded_variant_request,
+        &seeded_variant_key,
+        &policy,
+        &backends,
+        &revalidations,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected the new POST representation to seed GET");
+    };
+    assert_eq!(to_bytes(hit.into_head_and_body().1).await.unwrap(), "new");
+}
