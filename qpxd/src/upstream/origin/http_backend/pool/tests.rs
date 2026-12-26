@@ -18,7 +18,6 @@ fn test_https_origin_slot() -> HttpsOriginSlot {
         max_connection_age: Arc::new(AtomicU64::new(MAX_CONNECTION_AGE_UNSET_MILLIS)),
         h2: Mutex::new(H2PoolState::default()),
         changed: Notify::new(),
-        h2_rr: AtomicUsize::new(0),
     }
 }
 
@@ -308,7 +307,16 @@ async fn checkout_scales_out_at_peer_limit_and_reuses_at_pool_limit() -> Result<
         assert!(Arc::ptr_eq(&reuse(&slot).await, &next));
         next.inflight_streams.store(64, Ordering::Relaxed);
     }
-    assert!(!Arc::ptr_eq(&reuse(&slot).await, &first));
+    // At capacity the equally ranked 64-stream connections share checkouts.
+    let selected = reuse(&slot).await;
+    assert!(!Arc::ptr_eq(&selected, &first));
+    let mut rotated = false;
+    for _ in 1..MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
+        let next = reuse(&slot).await;
+        assert!(!Arc::ptr_eq(&next, &first));
+        rotated |= !Arc::ptr_eq(&next, &selected);
+    }
+    assert!(rotated);
     Ok(())
 }
 

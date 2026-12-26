@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use parking_lot::Mutex;
+use smallvec::SmallVec;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -26,9 +27,12 @@ pub(crate) struct PlainHttpOriginSlot {
     pub(crate) active: Arc<Semaphore>,
 }
 
+type H2Connections =
+    SmallVec<[Arc<SharedTlsH2OriginConnection>; MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN]>;
+
 #[derive(Default)]
 pub(crate) struct H2PoolState {
-    pub(super) connections: Vec<Arc<SharedTlsH2OriginConnection>>,
+    connections: H2Connections,
     pub(super) connecting: usize,
 }
 
@@ -39,7 +43,6 @@ pub(crate) struct HttpsOriginSlot {
     pub(crate) max_connection_age: Arc<AtomicU64>,
     pub(crate) h2: Mutex<H2PoolState>,
     pub(crate) changed: Notify,
-    pub(crate) h2_rr: AtomicUsize,
 }
 
 pub(crate) struct H2ConnectionReservation<'a> {
@@ -78,14 +81,19 @@ impl HttpsOriginSlot {
         self.changed.notify_one();
     }
 
-    pub(super) fn h2_snapshot(&self) -> Vec<Arc<SharedTlsH2OriginConnection>> {
+    pub(super) fn h2_snapshot(&self) -> H2Connections {
         let mut guard = self.h2.lock();
         if let Some(age) = self.max_connection_age() {
             guard
                 .connections
                 .retain(|shared| shared.created_at.elapsed() < age);
         }
-        guard.connections.clone()
+        let snapshot = guard.connections.clone();
+        // Equal-ranked senders take turns leading the next checkout.
+        if guard.connections.len() > 1 {
+            guard.connections.rotate_left(1);
+        }
+        snapshot
     }
 
     pub(super) fn try_reserve_h2_connection(

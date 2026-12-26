@@ -143,7 +143,6 @@ impl DirectOriginPools {
                 max_connection_age: self.max_connection_age.clone(),
                 h2: Mutex::new(H2PoolState::default()),
                 changed: Notify::new(),
-                h2_rr: AtomicUsize::new(0),
             },
         )
     }

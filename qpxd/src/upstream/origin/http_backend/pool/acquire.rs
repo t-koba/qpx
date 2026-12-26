@@ -39,14 +39,9 @@ impl H2Candidate {
 }
 
 async fn select_h2_sender(slot: &HttpsOriginSlot, upstream: &str) -> Option<H2Candidate> {
-    let mut snapshot = slot.h2_snapshot();
-    let len = snapshot.len();
-    if len > 1 {
-        snapshot.rotate_left(slot.h2_rr.fetch_add(1, Ordering::Relaxed) % len);
-    }
     let mut best = None;
     let mut best_rank = None;
-    for shared in snapshot {
+    for shared in slot.h2_snapshot() {
         // A cloned h2 sender has no pending stream. Readiness checks the
         // connection, not peer capacity; use the peer limit for scale-out.
         let ready = match shared.sender.clone().ready().await {

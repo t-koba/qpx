@@ -18,7 +18,8 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
-  Reusing an HTTP/3 connection no longer checks unrelated origins in the pool.
+  HTTP/3 connection reuse skips checks on unrelated origins, and HTTP/2 reuse
+  avoids allocating a sender list for each request.
   Automatic HTTP/3 requests identify the alternative with `Alt-Used`. On a 421
   response, qpx forgets that alternative and retries over HTTPS. It ignores
   Alt-Svc advertisements in 421 responses.
