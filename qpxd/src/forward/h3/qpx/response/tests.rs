@@ -2,7 +2,6 @@ use crate::forward::h3::connect::{
     finalize_h3_connect_head_response, finalize_h3_connect_response,
 };
 use crate::forward::h3::qpx::response::*;
-use crate::http3::codec::http_headers_to_h1;
 #[cfg(feature = "mitm")]
 use http::{Method, Response};
 use qpx_core::config::HeaderControl;
@@ -185,8 +184,7 @@ async fn qpx_connect_error_owner_preserves_import_and_finalized_output() {
             .status(standard_head.status())
             .body(())
             .expect("standard H3 response head");
-        *expected_head.headers_mut() =
-            http_headers_to_h1(standard_head.headers()).expect("convert standard H3 headers");
+        *expected_head.headers_mut() = standard_head.headers().clone();
         assert_eq!(actual_head.status(), expected_head.status());
         assert_eq!(actual_head.version(), expected_head.version());
         assert_eq!(actual_head.version(), http::Version::HTTP_11);

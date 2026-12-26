@@ -2,15 +2,27 @@ use super::sanitize_interim_response_for_h3;
 use super::{H3_MAX_HEADER_COUNT, prepare_h3_response_head};
 
 #[test]
-fn h3_header_export_preserves_duplicate_bytes_and_sensitivity() {
-    let mut source = http::HeaderMap::new();
-    let mut first = http::HeaderValue::from_bytes(b"opaque-\xff").unwrap();
+fn h3_response_head_preserves_duplicate_bytes_and_sensitivity() {
+    let mut response = ::http::Response::builder()
+        .status(::http::StatusCode::OK)
+        .body(())
+        .expect("response");
+    let mut first = ::http::HeaderValue::from_bytes(b"opaque-\xff").unwrap();
     first.set_sensitive(true);
-    source.append("set-cookie", first);
-    source.append("set-cookie", http::HeaderValue::from_static("second=value"));
+    response.headers_mut().append("set-cookie", first);
+    response.headers_mut().append(
+        "set-cookie",
+        ::http::HeaderValue::from_static("second=value"),
+    );
 
-    let converted = super::http_headers_to_h1(&source).expect("convert H3 headers");
-    let values: Vec<_> = converted.get_all("set-cookie").iter().collect();
+    let (parts, _) = response.into_parts();
+    let prepared = prepare_h3_response_head(&parts, &::http::Method::GET).expect("prepare head");
+    let values: Vec<_> = prepared
+        .head
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .collect();
     assert_eq!(values.len(), 2);
     assert_eq!(values[0].as_bytes(), b"opaque-\xff");
     assert!(values[0].is_sensitive());

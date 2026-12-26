@@ -99,7 +99,7 @@ pub(super) fn build_h3_connect_success_head(
     let status = validate_http_status_class(response.status(), status_context)?;
     let response = response.into_http_for_codec()?;
     let mut out = http::Response::builder().status(status).body(())?;
-    *out.headers_mut() = crate::http3::codec::http_headers_to_h1(response.headers())?;
+    *out.headers_mut() = response.headers().clone();
     Ok(out)
 }
 
@@ -149,7 +149,7 @@ pub(super) fn finalize_h3_connect_head_response(
     let status = validate_http_status_class(downstream.status(), status_context)?;
     let downstream = downstream.map_body(|_| ()).into_http_for_library();
     let mut out = http::Response::builder().status(status).body(())?;
-    *out.headers_mut() = crate::http3::codec::http_headers_to_h1(downstream.headers())?;
+    *out.headers_mut() = downstream.headers().clone();
     Ok(out)
 }
 
@@ -378,7 +378,7 @@ requests: { quota: { interval_secs: 60, amount: 1 } }",
 #[cfg(all(test, feature = "http3"))]
 mod head_response_tests {
     use super::{finalize_h3_connect_head_response, finalize_h3_connect_response};
-    use crate::http3::codec::{h1_headers_to_http, http_headers_to_h1};
+    use crate::http3::codec::h1_headers_to_http;
     use http::{HeaderValue, Response, StatusCode, header::CONTENT_LENGTH};
     use qpx_core::{config::HeaderControl, rules::CompiledHeaderControl};
     use qpx_http::body::Body;
@@ -446,8 +446,7 @@ mod head_response_tests {
                 h1_headers_to_http(upstream.headers()).expect("convert upstream H3 headers");
             let expected = finalize_h3_connect_response("qpx-test", standard, Some(&control));
             let expected_status = expected.status();
-            let expected_headers =
-                http_headers_to_h1(expected.headers()).expect("convert finalized headers for H3");
+            let expected_headers = expected.headers().clone();
 
             let actual = finalize_h3_connect_head_response(
                 upstream,

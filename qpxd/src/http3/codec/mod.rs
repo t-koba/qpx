@@ -32,20 +32,6 @@ pub(crate) fn h1_headers_to_http(src: &::http::HeaderMap) -> Result<http::Header
     Ok(headers)
 }
 
-pub(crate) fn http_headers_to_h1(src: &http::HeaderMap) -> Result<::http::HeaderMap> {
-    let mut headers = ::http::HeaderMap::new();
-    for (name, value) in src {
-        let name = ::http::header::HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(|e| anyhow!("invalid header name for HTTP/3 message: {e}"))?;
-        let sensitive = value.is_sensitive();
-        let mut value = ::http::HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|e| anyhow!("invalid header value for HTTP/3 message: {e}"))?;
-        value.set_sensitive(sensitive);
-        headers.append(name, value);
-    }
-    Ok(headers)
-}
-
 pub(crate) fn sanitize_interim_response_for_h3(
     head: crate::upstream::raw_http1::InterimResponseHead,
 ) -> Result<Http1Response<()>> {
@@ -149,7 +135,7 @@ pub(crate) fn prepare_h3_response_head(
     };
 
     let mut out = Http1Response::builder().status(status).body(())?;
-    *out.headers_mut() = http_headers_to_h1(&headers)?;
+    *out.headers_mut() = headers;
     Ok(PreparedH3ResponseHead {
         head: out,
         body_allowed: !no_body,
