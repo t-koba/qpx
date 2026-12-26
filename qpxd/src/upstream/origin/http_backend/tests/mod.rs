@@ -248,10 +248,11 @@ mod plain_http1;
 async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recording() -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let response = || Http1ResponseWithInterim {
+    let response = |status: u16| Http1ResponseWithInterim {
         interim: Vec::new(),
         response: OwnerResponse::from_http(
             http::Response::builder()
+                .status(status)
                 .header("cache-control", "public, max-age=300")
                 .header("age", "7")
                 .header("alt-svc", r#"h3=":443"; ma=600"#)
@@ -268,7 +269,7 @@ async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recordi
     // sampled before the recorder runs.
     let invoked = AtomicBool::new(false);
     let (_, receipt) = complete_http_response(
-        response(),
+        response(200),
         &OriginEndpoint::direct("https://example.test"),
         None,
         Some(started),
@@ -288,23 +289,25 @@ async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recordi
     assert!(invoked.load(Ordering::SeqCst));
     assert!(receipt.is_some());
 
-    // Plain HTTP and custom-trust HTTPS origins must skip Alt-Svc recording
+    // 421 responses, plain HTTP and custom-trust HTTPS origins must skip Alt-Svc recording
     // and still produce the cache receipt.
     let trust_config = qpx_core::config::UpstreamTlsTrustConfig {
         pin_sha256: vec!["deadbeef".to_owned()],
         ..Default::default()
     };
     let trust = CompiledUpstreamTlsTrust::from_config(Some(&trust_config))?.expect("custom trust");
-    for (origin, trust) in [
-        (OriginEndpoint::direct("http://example.test"), None),
+    for (origin, trust, status) in [
+        (OriginEndpoint::direct("https://example.test"), None, 421),
+        (OriginEndpoint::direct("http://example.test"), None, 200),
         (
             OriginEndpoint::direct("https://example.test"),
             Some(trust.as_ref()),
+            200,
         ),
     ] {
         let invoked = AtomicBool::new(false);
         let (_, receipt) = complete_http_response(
-            response(),
+            response(status),
             &origin,
             trust,
             Some(started),

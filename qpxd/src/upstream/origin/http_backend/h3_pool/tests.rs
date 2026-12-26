@@ -337,7 +337,6 @@ fn alt_svc_headers(values: &[&str]) -> http::HeaderMap {
 #[tokio::test]
 async fn alt_svc_withdrawn_h3_replaces_seeded_route() {
     let origin = alt_svc_test_origin("withdrawn-replaces");
-    forget_alt_svc_h3_endpoint(&origin).await;
 
     record_h3_alt_svc(&origin, &alt_svc_headers(&[r#"h3=":8443"; ma=600"#])).await;
     assert!(
@@ -405,8 +404,6 @@ async fn alt_svc_withdrawn_h3_replaces_seeded_route() {
             .expect("clear clears")
             .is_none()
     );
-
-    forget_alt_svc_h3_endpoint(&origin).await;
 }
 
 #[tokio::test]
@@ -427,13 +424,12 @@ async fn pinned_origins_do_not_share_alt_svc_routes() {
         record_h3_alt_svc(&pinned, &alt_svc_headers(&["clear"])).await;
         assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_some());
     }
-    forget_alt_svc_h3_endpoint(&origin).await;
+    record_h3_alt_svc(&origin, &alt_svc_headers(&["clear"])).await;
 }
 
 #[tokio::test]
 async fn alt_svc_usable_h3_wins_within_mixed_field() {
     let origin = alt_svc_test_origin("mixed-field-wins");
-    forget_alt_svc_h3_endpoint(&origin).await;
 
     // The first usable cross-host alternative is retained.
     record_h3_alt_svc(
@@ -451,20 +447,17 @@ async fn alt_svc_usable_h3_wins_within_mixed_field() {
     );
 
     // Leading expired entry must not hide a later usable entry.
-    forget_alt_svc_h3_endpoint(&origin).await;
     record_h3_alt_svc(
         &origin,
         &alt_svc_headers(&[r#"h3=":443"; ma=0, h3=":8443"; ma=60"#]),
     )
     .await;
-    assert!(
-        cached_alt_svc_h3_endpoint(&origin)
-            .await
-            .expect("expired-first")
-            .is_some()
-    );
-
-    forget_alt_svc_h3_endpoint(&origin).await;
+    // A late 421 for other.example must not evict the new hostless alternative.
+    forget_alt_svc_h3_endpoint(&cached).await;
+    let newer = cached_alt_svc_h3_endpoint(&origin).await.unwrap().unwrap();
+    assert_eq!(newer.connect_parts(443).unwrap().1, 8443);
+    forget_alt_svc_h3_endpoint(&newer).await;
+    assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 }
 
 #[test]
@@ -554,7 +547,6 @@ fn alt_svc_headers_with_age(
 async fn alt_svc_aged_response_declines_expired_h3() {
     use std::time::SystemTime;
     let origin = alt_svc_test_origin("aged-declines");
-    forget_alt_svc_h3_endpoint(&origin).await;
 
     // Seed a usable route first.
     record_h3_alt_svc(&origin, &alt_svc_headers(&[r#"h3=":8443"; ma=600"#])).await;
@@ -642,7 +634,7 @@ async fn alt_svc_aged_response_declines_expired_h3() {
             .is_none()
     );
 
-    forget_alt_svc_h3_endpoint(&origin).await;
+    record_h3_alt_svc(&origin, &alt_svc_headers(&["clear"])).await;
 }
 
 #[tokio::test]
@@ -754,10 +746,15 @@ mod e2e {
 
         async fn handle_request(
             &self,
-            _request: H3Request,
+            request: H3Request,
             conn: ConnectionInfo,
             mut stream: RequestStream,
         ) -> H3Result<()> {
+            let name = qpx_core::http_message::OrdinaryHeaderName::try_from("alt-used").unwrap();
+            assert_eq!(
+                request.head.headers().get(&name).unwrap().to_str().unwrap(),
+                format!("127.0.0.1:{}", conn.dst_port)
+            );
             let _ = self.0.send(conn.tls_sni.map(|name| name.to_string()));
             let response = http::Response::builder()
                 .status(http::StatusCode::OK)
@@ -864,7 +861,6 @@ mod e2e {
         let origin_name = origin.tls_server_name()?;
         let (connect_host, connect_port) = direct.connect_parts(443)?;
         let advertisement = format!(r#"h3="{connect_host}:{connect_port}"; ma=60"#);
-        forget_alt_svc_h3_endpoint(&origin).await;
         record_h3_alt_svc(&origin, &super::alt_svc_headers(&[advertisement.as_str()])).await;
         let discovered = cached_alt_svc_h3_endpoint(&origin)
             .await?
@@ -879,6 +875,7 @@ mod e2e {
         let mut request = OwnerRequest::new(Body::from(Bytes::new()));
         *request.method_mut() = hyper::Method::GET;
         *request.uri_mut() = "/sni".parse()?;
+        let request = alt_svc_request(&request, &discovered)?;
         let proxied = timeout(
             TEST_TIMEOUT,
             proxy_h3_origin(
@@ -901,7 +898,8 @@ mod e2e {
             .ok_or_else(|| anyhow!("test H3 server closed before observing SNI"))?;
         assert_eq!(observed_sni.as_deref(), Some(origin_name.as_str()));
 
-        forget_alt_svc_h3_endpoint(&origin).await;
+        forget_alt_svc_h3_endpoint(&discovered).await;
+        assert!(cached_alt_svc_h3_endpoint(&origin).await?.is_none());
         drop(pool);
         server.await??;
         Ok(())

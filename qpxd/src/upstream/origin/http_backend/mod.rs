@@ -231,6 +231,7 @@ pub(crate) async fn complete_http_response(
     if origin_scheme(origin)
         .is_ok_and(|scheme| matches!(scheme, OriginScheme::Https | OriginScheme::Wss))
         && trust.is_none()
+        && proxied.response.status() != http::StatusCode::MISDIRECTED_REQUEST
     {
         // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
         record_h3_alt_svc(proxied.response.headers()).await;
@@ -353,7 +354,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
         && h3_pool::request_can_use_alt_svc_h3(&req)
         && let Some(h3_origin) = h3_pool::cached_alt_svc_h3_endpoint(origin).await?
     {
-        let h3_req = h3_pool::clone_empty_body_request(&req)?;
+        let h3_req = h3_pool::alt_svc_request(&req, &h3_origin)?;
         match h3_pool::proxy_h3_origin(
             &pools.h3_origin,
             h3_req,
@@ -365,12 +366,15 @@ async fn proxy_https_with_options_with_response_body_timeout(
         )
         .await
         {
-            Ok(proxied) => return Ok(proxied),
+            Ok(proxied) if proxied.response.status() != http::StatusCode::MISDIRECTED_REQUEST => {
+                return Ok(proxied);
+            }
+            Ok(_) => {} // RFC 7838 §6: discard the 421, including its advertisements.
             Err(err) => {
-                h3_pool::forget_alt_svc_h3_endpoint(origin).await;
-                warn!(error = ?err, "Alt-Svc HTTP/3 upstream attempt failed; falling back to HTTPS");
+                warn!(error = ?err, "Alt-Svc HTTP/3 upstream attempt failed; falling back to HTTPS")
             }
         }
+        h3_pool::forget_alt_svc_h3_endpoint(&h3_origin).await;
     }
 
     let default_port = origin.default_port_hint();

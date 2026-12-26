@@ -2,6 +2,9 @@
 
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
+  Automatic HTTP/3 requests identify the alternative with `Alt-Used`. On a 421
+  response, qpx forgets that alternative and retries over HTTPS. It ignores
+  Alt-Svc advertisements in 421 responses.
   Address-pinned subrequests ignore Alt-Svc and reuse connections only for matching address lists.
   Explicit and Alt-Svc HTTP/3 origins honor the response body idle timeout both within
   and between frames. Cancelling an attempt or dropping its response resets any unfinished upload

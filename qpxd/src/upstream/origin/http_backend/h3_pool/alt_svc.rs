@@ -151,10 +151,26 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
 }
 
 pub(in crate::upstream::origin::http_backend) async fn forget_alt_svc_h3_endpoint(
-    origin: &OriginEndpoint,
+    selected: &OriginEndpoint,
 ) {
-    if let Ok(Some(key)) = alt_svc_cache_key(origin) {
-        H3_ALT_SVC_CACHE.remove(&key).await;
+    let (Ok(Some(key)), Ok((host, port)), Ok((logical, _))) = (
+        alt_svc_cache_key(selected),
+        selected.connect_parts(443),
+        selected.logical_parts(443),
+    ) else {
+        return;
+    };
+    // Another response may already have advertised a different alternative.
+    let mut cache = H3_ALT_SVC_CACHE.shards.lock(&key).await;
+    if cache.get(&key).is_some_and(|entry| {
+        entry.connect_port == port
+            && entry
+                .connect_host
+                .as_deref()
+                .unwrap_or(&logical)
+                .eq_ignore_ascii_case(&host)
+    }) {
+        cache.remove(&key);
     }
 }
 

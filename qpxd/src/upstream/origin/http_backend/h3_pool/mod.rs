@@ -300,12 +300,20 @@ pub(super) async fn proxy_h3_origin(
     })
 }
 
-pub(super) fn clone_empty_body_request(req: &OwnerRequest<Body>) -> Result<OwnerRequest<Body>> {
+pub(super) fn alt_svc_request(
+    req: &OwnerRequest<Body>,
+    alternative: &OriginEndpoint,
+) -> Result<OwnerRequest<Body>> {
     let mut out = OwnerRequest::new(Body::empty());
     *out.method_mut() = req.method().clone();
     *out.uri_mut() = req.uri().clone();
     *out.version_mut() = req.version();
     *out.headers_mut() = req.headers().clone();
+    let authority = alternative.connect_authority_ref(443)?;
+    out.headers_mut().insert(
+        qpx_core::http_message::OrdinaryHeaderName::try_from("alt-used")?,
+        http::HeaderValue::from_str(&authority)?,
+    );
     *out.extensions_mut() = req.extensions().clone();
     Ok(out)
 }
