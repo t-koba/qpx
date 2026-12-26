@@ -6,7 +6,7 @@ use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
     ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS,
-    H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
+    H3_REQUEST_INCOMPLETE, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
     SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
     SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
     close_quic_connection, parse_priority_fields,
@@ -151,7 +151,11 @@ pub(super) async fn decode_request_for_admission(
         };
         let Some(frame_type) = frame_type else {
             ensure_processing_permit!();
-            send.finish()?;
+            // The receive direction has already ended cleanly, so only reset
+            // our response direction with the request-incomplete code.
+            let code = quinn::VarInt::from_u64(H3_REQUEST_INCOMPLETE)
+                .map_err(|_| anyhow!("invalid HTTP/3 application error"))?;
+            send.reset(code)?;
             return Ok(DecodeOutcome::Complete);
         };
         if let Err(close) = crate::protocol::validate_message_stream_frame(

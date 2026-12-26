@@ -22,7 +22,7 @@
   upstreams, so a stray zero length no longer cuts off tunnel data.
   Failed CONNECT responses still enforce it. Invalid HTTP/3 frame sequences,
   including trailers on established tunnels, now close the connection.
-  HTTP/3 also detects a clean stream end partway through a frame header and rejects 101 responses.
+  HTTP/3 detects a clean stream end partway through a frame header, rejects 101 responses, and reports request streams that end before initial headers as incomplete.
   HTTP/3 preserves the representation length on 304 responses without sending a body.
   HTTP/3 avoids extra header copies when receiving and streaming responses.
   HTTP/2 and HTTP/3 preserve empty leading fields when joining split `Cookie` values.

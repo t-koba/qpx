@@ -681,6 +681,27 @@ async fn data_before_request_headers_closes_connection_with_h3_frame_unexpected(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_fin_before_initial_headers_resets_with_h3_request_incomplete() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(ExtendedEchoHandler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send.finish()?;
+    match timeout(TEST_TIMEOUT, recv.read_chunk(usize::MAX, true)).await? {
+        Err(quinn::ReadError::Reset(code)) => {
+            assert_eq!(u64::from(code), H3_REQUEST_INCOMPLETE);
+        }
+        other => {
+            return Err(anyhow!(
+                "expected H3_REQUEST_INCOMPLETE reset, got {other:?}"
+            ));
+        }
+    }
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn extended_connect_is_rejected_when_server_setting_disabled() -> Result<()> {
     let (addr, client_config, server_task) = start_server(ExtendedConnectDisabledHandler).await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
