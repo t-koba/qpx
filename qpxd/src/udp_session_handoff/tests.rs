@@ -34,7 +34,7 @@ fn udp_session_handoff_round_trip_restores_connected_sockets() {
                 session_id: 7,
                 upstream_local_addr: transparent_socket.local_addr().expect("local"),
                 upstream_peer_addr: transparent_socket.peer_addr().expect("peer"),
-                socket: duplicate_std_udp_socket_for_test(&transparent_socket),
+                socket: transparent_socket,
                 client_addr: "127.0.0.1:39001".parse().expect("client"),
                 target_key: "example.com:443".to_string(),
                 last_seen_ms: 37,
@@ -83,10 +83,6 @@ fn udp_session_handoff_round_trip_restores_connected_sockets() {
     );
     assert!(restored.is_empty());
     let _ = fs::remove_file(handoff.cleanup_path);
-}
-
-fn duplicate_std_udp_socket_for_test(socket: &std::net::UdpSocket) -> std::net::UdpSocket {
-    crate::udp_socket_handoff::duplicate_std_udp_socket(socket).expect("duplicate socket")
 }
 
 #[test]

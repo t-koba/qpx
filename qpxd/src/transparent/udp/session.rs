@@ -6,8 +6,10 @@ use crate::relay_task::RelayTask;
 #[cfg(test)]
 use std::collections::HashMap;
 use std::net::SocketAddr;
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
 use tokio::net::UdpSocket;
 
 mod index;
@@ -19,7 +21,7 @@ pub(super) use crate::http3::quic_packet::QuicConnectionId;
 pub(super) use crate::http3::quic_packet::parse_quic_long_header;
 
 pub(super) struct TransparentUdpSession {
-    pub(super) socket: Arc<UdpSocket>,
+    pub(super) socket: UdpSocket,
     client_addr: StdMutex<SocketAddr>,
     pub(super) target_key: String,
     pub(super) matched_rule: Option<String>,
@@ -33,7 +35,7 @@ pub(super) struct TransparentUdpSession {
 }
 
 pub(super) struct TransparentUdpSessionInit {
-    pub(super) socket: Arc<UdpSocket>,
+    pub(super) socket: UdpSocket,
     pub(super) client_addr: SocketAddr,
     pub(super) target_key: String,
     pub(super) matched_rule: Option<String>,

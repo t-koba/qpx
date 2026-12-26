@@ -118,7 +118,7 @@ fn test_quic_long_header() -> Vec<u8> {
 
 #[tokio::test]
 async fn cid_lookup_does_not_migrate_transparent_quic_session() {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
     let original = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41001);
     let limits = AppliedRateLimits::default();
     let ctx = RateLimitContext::default();
@@ -157,7 +157,7 @@ async fn cid_lookup_does_not_migrate_transparent_quic_session() {
 
 #[tokio::test]
 async fn transparent_session_index_maintenance_paths() {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
     let client = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42001);
     let updated = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42002);
     let permits = AppliedRateLimits::default()
@@ -188,7 +188,7 @@ async fn transparent_session_index_maintenance_paths() {
     );
     assert_eq!(index.evict_expired(1_000, 1).len(), 1);
 
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
     let permits = AppliedRateLimits::default()
         .acquire_concurrency(&RateLimitContext::default())
         .expect("permits");
@@ -211,14 +211,17 @@ async fn transparent_session_index_maintenance_paths() {
 #[tokio::test(start_paused = true)]
 async fn upstream_receive_timeout_keeps_recently_active_client_session() {
     let listener_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("listener"));
-    let upstream_socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("upstream"));
+    let listen = listener_socket.local_addr().unwrap();
+    let upstream_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    upstream_socket.connect(listen).await.unwrap();
+    let local = upstream_socket.local_addr().unwrap();
     let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42001);
     let permits = AppliedRateLimits::default()
         .acquire_concurrency(&RateLimitContext::default())
         .expect("permits");
     let run_started = Instant::now();
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
-        socket: upstream_socket.clone(),
+        socket: upstream_socket,
         client_addr,
         target_key: "198.51.100.7:443".to_string(),
         matched_rule: None,
@@ -238,7 +241,6 @@ async fn upstream_receive_timeout_keeps_recently_active_client_session() {
         sessions.clone(),
         7,
         session.clone(),
-        upstream_socket,
         idle_timeout,
         run_started,
         Some(timeout_tx),
@@ -262,6 +264,22 @@ async fn upstream_receive_timeout_keeps_recently_active_client_session() {
         "recent client activity must keep the session alive"
     );
     assert!(sessions.session(7).is_some());
-    relay.abort();
-    assert!(relay.await.unwrap_err().is_cancelled());
+    session.relay_task.attach(relay);
+    drop(session);
+    let sink = Mutex::default();
+    drain_transparent_udp_sessions("edge", listen, sessions, run_started, true, &sink)
+        .await
+        .unwrap();
+    let exported = sink
+        .into_inner()
+        .unwrap()
+        .take_transparent("edge", &listen.to_string())
+        .unwrap()
+        .unwrap();
+    let [entry] = exported.sessions.as_slice() else {
+        panic!("expected a single session")
+    };
+    assert_eq!(entry.socket.local_addr().unwrap(), local);
+    assert_eq!(entry.socket.peer_addr().unwrap(), listen);
+    assert_eq!(entry.client_addr, client_addr);
 }

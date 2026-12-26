@@ -7,7 +7,6 @@ use crate::udp_session_handoff::{
     ExportedQuicConnectionId, TransparentUdpListenerRestore, TransparentUdpSessionRestore,
     UdpSessionRestoreState,
 };
-use crate::udp_socket_handoff::duplicate_tokio_udp_socket;
 use anyhow::{Context, Result, anyhow};
 use qpx_core::config::IngressEdgeConfig;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -178,8 +177,6 @@ pub(super) async fn run_transparent_udp_listener(
                         "error"
                     }
                 } else {
-                    // Even a failed first send may have started a relay whose
-                    // final index removal must not touch the next session.
                     let session_id = next_session_id;
                     next_session_id = next_session_id.wrapping_add(1);
                     match handle_new_udp_session(NewUdpSessionContext {
@@ -254,6 +251,8 @@ async fn drain_transparent_udp_sessions(
         let exported_elapsed_ms = run_started.elapsed().as_millis() as u64;
         let mut restored = Vec::with_capacity(drained.len());
         for (session_id, session) in drained {
+            let session = Arc::try_unwrap(session)
+                .map_err(|_| anyhow!("transparent UDP session still shared after drain"))?;
             restored.push(TransparentUdpSessionRestore {
                 session_id,
                 upstream_local_addr: session
@@ -264,9 +263,7 @@ async fn drain_transparent_udp_sessions(
                     .socket
                     .peer_addr()
                     .context("failed to resolve transparent UDP upstream peer addr")?,
-                socket: duplicate_tokio_udp_socket(session.socket.as_ref())?,
                 client_addr: session.current_client_addr(),
-                target_key: session.target_key.clone(),
                 last_seen_ms: session.last_seen_ms(),
                 client_cid_len: session.cid_state.client_cid_len(),
                 server_cid_len: session.cid_state.server_cid_len(),
@@ -279,9 +276,11 @@ async fn drain_transparent_udp_sessions(
                         bytes: cid.bytes,
                     })
                     .collect(),
-                matched_rule: session.matched_rule.clone(),
-                rate_limit_profile: session.rate_limit_profile.clone(),
-                rate_limit_ctx: session.rate_limit_ctx.clone(),
+                socket: session.socket.into_std()?,
+                target_key: session.target_key,
+                matched_rule: session.matched_rule,
+                rate_limit_profile: session.rate_limit_profile,
+                rate_limit_ctx: session.rate_limit_ctx,
             });
         }
         export_sink
@@ -314,10 +313,8 @@ async fn restore_transparent_udp_sessions(
             .socket
             .set_nonblocking(true)
             .context("failed to set restored transparent UDP session nonblocking")?;
-        let socket = Arc::new(
-            UdpSocket::from_std(restored.socket)
-                .context("failed to adopt restored transparent UDP session socket")?,
-        );
+        let socket = UdpSocket::from_std(restored.socket)
+            .context("failed to adopt restored transparent UDP session socket")?;
         let state = runtime.state();
         let selected_plan = state
             .plan
@@ -332,13 +329,13 @@ async fn restore_transparent_udp_sessions(
             .acquire_concurrency(&restored.rate_limit_ctx)
             .ok_or_else(|| anyhow!("failed to reacquire transparent UDP concurrency permit"))?;
         let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
-            socket: socket.clone(),
+            socket,
             client_addr: restored.client_addr,
             target_key: restored.target_key,
             matched_rule: restored.matched_rule,
             rate_limit_profile: restored.rate_limit_profile,
             seen_ms: restored.last_seen_ms,
-            limits: limits.clone(),
+            limits,
             rate_limit_ctx: restored.rate_limit_ctx,
             concurrency_permits,
         }));
@@ -362,7 +359,6 @@ async fn restore_transparent_udp_sessions(
             sessions.clone(),
             restored.session_id,
             session.clone(),
-            socket,
             idle_timeout,
             run_started,
             None,
@@ -373,13 +369,11 @@ async fn restore_transparent_udp_sessions(
     Ok(next_session_id)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn spawn_transparent_udp_relay(
     listener_socket: Arc<UdpSocket>,
     sessions: Arc<SharedSessionIndex>,
     session_id: u64,
     session: Arc<TransparentUdpSession>,
-    udp_recv: Arc<UdpSocket>,
     idle_timeout: Duration,
     run_started: Instant,
     mut timeout_observer: Option<tokio::sync::oneshot::Sender<bool>>,
@@ -387,7 +381,7 @@ fn spawn_transparent_udp_relay(
     tokio::spawn(async move {
         let mut recv_buf = vec![0u8; 65535];
         loop {
-            let n = match timeout(idle_timeout, udp_recv.recv(&mut recv_buf)).await {
+            let n = match timeout(idle_timeout, session.socket.recv(&mut recv_buf)).await {
                 Ok(Ok(n)) => n,
                 Ok(Err(_)) => break,
                 // A silent upstream is not idle if the client is still

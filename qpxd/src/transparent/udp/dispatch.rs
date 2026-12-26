@@ -246,16 +246,27 @@ pub(super) async fn handle_new_udp_session(ctx: NewUdpSessionContext<'_>) -> Res
 }
 
 async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
-    let udp = Arc::new(connect_udp_target(&input.connect_target, input.upstream_timeout).await?);
+    let udp = connect_udp_target(&input.connect_target, input.upstream_timeout).await?;
+    let Ok(delay) = apply_udp_bandwidth_controls(
+        &input.rate_limit_ctx,
+        &input.request_limits,
+        input.packet.len() as u64,
+    ) else {
+        return Ok(false);
+    };
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+    udp.send(input.packet).await?;
     let session = Arc::new(TransparentUdpSession::new(TransparentUdpSessionInit {
-        socket: udp.clone(),
+        socket: udp,
         client_addr: input.client_addr,
         target_key: input.authority,
         matched_rule: input.matched_rule.map(str::to_string),
         rate_limit_profile: input.rate_limit_profile,
         seen_ms: input.run_started.elapsed().as_millis() as u64,
-        limits: input.request_limits.clone(),
-        rate_limit_ctx: input.rate_limit_ctx.clone(),
+        limits: input.request_limits,
+        rate_limit_ctx: input.rate_limit_ctx,
         concurrency_permits: input.concurrency_permits,
     }));
     input.sessions.insert(input.session_id, session.clone());
@@ -267,37 +278,12 @@ async fn start_udp_session(input: StartUdpSessionInput<'_>) -> Result<bool> {
         input.sessions.clone(),
         input.session_id,
         session.clone(),
-        udp.clone(),
         input.idle_timeout,
         input.run_started,
         None,
     );
     session.relay_task.attach(relay_task);
-    let delay = match apply_udp_bandwidth_controls(
-        &input.rate_limit_ctx,
-        &input.request_limits,
-        input.packet.len() as u64,
-    ) {
-        Ok(delay) => delay,
-        Err(()) => {
-            cleanup_new_udp_session(&input.sessions, input.session_id);
-            return Ok(false);
-        }
-    };
-    if !delay.is_zero() {
-        tokio::time::sleep(delay).await;
-    }
-    if let Err(err) = udp.send(input.packet).await {
-        cleanup_new_udp_session(&input.sessions, input.session_id);
-        return Err(err.into());
-    }
     Ok(true)
-}
-
-fn cleanup_new_udp_session(sessions: &SharedSessionIndex, session_id: u64) {
-    if let Some(session) = sessions.remove_session(session_id) {
-        session.relay_task.abort();
-    }
 }
 
 async fn connect_udp_target(target: &ConnectTarget, timeout_dur: Duration) -> Result<UdpSocket> {
