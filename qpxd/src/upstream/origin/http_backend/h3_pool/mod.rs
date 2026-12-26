@@ -1,7 +1,6 @@
 use super::{HttpOriginOptions, OriginEndpoint, UploadTaskAbort};
 use crate::http::codec::h2::parse_declared_content_length;
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
-use crate::http3::codec::http_headers_to_h1;
 use crate::http3::quic::{
     build_h3_client_config, enforce_h3_connection_trust, extract_h3_connection_certificate_info,
     upstream_client_bind_addr,
@@ -414,21 +413,15 @@ fn prepare_h3_origin_request(
     let hyper_req = req.into_http_for_codec().map_err(|err| anyhow!("{err}"))?;
     let (parts, body) = hyper_req.into_parts();
     let declared_length = parse_declared_content_length(&parts.headers)?;
+    // The head parts are already `http` types from `into_http_for_codec`;
+    // move them typed instead of serializing and reparsing method, URI
+    // and every header field.
     let mut out = ::http::Request::builder()
-        .method(parts.method.as_str())
-        .uri(parts.uri.to_string())
+        .method(parts.method)
+        .uri(parts.uri)
         .body(())?;
-    *out.headers_mut() = http_headers_to_h1(&parts.headers)?;
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // the declaration leaves in the field's canonical form. RFC 9114
-    // section 4.1.2 makes a comma list of lengths malformed in HTTP/3, so
-    // the field the origin receives is the one the section allows.
-    if let Some(length) = declared_length {
-        out.headers_mut().insert(
-            http::header::CONTENT_LENGTH,
-            qpx_core::http_content_length::canonical_content_length_value(length),
-        );
-    }
+    *out.headers_mut() = parts.headers;
+    super::insert_canonical_content_length(out.headers_mut(), declared_length);
     Ok((out, body, declared_length))
 }
 
@@ -491,12 +484,9 @@ async fn stream_h3_request_body(
     if let Some(trailers) = trailers {
         validate_request_trailers(&trailers)
             .map_err(|err| anyhow!("invalid HTTP/3 request trailers: {err:?}"))?;
-        if let Err(err) = timeout(
-            timeout_dur,
-            req_stream.send_trailers(&http_headers_to_h1(&trailers)?),
-        )
-        .await
-        .map_err(|_| anyhow!("HTTP/3 upstream request trailers send timed out"))?
+        if let Err(err) = timeout(timeout_dur, req_stream.send_trailers(&trailers))
+            .await
+            .map_err(|_| anyhow!("HTTP/3 upstream request trailers send timed out"))?
         {
             return upload_write_failure(err);
         }

@@ -92,6 +92,22 @@ fn prepare_origin_request_head(
     Ok(req)
 }
 
+/// Write a declared length as the single canonical decimal the sender
+/// emits. RFC 9110 section 8.6 gives the field that grammar, and HTTP/2
+/// (section 8.1.1) and HTTP/3 (section 4.1.2) reject comma lists, so the
+/// declaration leaves in canonical form on both origin paths.
+pub(super) fn insert_canonical_content_length(
+    headers: &mut ::http::HeaderMap,
+    declared_length: Option<u64>,
+) {
+    if let Some(length) = declared_length {
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            qpx_core::http_content_length::canonical_content_length_value(length),
+        );
+    }
+}
+
 pub(crate) async fn proxy_http(
     pools: &crate::pool::PoolRegistry,
     req: OwnerRequest<Body>,

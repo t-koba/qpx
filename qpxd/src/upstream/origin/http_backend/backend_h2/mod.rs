@@ -1,8 +1,8 @@
 use super::response_during_upload;
 use crate::http::codec::h2::{
     H2_BODY_IDLE_TIMEOUT, InflightCounterGuard, h2_response_to_owner_with_inflight_and_timeout,
-    h2_send_pipeline_budget, handle_h2_send_result, http_uri_to_http1_uri,
-    parse_declared_content_length, recv_h2_response_with_interim, send_h2_data,
+    h2_send_pipeline_budget, handle_h2_send_result, parse_declared_content_length,
+    recv_h2_response_with_interim, send_h2_data,
 };
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use crate::upstream::raw_http1::Http1ResponseWithInterim;
@@ -65,24 +65,14 @@ pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
     let inflight = InflightCounterGuard::reserve(inflight_streams);
     let (parts, mut body) = req.into_parts();
     let declared_length = parse_declared_content_length(&parts.headers)?;
+    // The head parts are already `http` types from `into_http_for_codec`;
+    // move them typed instead of serializing and reparsing method and URI.
     let mut request = Http1Request::builder()
-        .method(parts.method.as_str())
-        .uri(http_uri_to_http1_uri(
-            &parts.uri,
-            "invalid HTTP/2 upstream URI",
-        )?)
+        .method(parts.method)
+        .uri(parts.uri)
         .body(())?;
     *request.headers_mut() = parts.headers;
-    // RFC 9110 section 8.6: the value a sender writes is one decimal, so
-    // the declaration leaves in the field's canonical form. RFC 9113
-    // section 8.1.1 makes a comma list of lengths malformed in HTTP/2, so
-    // the field the origin receives is the one the section allows.
-    if let Some(length) = declared_length {
-        request.headers_mut().insert(
-            http::header::CONTENT_LENGTH,
-            qpx_core::http_content_length::canonical_content_length_value(length),
-        );
-    }
+    super::insert_canonical_content_length(request.headers_mut(), declared_length);
     *request.version_mut() = ::http::Version::HTTP_2;
 
     let (mut response, mut send_stream) = sender.send_request(request, false)?;
