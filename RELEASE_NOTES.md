@@ -74,6 +74,7 @@
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
   answers. HTTP readiness checks now cover `h3://` endpoints over QUIC. Downstream and pooled-origin connection
   lifetimes can be bounded, including pooled HTTP/3 extended CONNECT sessions.
+  Busy HTTP/3 pools now wake waiting requests when any matching connection frees capacity.
   HTTP/1 connections opened on retry get their full lifetime.
   Before reusing an idle origin connection, qpx checks for closure or unexpected data.
 - The QUIC socket broker preserves destination addresses and congestion marks

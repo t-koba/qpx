@@ -261,21 +261,21 @@ pub(super) fn enforce_h3_body_content_length_complete(
     Ok(())
 }
 
-pub(super) struct InflightStreamGuard(Option<Arc<H3PooledConnection>>);
+pub(super) struct InflightStreamGuard(pub(super) Arc<H3PooledConnection>);
 
 impl InflightStreamGuard {
-    pub(super) fn new(pooled: Arc<H3PooledConnection>) -> Self {
-        Self(Some(pooled))
+    pub(super) fn reserve(pooled: Arc<H3PooledConnection>) -> Self {
+        pooled.inflight_streams.fetch_add(1, Ordering::Relaxed);
+        super::metrics::inflight_opened();
+        Self(pooled)
     }
 }
 
 impl Drop for InflightStreamGuard {
     fn drop(&mut self) {
-        if let Some(pooled) = self.0.take() {
-            pooled.inflight_streams.fetch_sub(1, Ordering::Relaxed);
-            super::metrics::inflight_closed();
-            pooled.inflight_below_threshold.notify_waiters();
-        }
+        self.0.inflight_streams.fetch_sub(1, Ordering::Relaxed);
+        super::metrics::inflight_closed();
+        self.0.inflight_below_threshold.notify_waiters();
     }
 }
 

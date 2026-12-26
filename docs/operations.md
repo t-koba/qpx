@@ -210,10 +210,9 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   upstream origin connection age, unset by default (pooled connections are
   reused indefinitely). A pooled connection older than the cap is dropped at
   checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3, including HTTP/3 extended
-  CONNECT sessions) so the next request dials
-  a fresh connection, while in-flight streams on it run to completion; a
-  checkout already waiting for capacity on that connection is woken at the
-  boundary and reconsidered instead of failing saturated. This is the knob
+  CONNECT sessions). In-flight streams run to completion. Saturated HTTP/3
+  checkouts retry when any eligible connection frees capacity or reaches its age
+  limit, within the original checkout deadline. This is the knob
   for periodically refreshing origin connections (e.g. after DNS changes
   move the origin); use `runtime.max_connection_duration_ms` when the goal is
   instead to redistribute downstream clients.

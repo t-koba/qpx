@@ -74,25 +74,24 @@ impl QpxH3UpstreamSessionPool {
                 if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
                     return Ok(session);
                 }
-                if entries.len() >= limits.max_connections_per_origin() {
-                    // Any retiring session frees a slot for a new connection.
-                    let wake = max_age
-                        .and_then(|age| oldest_session(entries)?.checked_add(age))
-                        .unwrap_or(deadline)
-                        .min(deadline);
-                    least_busy_qpx_h3_session(entries).map(|session| (session, wake))
-                } else {
-                    None
-                }
+                (entries.len() >= limits.max_connections_per_origin()).then(|| {
+                    entries
+                        .iter()
+                        .map(|e| (e.created_at, e.session.clone()))
+                        .collect::<Vec<_>>()
+                })
             };
-            if let Some((session, wake)) = saturated {
-                let available = session
-                    .wait_for_inflight_below(
-                        max_streams,
-                        wake.saturating_duration_since(Instant::now()),
-                    )
-                    .await;
-                if available || wake < deadline {
+            if let Some(sessions) = saturated {
+                if crate::pool::wait_for_capacity(
+                    sessions,
+                    limits.max_connection_age(),
+                    deadline,
+                    |session, duration| async move {
+                        session.wait_for_inflight_below(max_streams, duration).await
+                    },
+                )
+                .await
+                {
                     continue;
                 }
                 return Err(anyhow!(
@@ -249,12 +248,8 @@ fn evict_qpx_h3_upstream_session_if_full(
     max_keys: usize,
 ) {
     crate::pool::evict_oldest_if_full(sessions, inserting_key, max_keys, |entries| {
-        oldest_session(entries)
+        entries.iter().map(|entry| entry.created_at).min()
     });
-}
-
-fn oldest_session(entries: &[PooledQpxH3Session]) -> Option<Instant> {
-    entries.iter().map(|entry| entry.created_at).min()
 }
 
 fn least_loaded_qpx_h3_session(
@@ -264,13 +259,6 @@ fn least_loaded_qpx_h3_session(
     entries
         .iter()
         .filter(|entry| entry.session.inflight_streams() < max_inflight_streams_per_session)
-        .min_by_key(|entry| (entry.session.inflight_streams(), entry.created_at))
-        .map(|entry| entry.session.clone())
-}
-
-fn least_busy_qpx_h3_session(entries: &[PooledQpxH3Session]) -> Option<qpx_h3::ClientSession> {
-    entries
-        .iter()
         .min_by_key(|entry| (entry.session.inflight_streams(), entry.created_at))
         .map(|entry| entry.session.clone())
 }

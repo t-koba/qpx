@@ -97,68 +97,6 @@ async fn h3_prune_expired_connections_removes_aged_out_and_keeps_fresh() {
     tasks.abort_all();
 }
 
-// Needs a runtime: dummy connections are real loopback HTTP/3 sessions.
-#[tokio::test]
-async fn h3_saturated_wait_bound_is_min_of_checkout_and_age() {
-    use super::super::h3_saturated_wait_duration;
-
-    let mut tasks = JoinSet::new();
-    let fresh = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
-    let expired = dummy_h3_connection(&mut tasks, Duration::from_secs(60)).await;
-    // Created last so its age is measured against `now` below.
-    let aging = dummy_h3_connection(&mut tasks, Duration::from_millis(900)).await;
-    let now = Instant::now();
-
-    // Unset max age reduces to the remaining checkout timeout.
-    assert_eq!(
-        h3_saturated_wait_duration(&fresh, None, now + Duration::from_secs(5), now),
-        Duration::from_secs(5)
-    );
-    // A fresh connection with a generous cap waits out the checkout.
-    assert_eq!(
-        h3_saturated_wait_duration(
-            &fresh,
-            Some(Duration::from_secs(60)),
-            now + Duration::from_millis(200),
-            now,
-        ),
-        Duration::from_millis(200)
-    );
-    // A connection expiring ~100 ms from now wakes at its age boundary,
-    // not at the 5 s checkout deadline.
-    let age_remaining = (aging.created_at + Duration::from_secs(1)).saturating_duration_since(now);
-    assert!(age_remaining < Duration::from_millis(200));
-    assert_eq!(
-        h3_saturated_wait_duration(
-            &aging,
-            Some(Duration::from_secs(1)),
-            now + Duration::from_secs(5),
-            now,
-        ),
-        age_remaining
-    );
-    // An already-expired connection (or a spent checkout) waits zero.
-    assert!(
-        h3_saturated_wait_duration(
-            &expired,
-            Some(Duration::from_millis(50)),
-            now + Duration::from_secs(5),
-            now,
-        )
-        .is_zero()
-    );
-    assert!(
-        h3_saturated_wait_duration(
-            &fresh,
-            Some(Duration::from_secs(60)),
-            now - Duration::from_secs(1),
-            now,
-        )
-        .is_zero()
-    );
-    tasks.abort_all();
-}
-
 fn saturated_h3_connection(conn: &Arc<H3PooledConnection>) {
     conn.inflight_streams.store(1, Ordering::Relaxed);
 }
@@ -170,6 +108,8 @@ async fn insert_h3_test_connection(
 ) {
     let shard = pool.shard_for(key);
     let mut connections = shard.connections.lock().await;
+    pool.pooled_connection_count.fetch_add(1, Ordering::Relaxed);
+    super::super::metrics::connection_opened();
     connections
         .entry(key.clone())
         .or_default()
@@ -183,48 +123,31 @@ async fn insert_h3_test_connection(
 #[tokio::test]
 async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
     let mut tasks = JoinSet::new();
-    let pool = Arc::new(H3OriginPool::new());
+    let pool = H3OriginPool::new();
     pool.set_limits(1, 1);
-    pool.set_max_connection_age(Some(Duration::from_millis(1000)));
+    pool.set_max_connection_age(Some(Duration::from_secs(2)));
     let key = test_origin_key();
-    // Both connections are built up front (a real loopback handshake
-    // takes as long as it takes); the expiring one is built last so it
-    // expires ~200 ms after the checkout starts.
-    let replacement = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
-    saturated_h3_connection(&replacement);
-    let expiring = dummy_h3_connection(&mut tasks, Duration::from_millis(800)).await;
+    let mut replacement = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
+    let expiring = dummy_h3_connection(&mut tasks, Duration::from_secs(1)).await;
+    tokio::time::pause();
+    let expiry = expiring.created_at + Duration::from_secs(2);
     saturated_h3_connection(&expiring);
     insert_h3_test_connection(&pool, &key, expiring).await;
-
-    let started = Instant::now();
-    let checkout = tokio::spawn({
-        let pool = pool.clone();
-        let key = key.clone();
-        async move { pool.acquire(key, None, Duration::from_secs(15)).await }
-    });
-    // Replacement arrives while the waiter sleeps on the expiring
-    // connection. It is saturated on arrival; it frees capacity only
-    // after the aged-out connection's boundary has passed.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let checkout = pool.acquire(key.clone(), None, Duration::from_secs(10));
+    tokio::pin!(checkout);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut checkout)
+            .await
+            .is_err()
+    );
+    Arc::get_mut(&mut replacement).unwrap().created_at = Instant::now();
     insert_h3_test_connection(&pool, &key, replacement.clone()).await;
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    replacement.inflight_streams.store(0, Ordering::Relaxed);
-    replacement.inflight_below_threshold.notify_waiters();
-
-    let acquired = tokio::time::timeout(Duration::from_secs(10), checkout)
+    let acquired = tokio::time::timeout(Duration::from_secs(1), checkout)
         .await
-        .expect("checkout must finish before the overall timeout")
-        .expect("checkout task must not panic")
-        .expect("waiter must wake at the age boundary and use the replacement");
-    assert!(
-        Arc::ptr_eq(&acquired, &replacement),
-        "expired connection must be pruned, replacement checked out"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "age-bounded wake must not span the checkout timeout"
-    );
-    tasks.abort_all();
+        .expect("wake on expiry")
+        .expect("replacement");
+    assert!(Instant::now() >= expiry);
+    assert!(Arc::ptr_eq(&acquired.0, &replacement));
 }
 
 // The age wake never extends the checkout: with no replacement the
@@ -240,6 +163,7 @@ async fn h3_origin_checkout_honors_overall_timeout() {
     saturated_h3_connection(&saturated);
     insert_h3_test_connection(&pool, &key, saturated).await;
 
+    tokio::time::pause();
     let started = Instant::now();
     let err = match pool.acquire(key, None, Duration::from_millis(300)).await {
         Ok(_) => panic!("saturated pool with no replacement must fail"),
@@ -266,46 +190,36 @@ async fn h3_origin_checkout_honors_overall_timeout() {
 // wakes the waiting checkout.
 #[tokio::test]
 async fn h3_origin_checkout_counts_inflight_streams_and_releases_capacity() {
-    use super::super::response::InflightStreamGuard;
-
     let mut tasks = JoinSet::new();
-    let pool = Arc::new(H3OriginPool::new());
-    pool.set_limits(1, 1);
+    let pool = H3OriginPool::new();
+    pool.set_limits(2, 1);
     let key = test_origin_key();
-    let conn = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
-    insert_h3_test_connection(&pool, &key, conn.clone()).await;
+    let busy = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
+    let sibling = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
+    insert_h3_test_connection(&pool, &key, busy.clone()).await;
+    insert_h3_test_connection(&pool, &key, sibling.clone()).await;
+    let timeout = Duration::from_secs(5);
+    let first = pool.acquire(key.clone(), None, timeout).await.unwrap();
+    assert!(Arc::ptr_eq(&first.0, &busy));
 
-    let first = pool
-        .acquire(key.clone(), None, Duration::from_secs(1))
-        .await
-        .expect("first checkout");
-    assert!(Arc::ptr_eq(&first, &conn));
-    assert_eq!(
-        first.inflight_streams.load(Ordering::Relaxed),
-        1,
-        "checkout must reserve an inflight slot"
-    );
-    let guard = InflightStreamGuard::new(first);
+    let second = pool.acquire(key.clone(), None, timeout).await.unwrap();
+    assert!(Arc::ptr_eq(&second.0, &sibling));
 
-    let second = {
-        let pool = pool.clone();
-        let key = key.clone();
-        tokio::spawn(async move { pool.acquire(key, None, Duration::from_secs(5)).await })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    let checkout = pool.acquire(key, None, timeout);
+    tokio::pin!(checkout);
     assert!(
-        !second.is_finished(),
-        "a connection at its stream bound must not hand out another slot"
+        tokio::time::timeout(Duration::from_millis(50), &mut checkout)
+            .await
+            .is_err()
     );
-    drop(guard);
-    let second = tokio::time::timeout(Duration::from_secs(2), second)
+    drop(second);
+    let acquired = tokio::time::timeout(Duration::from_secs(1), checkout)
         .await
-        .expect("releasing capacity must wake the waiting checkout")
-        .expect("checkout task must not panic")
-        .expect("waiting checkout must acquire after release");
-    assert!(Arc::ptr_eq(&second, &conn));
-    assert_eq!(second.inflight_streams.load(Ordering::Relaxed), 1);
-    drop(InflightStreamGuard::new(second));
-    assert_eq!(conn.inflight_streams.load(Ordering::Relaxed), 0);
-    tasks.abort_all();
+        .expect("a release on the younger connection must wake checkout")
+        .unwrap();
+    assert!(Arc::ptr_eq(&acquired.0, &sibling));
+    assert_eq!(acquired.0.inflight_streams.load(Ordering::Relaxed), 1);
+    drop(acquired);
+    assert_eq!(sibling.inflight_streams.load(Ordering::Relaxed), 0);
 }

@@ -1,8 +1,8 @@
 use super::{
     DEFAULT_MAX_CONNECTIONS_PER_ORIGIN, DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
     H3_ORIGIN_POOL_SHARDS, H3OriginEntry, H3OriginPool, H3OriginPoolShard, H3PooledConnection,
-    MAX_H3_ORIGIN_POOL_KEYS, OriginKey, connect_h3_origin, h3_connection_expired,
-    h3_max_connection_age, h3_saturated_wait_duration,
+    InflightStreamGuard, MAX_H3_ORIGIN_POOL_KEYS, OriginKey, connect_h3_origin,
+    h3_connection_expired, h3_max_connection_age,
 };
 use anyhow::{Result, anyhow};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
@@ -42,11 +42,11 @@ impl H3OriginPool {
         key: OriginKey,
         trust: Option<&CompiledUpstreamTlsTrust>,
         timeout_dur: Duration,
-    ) -> Result<Arc<H3PooledConnection>> {
+    ) -> Result<InflightStreamGuard> {
         // Overall checkout deadline: every wait below (capacity or dial
         // rendezvous) is bounded by what remains of it, so retries never
         // extend the caller's timeout.
-        let overall_deadline = Instant::now() + timeout_dur;
+        let overall_deadline = crate::runtime::tokio_deadline_after(timeout_dur);
         let connecting_guard = loop {
             let max_connections_per_origin =
                 self.max_connections_per_origin.load(Ordering::Relaxed);
@@ -68,55 +68,34 @@ impl H3OriginPool {
                     .and_then(|entry| entry.next_available(max_inflight_streams_per_connection))
                 {
                     super::metrics::reuse();
-                    return Ok(reserve_h3_origin_connection(existing));
+                    return Ok(InflightStreamGuard::reserve(existing));
                 }
-                let saturated = connections.get_mut(&key).and_then(|entry| {
-                    (entry.connections.len() >= max_connections_per_origin)
-                        .then(|| entry.least_loaded())
-                        .flatten()
-                });
-                if let Some(saturated) = saturated {
+                if let Some(entry) = connections.get(&key)
+                    && entry.connections.len() >= max_connections_per_origin
+                {
+                    let sessions: Vec<_> = entry
+                        .connections
+                        .iter()
+                        .map(|c| (c.created_at, c.clone()))
+                        .collect();
                     drop(connections);
-                    let waited = tokio::time::Instant::now();
-                    let wait_threshold =
-                        h3_connection_stream_capacity(max_inflight_streams_per_connection);
-                    // Bound the wait by what remains of the overall checkout
-                    // deadline and by the remaining age of the waited
-                    // connection: it may expire while capacity is still
-                    // full. On an age-bounded wake the loop prunes it and
-                    // dials a replacement instead of failing saturation.
-                    let now = Instant::now();
-                    let remaining_checkout = overall_deadline.saturating_duration_since(now);
-                    if remaining_checkout.is_zero() {
-                        super::metrics::wait(waited.elapsed());
-                        super::metrics::saturation_rejection();
-                        return Err(anyhow!(
-                            "HTTP/3 origin pool is saturated for {}",
-                            key.connect_authority
-                        ));
-                    }
-                    let wait_dur = h3_saturated_wait_duration(
-                        &saturated,
-                        h3_max_connection_age(self),
+                    let waited = Instant::now();
+                    let retry = crate::pool::wait_for_capacity(
+                        sessions,
+                        self.max_connection_age(),
                         overall_deadline,
-                        now,
-                    );
-                    if wait_dur.is_zero() {
-                        // Already aged out: prune on the next loop iteration
-                        // without waiting.
-                        continue;
-                    }
-                    let capacity_ready = saturated
-                        .wait_for_inflight_below(wait_threshold, wait_dur)
-                        .await;
+                        |connection, duration| async move {
+                            connection
+                                .wait_for_inflight_below(
+                                    max_inflight_streams_per_connection,
+                                    duration,
+                                )
+                                .await
+                        },
+                    )
+                    .await;
                     super::metrics::wait(waited.elapsed());
-                    if capacity_ready {
-                        continue;
-                    }
-                    if wait_dur < remaining_checkout && Instant::now() < overall_deadline {
-                        // Age-bounded wake with overall time left: the waited
-                        // connection just expired; prune/select again instead
-                        // of failing saturation.
+                    if retry {
                         continue;
                     }
                     super::metrics::saturation_rejection();
@@ -164,14 +143,13 @@ impl H3OriginPool {
             entry.connections.push(connection.clone());
             self.pooled_connection_count.fetch_add(1, Ordering::Relaxed);
             super::metrics::connection_opened();
-            drop(connections);
-            connecting_guard.finish().await;
-            return Ok(reserve_h3_origin_connection(connection));
         }
-        let selected = entry.least_loaded().unwrap_or(connection);
+        // Reserve before publishing to followers; cancellation during finish
+        // must give the capacity back. Never overload a saturated sibling.
+        let reserved = InflightStreamGuard::reserve(connection);
         drop(connections);
         connecting_guard.finish().await;
-        Ok(reserve_h3_origin_connection(selected))
+        Ok(reserved)
     }
 
     fn max_keys_per_shard(&self) -> usize {
@@ -179,12 +157,6 @@ impl H3OriginPool {
             .div_ceil(self.shards.len().max(1))
             .max(1)
     }
-}
-
-fn reserve_h3_origin_connection(connection: Arc<H3PooledConnection>) -> Arc<H3PooledConnection> {
-    connection.inflight_streams.fetch_add(1, Ordering::Relaxed);
-    super::metrics::inflight_opened();
-    connection
 }
 
 impl H3OriginEntry {
@@ -200,40 +172,13 @@ impl H3OriginEntry {
         for offset in 0..len {
             let idx = (self.cursor + offset) % len;
             let conn = &self.connections[idx];
-            let stream_capacity =
-                h3_connection_stream_capacity(max_inflight_streams_per_connection);
-            let effective_load = h3_connection_effective_load(conn);
-            if effective_load < stream_capacity {
+            if conn.inflight_streams.load(Ordering::Relaxed) < max_inflight_streams_per_connection {
                 self.cursor = (idx + 1) % len;
                 return Some(conn.clone());
             }
         }
         None
     }
-
-    fn least_loaded(&mut self) -> Option<Arc<H3PooledConnection>> {
-        let selected = self
-            .connections
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, conn)| (h3_connection_effective_load(conn), conn.created_at))
-            .map(|(idx, conn)| (idx, conn.clone()));
-        if let Some((idx, conn)) = selected {
-            self.cursor = (idx + 1) % self.connections.len();
-            Some(conn)
-        } else {
-            self.cursor = 0;
-            None
-        }
-    }
-}
-
-fn h3_connection_stream_capacity(max_inflight_streams_per_connection: usize) -> usize {
-    max_inflight_streams_per_connection
-}
-
-fn h3_connection_effective_load(conn: &H3PooledConnection) -> usize {
-    conn.inflight_streams.load(Ordering::Relaxed)
 }
 
 fn prune_h3_origin_pool(connections: &mut HashMap<OriginKey, H3OriginEntry>) -> usize {
