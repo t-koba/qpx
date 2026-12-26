@@ -140,10 +140,11 @@ pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
         ""
     };
     // Prior metadata could have omitted a non-ASCII Cache-Control field line,
-    // so never reuse entries captured under the old header policy. The colon
-    // is rejected by cache.namespace validation, keeping this marker disjoint
-    // from valid configured base namespaces.
-    let cache_control_capture = ":cache-control-opaque-v1";
+    // or excluded the governing Cache-Control field itself, so never reuse
+    // entries captured under an older header policy. The colon is rejected by
+    // cache.namespace validation, keeping this marker disjoint from valid
+    // configured base namespaces.
+    let cache_control_capture = ":cache-control-opaque-v2";
     format!("{namespace}{groups}{cdn}{cache_control_capture}")
 }
 
@@ -193,15 +194,15 @@ mod cache_namespace_tests {
                 .expect("CDN-targeted cache policy");
         assert_eq!(
             cache_namespace(&base, "default"),
-            "tenant-a:cache-control-opaque-v1"
+            "tenant-a:cache-control-opaque-v2"
         );
         assert_eq!(
             cache_namespace(&groups, "default"),
-            "tenant-a:cache-groups-v1:cache-control-opaque-v1"
+            "tenant-a:cache-groups-v1:cache-control-opaque-v2"
         );
         assert_eq!(
             cache_namespace(&cdn, "default"),
-            "tenant-a:cdn-cache-control-v1:cache-control-opaque-v1"
+            "tenant-a:cdn-cache-control-v1:cache-control-opaque-v2"
         );
     }
 }

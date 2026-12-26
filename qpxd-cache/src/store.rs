@@ -443,6 +443,9 @@ pub(super) fn is_response_storable(
     {
         return false;
     }
+    if governing_cache_control_field_is_excluded(response.headers, directives, policy) {
+        return false;
+    }
     if response.headers.contains_key(&ord(SET_COOKIE.as_str())) {
         if !policy.allow_set_cookie_store {
             return false;

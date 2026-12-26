@@ -421,6 +421,66 @@ fn valid_private_field_qualifier_remains_storable() {
 }
 
 #[test]
+fn cache_control_field_exclusion_is_not_storable() {
+    let request_headers = qpx_core::http_message::Headers::new();
+    for (value, target_cdn) in [
+        ("no-cache, private=\"cache-control\", max-age=60", false),
+        ("no-cache, no-cache=\"cache-control\", max-age=60", false),
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(CACHE_CONTROL, http::HeaderValue::from_str(value).unwrap());
+        let owned = crate::tests::owned_headers(&headers);
+        let parsed = crate::directives::parse_response_directives(&owned, target_cdn);
+        assert!(parsed.no_cache, "{value}");
+        assert!(
+            parsed.excluded_fields().any(|name| name == "cache-control"),
+            "{value}"
+        );
+        let response = crate::store::ResponseHead {
+            status: http::StatusCode::OK,
+            headers: &owned,
+        };
+        assert!(
+            !crate::store::is_response_storable(
+                &request_headers,
+                &http::Method::GET,
+                None,
+                &response,
+                &crate::tests::policy(),
+                Some(60),
+                &parsed,
+            ),
+            "{value} must not store without its governing Cache-Control field"
+        );
+    }
+
+    // The targeted field that supplies the directives is equally load-bearing.
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "qpx-cache-control",
+        http::HeaderValue::from_static(
+            "must-revalidate, private=\"qpx-cache-control\", max-age=60",
+        ),
+    );
+    let owned = crate::tests::owned_headers(&headers);
+    let parsed = crate::directives::parse_response_directives(&owned, false);
+    assert!(parsed.must_revalidate);
+    let response = crate::store::ResponseHead {
+        status: http::StatusCode::OK,
+        headers: &owned,
+    };
+    assert!(!crate::store::is_response_storable(
+        &request_headers,
+        &http::Method::GET,
+        None,
+        &response,
+        &crate::tests::policy(),
+        Some(60),
+        &parsed,
+    ));
+}
+
+#[test]
 fn parse_request_directives_supports_single_byte_range() {
     let mut headers = qpx_core::http_message::Headers::new();
     headers.insert(

@@ -26,6 +26,28 @@ pub(super) fn response_storage_key(
     }
 }
 
+/// The field that supplies this response's cache directives must itself be
+/// stored: later lookups reparse stored headers, so excluding that field
+/// would silently drop bare `no-cache`, revalidation, and stale-use rules.
+pub(super) fn governing_cache_control_field_is_excluded(
+    response_headers: &OwnedHeaders,
+    directives: &ResponseDirectives,
+    policy: &CachePolicyConfig,
+) -> bool {
+    let governing = if response_headers.contains_key(&ord("qpx-cache-control")) {
+        "qpx-cache-control"
+    } else if policy.target_cdn_cache_control
+        && response_headers.contains_key(&ord("cdn-cache-control"))
+    {
+        "cdn-cache-control"
+    } else {
+        "cache-control"
+    };
+    directives
+        .excluded_fields()
+        .any(|name| name.eq_ignore_ascii_case(governing))
+}
+
 pub(super) fn content_range_is_excluded(directives: &ResponseDirectives) -> bool {
     directives
         .excluded_fields()

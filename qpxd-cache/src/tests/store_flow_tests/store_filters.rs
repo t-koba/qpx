@@ -159,6 +159,49 @@ async fn qualified_private_field_is_stripped_from_shared_cache_hits() {
 }
 
 #[tokio::test]
+async fn response_excluding_its_cache_control_field_is_not_stored() {
+    // The governing Cache-Control field must be retained in stored metadata;
+    // otherwise a later lookup reparses the stored head and loses bare
+    // no-cache (and every other reuse directive carried by that field).
+    let req = make_get_request("/cache-control-excluded");
+    let key = CacheRequestKey::for_lookup(&req, "http")
+        .expect("key")
+        .expect("some key");
+    let backends = backend_map();
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            CACHE_CONTROL,
+            "no-cache, private=\"cache-control\", max-age=60",
+        )
+        .header(CONTENT_LENGTH, "4")
+        .body(Body::from("body"))
+        .expect("response");
+    store_and_drain(
+        &req,
+        &key,
+        &policy(),
+        response,
+        CacheStoreTiming {
+            response_delay_secs: 0,
+            body_read_timeout: Duration::from_secs(1),
+            request_collapse_guard: None,
+        },
+        &backends,
+    )
+    .await
+    .expect("store");
+
+    let outcome = lookup(&req, &key, &policy(), &backends, &test_revalidations())
+        .await
+        .expect("lookup");
+    assert!(
+        matches!(outcome, LookupOutcome::Miss),
+        "a response that excludes its governing Cache-Control must miss, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
 async fn connection_nominated_vary_cannot_authorize_credentialed_store() {
     // A hop-by-hop Vary cannot satisfy the shared-storage Vary gate for an
     // Authorization-bearing request; the credentialed representation must miss.
