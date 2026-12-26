@@ -276,7 +276,10 @@ such floor for CONNECT-IP.
 CONNECT-IP control messages and every relayed IP packet are checked against the
 configured address families, source/destination CIDRs, range containment, and
 MTU. A prefix or route that merely has an allowed endpoint but escapes the
-configured CIDR is rejected.
+configured CIDR is rejected. Assignments and route advertisements apply to the
+recipient's source and destination CIDRs respectively. Local devices confirm
+explicit permitted prefixes only; wildcard requests and denied prefixes receive
+an individual refusal (0.0.0.0/32 or ::/128) with the original request ID.
 
 ## WebDAV and origin execution
 

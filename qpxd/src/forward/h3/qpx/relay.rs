@@ -169,7 +169,7 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 };
                 downstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = downstream_capsules.take_next()? {
-                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy)?;
+                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy, &upstream_policy)?;
                     let header = encode_capsule_header(capsule_type, payload.len())?;
                     send_tunnel_data(&mut upstream_send, deadline.deadline(), [header, payload]).await?;
                 }
@@ -194,7 +194,7 @@ pub(super) async fn relay_qpx_connect_ip_stream_chained(
                 };
                 upstream_capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = upstream_capsules.take_next()? {
-                    validate_connect_ip_capsule(capsule_type, &payload, &upstream_policy)?;
+                    validate_connect_ip_capsule(capsule_type, &payload, &upstream_policy, &downstream_policy)?;
                     let header = encode_capsule_header(capsule_type, payload.len())?;
                     send_tunnel_data(&mut downstream_send, deadline.deadline(), [header, payload]).await?;
                 }
@@ -287,17 +287,18 @@ pub(super) async fn relay_qpx_connect_ip_device(
                 };
                 capsules.push(chunk, max_capsule_buffer_bytes)?;
                 while let Some((capsule_type, payload)) = capsules.take_next()? {
-                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy)?;
+                    if capsule_type == ADDRESS_REQUEST_CAPSULE {
+                        let payload = local_address_assignment(&payload, &downstream_policy)?;
+                        let header = encode_capsule_header(ADDRESS_ASSIGN_CAPSULE, payload.len())?;
+                        send_tunnel_data(&mut req_send, deadline.deadline(), [header, Bytes::from(payload)]).await?;
+                        continue;
+                    }
+                    validate_connect_ip_capsule(capsule_type, &payload, &downstream_policy, &upstream_policy)?;
                     if capsule_type == 0 {
                         let (_, offset) = decode_quic_varint(&payload)
                             .ok_or_else(|| anyhow!("CONNECT-IP capsule context is invalid"))?;
                         tokio::time::timeout_at(deadline.deadline(), device.send_packet(&payload[offset..])).await
                             .map_err(|_| anyhow!("CONNECT-IP device write timed out"))??;
-                    } else if capsule_type == ADDRESS_REQUEST_CAPSULE {
-                        let assignments = decode_ip_prefix_records(&payload, true)?;
-                        let payload = qpx_http::connect_ip::encode_ip_prefix_records(&assignments)?;
-                        let header = encode_capsule_header(ADDRESS_ASSIGN_CAPSULE, payload.len())?;
-                        send_tunnel_data(&mut req_send, deadline.deadline(), [header, Bytes::from(payload)]).await?;
                     }
                 }
                 deadline.as_mut().reset(crate::runtime::tokio_deadline_after(idle_timeout));
@@ -364,23 +365,53 @@ fn validate_connect_ip_datagram(payload: &[u8], policy: &ConnectIpPacketPolicy) 
     Ok(())
 }
 
+fn host_prefix(address: std::net::IpAddr) -> u8 {
+    if address.is_ipv4() { 32 } else { 128 }
+}
+
+fn local_address_assignment(payload: &[u8], policy: &ConnectIpPacketPolicy) -> Result<Vec<u8>> {
+    let mut records = decode_ip_prefix_records(payload, true)?;
+    for record in &mut records {
+        // No dynamic allocator: confirm explicit permitted prefixes only.
+        // RFC 9484 §4.7.2 requires a matching refusal for every other ID.
+        if record.address.is_unspecified()
+            || !policy.allows_source_prefix(record.address, record.prefix_len)
+        {
+            record.address = match record.address {
+                std::net::IpAddr::V4(_) => [0; 4].into(),
+                std::net::IpAddr::V6(_) => [0; 16].into(),
+            };
+            record.prefix_len = host_prefix(record.address);
+        }
+    }
+    Ok(qpx_http::connect_ip::encode_ip_prefix_records(&records)?)
+}
+
 fn validate_connect_ip_capsule(
     capsule_type: u64,
     payload: &[u8],
-    policy: &ConnectIpPacketPolicy,
+    sender: &ConnectIpPacketPolicy,
+    recipient: &ConnectIpPacketPolicy,
 ) -> Result<()> {
+    // Assignments and routes describe packets the recipient can originate.
     match capsule_type {
-        0 => validate_connect_ip_datagram(payload, policy),
+        0 => validate_connect_ip_datagram(payload, sender),
         ADDRESS_ASSIGN_CAPSULE | ADDRESS_REQUEST_CAPSULE => {
-            let records =
-                decode_ip_prefix_records(payload, capsule_type == ADDRESS_REQUEST_CAPSULE)?;
-            if records
-                .iter()
-                .any(|record| !policy.allows_source_prefix(record.address, record.prefix_len))
-            {
-                return Err(anyhow!(
-                    "CONNECT-IP address assignment is outside the source CIDR policy"
-                ));
+            let request = capsule_type == ADDRESS_REQUEST_CAPSULE;
+            let policy = if request { sender } else { recipient };
+            for record in decode_ip_prefix_records(payload, request)? {
+                // Wildcard requests and explicit refusals confer no address.
+                if record.address.is_unspecified()
+                    && record.request_id != 0
+                    && (request || record.prefix_len == host_prefix(record.address))
+                {
+                    continue;
+                }
+                if !policy.allows_source_prefix(record.address, record.prefix_len) {
+                    return Err(anyhow!(
+                        "CONNECT-IP address prefix is outside the source CIDR policy"
+                    ));
+                }
             }
             Ok(())
         }
@@ -388,7 +419,7 @@ fn validate_connect_ip_capsule(
             let routes = decode_ip_routes(payload)?;
             if routes
                 .iter()
-                .any(|route| !policy.allows_destination_range(route.start, route.end))
+                .any(|route| !recipient.allows_destination_range(route.start, route.end))
             {
                 return Err(anyhow!(
                     "CONNECT-IP route advertisement is outside the destination CIDR policy"
@@ -403,9 +434,7 @@ fn validate_connect_ip_capsule(
 #[cfg(test)]
 mod connect_ip_tests {
     use super::*;
-    use qpx_http::connect_ip::{
-        IpPrefixRecord, IpRouteRecord, encode_ip_prefix_records, encode_ip_routes,
-    };
+    use qpx_http::connect_ip::{IpRouteRecord, encode_ip_routes};
 
     fn policy() -> ConnectIpPacketPolicy {
         ConnectIpPacketPolicy::new(
@@ -427,52 +456,52 @@ mod connect_ip_tests {
 
     #[test]
     fn connect_ip_relay_bounds_assignment_and_route_capsules() {
-        let assignment = encode_ip_prefix_records(&[IpPrefixRecord {
-            request_id: 1,
-            address: "192.0.2.0".parse().unwrap(),
-            prefix_len: 24,
-        }])
+        let reverse = ConnectIpPacketPolicy::new(
+            vec!["198.51.100.0/24".parse().unwrap()],
+            vec!["192.0.2.0/24".parse().unwrap()],
+            1280,
+        )
         .unwrap();
-        assert!(
-            validate_connect_ip_capsule(ADDRESS_ASSIGN_CAPSULE, &assignment, &policy()).is_ok()
+        let client = policy();
+        let accepts =
+            |kind, data: &[u8]| validate_connect_ip_capsule(kind, data, &reverse, &client).is_ok();
+        // Explicit permitted prefix, wildcard, and out-of-policy preference.
+        let requested = [
+            1, 4, 192, 0, 2, 0, 24, 2, 4, 0, 0, 0, 0, 24, 3, 4, 203, 0, 113, 0, 24,
+        ];
+        let reply = local_address_assignment(&requested, &client).unwrap();
+        assert_eq!(
+            reply,
+            [
+                1, 4, 192, 0, 2, 0, 24, 2, 4, 0, 0, 0, 0, 32, 3, 4, 0, 0, 0, 0, 32
+            ]
         );
-        let oversized_assignment = encode_ip_prefix_records(&[IpPrefixRecord {
-            request_id: 2,
-            address: "192.0.2.0".parse().unwrap(),
-            prefix_len: 23,
-        }])
-        .unwrap();
         assert!(
-            validate_connect_ip_capsule(ADDRESS_ASSIGN_CAPSULE, &oversized_assignment, &policy())
-                .is_err()
+            validate_connect_ip_capsule(
+                ADDRESS_REQUEST_CAPSULE,
+                &requested[..14],
+                &client,
+                &reverse
+            )
+            .is_ok()
         );
-        let route = encode_ip_routes(&[IpRouteRecord {
-            start: "198.51.100.1".parse().unwrap(),
-            end: "198.51.100.254".parse().unwrap(),
-            protocol: 0,
-        }])
-        .unwrap();
-        assert!(
-            validate_connect_ip_capsule(ROUTE_ADVERTISEMENT_CAPSULE, &route, &policy()).is_ok()
-        );
-        let denied = encode_ip_routes(&[IpRouteRecord {
-            start: "203.0.113.1".parse().unwrap(),
-            end: "203.0.113.2".parse().unwrap(),
-            protocol: 0,
-        }])
-        .unwrap();
-        assert!(
-            validate_connect_ip_capsule(ROUTE_ADVERTISEMENT_CAPSULE, &denied, &policy()).is_err()
-        );
-        let crossing = encode_ip_routes(&[IpRouteRecord {
-            start: "198.51.100.254".parse().unwrap(),
-            end: "198.51.101.1".parse().unwrap(),
-            protocol: 0,
-        }])
-        .unwrap();
-        assert!(
-            validate_connect_ip_capsule(ROUTE_ADVERTISEMENT_CAPSULE, &crossing, &policy()).is_err()
-        );
+        assert!(accepts(ADDRESS_ASSIGN_CAPSULE, &reply));
+        assert!(!accepts(ADDRESS_ASSIGN_CAPSULE, &requested[7..14]));
+        assert!(!accepts(ADDRESS_ASSIGN_CAPSULE, &[1, 4, 192, 0, 2, 0, 23]));
+
+        for (start, end, allowed) in [
+            ("198.51.100.1", "198.51.100.254", true),
+            ("203.0.113.1", "203.0.113.2", false),
+            ("198.51.100.254", "198.51.101.1", false),
+        ] {
+            let route = encode_ip_routes(&[IpRouteRecord {
+                start: start.parse().unwrap(),
+                end: end.parse().unwrap(),
+                protocol: 0,
+            }])
+            .unwrap();
+            assert_eq!(accepts(ROUTE_ADVERTISEMENT_CAPSULE, &route), allowed);
+        }
     }
 }
 
