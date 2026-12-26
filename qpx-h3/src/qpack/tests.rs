@@ -597,6 +597,7 @@ fn trailers_encode_roundtrip_shape() {
 #[test]
 fn request_trailers_reject_prohibited_fields() {
     assert!(validate_h3_trailer_field("x-end", b"done").is_ok());
+    assert!(validate_h3_trailer_field("proxy-authentication-info", b"local").is_err());
     assert!(validate_h3_trailer_field("content-length", b"0").is_err());
     assert!(validate_h3_trailer_field("authorization", b"Bearer token").is_err());
     assert!(validate_h3_trailer_field("content-type", b"text/plain").is_err());
@@ -611,8 +612,8 @@ fn static_table_layout_is_stable() {
 #[test]
 fn cookie_fields_are_merged_for_generic_context() {
     let mut headers = http::HeaderMap::new();
-    append_header(&mut headers, "cookie", b"a=1").expect("first cookie");
-    append_header(&mut headers, "cookie", b"b=2").expect("second cookie");
+    append_header(&mut headers, http::header::COOKIE, b"a=1").expect("first cookie");
+    append_header(&mut headers, http::header::COOKIE, b"b=2").expect("second cookie");
 
     let cookie = headers
         .get(http::header::COOKIE)
@@ -625,7 +626,12 @@ fn cookie_fields_are_merged_for_generic_context() {
 #[test]
 fn regular_field_values_preserve_non_utf8_bytes() {
     let mut headers = http::HeaderMap::new();
-    append_header(&mut headers, "x-obs", b"\xff").expect("obs-text value");
+    append_header(
+        &mut headers,
+        http::HeaderName::from_static("x-obs"),
+        b"\xff",
+    )
+    .expect("obs-text value");
     assert_eq!(headers["x-obs"].as_bytes(), b"\xff");
 }
 

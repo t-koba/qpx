@@ -11,7 +11,8 @@
   cap. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
   Content-Length. HTTP/1.1 origins can receive announced HTTP/2 and HTTP/3 upload trailers even
   with a declared length. HTTP/1 requests and responses omit trailers named by `Connection`.
-  Invalid HTTP/3 frame truncation and content-length mismatches are rejected.
+  HTTP/3 rejects truncated frames, content-length mismatches and `Proxy-Authentication-Info`
+  in incoming trailers, and strips that field from outgoing trailers.
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
   answers; downstream and pooled-origin connection lifetimes can be bounded.

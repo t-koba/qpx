@@ -28,8 +28,10 @@ fn sanitize_interim_and_trailers_strip_forbidden_fields() {
         "Bearer secret".parse().unwrap(),
     );
     trailers.insert(http::header::CONTENT_TYPE, "text/plain".parse().unwrap());
+    trailers.insert("proxy-authentication-info", "local".parse().unwrap());
     trailers.insert("x-safe-trailer", "ok".parse().unwrap());
     sanitize_trailers_for_h3(&mut trailers).expect("sanitize trailers");
+    assert!(!trailers.contains_key("proxy-authentication-info"));
     assert!(!trailers.contains_key(http::header::TE));
     assert!(!trailers.contains_key(http::header::TRANSFER_ENCODING));
     assert!(!trailers.contains_key(http::header::CONTENT_LENGTH));

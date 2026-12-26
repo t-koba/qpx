@@ -5,7 +5,7 @@ use crate::qpack_fields::{
 };
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
+use http::{HeaderMap, HeaderValue, Method, Uri};
 use qpx_core::http_message::{Headers, OrdinaryHeaderName, Request};
 use std::sync::Arc;
 
@@ -152,11 +152,9 @@ impl FieldSink for RequestHeadSink {
             }
             _ => {
                 self.regular_seen = true;
-                validate_h3_regular_field(name, field.value.as_ref())?;
+                let name = validate_h3_regular_field(name, field.value.as_ref())?;
                 // Keep every decoded occurrence until application policy has run;
                 // in particular, do not coalesce Cookie at QPACK ingress.
-                let name = HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
                 let mut value = HeaderValue::from_bytes(field.value.as_ref())
                     .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
                 value.set_sensitive(field.sensitive);
@@ -254,7 +252,7 @@ impl FieldSink for ResponseHeadSink {
             }
             _ => {
                 self.regular_seen = true;
-                validate_h3_response_field(name, field.value.as_ref())?;
+                let name = validate_h3_response_field(name, field.value.as_ref())?;
                 append_header(&mut self.headers, name, field.value.as_ref())
                     .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
             }
@@ -290,7 +288,7 @@ impl FieldSink for TrailerSink {
                 "trailers must not contain pseudo headers",
             ));
         }
-        validate_h3_trailer_field(name, field.value.as_ref())?;
+        let name = validate_h3_trailer_field(name, field.value.as_ref())?;
         append_header(&mut self.trailers, name, field.value.as_ref())
             .map_err(|err| HeaderDecodeError::message(err.to_string()))?;
         Ok(())

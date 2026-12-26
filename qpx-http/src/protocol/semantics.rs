@@ -404,16 +404,11 @@ pub fn sanitize_response_trailers(trailers: &mut HeaderMap) -> usize {
 /// The `HeaderName` input is already lowercase, so this is the narrow owner-side
 /// predicate reused by request validation and response sanitization.
 pub fn is_prohibited_trailer_name(name: &HeaderName) -> bool {
-    is_prohibited_trailer_field(name.as_str())
-}
-
-fn is_prohibited_trailer_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if is_hop_by_hop_header_name(lower.as_str()) {
+    if is_hop_by_hop_header_name(name.as_str()) {
         return true;
     }
     matches!(
-        lower.as_str(),
+        name.as_str(),
         // Message framing / routing
         "content-length"
             | "host"

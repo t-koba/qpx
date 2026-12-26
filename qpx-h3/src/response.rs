@@ -18,17 +18,7 @@ pub(crate) fn sanitize_interim_response_for_h3(head: &mut http::Response<()>) ->
 }
 
 pub(crate) fn sanitize_trailers_for_h3(trailers: &mut http::HeaderMap) -> Result<()> {
-    sanitize_h3_regular_headers(trailers);
-    trailers.remove(http::header::CONTENT_LENGTH);
-    let mut removed = Vec::new();
-    for name in trailers.keys() {
-        if crate::qpack_fields::is_prohibited_trailer_field(name.as_str()) {
-            removed.push(name.clone());
-        }
-    }
-    for name in removed {
-        trailers.remove(name);
-    }
+    qpx_http::protocol::semantics::sanitize_response_trailers(trailers);
     validate_h3_regular_headers(trailers)
 }
 
