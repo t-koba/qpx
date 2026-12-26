@@ -179,7 +179,7 @@ async fn early_response_during_incomplete_upload_does_not_recycle_connection() {
     assert_eq!(recycled.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_request_write_times_out_without_penalizing_progressing_uploads() {
     let idle_timeout = Duration::from_millis(100);
     let upload_len = 16 * 1024;
