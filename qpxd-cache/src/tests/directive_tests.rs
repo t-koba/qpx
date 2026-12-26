@@ -25,6 +25,21 @@ fn parse_request_directives_invalid_max_stale_is_ignored() {
 }
 
 #[test]
+fn pragma_requires_a_bare_no_cache_directive() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "pragma",
+        http::HeaderValue::from_static(r#"x-no-cache, note="a,no-cache,b""#),
+    );
+    assert!(!parse_request_directives(&crate::tests::owned_headers(&headers)).no_cache);
+    headers.append(
+        "pragma",
+        http::HeaderValue::from_bytes(b"note=\"\x80\", No-Cache").unwrap(),
+    );
+    assert!(parse_request_directives(&crate::tests::owned_headers(&headers)).no_cache);
+}
+
+#[test]
 fn request_cache_control_keeps_directives_around_quoted_obs_text_extensions() {
     let mut headers = qpx_core::http_message::Headers::new();
     let cache_control =

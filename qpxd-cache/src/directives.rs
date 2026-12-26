@@ -54,27 +54,22 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
     let mut malformed_cache_control = false;
     for value in headers.get_all(&ord("cache-control")) {
         saw_cache_control = true;
-        let (tokens, unterminated_quote) = split_cache_control_tokens(value.as_bytes());
-        malformed_cache_control |= unterminated_quote;
-        for token in tokens {
-            let Some((directive, value)) = parse_cache_control_directive(token) else {
-                continue;
-            };
-            if directive == "no-store" {
+        malformed_cache_control |= visit_directives(value.as_bytes(), |directive, value| {
+            if directive.eq_ignore_ascii_case(b"no-store") {
                 directives.no_store = true;
-            } else if directive == "no-cache" {
+            } else if directive.eq_ignore_ascii_case(b"no-cache") {
                 directives.no_cache = true;
-            } else if directive == "only-if-cached" {
+            } else if directive.eq_ignore_ascii_case(b"only-if-cached") {
                 directives.only_if_cached = true;
-            } else if directive == "max-age" {
+            } else if directive.eq_ignore_ascii_case(b"max-age") {
                 if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     directives.max_age = parse_u64_directive(value);
                 }
-            } else if directive == "min-fresh" {
+            } else if directive.eq_ignore_ascii_case(b"min-fresh") {
                 if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     directives.min_fresh = parse_u64_directive(value);
                 }
-            } else if directive == "max-stale" {
+            } else if directive.eq_ignore_ascii_case(b"max-stale") {
                 match value {
                     Some(value) => {
                         if let Some(parsed) = std::str::from_utf8(value)
@@ -87,7 +82,7 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
                     None => directives.max_stale = Some(None),
                 }
             }
-        }
+        });
     }
 
     if malformed_cache_control {
@@ -97,11 +92,11 @@ pub fn parse_request_directives(headers: &OwnedHeaders) -> RequestDirectives {
 
     if !saw_cache_control {
         for value in headers.get_all(&ord("pragma")) {
-            if let Ok(v) = value.to_str()
-                && v.to_ascii_lowercase().contains("no-cache")
-            {
-                directives.no_cache = true;
-            }
+            visit_directives(value.as_bytes(), |name, argument| {
+                if argument.is_none() && name.eq_ignore_ascii_case(b"no-cache") {
+                    directives.no_cache = true;
+                }
+            });
         }
     }
     directives
@@ -227,15 +222,10 @@ pub fn parse_cache_control_response_directives(
     let mut saw_s_maxage = false;
     let mut malformed_cache_control = false;
     for value in headers.ordinary_values(&ord(CACHE_CONTROL.as_str())) {
-        let (tokens, unterminated_quote) = split_cache_control_tokens(value.as_bytes());
-        malformed_cache_control |= unterminated_quote;
-        for token in tokens {
-            let Some((directive, value)) = parse_cache_control_directive(token) else {
-                continue;
-            };
-            if directive == "no-store" {
+        malformed_cache_control |= visit_directives(value.as_bytes(), |directive, value| {
+            if directive.eq_ignore_ascii_case(b"no-store") {
                 out.no_store = true;
-            } else if directive == "no-cache" {
+            } else if directive.eq_ignore_ascii_case(b"no-cache") {
                 match value {
                     None => out.no_cache = true,
                     Some(value) => match parse_cache_control_field_name_list(value) {
@@ -243,10 +233,10 @@ pub fn parse_cache_control_response_directives(
                         _ => out.no_cache = true,
                     },
                 }
-            } else if directive == "must-understand" && value.is_none() {
+            } else if directive.eq_ignore_ascii_case(b"must-understand") && value.is_none() {
                 // A malformed argument must not authorize the no-store exception.
                 out.must_understand = true;
-            } else if directive == "private" {
+            } else if directive.eq_ignore_ascii_case(b"private") {
                 match value {
                     None => out.private = true,
                     Some(value) => match parse_cache_control_field_name_list(value) {
@@ -254,21 +244,21 @@ pub fn parse_cache_control_response_directives(
                         _ => out.private = true,
                     },
                 }
-            } else if directive == "public" && value.is_none() {
+            } else if directive.eq_ignore_ascii_case(b"public") && value.is_none() {
                 out.public = true;
-            } else if directive == "must-revalidate" {
+            } else if directive.eq_ignore_ascii_case(b"must-revalidate") {
                 out.must_revalidate = true;
                 if value.is_none() {
                     out.must_revalidate_authorization_storage = true;
                 }
-            } else if directive == "proxy-revalidate" {
+            } else if directive.eq_ignore_ascii_case(b"proxy-revalidate") {
                 out.proxy_revalidate = true;
-            } else if directive == "immutable" {
+            } else if directive.eq_ignore_ascii_case(b"immutable") {
                 out.immutable = true;
-            } else if directive == "no-transform" {
+            } else if directive.eq_ignore_ascii_case(b"no-transform") {
                 // Bare or valued: any presence forbids transformation.
                 out.no_transform = true;
-            } else if directive == "max-age" {
+            } else if directive.eq_ignore_ascii_case(b"max-age") {
                 if saw_max_age {
                     out.invalid_freshness = true;
                 }
@@ -280,7 +270,7 @@ pub fn parse_cache_control_response_directives(
                     Some(parsed) => out.max_age = Some(parsed),
                     None => out.invalid_freshness = true,
                 }
-            } else if directive == "s-maxage" {
+            } else if directive.eq_ignore_ascii_case(b"s-maxage") {
                 if saw_s_maxage {
                     out.invalid_freshness = true;
                 }
@@ -292,16 +282,16 @@ pub fn parse_cache_control_response_directives(
                     Some(parsed) => out.s_maxage = Some(parsed),
                     None => out.invalid_freshness = true,
                 }
-            } else if directive == "stale-while-revalidate" {
+            } else if directive.eq_ignore_ascii_case(b"stale-while-revalidate") {
                 if let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok()) {
                     out.stale_while_revalidate = parse_u64_directive(value);
                 }
-            } else if directive == "stale-if-error"
+            } else if directive.eq_ignore_ascii_case(b"stale-if-error")
                 && let Some(value) = value.and_then(|value| std::str::from_utf8(value).ok())
             {
                 out.stale_if_error = parse_u64_directive(value);
             }
-        }
+        });
     }
     if malformed_cache_control {
         // An unmatched quote can hide later storage directives. Do not let a
@@ -314,46 +304,28 @@ pub fn parse_cache_control_response_directives(
     out
 }
 
-/// Split list members on commas outside quoted strings while keeping values as
-/// bytes: an unknown extension may contain obs-text inside a valid string.
-/// Returns whether a quote remained open at the end of the field value.
-fn split_cache_control_tokens(value: &[u8]) -> (Vec<&[u8]>, bool) {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut in_quotes = false;
+/// Visit comma-separated directives without decoding opaque extension values.
+/// Only exact known names are acted on. Return true for an unclosed quote.
+fn visit_directives(value: &[u8], mut visit: impl FnMut(&[u8], Option<&[u8]>)) -> bool {
+    let mut quoted = false;
     let mut escaped = false;
-
-    for (index, byte) in value.iter().copied().enumerate() {
-        if in_quotes {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_quotes = false;
-            }
-            continue;
+    for member in value.split(|&byte| {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
         }
-
-        match byte {
-            b'"' => in_quotes = true,
-            b',' => {
-                let token = trim_cache_control_ows(&value[start..index]);
-                if !token.is_empty() {
-                    out.push(token);
-                }
-                start = index + 1;
-            }
-            _ => {}
+        !quoted && byte == b','
+    }) {
+        let mut parts = member.splitn(2, |&byte| byte == b'=');
+        let name = trim_cache_control_ows(parts.next().unwrap_or_default());
+        if !name.is_empty() {
+            visit(name, parts.next().map(trim_cache_control_ows));
         }
     }
-
-    let unterminated_quote = in_quotes;
-    let token = trim_cache_control_ows(&value[start..]);
-    if !token.is_empty() {
-        out.push(token);
-    }
-    (out, unterminated_quote)
+    quoted
 }
 
 fn trim_cache_control_ows(mut value: &[u8]) -> &[u8] {
@@ -364,32 +336,6 @@ fn trim_cache_control_ows(mut value: &[u8]) -> &[u8] {
         value = &value[..value.len() - 1];
     }
     value
-}
-
-fn parse_cache_control_directive(token: &[u8]) -> Option<(String, Option<&[u8]>)> {
-    let token = trim_cache_control_ows(token);
-    if token.is_empty() {
-        return None;
-    }
-    let (name, value) = match token.iter().position(|byte| *byte == b'=') {
-        Some(equals) => (
-            trim_cache_control_ows(&token[..equals]),
-            Some(trim_cache_control_ows(&token[equals + 1..])),
-        ),
-        None => (token, None),
-    };
-    if name.is_empty()
-        || !name
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte))
-    {
-        return None;
-    }
-    let name = name
-        .iter()
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect();
-    Some((name, value))
 }
 
 /// Maps a `Cache-Control` numeric directive through the shared delta-seconds
