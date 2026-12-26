@@ -34,6 +34,7 @@ pub(crate) struct RawHttp1ResponseHead {
     header_lines: BytesMut,
     proxy_status: Option<HeaderMap>,
     framing: RawHttp1BodyFraming,
+    pub(super) nominated_trailers: Box<[HeaderName]>,
     connection_nominated_length_needs_close: bool,
     upstream_keep_alive: bool,
     has_date: bool,
@@ -60,6 +61,7 @@ impl Clone for RawHttp1ResponseHead {
             header_lines,
             proxy_status: self.proxy_status.clone(),
             framing: self.framing,
+            nominated_trailers: self.nominated_trailers.clone(),
             connection_nominated_length_needs_close: self.connection_nominated_length_needs_close,
             upstream_keep_alive: self.upstream_keep_alive,
             has_date: self.has_date,
@@ -233,6 +235,13 @@ impl RawHttp1ResponseHead {
             header_lines,
             proxy_status,
             framing,
+            nominated_trailers: if chunked {
+                crate::http::codec::h1_common::raw_connection_tokens(headers)
+                    .filter_map(|token| HeaderName::from_bytes(token).ok())
+                    .collect()
+            } else {
+                Box::default()
+            },
             connection_nominated_length_needs_close,
             upstream_keep_alive,
             has_date,

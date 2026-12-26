@@ -9,7 +9,8 @@
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
   flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing
   cap. HTTP/2 and HTTP/3 trailers survive HTTP/1.1 response conversion, including responses with
-  Content-Length. Invalid HTTP/3 frame truncation and content-length mismatches are rejected.
+  Content-Length. HTTP/1 requests and responses no longer forward trailers named by `Connection`.
+  Invalid HTTP/3 frame truncation and content-length mismatches are rejected.
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
   answers; downstream and pooled-origin connection lifetimes can be bounded.

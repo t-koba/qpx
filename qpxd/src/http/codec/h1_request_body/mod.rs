@@ -63,11 +63,14 @@ pub(crate) async fn forward_chunked_request_body<R>(
     read_buf: BytesMut,
     mut sender: Sender,
     limits: Http1ReadLimits,
+    nominated: &[http::HeaderName],
 ) -> Result<(R, BytesMut)>
 where
     R: AsyncRead + Unpin,
 {
-    let result = forward_chunked_request_body_inner(read_half, read_buf, &mut sender, limits).await;
+    let result =
+        forward_chunked_request_body_inner(read_half, read_buf, &mut sender, limits, nominated)
+            .await;
     if result.is_err() {
         sender.abort();
     }
@@ -79,6 +82,7 @@ async fn forward_chunked_request_body_inner<R>(
     mut read_buf: BytesMut,
     sender: &mut Sender,
     limits: Http1ReadLimits,
+    nominated: &[http::HeaderName],
 ) -> Result<(R, BytesMut)>
 where
     R: AsyncRead + Unpin,
@@ -113,14 +117,15 @@ where
             .map_err(|_| anyhow!("invalid chunk-size: {}", size_str))?;
         if size == 0 {
             let trailers = read_trailer_headers(&mut read_half, &mut read_buf, limits).await?;
-            if let Some(trailers) = trailers {
+            if let Some(mut trailers) = trailers {
                 validate_request_trailers(&trailers)
                     .map_err(|err| anyhow!("invalid HTTP/1 request trailers: {err:?}"))?;
-                let _ = if deliver {
-                    sender.send_trailers(trailers).await
-                } else {
-                    Ok(())
-                };
+                for name in nominated {
+                    trailers.remove(name);
+                }
+                if deliver && !trailers.is_empty() {
+                    let _ = sender.send_trailers(trailers).await;
+                }
             }
             return Ok((read_half, read_buf));
         }

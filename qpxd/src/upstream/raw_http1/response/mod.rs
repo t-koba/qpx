@@ -404,7 +404,7 @@ where
             Body::from(bytes)
         }
         kind => {
-            let body = super::body::Http1ResponseBody::new(
+            let mut body = super::body::Http1ResponseBody::new(
                 stream,
                 prefix,
                 kind,
@@ -413,6 +413,11 @@ where
                 super::MAX_EMITTED_BODY_FRAME_SIZE,
                 read_limits,
             );
+            if matches!(kind, ResponseBodyKind::Chunked) {
+                body.nominated_trailers =
+                    qpx_http::protocol::semantics::connection_nominated_header_names(&head.headers)
+                        .collect();
+            }
             Body::wrap(body)
         }
     }
@@ -498,7 +503,7 @@ where
             Body::from(bytes)
         }
         kind => {
-            let body = super::body::Http1ResponseBody::new(
+            let mut body = super::body::Http1ResponseBody::new(
                 stream,
                 prefix,
                 kind,
@@ -507,6 +512,7 @@ where
                 max_body_frame_size,
                 read_limits,
             );
+            body.nominated_trailers = head.nominated_trailers.clone();
             Body::wrap(body)
         }
     }

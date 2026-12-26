@@ -233,3 +233,21 @@ fn request_head_transfer_encoding_framing_matrix() {
         }
     }
 }
+
+#[tokio::test]
+async fn request_trailers_exclude_fields_nominated_by_the_head() {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONNECTION, HeaderValue::from_static("close, X-Hop"));
+    let (mut body, _reader) = prepare_request_body(
+        tokio::io::empty(),
+        BytesMut::from(&b"0\r\nX-Hop: local\r\nX-End: kept\r\n\r\n"[..]),
+        RequestBodyKind::Chunked,
+        &headers,
+        Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
+        1,
+    );
+    assert!(body.data().await.is_none());
+    let trailers = body.trailers().await.unwrap().unwrap();
+    assert!(!trailers.contains_key("x-hop"));
+    assert_eq!(trailers["x-end"], "kept");
+}

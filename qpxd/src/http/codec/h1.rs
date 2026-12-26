@@ -378,6 +378,7 @@ where
             read_half,
             body_prefix,
             parsed.body_kind,
+            request.headers(),
             read_limits,
             body_channel_capacity,
         );
@@ -439,6 +440,7 @@ fn prepare_request_body<R>(
     read_half: R,
     read_buf: BytesMut,
     kind: RequestBodyKind,
+    headers: &HeaderMap,
     read_limits: Http1ReadLimits,
     body_channel_capacity: usize,
 ) -> (Body, RequestBodyRead<R>)
@@ -468,9 +470,12 @@ where
             (body, RequestBodyRead::Spawned(task))
         }
         RequestBodyKind::Chunked => {
+            let nominated: Vec<_> =
+                qpx_http::protocol::semantics::connection_nominated_header_names(headers).collect();
             let (sender, body) = Body::channel_with_capacity(body_channel_capacity.max(1));
             let task = tokio::spawn(async move {
-                forward_chunked_request_body(read_half, read_buf, sender, read_limits).await
+                forward_chunked_request_body(read_half, read_buf, sender, read_limits, &nominated)
+                    .await
             });
             (body, RequestBodyRead::Spawned(task))
         }

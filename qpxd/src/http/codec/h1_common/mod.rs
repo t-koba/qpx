@@ -67,20 +67,22 @@ pub(crate) fn http1_keep_alive(version: Version, headers: &HeaderMap) -> bool {
     })
 }
 
+pub(crate) fn raw_connection_tokens<'a>(
+    headers: &'a [httparse::Header<'_>],
+) -> impl Iterator<Item = &'a [u8]> {
+    headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("connection"))
+        .flat_map(|header| header.value.split(|byte| *byte == b',').map(trim_ascii))
+}
+
 /// Whether the unparsed headers carry the Connection token.
 ///
 /// The token search in `qpx_core::http_token` answers the same question for
 /// parsed headers; this one answers it for headers that were never parsed,
 /// which is why it keeps its own bytes.
 pub(crate) fn raw_has_connection_token(headers: &[httparse::Header<'_>], expected: &[u8]) -> bool {
-    headers.iter().any(|header| {
-        header.name.eq_ignore_ascii_case("connection")
-            && header
-                .value
-                .split(|byte| *byte == b',')
-                .map(trim_ascii)
-                .any(|token| token.eq_ignore_ascii_case(expected))
-    })
+    raw_connection_tokens(headers).any(|token| token.eq_ignore_ascii_case(expected))
 }
 
 /// Whether a raw HTTP/1 field is removed when crossing a proxy hop.

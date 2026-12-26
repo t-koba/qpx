@@ -28,6 +28,7 @@ pub(super) struct Http1ResponseBody<S> {
     buf: BytesMut,
     write_buf: BytesMut,
     state: BodyState,
+    pub(super) nominated_trailers: Box<[http::HeaderName]>,
     recycler: Option<Http1ConnectionRecycler<S>>,
     max_frame_size: usize,
     read_limits: Http1ReadLimits,
@@ -58,6 +59,7 @@ impl<S> Http1ResponseBody<S> {
             buf: prefix,
             write_buf,
             state,
+            nominated_trailers: Box::default(),
             recycler,
             max_frame_size: max_frame_size.max(1),
             read_limits,
@@ -297,6 +299,10 @@ where
                                 this.state = BodyState::Done;
                                 this.finish();
                                 if let Some(mut trailers) = trailers {
+                                    // RFC 9110 §7.6.1 applies the head's Connection options to trailers too.
+                                    for name in &this.nominated_trailers {
+                                        trailers.remove(name);
+                                    }
                                     let removed =
                                         qpx_http::protocol::semantics::sanitize_response_trailers(
                                             &mut trailers,
@@ -307,7 +313,9 @@ where
                                             "dropping forbidden upstream response trailers"
                                         );
                                     }
-                                    return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+                                    if !trailers.is_empty() {
+                                        return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+                                    }
                                 }
                                 return Poll::Ready(None);
                             }

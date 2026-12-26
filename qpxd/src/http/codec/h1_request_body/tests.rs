@@ -33,6 +33,7 @@ async fn chunked_request_body_streams_past_previous_1gib_cap_with_bounded_memory
         BytesMut::new(),
         sender,
         Http1ReadLimits::new(Duration::from_secs(30), MAX_HEADER_BYTES),
+        &[],
     )
     .await
     .expect("chunked body past 1GiB must stream without framing cap");
@@ -47,6 +48,7 @@ async fn interrupted_chunk_reports_error_to_body_consumer() {
         BytesMut::from(&b"2\r\nx"[..]),
         sender,
         Http1ReadLimits::new(Duration::from_secs(1), MAX_HEADER_BYTES),
+        &[],
     )
     .await;
 
@@ -144,6 +146,7 @@ fn chunk_size_partial_line_times_out_instead_of_spinning() {
                 BytesMut::new(),
                 sender,
                 Http1ReadLimits::new(Duration::from_millis(20), MAX_HEADER_BYTES),
+                &[],
             )
             .await
             .expect_err("partial chunk-size must time out");
@@ -179,6 +182,7 @@ fn trailer_partial_headers_time_out_instead_of_spinning() {
                 BytesMut::new(),
                 sender,
                 Http1ReadLimits::new(Duration::from_millis(20), MAX_HEADER_BYTES),
+                &[],
             )
             .await
             .expect_err("partial trailers must time out");
@@ -231,6 +235,7 @@ async fn forward_buffered(bytes: &'static [u8]) -> (BufferedResult, Body) {
             BytesMut::from(bytes),
             sender,
             Http1ReadLimits::new(Duration::from_millis(50), b"X: y\r\n\r\n".len()),
+            &[],
         ),
     )
     .await

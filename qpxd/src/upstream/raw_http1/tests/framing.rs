@@ -5,7 +5,7 @@ async fn raw_response_with_chunked_and_zero_length_relays_chunk_payload() {
     let (mut proxy, mut origin) = tokio::io::duplex(1024);
     origin
         .write_all(
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n5\r\nHELLO\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\nConnection: x-hop\r\n\r\n5\r\nHELLO\r\n0\r\nX-Hop: local\r\nX-End: kept\r\n\r\n",
         )
         .await
         .expect("write upstream response");
@@ -24,10 +24,15 @@ async fn raw_response_with_chunked_and_zero_length_relays_chunk_payload() {
 
     let response = build_raw_response(MAX_HEADER_BYTES, proxy, head, prefix, BytesMut::new(), None);
     assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
     assert_eq!(
-        to_bytes(response.into_body()).await.expect("response body"),
+        body.data().await.unwrap().unwrap(),
         Bytes::from_static(b"HELLO")
     );
+    assert!(body.data().await.is_none());
+    let trailers = body.trailers().await.unwrap().unwrap();
+    assert!(!trailers.contains_key("x-hop"));
+    assert_eq!(trailers["x-end"], "kept");
 }
 
 #[test]
@@ -498,16 +503,18 @@ async fn pull_content_length_response_does_not_recycle_with_leftover_bytes() {
 
 #[tokio::test]
 async fn chunked_response_reader_sanitizes_trailers_before_exposure() {
-    let trailers = b"Content-Length: 9\r\nX-Checksum: valid\r\n\r\n";
+    let trailers = b"Content-Length: 9\r\nX-Hop: local\r\nX-Checksum: valid\r\n\r\n";
     let mut prefix = BytesMut::from(&b"0\r\n"[..]);
     prefix.extend_from_slice(trailers);
     let response = |limit| {
+        let mut headers = HeaderMap::new();
+        headers.insert("connection", HeaderValue::from_static("close, X-Hop"));
         build_response_with_timeout(
             tokio::io::empty(),
             ParsedResponseHead {
                 version: Version::HTTP_11,
                 status: StatusCode::OK,
-                headers: HeaderMap::new(),
+                headers,
                 body_kind: ResponseBodyKind::Chunked,
             },
             prefix.clone(),
@@ -526,6 +533,7 @@ async fn chunked_response_reader_sanitizes_trailers_before_exposure() {
         .expect("valid trailer frame");
     let trailers = frame.into_trailers().expect("trailers");
     assert!(!trailers.contains_key(CONTENT_LENGTH));
+    assert!(!trailers.contains_key("x-hop"));
     assert_eq!(
         trailers.get("x-checksum"),
         Some(&HeaderValue::from_static("valid"))
