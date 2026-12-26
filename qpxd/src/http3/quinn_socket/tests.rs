@@ -1,7 +1,7 @@
 use super::QuinnBrokerKind;
 use super::broker::new_local_broker_socket;
 use super::endpoint::NoopQuinnUdpIngressFilter;
-use super::frame::{BrokerFrame, OwnedTransmit, decode_frame, encode_frame};
+use super::frame::{BrokerFrame, OwnedTransmit, decode_frame_bytes, encode_frame};
 use super::handoff::{QuinnBrokerRestoreSet, prepare_quic_broker_handoff};
 use super::routing::{ROUTE_STATE_MAX_ADDRS, ROUTE_STATE_MAX_CIDS, RouteState};
 use bytes::Bytes;
@@ -128,11 +128,12 @@ fn broker_frame_round_trip_preserves_transmit() {
         src_ip: Some("127.0.0.1".parse().expect("src ip")),
     });
     let encoded = encode_frame(&transmit).expect("encode");
-    let decoded = decode_frame(encoded.as_slice()).expect("decode");
+    let decoded = decode_frame_bytes(encoded.into()).expect("decode");
     match decoded {
         BrokerFrame::OutboundTransmit(decoded) => {
             assert_eq!(decoded.destination, "127.0.0.1:9443".parse().unwrap());
             assert_eq!(decoded.contents.as_ref(), &[1, 2, 3, 4, 5, 6]);
+            assert_eq!(decoded.ecn, quinn::udp::EcnCodepoint::from_bits(0b10));
             assert_eq!(decoded.segment_size, Some(3));
             assert_eq!(decoded.src_ip, Some("127.0.0.1".parse().unwrap()));
         }

@@ -4,11 +4,11 @@ use bytes::Bytes;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 
-pub(super) fn packet_from_bytes(addr: SocketAddr, payload: Bytes) -> InjectedPacket {
+pub(super) fn packet_from_bytes(meta: &quinn::udp::RecvMeta, payload: Bytes) -> InjectedPacket {
     InjectedPacket {
-        addr,
-        ecn: None,
-        dst_ip: None,
+        addr: meta.addr,
+        ecn: meta.ecn,
+        dst_ip: meta.dst_ip,
         payload,
     }
 }

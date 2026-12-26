@@ -107,7 +107,7 @@ pub(super) fn new_remote_broker_socket(
 async fn receive_datagrams(
     io: &UdpSocket,
     state: &quinn::udp::UdpSocketState,
-    mut handle: impl FnMut(SocketAddr, &[u8]),
+    mut handle: impl FnMut(&quinn::udp::RecvMeta, &[u8]),
 ) {
     let mut scratch = vec![0; u16::MAX as usize];
     loop {
@@ -123,7 +123,7 @@ async fn receive_datagrams(
             Ok(_) => {
                 let [packet] = meta;
                 for segment in scratch[..packet.len].chunks(packet.stride.max(1)) {
-                    handle(packet.addr, segment);
+                    handle(&packet, segment);
                 }
             }
         }
@@ -176,7 +176,8 @@ impl LocalBrokerSocket {
     }
 
     async fn receive(self: Arc<Self>) {
-        receive_datagrams(&self.io, &self.inner, |addr, packet| {
+        receive_datagrams(&self.io, &self.inner, |meta, packet| {
+            let addr = meta.addr;
             if !self.filter.allow(addr, packet) {
                 return;
             }
@@ -206,7 +207,7 @@ impl LocalBrokerSocket {
                         let payload = pooled_bytes_from_slice(self.packet_pool.clone(), packet);
                         match enqueue_broker_frame(
                             writer,
-                            BrokerFrame::InboundDatagram(packet_from_bytes(addr, payload)),
+                            BrokerFrame::InboundDatagram(packet_from_bytes(meta, payload)),
                             "remote_broker",
                         ) {
                             Ok(()) | Err(EnqueueFailure::Full) => return,
@@ -221,7 +222,7 @@ impl LocalBrokerSocket {
             enqueue_received(
                 &self.recv_tx,
                 &self.packet_pool,
-                addr,
+                meta,
                 packet,
                 "local_endpoint",
             );
@@ -337,7 +338,8 @@ impl RemoteBrokerSocket {
             }
             // Dropping the frame receiver switches both sends and pending pollers to UDP.
         }
-        receive_datagrams(&self.io, &self.inner, |addr, packet| {
+        receive_datagrams(&self.io, &self.inner, |meta, packet| {
+            let addr = meta.addr;
             if !self.filter.allow(addr, packet) {
                 return;
             }
@@ -350,7 +352,7 @@ impl RemoteBrokerSocket {
             enqueue_received(
                 &self.recv_tx,
                 &self.packet_pool,
-                addr,
+                meta,
                 packet,
                 "remote_endpoint",
             );
@@ -531,7 +533,7 @@ fn should_bypass_source_limit(
 fn enqueue_received(
     tx: &mpsc::Sender<InjectedPacket>,
     pool: &Arc<PacketBufferPool>,
-    addr: SocketAddr,
+    meta: &quinn::udp::RecvMeta,
     packet: &[u8],
     queue: &'static str,
 ) {
@@ -540,7 +542,7 @@ fn enqueue_received(
         return;
     }
     let payload = pooled_bytes_from_slice(pool.clone(), packet);
-    enqueue_injected_packet(tx, packet_from_bytes(addr, payload), queue);
+    enqueue_injected_packet(tx, packet_from_bytes(meta, payload), queue);
 }
 
 impl RemoteBrokerSocket {

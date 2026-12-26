@@ -38,8 +38,9 @@
 - Reverse routing adds power-of-two balancing, gradual slow start, bounded retries with body
   replay, and optional peer-relative success-rate ejection. Named DNS upstreams can retain stale
   answers. HTTP readiness checks now cover `h3://` endpoints over QUIC. Downstream and pooled-origin connection lifetimes can be bounded.
-- During upgrades the QUIC socket broker separates datagrams combined by the network
-  stack before filtering and routing. It queues packet-sized buffers and waits for
+- The QUIC socket broker preserves destination addresses and congestion marks
+  across upgrades, separates coalesced datagrams before routing and drops oversized
+  packets instead of truncating them. It queues packet-sized buffers and waits for
   space instead of spinning when the handoff queue fills. Retiring a listener
   releases its broker tasks and UDP port.
 - HTTP/3 resource limits, CONNECT-UDP destination allow-lists and QUIC migration are configurable,

@@ -94,49 +94,6 @@ pub(super) fn encode_frame(frame: &BrokerFrame) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(test)]
-pub(super) fn decode_frame(mut buf: &[u8]) -> Result<BrokerFrame> {
-    let Some(kind) = take_u8(&mut buf) else {
-        return Err(anyhow!("broker frame missing kind"));
-    };
-    match kind {
-        1 => {
-            let addr = decode_socket_addr(&mut buf)?;
-            let ecn = decode_optional_ecn(&mut buf)?;
-            let dst_ip = decode_optional_ip(&mut buf)?;
-            let len = take_u32(&mut buf).ok_or_else(|| anyhow!("broker frame missing len"))?;
-            if buf.len() != len as usize {
-                return Err(anyhow!("invalid broker inbound datagram length"));
-            }
-            Ok(BrokerFrame::InboundDatagram(InjectedPacket {
-                addr,
-                ecn,
-                dst_ip,
-                payload: Bytes::copy_from_slice(buf),
-            }))
-        }
-        2 => {
-            let destination = decode_socket_addr(&mut buf)?;
-            let ecn = decode_optional_ecn(&mut buf)?;
-            let src_ip = decode_optional_ip(&mut buf)?;
-            let segment_size =
-                take_u32(&mut buf).ok_or_else(|| anyhow!("broker frame missing segment size"))?;
-            let len = take_u32(&mut buf).ok_or_else(|| anyhow!("broker frame missing len"))?;
-            if buf.len() != len as usize {
-                return Err(anyhow!("invalid broker outbound transmit length"));
-            }
-            Ok(BrokerFrame::OutboundTransmit(OwnedTransmit {
-                destination,
-                ecn,
-                contents: Bytes::copy_from_slice(buf),
-                segment_size: (segment_size != 0).then_some(segment_size as usize),
-                src_ip,
-            }))
-        }
-        _ => Err(anyhow!("unknown broker frame kind {}", kind)),
-    }
-}
-
 pub(super) fn decode_frame_bytes(bytes: Bytes) -> Result<BrokerFrame> {
     let mut buf = bytes.as_ref();
     let total = buf.len();

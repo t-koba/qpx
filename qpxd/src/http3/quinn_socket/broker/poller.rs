@@ -91,8 +91,15 @@ pub(super) fn poll_injected_packets(
             break;
         };
         let dst = &mut bufs[count];
-        let len = packet.payload.len().min(dst.len());
-        dst[..len].copy_from_slice(&packet.payload[..len]);
+        let len = packet.payload.len();
+        if len > dst.len() {
+            super::record_broker_drop("endpoint", "datagram_too_large");
+            if count != 0 {
+                break;
+            }
+            continue;
+        }
+        dst[..len].copy_from_slice(&packet.payload);
         meta[count] = quinn::udp::RecvMeta {
             addr: packet.addr,
             len,
@@ -172,8 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn one_slot_batches_preserve_all_queued_datagrams() {
-        let (tx, rx) = mpsc::channel(3);
+    fn one_slot_batches_skip_oversized_datagrams_without_truncation() {
+        let (tx, rx) = mpsc::channel(4);
+        tx.try_send(InjectedPacket {
+            payload: bytes::Bytes::from_static(b"too large"),
+            ..packet(0)
+        })
+        .unwrap();
         for value in 1..=3 {
             tx.try_send(packet(value)).unwrap();
         }

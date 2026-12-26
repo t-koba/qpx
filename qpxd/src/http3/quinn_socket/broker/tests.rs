@@ -242,39 +242,50 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn segmented_udp_reaches_ingress_as_separate_datagrams() -> std::io::Result<()> {
-    use quinn::udp::{Transmit, UdpSocketState};
-    use tokio::net::UdpSocket;
+async fn segmented_udp_preserves_destination_and_ecn_at_endpoint() -> anyhow::Result<()> {
+    use quinn::udp::{EcnCodepoint, RecvMeta, Transmit, UdpSocketState};
+    use std::io::IoSliceMut;
+    use std::sync::Arc;
 
-    let rx = UdpSocket::bind("127.0.0.1:0").await?;
-    let tx = UdpSocket::bind("127.0.0.1:0").await?;
+    let rx = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    let destination = SocketAddr::from(([127, 0, 0, 1], rx.local_addr()?.port()));
+    let (endpoint, _control) = super::new_local_broker_socket(
+        "test",
+        super::QuinnBrokerKind::Forward,
+        rx,
+        Arc::new(super::super::endpoint::NoopQuinnUdpIngressFilter),
+    )?;
+    let socket = endpoint.as_async_socket();
+    let tx = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
     let sender = UdpSocketState::new((&tx).into())?;
-    let receiver = UdpSocketState::new((&rx).into())?;
-    if sender.max_gso_segments() < 2 {
-        return Ok(());
-    }
+    let segmented = sender.max_gso_segments() >= 2;
+    let ecn = EcnCodepoint::from_bits(0b10);
     sender.try_send(
         (&tx).into(),
         &Transmit {
-            destination: rx.local_addr()?,
-            ecn: None,
-            contents: &[1; 2100],
-            segment_size: Some(1200),
+            destination,
+            ecn,
+            contents: if segmented { &[1; 2100] } else { &[1; 1200] },
+            segment_size: segmented.then_some(1200),
             src_ip: None,
         },
     )?;
-    let (sizes, mut observed) = tokio::sync::mpsc::unbounded_channel();
-    let receive = super::receive_datagrams(&rx, &receiver, |_, packet| {
-        sizes.send(packet.len()).unwrap();
-    });
-    tokio::select! {
-        _ = receive => panic!("receive loop stopped"),
-        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => panic!("missing segment"),
-        _ = async {
-            assert_eq!(observed.recv().await, Some(1200));
-            assert_eq!(observed.recv().await, Some(900));
-        } => Ok(()),
+    for expected in [1200, 900].into_iter().take(if segmented { 2 } else { 1 }) {
+        let mut data = [0; 1472];
+        let mut meta = [RecvMeta::default()];
+        let receive = std::future::poll_fn(|cx| {
+            socket.poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)
+        });
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), receive).await??,
+            1
+        );
+        assert_eq!(meta[0].len, expected);
+        assert_eq!(meta[0].stride, expected);
+        assert_eq!(meta[0].dst_ip, Some(destination.ip()));
+        assert_eq!(meta[0].ecn, ecn);
     }
+    Ok(())
 }
 
 #[cfg(unix)]
