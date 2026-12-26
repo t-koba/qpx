@@ -256,22 +256,33 @@ impl ClientSession {
         self.inner.inflight_streams.load(Ordering::Relaxed)
     }
 
-    /// Waits until in-flight streams drop below a limit.
-    pub async fn wait_for_inflight_below(&self, limit: usize, timeout_dur: Duration) -> bool {
-        if self.inflight_streams() < limit || self.is_closed() {
-            return true;
+    /// Resolves when the peer sends GOAWAY or the connection closes. Pools
+    /// can replace the session without waiting for active streams to finish.
+    pub async fn draining_or_closed(&self) {
+        if !self.is_closed() {
+            tokio::select! {
+                _ = self.inner.control_state.wait_for_goaway() => {},
+                _ = self.inner.connection.closed() => {},
+            }
         }
-        timeout(timeout_dur, async {
+    }
+
+    /// Returns true when capacity is available or the session needs replacement,
+    /// and false if the wait timed out.
+    pub async fn wait_for_inflight_below(&self, limit: usize, timeout_dur: Duration) -> bool {
+        let available = async {
             loop {
                 let notified = self.inner.stream_available.notified();
-                if self.inflight_streams() < limit || self.is_closed() {
+                if self.inflight_streams() < limit {
                     return;
                 }
                 notified.await;
             }
-        })
-        .await
-        .is_ok()
+        };
+        tokio::select! {
+            _ = self.draining_or_closed() => true,
+            result = timeout(timeout_dur, available) => result.is_ok(),
+        }
     }
 
     /// Opens an ordinary HTTP/3 request stream on this session.

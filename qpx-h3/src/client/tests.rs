@@ -750,6 +750,24 @@ async fn session_opens_an_ordinary_request_stream() -> anyhow::Result<()> {
         .uri("https://localhost/hello")
         .body(())?;
     let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    // A pool waiting on this stream must reconsider on GOAWAY, even
+    // though the stream itself can still receive its complete response.
+    let waiting = session.clone();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        started.send(()).unwrap();
+        waiting.wait_for_inflight_below(1, TEST_TIMEOUT).await
+    });
+    ready.await?;
+    assert!(!waiter.is_finished());
+    session
+        .inner
+        .control_state
+        .handle_control_frame(crate::protocol::FRAME_GOAWAY, &[4], true)
+        .await
+        .unwrap();
+    assert!(timeout(Duration::from_secs(1), waiter).await??);
+    assert_eq!(session.inflight_streams(), 1);
     let (_, response) = timeout(
         TEST_TIMEOUT,
         exchange.request_stream.recv_response_with_interim(),

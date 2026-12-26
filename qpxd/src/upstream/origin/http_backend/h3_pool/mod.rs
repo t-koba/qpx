@@ -139,14 +139,13 @@ impl H3PooledConnection {
     }
 
     async fn wait_for_inflight_below(&self, threshold: usize, timeout_dur: Duration) -> bool {
-        timeout(
-            timeout_dur,
-            wait_until_notified(&self.inflight_below_threshold, || {
-                self.inflight_streams.load(Ordering::Relaxed) < threshold
-            }),
-        )
-        .await
-        .is_ok()
+        let available = wait_until_notified(&self.inflight_below_threshold, || {
+            self.inflight_streams.load(Ordering::Relaxed) < threshold
+        });
+        tokio::select! {
+            _ = self.session.draining_or_closed() => true,
+            result = timeout(timeout_dur, available) => result.is_ok(),
+        }
     }
 }
 

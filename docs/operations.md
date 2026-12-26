@@ -226,8 +226,8 @@ Use a sticky strategy instead if repeated requests must favor the same server.
   existing pools. A connection at or beyond the cap is dropped at
   checkout (plain/TLS HTTP/1, shared HTTP/2/HTTP/3, including HTTP/3 extended
   CONNECT sessions). In-flight streams run to completion. Saturated HTTP/3
-  checkouts retry when any eligible connection frees capacity or reaches its age
-  limit, within the original checkout deadline. This is the knob
+  checkouts retry within the original deadline when a connection frees capacity,
+  reaches its age limit, receives GOAWAY or closes. This is the knob
   for periodically refreshing origin connections (e.g. after DNS changes
   move the origin); use `runtime.max_connection_duration_ms` when the goal is
   instead to redistribute downstream clients.

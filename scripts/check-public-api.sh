@@ -145,7 +145,7 @@ check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8c
 # RequestRecvStream also exposes `stop_receiving_unneeded_request_body()` for
 # policy-driven early responses; this is distinct from malformed-message and
 # CONNECT-cancellation stop codes.
-check_crate qpx-h3 40492cabc9e6482a8502cfa4863b1dd3b73e40788a768d5e3d78198a34b38ae6
+check_crate qpx-h3 66d410283670e7209f271acd8d47782604811754f425f0bbd7f0df1ca57c49b4
 check_crate qpx-acme b820302dee43b06e8705c619014f0e5737d52a73e51f5e4c45f00399da33ae2c
 # qpx-observability's listing likewise references qpx_core::http_message::message types,
 # so the same qpx-core canonical path change moved its fingerprint; no qpx-observability

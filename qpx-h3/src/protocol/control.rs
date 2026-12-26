@@ -267,6 +267,16 @@ impl PeerControlState {
         }
     }
 
+    pub(crate) async fn wait_for_goaway(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.goaway_id_snapshot().is_some() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub(crate) fn goaway_id_snapshot(&self) -> Option<u64> {
         let goaway_id = self.goaway_id.load(Ordering::Relaxed);
         (goaway_id != NO_GOAWAY).then_some(goaway_id)
@@ -456,6 +466,7 @@ impl PeerControlState {
         }
         inner.goaway_id = Some(goaway_id);
         self.goaway_id.store(goaway_id, Ordering::Relaxed);
+        self.notify.notify_waiters();
         Ok(())
     }
 
