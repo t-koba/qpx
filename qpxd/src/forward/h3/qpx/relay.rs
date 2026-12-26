@@ -565,8 +565,7 @@ mod connect_udp_tests {
 
         let mut framing = prefix.clone().unwrap_or_default().to_vec();
         framing.push(0); // CONNECT-UDP context ID
-        let mut udp_buf = BytesMut::with_capacity(65_536 + framing.len());
-        udp_buf.extend_from_slice(&framing);
+        let mut udp_buf = BytesMut::new();
         let mut responses = Vec::new();
         let mut capsules = CapsuleBuffer::new();
         for payload in [b"".as_slice(), b"next response"] {
@@ -578,7 +577,6 @@ mod connect_udp_tests {
             .await
             .expect("UDP response should not be skipped")
             .unwrap();
-            assert_eq!(udp_buf.as_ref(), framing);
             // Exercise the same Capsule fallback encoder and payload used by
             // the relay, including fallback after a prefixed DATAGRAM fails.
             let header = encode_datagram_capsule_context_header(response.1.len()).unwrap();

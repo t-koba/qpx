@@ -16,6 +16,7 @@
   CONNECT-IP checks assignments and routes against the receiving peer’s policy. Local
   tunnels decline unavailable addresses individually. Unknown datagram contexts and
   invalid or denied IP packets no longer close the tunnel.
+  CONNECT-UDP keeps a full receive buffer so earlier responses cannot truncate later ones.
   Chained tunnels drop datagrams too large for the next QUIC path instead of
   closing the tunnel or retrying them on the reliable stream.
   Windows Wintun waits no longer leave packet readers running after a tunnel closes.

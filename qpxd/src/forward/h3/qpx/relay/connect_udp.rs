@@ -20,12 +20,7 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
     let datagram_prefix = datagrams
         .as_ref()
         .map(|datagrams| datagrams.sender.datagram_prefix());
-    let datagram_prefix_len = datagram_prefix.as_ref().map_or(0, Bytes::len);
-    let mut udp_buf = BytesMut::with_capacity(65_536 + datagram_prefix_len + 1);
-    if let Some(prefix) = datagram_prefix.as_ref() {
-        udp_buf.extend_from_slice(prefix.as_ref());
-    }
-    udp_buf.extend_from_slice(&[0]); // CONNECT-UDP context id = 0
+    let mut udp_buf = BytesMut::new();
     let mut req_eof = false;
 
     loop {
@@ -110,26 +105,25 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
     Ok(())
 }
 
-// recv_buf appends to the stream prefix and context ID already in the buffer.
-// A zero-byte receive is a UDP datagram, not EOF: emit its framing and restore
-// the entire prefix for the next response just as for a nonempty datagram.
+// Keep a full receive window for every packet. Splitting the backing storage
+// would shrink the next recv_buf and could silently truncate its datagram.
 pub(super) async fn recv_connect_udp_response(
     udp: &UdpSocket,
     udp_buf: &mut BytesMut,
     datagram_prefix: Option<&Bytes>,
 ) -> std::io::Result<(Bytes, Bytes)> {
-    let read_len = udp.recv_buf(udp_buf).await?;
-    let prefix_len = datagram_prefix.map_or(0, Bytes::len);
-    let datagram_payload = udp_buf.split_to(prefix_len + read_len + 1).freeze();
-    let stream_payload = datagram_payload.slice(prefix_len + 1..);
-    if udp_buf.capacity() < 65_536 + prefix_len + 1 {
-        udp_buf.reserve(65_536 + prefix_len + 1 - udp_buf.capacity());
-    }
+    udp_buf.clear();
     if let Some(prefix) = datagram_prefix {
         udp_buf.extend_from_slice(prefix);
     }
-    udp_buf.extend_from_slice(&[0]);
-    Ok((datagram_payload, stream_payload))
+    udp_buf.extend_from_slice(&[0]); // CONNECT-UDP context ID
+    let offset = udp_buf.len();
+    udp_buf.reserve(65_527); // Maximum UDP payload (RFC 9298 §5).
+    udp.recv_buf(udp_buf).await?;
+    // Only the received bytes should remain pinned in the QUIC send queue.
+    let datagram = Bytes::copy_from_slice(udp_buf);
+    let payload = datagram.slice(offset..);
+    Ok((datagram, payload))
 }
 
 pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream_chained(
