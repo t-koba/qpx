@@ -26,6 +26,7 @@ struct QpxH3UpstreamSessionPoolShard {
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub(super) struct QpxH3UpstreamSessionKey {
+    pub(super) address: Option<std::net::SocketAddr>,
     pub(super) connect_host: String,
     pub(super) connect_port: u16,
     pub(super) verify_upstream: bool,
@@ -221,15 +222,19 @@ async fn connect_qpx_h3_upstream_session(
     max_inflight_streams_per_session: usize,
 ) -> Result<qpx_h3::ClientSession> {
     let deadline = Instant::now() + timeout_dur;
-    let addresses: Vec<std::net::SocketAddr> = match timeout_at(
-        deadline,
-        lookup_host((key.connect_host.as_str(), key.connect_port)),
-    )
-    .await
-    {
-        Ok(Ok(addrs)) => addrs.collect(),
-        Ok(Err(err)) => return Err(anyhow!(err)),
-        Err(_) => return Err(anyhow!("qpx-h3 upstream resolution timed out")),
+    let addresses: Vec<std::net::SocketAddr> = if let Some(address) = key.address {
+        vec![address]
+    } else {
+        match timeout_at(
+            deadline,
+            lookup_host((key.connect_host.as_str(), key.connect_port)),
+        )
+        .await
+        {
+            Ok(Ok(addrs)) => addrs.collect(),
+            Ok(Err(err)) => return Err(anyhow!(err)),
+            Err(_) => return Err(anyhow!("qpx-h3 upstream resolution timed out")),
+        }
     };
     if addresses.is_empty() {
         return Err(anyhow!("failed to resolve qpx-h3 upstream"));

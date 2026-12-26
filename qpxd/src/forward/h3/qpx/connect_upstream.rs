@@ -5,6 +5,7 @@ use self::pool::{QpxH3UpstreamSessionKey, open_pooled_qpx_h3_extended_connect_st
 use super::super::connect::parse::{
     H3ConnectProtocol, parse_extended_connect_upstream, validate_h3_connect_pseudo_headers,
 };
+use crate::forward::request::ExtendedProxy;
 use crate::http::protocol::l7::prepare_request_with_headers_in_place;
 use anyhow::{Result, anyhow};
 use qpx_http::body::Body;
@@ -15,7 +16,7 @@ pub(super) struct OpenUpstreamQpxExtendedConnectInput<'a> {
     pub(super) req_head: &'a qpx_core::http_message::Request<()>,
     pub(super) sanitized_headers: &'a qpx_core::http_message::Headers,
     pub(super) proxy_name: &'a str,
-    pub(super) upstream: Option<&'a str>,
+    pub(super) upstream: Option<&'a ExtendedProxy>,
     pub(super) verify_upstream: bool,
     pub(super) trust: Option<&'a qpx_core::tls::CompiledUpstreamTlsTrust>,
     pub(super) protocol: qpx_h3::Protocol,
@@ -65,11 +66,14 @@ pub(super) async fn open_upstream_qpx_extended_connect_stream(
         enable_datagram,
         timeout_dur,
     } = input;
-    let (connect_host, connect_port) = parse_extended_connect_upstream(req_head.uri(), upstream)?;
+    let (connect_host, connect_port) =
+        parse_extended_connect_upstream(req_head.uri(), upstream.map(|p| p.url.as_str()))?;
+    let trust = upstream.and_then(|p| p.trust()).or(trust);
     let request =
         normalized_qpx_upstream_connect_request(req_head.uri(), sanitized_headers, proxy_name);
     let key = QpxH3UpstreamSessionKey {
-        connect_host: connect_host.clone(),
+        address: upstream.and_then(|p| p.address),
+        connect_host,
         connect_port,
         verify_upstream,
         trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
@@ -88,17 +92,18 @@ pub(super) async fn open_upstream_qpx_extended_connect_stream(
 
 pub(super) async fn open_upstream_qpx_connect_udp_stream(
     pools: &crate::pool::PoolRegistry,
-    upstream: &str,
+    upstream: &ExtendedProxy,
     target: (&str, u16),
     proxy_name: &str,
     verify_upstream: bool,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
 ) -> Result<qpx_h3::ExtendedConnectStream> {
+    let trust = upstream.trust().or(trust);
     let (target_host, target_port) = target;
     let (upstream_host, upstream_port, uri) =
         crate::forward::connect::udp_upstream::build_upstream_connect_udp_uri(
-            upstream,
+            &upstream.url,
             target_host,
             target_port,
         )?;
@@ -110,12 +115,14 @@ pub(super) async fn open_upstream_qpx_connect_udp_stream(
     let request = normalized_qpx_upstream_connect_request(&uri, &headers, proxy_name);
 
     let key = QpxH3UpstreamSessionKey {
-        connect_host: upstream_host.clone(),
+        address: upstream.address,
+        connect_host: upstream_host,
         connect_port: upstream_port,
         verify_upstream,
         trust_key: trust.map(qpx_core::tls::CompiledUpstreamTlsTrust::pool_key),
         enable_datagram: true,
     };
+    let started = std::time::Instant::now();
     let stream = open_pooled_qpx_h3_extended_connect_stream(
         &pools.qpx_h3,
         key,
@@ -124,8 +131,14 @@ pub(super) async fn open_upstream_qpx_connect_udp_stream(
         Some(qpx_h3::Protocol::ConnectUdp),
         timeout_dur,
     )
-    .await?;
-
+    .await;
+    if let Some(selected) = &upstream.selected {
+        match &stream {
+            Ok(stream) => selected.mark_http_response(stream.response.status(), started.elapsed()),
+            Err(_) => selected.mark_connect_error(),
+        }
+    }
+    let stream = stream?;
     if !stream.response.status().is_success() {
         return Err(anyhow!(
             "upstream CONNECT-UDP failed with status {}",

@@ -298,4 +298,4 @@ pub(super) fn parse_origin_target(upstream: &str) -> Result<ParsedOriginTarget> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

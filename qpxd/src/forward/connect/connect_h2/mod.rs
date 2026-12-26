@@ -13,7 +13,7 @@ use super::tcp::{
 };
 use super::{ConnectIdentity, ConnectRequestParts, resolve_connect_identity};
 use crate::destination::DestinationInputs;
-use crate::forward::request::{resolve_upstream, resolve_upstream_url};
+use crate::forward::request::{resolve_extended_proxy, resolve_upstream};
 #[cfg(test)]
 use crate::http::codec::h2::h1_headers_to_http;
 use crate::http::codec::h2::{h2_response_to_owner, own_h2_response};
@@ -211,15 +211,21 @@ pub(super) async fn handle_h2_extended_connect(
         ActionKind::Tunnel | ActionKind::Direct | ActionKind::Proxy => {}
     }
 
-    let upstream_url = resolve_upstream_url(&action, &state, listener_name)?;
+    let proxy = match resolve_extended_proxy(&action, &state, listener_name) {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            warn!(error = ?err, "HTTP/2 extended CONNECT upstream unavailable");
+            return Ok(responder.proxy_error(&state));
+        }
+    };
     let rate_limit_ctx = RateLimitContext::from_identity(
         remote_addr.ip(),
         &identity,
         matched_rule_name,
-        upstream_url.as_deref(),
+        proxy.as_ref().map(|proxy| proxy.key()),
     );
     let concurrency = request_limits.acquire_concurrency_with_retry(&rate_limit_ctx);
-    let _concurrency_permits = match concurrency.permits {
+    let concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
         None => {
             return Ok(responder.too_many(
@@ -236,19 +242,28 @@ pub(super) async fn handle_h2_extended_connect(
     let tunnel_idle_timeout =
         Duration::from_millis(state.plan.limits.timeouts.tunnel_idle_timeout_ms.max(1));
     let declared_request_length = req.headers().declared_content_length()?;
+    let started = std::time::Instant::now();
     let upstream = match open_upstream_h2_extended_connect_stream(
         req.uri(),
         &sanitized_headers,
         protocol,
         proxy_name,
-        upstream_url.as_deref(),
+        proxy.as_ref(),
         upstream_timeout,
         listener_cfg.upstream_tls_trust().as_deref(),
     )
     .await
     {
-        Ok(upstream) => upstream,
+        Ok(upstream) => {
+            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
+                selected.mark_http_response(upstream.response.status(), started.elapsed());
+            }
+            upstream
+        }
         Err(err) => {
+            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
+                selected.mark_connect_error();
+            }
             warn!(error = ?err, "forward HTTP/2 extended CONNECT establish failed");
             return Ok(responder.proxy_error(&state));
         }
@@ -292,6 +307,7 @@ pub(super) async fn handle_h2_extended_connect(
             send_stream,
             upstream_body,
             tunnel_idle_timeout,
+            (concurrency_permits, proxy),
         )
     });
     let mut response = finalize_extended_connect_response_with_headers(

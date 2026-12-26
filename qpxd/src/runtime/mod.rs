@@ -2,7 +2,6 @@ use crate::http::modules::{HttpModuleRegistry, default_http_module_registry};
 use anyhow::Result;
 use arc_swap::ArcSwap;
 use qpx_core::config::{Config, ReverseEdgeConfig};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as StdInstant};
@@ -124,7 +123,6 @@ pub struct RuntimeState {
     pub ftp_semaphore: Arc<Semaphore>,
     pub connection_semaphore: Arc<Semaphore>,
     pub h3_request_body_drain_semaphore: Arc<Semaphore>,
-    pub upstreams: HashMap<String, String>,
     pub security: SecurityRuntime,
     pub policy: PolicyRuntime,
     pub cache: CacheRuntime,
@@ -302,7 +300,6 @@ impl RuntimeState {
                     .max_concurrent
                     .max(1),
             )),
-            upstreams: resources.upstreams.clone(),
             resources,
             security,
             policy,

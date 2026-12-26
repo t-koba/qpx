@@ -8,9 +8,11 @@ pub(crate) fn spawn_h2_extended_connect_relay(
     mut upstream_send: h2::SendStream<Bytes>,
     mut upstream_body: H2RecvStream,
     tunnel_idle_timeout: Duration,
+    permits: impl Send + 'static,
 ) -> Body {
     let (sender, body) = Body::channel_with_capacity(16);
     tokio::spawn(async move {
+        let _permits = permits;
         let mut sender = Some(sender);
         let mut upstream_flow = upstream_body.flow_control().clone();
         let mut upload_done = false;

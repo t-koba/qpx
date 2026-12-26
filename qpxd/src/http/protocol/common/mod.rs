@@ -87,44 +87,34 @@ pub(crate) fn http_version_label(version: http::Version) -> &'static str {
     }
 }
 
-pub(crate) fn resolve_named_upstream(
-    action: &ActionConfig,
-    state: &Arc<crate::runtime::RuntimeState>,
-    listener_upstream_proxy: Option<&str>,
-) -> Result<Option<crate::upstream::pool::ResolvedUpstreamProxy>> {
+pub(crate) enum ProxyReference<'a> {
+    Literal(std::borrow::Cow<'a, str>),
+    Named(&'a str),
+}
+
+pub(crate) fn proxy_reference<'a>(
+    action: &'a ActionConfig,
+    listener_upstream_proxy: Option<&'a str>,
+) -> Result<Option<ProxyReference<'a>>> {
     if matches!(action.kind, qpx_core::config::ActionKind::Direct) {
         return Ok(None);
     }
-
-    if let Some(upstream_name) = action.upstream.as_deref().or(listener_upstream_proxy) {
-        if upstream_name.contains("://") {
-            return Ok(Some(crate::upstream::pool::ResolvedUpstreamProxy::direct(
-                upstream_name,
-            )?));
-        }
-        // Keep validation and runtime behavior aligned: bare "host:port" (and "[::1]:port")
-        // is treated as a direct upstream proxy endpoint.
-        if (upstream_name.contains(':') || upstream_name.starts_with('['))
-            && upstream_name.parse::<http::uri::Authority>().is_ok()
+    if let Some(raw) = action.upstream.as_deref().or(listener_upstream_proxy) {
+        let reference = if raw.contains("://") {
+            ProxyReference::Literal(raw.into())
+        } else if (raw.contains(':') || raw.starts_with('['))
+            && raw.parse::<http::uri::Authority>().is_ok()
         {
-            let direct = if upstream_name.contains('@') {
-                format!("http://{}", upstream_name)
+            ProxyReference::Literal(if raw.contains('@') {
+                format!("http://{raw}").into()
             } else {
-                upstream_name.to_string()
-            };
-            return Ok(Some(crate::upstream::pool::ResolvedUpstreamProxy::direct(
-                direct.as_str(),
-            )?));
-        }
-        if let Some(cluster) = state.resources.upstream_proxies.get(upstream_name) {
-            return Ok(Some(cluster.acquire_connection(())?));
-        }
-        return Err(anyhow!(
-            "unknown upstream reference: {} (define it in top-level upstreams[])",
-            upstream_name
-        ));
+                raw.into()
+            })
+        } else {
+            ProxyReference::Named(raw)
+        };
+        return Ok(Some(reference));
     }
-
     match action.kind {
         qpx_core::config::ActionKind::Proxy | qpx_core::config::ActionKind::Tunnel => Err(anyhow!(
             "{:?} action requires an upstream reference (set action.upstream or forward_edges[].upstream_proxy)",
@@ -135,6 +125,31 @@ pub(crate) fn resolve_named_upstream(
         qpx_core::config::ActionKind::Direct
         | qpx_core::config::ActionKind::Block
         | qpx_core::config::ActionKind::Respond => Ok(None),
+    }
+}
+
+pub(crate) fn resolve_named_upstream(
+    action: &ActionConfig,
+    state: &Arc<crate::runtime::RuntimeState>,
+    listener_upstream_proxy: Option<&str>,
+) -> Result<Option<crate::upstream::pool::ResolvedUpstreamProxy>> {
+    match proxy_reference(action, listener_upstream_proxy)? {
+        None => Ok(None),
+        Some(ProxyReference::Literal(raw)) => {
+            crate::upstream::pool::ResolvedUpstreamProxy::direct(&raw).map(Some)
+        }
+        Some(ProxyReference::Named(name)) => state
+            .resources
+            .upstream_proxies
+            .get(name)
+            .ok_or_else(|| {
+                anyhow!(
+                    "unknown upstream reference: {} (define it in top-level upstreams[])",
+                    name
+                )
+            })?
+            .acquire_connection(())
+            .map(Some),
     }
 }
 

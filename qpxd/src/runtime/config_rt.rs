@@ -22,7 +22,7 @@ pub struct RuntimeResources {
     reverse_indices: HashMap<String, usize>,
     pub ftp_semaphore: Arc<Semaphore>,
     pub connection_semaphore: Arc<Semaphore>,
-    pub upstreams: HashMap<String, String>,
+    upstream_indices: HashMap<String, usize>,
     pub(crate) upstream_proxies: HashMap<String, Arc<UpstreamProxyCluster>>,
     pub(crate) http_module_registry: Arc<HttpModuleRegistry>,
 }
@@ -46,12 +46,11 @@ impl RuntimeResources {
         let connection_semaphore = Arc::new(Semaphore::new(
             operational.runtime.max_concurrent_connections,
         ));
-        let upstreams = operational
+        let upstream_indices = operational
             .upstreams
             .iter()
-            // URL-only tunnel chains cannot honor an exclusive resolver set.
-            .filter(|u| u.discovery.as_ref().is_none_or(|d| d.nameservers.is_none()))
-            .map(|u| (u.name.clone(), u.url.clone()))
+            .enumerate()
+            .map(|(idx, u)| (u.name.clone(), idx))
             .collect();
         let upstream_proxies = build_named_upstream_proxies(
             operational.upstreams.as_slice(),
@@ -68,7 +67,7 @@ impl RuntimeResources {
             reverse_indices,
             ftp_semaphore,
             connection_semaphore,
-            upstreams,
+            upstream_indices,
             upstream_proxies,
             http_module_registry,
         })
@@ -93,12 +92,21 @@ impl RuntimeResources {
                 .chain(actions.filter_map(|action| action.upstream.as_ref()));
             for name in names {
                 if let Some(cluster) = self.upstream_proxies.get(name)
-                    && !self.upstreams.contains_key(name)
+                    && self
+                        .upstream_config(name)
+                        .and_then(|u| u.discovery.as_ref())
+                        .is_some_and(|d| d.nameservers.is_some())
                 {
                     cluster.spawn_discovery();
                 }
             }
         }
+    }
+
+    pub(crate) fn upstream_config(&self, name: &str) -> Option<&qpx_core::config::UpstreamConfig> {
+        self.upstream_indices
+            .get(name)
+            .map(|&idx| &self.operational.upstreams[idx])
     }
 
     pub(super) fn reverse_config(&self, name: &str) -> Option<&ReverseEdgeConfig> {

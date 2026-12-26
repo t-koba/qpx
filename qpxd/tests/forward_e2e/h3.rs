@@ -1482,6 +1482,9 @@ pub(super) async fn forward_h3_qpx_non_websocket_extended_connect_chained() -> R
     users:
     - username: tester
       password: secret
+upstreams:
+- name: capsule-proxy
+  url: https://127.0.0.1:{upstream_port}
 edges:
 - kind: forward
   name: forward-h3
@@ -1506,7 +1509,7 @@ edges:
       - local
     action:
       type: proxy
-      upstream: https://127.0.0.1:{upstream_port}
+      upstream: capsule-proxy
   tls_inspection:
     enabled: true
     verify_upstream: false

@@ -141,51 +141,66 @@ pub(crate) fn resolve_upstream(
     resolve_named_upstream(action, state, listener.upstream_proxy.as_deref())
 }
 
-pub(crate) fn resolve_upstream_url(
+/// Extended CONNECT keeps the configured URL (including any URI template)
+/// separate from the selected proxy address and its concurrency permit.
+pub(crate) struct ExtendedProxy {
+    pub(crate) url: String,
+    pub(crate) address: Option<std::net::SocketAddr>,
+    pub(crate) selected: Option<crate::upstream::pool::ResolvedUpstreamProxy>,
+}
+
+impl ExtendedProxy {
+    pub(crate) fn key(&self) -> &str {
+        self.selected
+            .as_ref()
+            .map_or(self.url.as_str(), |proxy| proxy.key())
+    }
+
+    pub(crate) fn trust(&self) -> Option<&qpx_core::tls::CompiledUpstreamTlsTrust> {
+        self.selected.as_ref()?.trust()
+    }
+}
+
+pub(crate) fn resolve_extended_proxy(
     action: &qpx_core::config::ActionConfig,
-    state: &Arc<crate::runtime::RuntimeState>,
+    state: &crate::runtime::RuntimeState,
     listener_name: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<ExtendedProxy>> {
+    use crate::http::protocol::common::{ProxyReference, proxy_reference};
     let listener = state
         .ingress_edge_settings(listener_name)
         .ok_or_else(|| anyhow!("listener not found"))?;
-    if matches!(action.kind, qpx_core::config::ActionKind::Direct) {
-        return Ok(None);
-    }
-    if let Some(upstream_name) = action
-        .upstream
-        .as_deref()
-        .or(listener.upstream_proxy.as_deref())
-    {
-        if upstream_name.contains("://") {
-            return Ok(Some(upstream_name.to_string()));
+    let (url, selected) = match proxy_reference(action, listener.upstream_proxy.as_deref())? {
+        None => return Ok(None),
+        Some(ProxyReference::Literal(url)) => (url.into_owned(), None),
+        Some(ProxyReference::Named(name)) => {
+            let cfg = state
+                .resources
+                .upstream_config(name)
+                .ok_or_else(|| anyhow!("unknown upstream reference: {name}"))?;
+            let selected = match state.resources.upstream_proxies.get(name) {
+                Some(cluster) => Some(cluster.select()?),
+                None if cfg.discovery.is_some() => {
+                    return Err(anyhow!(
+                        "extended CONNECT proxy discovery requires an HTTP or HTTPS upstream: {name}"
+                    ));
+                }
+                None => None,
+            };
+            (cfg.url.clone(), selected)
         }
-        if (upstream_name.contains(':') || upstream_name.starts_with('['))
-            && upstream_name.parse::<http::uri::Authority>().is_ok()
-        {
-            if upstream_name.contains('@') {
-                return Ok(Some(format!("http://{}", upstream_name)));
-            }
-            return Ok(Some(upstream_name.to_string()));
-        }
-        if let Some(url) = state.upstreams.get(upstream_name) {
-            return Ok(Some(url.clone()));
-        }
-        return Err(anyhow!(
-            "unknown upstream reference: {} (define it in top-level upstreams[])",
-            upstream_name
-        ));
-    }
-    match action.kind {
-        qpx_core::config::ActionKind::Proxy | qpx_core::config::ActionKind::Tunnel => Err(anyhow!(
-            "{:?} action requires an upstream reference (set action.upstream or forward_edges[].upstream_proxy)",
-            action.kind
-        )),
-        qpx_core::config::ActionKind::Inspect => Ok(None),
-        qpx_core::config::ActionKind::Direct
-        | qpx_core::config::ActionKind::Block
-        | qpx_core::config::ActionKind::Respond => Ok(None),
-    }
+    };
+    let address = selected
+        .as_ref()
+        .map(|proxy| proxy.endpoint())
+        .filter(|endpoint| endpoint.logical_authority.is_some())
+        .map(|endpoint| endpoint.authority.parse())
+        .transpose()?;
+    Ok(Some(ExtendedProxy {
+        url,
+        address,
+        selected,
+    }))
 }
 
 struct HostPort {

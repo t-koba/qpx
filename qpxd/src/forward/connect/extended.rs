@@ -119,22 +119,28 @@ pub(super) async fn open_upstream_h2_extended_connect_stream(
     sanitized_headers: &Headers,
     protocol: H2Protocol,
     proxy_name: &str,
-    upstream: Option<&str>,
+    upstream: Option<&crate::forward::request::ExtendedProxy>,
     timeout_dur: Duration,
     trust: Option<&CompiledUpstreamTlsTrust>,
 ) -> Result<H2ExtendedConnectUpstream> {
-    let (connect_host, connect_port, use_tls) = parse_h2_extended_connect_upstream(uri, upstream)?;
-    let addrs = match timeout(
-        timeout_dur,
-        lookup_host((connect_host.as_str(), connect_port)),
-    )
-    .await
-    {
-        Ok(Ok(addrs)) => addrs,
-        Ok(Err(err)) => return Err(err.into()),
-        Err(_) => return Err(anyhow!("extended CONNECT upstream resolution timed out")),
+    let (connect_host, connect_port, use_tls) =
+        parse_h2_extended_connect_upstream(uri, upstream.map(|p| p.url.as_str()))?;
+    let trust = upstream.and_then(|p| p.trust()).or(trust);
+    let tcp = if let Some(address) = upstream.and_then(|p| p.address) {
+        connect_extended_upstream_addrs(std::iter::once(address), timeout_dur).await?
+    } else {
+        let addrs = match timeout(
+            timeout_dur,
+            lookup_host((connect_host.as_str(), connect_port)),
+        )
+        .await
+        {
+            Ok(Ok(addrs)) => addrs,
+            Ok(Err(err)) => return Err(err.into()),
+            Err(_) => return Err(anyhow!("extended CONNECT upstream resolution timed out")),
+        };
+        connect_extended_upstream_addrs(addrs, timeout_dur).await?
     };
-    let tcp = connect_extended_upstream_addrs(addrs, timeout_dur).await?;
     let _ = tcp.set_nodelay(true);
     let io: BoxTlsStream = if use_tls {
         let (tls, negotiated_h2) = match timeout(

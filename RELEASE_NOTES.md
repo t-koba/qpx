@@ -46,7 +46,8 @@
   The separate HTTP/3 backend selection and draft-05 WebTransport relay are removed.
 - Set `discovery.nameservers` per upstream for split DNS or discovery on Windows.
   Until those resolvers return endpoints, the upstream is unavailable rather than
-  falling back to system DNS. Discovery follows CNAME and service aliases and
+  falling back to system DNS. Named HTTP(S) proxy chains now use discovery for
+  extended CONNECT, including CONNECT-UDP. Discovery follows CNAME and service aliases and
   looks up HTTPS records for the origin port. `runtime.dns_query_timeout_ms`
   covers the whole query, including TCP retries. A stalled retry no longer
   blocks replies from other nameservers.

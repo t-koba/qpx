@@ -8,7 +8,7 @@ use crate::forward::h3::connect::udp_direct::open_direct_connect_udp_socket;
 use crate::forward::h3::connect::{
     H3ConnectAuditContext, build_h3_connect_success_head, emit_h3_connect_audit,
 };
-use crate::forward::request::resolve_upstream_url;
+use crate::forward::request::resolve_extended_proxy;
 use crate::http::dispatch::DispatchOutcome;
 use crate::http::protocol::common::blocked_response;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext, TransportScope};
@@ -97,7 +97,7 @@ pub(super) async fn run_connect_udp_relay(
             return Ok(());
         }};
     }
-    let upstream = match resolve_upstream_url(&action, &state, handler.listener_name.as_ref()) {
+    let upstream = match resolve_extended_proxy(&action, &state, handler.listener_name.as_ref()) {
         Ok(upstream) => upstream,
         Err(err) => {
             warn!(
@@ -107,7 +107,10 @@ pub(super) async fn run_connect_udp_relay(
             send_bad_gateway!(state.messages.proxy_error.clone());
         }
     };
-    rate_limit_context.upstream = upstream.clone().or_else(|| Some(format!("{host}:{port}")));
+    rate_limit_context.upstream = upstream
+        .as_ref()
+        .map(|p| p.key().to_owned())
+        .or_else(|| Some(format!("{host}:{port}")));
     let concurrency = request_limits.acquire_concurrency_with_retry(&rate_limit_context);
     let _concurrency_permits = match concurrency.permits {
         Some(permits) => permits,
@@ -152,7 +155,6 @@ pub(super) async fn run_connect_udp_relay(
             Err(err) => {
                 warn!(
                     error = ?err,
-                    upstream = %upstream,
                     "failed to establish qpx-h3 CONNECT-UDP upstream chain"
                 );
                 send_bad_gateway!(state.messages.upstream_connect_udp_failed.clone());

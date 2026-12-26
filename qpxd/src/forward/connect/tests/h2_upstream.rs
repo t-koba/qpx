@@ -111,6 +111,7 @@ async fn h2_extended_connect_upload_stalls_without_upstream_window() {
         upstream_send,
         upstream_body,
         Duration::from_millis(300),
+        (),
     );
     let response = crate::http::protocol::l7::finalize_extended_connect_response_with_headers(
         http::Version::HTTP_2,
@@ -175,4 +176,42 @@ async fn h2_extended_connect_upload_stalls_without_upstream_window() {
         "peer request stream must terminate when the relay tears down"
     );
     server_task.abort();
+}
+
+#[tokio::test]
+async fn extended_proxy_uses_discovered_address_and_holds_capacity() -> anyhow::Result<()> {
+    let (resolver, server) = crate::upstream::origin::tests::loopback_dns("proxy.invalid").await?;
+    let mut config = connect_config();
+    config.upstreams = serde_yaml::from_str(&format!(
+        r#"
+- name: chain
+  url: https://proxy.invalid
+  discovery: {{nameservers: ["{resolver}"], port: 8443}}
+  resilience: {{max_upstream_concurrency: 1}}
+"#
+    ))?;
+    let runtime = Runtime::new(config)?;
+    let action = ActionConfig {
+        kind: ActionKind::Proxy,
+        upstream: Some("chain".into()),
+        local_response: None,
+    };
+    let select =
+        || crate::forward::request::resolve_extended_proxy(&action, &runtime.state(), "forward");
+    let proxy = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Some(proxy)) = select() {
+                break proxy;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    server.abort();
+    assert_eq!(proxy.address, Some("127.0.0.1:8443".parse()?));
+    assert_eq!(proxy.url, "https://proxy.invalid");
+    assert!(select().is_err());
+    drop(proxy);
+    assert!(select()?.is_some());
+    Ok(())
 }

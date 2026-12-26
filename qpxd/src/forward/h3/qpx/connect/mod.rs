@@ -520,24 +520,42 @@ async fn handle_qpx_extended_connect_stream(
             handler.listener_name.as_ref(),
             host.as_str(),
         )?;
-    let upstream = match open_upstream_qpx_extended_connect_stream(
-        &state.pools,
-        OpenUpstreamQpxExtendedConnectInput {
-            req_head: &req_head,
-            sanitized_headers: &sanitized_headers,
-            proxy_name: proxy_name.as_str(),
-            upstream: action.upstream.as_deref(),
-            verify_upstream,
-            trust: listener_trust.as_deref(),
-            protocol: qpx_h3::Protocol::Other(protocol_name),
-            enable_datagram: datagrams.is_some(),
-            timeout_dur: upstream_timeout,
-        },
-    )
+    let mut proxy = None;
+    let started = std::time::Instant::now();
+    let upstream = match async {
+        proxy = crate::forward::request::resolve_extended_proxy(
+            &action,
+            &state,
+            handler.listener_name.as_ref(),
+        )?;
+        open_upstream_qpx_extended_connect_stream(
+            &state.pools,
+            OpenUpstreamQpxExtendedConnectInput {
+                req_head: &req_head,
+                sanitized_headers: &sanitized_headers,
+                proxy_name: proxy_name.as_str(),
+                upstream: proxy.as_ref(),
+                verify_upstream,
+                trust: listener_trust.as_deref(),
+                protocol: qpx_h3::Protocol::Other(protocol_name),
+                enable_datagram: datagrams.is_some(),
+                timeout_dur: upstream_timeout,
+            },
+        )
+        .await
+    }
     .await
     {
-        Ok(upstream) => upstream,
+        Ok(upstream) => {
+            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
+                selected.mark_http_response(upstream.response.status(), started.elapsed());
+            }
+            upstream
+        }
         Err(err) => {
+            if let Some(selected) = proxy.as_ref().and_then(|p| p.selected.as_ref()) {
+                selected.mark_connect_error();
+            }
             warn!(error = ?err, "forward HTTP/3 qpx-h3 extended CONNECT establish failed");
             let response = finalize_h3_connect_owner_response(
                 proxy_name.as_str(),

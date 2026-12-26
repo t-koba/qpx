@@ -45,6 +45,17 @@ enum TestDnsRecord {
     },
 }
 
+pub(crate) async fn loopback_dns(host: &str) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
+    spawn_fake_dns_server(HashMap::from([(
+        (host.to_owned(), DNS_TYPE_A),
+        vec![TestDnsRecord::A {
+            addr: Ipv4Addr::LOCALHOST,
+            ttl_secs: 60,
+        }],
+    )]))
+    .await
+}
+
 async fn spawn_fake_dns_server(
     answers: HashMap<(String, u16), Vec<TestDnsRecord>>,
 ) -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
