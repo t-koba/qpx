@@ -150,7 +150,9 @@ Other intentionally non-hot-path features follow the same contract:
 
 - cache writeback keeps the client response path streaming and passes the
   mirrored body directly into the backend streaming write API; custom backends
-  must implement that API instead of relying on implicit full-object reads;
+  must implement that API instead of relying on implicit full-object reads.
+  Background refreshes stream replacements directly to the same bounded writer,
+  skip uncacheable bodies, and consume validated 304 replays a chunk at a time;
 - HTTP/3 SETTINGS and known control frames are decoded from the stream without
   holding the whole frame payload, while HEADERS/trailers still hold the
   bounded QPACK field section until it can be decoded;

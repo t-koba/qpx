@@ -321,6 +321,50 @@ fn ordinary(name: &str) -> OrdinaryHeaderName {
 
 /// Store a stale entry with validators, then take the state a background
 /// revalidation would receive. The receiver is kept alive for write events.
+#[tokio::test]
+async fn background_refresh_skips_uncacheable_streams() {
+    let (state, _writes) = stale_revalidation_state().await;
+    let backends = HashMap::from([("test".into(), state.backend.clone())]);
+    let policy: CachePolicyConfig =
+        serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
+    let request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/asset")
+            .body(())
+            .unwrap(),
+    );
+    let key = CacheRequestKey::for_lookup(&request, "http")
+        .unwrap()
+        .unwrap();
+    // The upstream sends a head and leaves the body open indefinitely.
+    let (_sender, body) = Body::channel();
+    let response = http::Response::builder()
+        .header("cache-control", "no-store")
+        .body(body)
+        .unwrap();
+    let admission = CacheWritebackAdmission::with_default_capacity();
+    let refresh = cache::refresh_at(
+        &request,
+        &key,
+        &policy,
+        Response::from_http(response),
+        qpx_http::now_millis(),
+        state,
+        cache::CacheStoreContext {
+            timing: cache::CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(5),
+                request_collapse_guard: None,
+            },
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(1), refresh)
+        .await
+        .expect("bypass must not read the body")
+        .unwrap();
+}
+
 async fn stale_revalidation_state() -> (RevalidationState, mpsc::UnboundedReceiver<String>) {
     let (writes, written) = mpsc::unbounded_channel();
     let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {

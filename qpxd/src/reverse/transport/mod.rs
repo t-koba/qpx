@@ -4,7 +4,6 @@ use crate::http::protocol::base_fields::{BaseRequestContext, extract_base_reques
 use crate::http::protocol::preflight::{
     ConnectPolicy, PreflightOptions, PreflightOutcome, preflight_validate,
 };
-use crate::runtime::Runtime;
 use crate::upstream::origin::PreparedPlainHttp1ConnectionAffinity;
 use anyhow::Result;
 #[cfg(test)]
@@ -159,7 +158,7 @@ pub(super) async fn handle_request_with_interim_and_origin_pool_ref<R: ReverseTe
     let request_version = req.version();
     match crate::http::protocol::l7::with_trailer_idle_timeout(
         state.plan.limits.timeouts.idle_timeout(),
-        handle_request_inner_with_origin_pool(req, reverse, runtime, conn, state, origin_pool),
+        handle_request_inner_with_origin_pool(req, reverse, conn, state, origin_pool),
     )
     .await
     {
@@ -183,7 +182,6 @@ pub(super) async fn handle_request_with_interim_and_origin_pool_ref<R: ReverseTe
 async fn handle_request_inner_with_origin_pool<R: ReverseTerminalResponse>(
     mut req: Request<Body>,
     reverse: &super::ReloadableReverse,
-    runtime: &Runtime,
     conn: &ReverseConnInfo,
     state: Arc<crate::runtime::RuntimeState>,
     origin_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
@@ -258,7 +256,6 @@ async fn handle_request_inner_with_origin_pool<R: ReverseTerminalResponse>(
         req,
         base,
         reverse,
-        runtime,
         conn,
         state,
         origin_pool,

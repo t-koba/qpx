@@ -26,7 +26,6 @@ pub(super) async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
         mut http_modules,
         request_cache_policy,
         base,
-        runtime,
         state,
         conn,
         host,
@@ -91,7 +90,6 @@ pub(super) async fn complete_reverse_after_modules<R: ReverseTerminalResponse>(
     }
     let cache_state = match prepare_reverse_cache(ReverseCacheInput {
         req,
-        runtime,
         state,
         route,
         conn,

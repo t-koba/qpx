@@ -30,7 +30,7 @@ pub use lookup_ops::{
 pub use metrics::register_writeback_admission_rejections;
 pub use store::{
     CacheRevalidationTiming, CacheStoreContext, CacheStoreTiming, maybe_store, maybe_store_at,
-    revalidate_not_modified, revalidate_not_modified_at,
+    refresh_at, revalidate_not_modified, revalidate_not_modified_at,
 };
 pub use types::{
     CacheBackend, CacheRequestKey, CacheWritebackAdmission, CommitLease, LookupOutcome,

@@ -1,8 +1,7 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheWritebackContext, clone_request_head_for_revalidation,
-    lookup_with_deferred_snapshot, lookup_with_revalidation,
-    prepare_background_revalidation_request, process_upstream_response_for_cache,
+    CacheLookupDecision, clone_request_head_for_revalidation, lookup_with_deferred_snapshot,
+    lookup_with_revalidation, prepare_background_revalidation_request, refresh_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -14,7 +13,6 @@ use crate::http::dispatch::{
 };
 use crate::reverse::router::HttpRoute;
 use crate::runtime;
-use crate::runtime::Runtime;
 use crate::upstream::origin::{OriginEndpoint, proxy_http_with_receipt};
 use anyhow::{Result, anyhow};
 use hyper::Method;
@@ -43,7 +41,6 @@ pub(super) async fn prepare_reverse_cache(
 ) -> Result<ReverseCacheOutcome> {
     let ReverseCacheInput {
         mut req,
-        runtime,
         state,
         route,
         conn,
@@ -99,7 +96,6 @@ pub(super) async fn prepare_reverse_cache(
         let outcome = reverse_cache_lookup(
             &mut req,
             ReverseCacheLookupInput {
-                runtime,
                 state,
                 route,
                 request_method,
@@ -109,7 +105,6 @@ pub(super) async fn prepare_reverse_cache(
                 plan: &route.plan,
                 policy,
                 cache_lookup_key: cache_lookup_key.as_ref(),
-                cache_target_key: cache_target_key.as_ref(),
                 override_upstream,
                 seed,
                 sticky_seed,
@@ -168,7 +163,6 @@ pub(super) async fn prepare_reverse_cache(
 }
 
 struct ReverseCacheLookupInput<'a> {
-    runtime: &'a Runtime,
     state: &'a Arc<runtime::RuntimeState>,
     route: &'a HttpRoute,
     request_method: &'a Method,
@@ -178,7 +172,6 @@ struct ReverseCacheLookupInput<'a> {
     plan: &'a crate::runtime::ExecutionPlan,
     policy: &'a qpx_core::config::CachePolicyConfig,
     cache_lookup_key: Option<&'a CacheRequestKey>,
-    cache_target_key: Option<&'a CacheRequestKey>,
     override_upstream: Option<&'a str>,
     seed: u64,
     sticky_seed: u64,
@@ -202,7 +195,6 @@ async fn reverse_cache_lookup(
     input: ReverseCacheLookupInput<'_>,
 ) -> Result<ReverseCacheLookupOutcome> {
     let ReverseCacheLookupInput {
-        runtime,
         state,
         route,
         request_method,
@@ -212,7 +204,6 @@ async fn reverse_cache_lookup(
         plan,
         policy,
         cache_lookup_key,
-        cache_target_key,
         override_upstream,
         seed,
         sticky_seed,
@@ -245,26 +236,25 @@ async fn reverse_cache_lookup(
     let response_version = Some(request_version);
     match &lookup_decision {
         CacheLookupDecision::Hit(_) | CacheLookupDecision::OnlyIfCachedMiss(_) => {}
-        CacheLookupDecision::StaleWhileRevalidate(_, state) => {
+        CacheLookupDecision::StaleWhileRevalidate(_, stale) => {
             let snapshot = request_headers_snapshot
                 .as_ref()
                 .ok_or_else(|| anyhow!("stale cache response is missing request headers"))?;
             maybe_spawn_reverse_revalidation(
                 req,
                 ReverseRevalidationInput {
-                    runtime,
+                    runtime_state: state,
                     route,
                     request_method,
                     policy,
                     snapshot,
                     lookup_key: cache_lookup_key,
-                    target_key: cache_target_key,
                     override_upstream,
                     seed,
                     sticky_seed,
                     route_timeout,
                     proxy_name,
-                    state: state.as_ref().clone(),
+                    state: stale.as_ref().clone(),
                 },
             );
         }
@@ -304,13 +294,12 @@ async fn reverse_cache_lookup(
 }
 
 struct ReverseRevalidationInput<'a> {
-    runtime: &'a Runtime,
+    runtime_state: &'a Arc<runtime::RuntimeState>,
     route: &'a HttpRoute,
     request_method: &'a Method,
     policy: &'a qpx_core::config::CachePolicyConfig,
     snapshot: &'a OwnerRequest<()>,
     lookup_key: Option<&'a CacheRequestKey>,
-    target_key: Option<&'a CacheRequestKey>,
     override_upstream: Option<&'a str>,
     seed: u64,
     sticky_seed: u64,
@@ -321,13 +310,12 @@ struct ReverseRevalidationInput<'a> {
 
 fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseRevalidationInput<'_>) {
     let ReverseRevalidationInput {
-        runtime,
+        runtime_state,
         route,
         request_method,
         policy,
         snapshot,
         lookup_key,
-        target_key,
         override_upstream,
         seed,
         sticky_seed,
@@ -339,9 +327,6 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
         return;
     }
     let Some(lookup_key) = lookup_key else {
-        return;
-    };
-    let Some(target_key) = target_key else {
         return;
     };
     let (target, probe) = if let Some(target) = override_upstream {
@@ -361,17 +346,15 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
     let Some(guard) = state.begin_background_revalidation() else {
         return;
     };
-    let runtime_state = runtime.state();
+    let runtime_state = runtime_state.clone();
     let proxy_name = proxy_name.to_string();
     let policy = policy.clone();
     let snapshot = clone_request_head_for_revalidation(snapshot);
     let lookup_key = lookup_key.clone();
-    let target_key = target_key.clone();
     let upstream_trust = route.upstream_trust.clone();
     let mut bg_req = clone_request_head_for_revalidation(req);
     prepare_background_revalidation_request(&mut bg_req, &state);
     let bg_req = bg_req.map_body(|()| Body::empty());
-    let pools = runtime_state.pools.clone();
     tokio::spawn(async move {
         let _guard = guard;
         let _probe = probe;
@@ -379,7 +362,7 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
         let resp = timeout(
             route_timeout,
             proxy_http_with_receipt(
-                &pools,
+                &runtime_state.pools,
                 bg_req,
                 &target,
                 proxy_name.as_str(),
@@ -388,34 +371,19 @@ fn maybe_spawn_reverse_revalidation(req: &OwnerRequest<Body>, input: ReverseReva
             ),
         )
         .await;
-        let Ok(Ok((resp, response_receipt))) = resp else {
+        let Ok(Ok((resp, Some(response_receipt)))) = resp else {
             return;
         };
-        let refreshed = process_upstream_response_for_cache(
+        refresh_cache(
+            &runtime_state,
+            &snapshot,
+            &lookup_key,
+            &policy,
             resp,
-            CacheWritebackContext {
-                request_snapshot: &snapshot,
-                response_receipt,
-                cache_target_key: Some(&target_key),
-                cache_lookup_key: Some(&lookup_key),
-                cache_policy: Some(&policy),
-                revalidation_state: Some(state),
-                request_collapse_guard: None,
-                body_read_timeout: runtime_state
-                    .plan
-                    .limits
-                    .timeouts
-                    .upstream_body_read_timeout(),
-                writeback_admission: &runtime_state.cache.writeback_admission,
-                backends: &runtime_state.cache.backends,
-            },
+            response_receipt,
+            state,
         )
         .await;
-        // Dropping the primary response body aborts the cache writeback
-        // mirror; drain it so the refreshed representation is published.
-        if let Ok(response) = refreshed {
-            let _ = qpx_http::body::to_bytes(response.into_head_and_body().1).await;
-        }
     });
 }
 

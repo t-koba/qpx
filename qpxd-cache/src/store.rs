@@ -81,8 +81,93 @@ pub async fn maybe_store_at(
     response_time_ms: u64,
     context: CacheStoreContext<'_>,
 ) -> Result<Response<Body>> {
-    if !policy.enabled {
+    let Some((writeback, expected_body_length)) = prepare_writeback(
+        request,
+        key,
+        policy,
+        &mut response,
+        response_time_ms,
+        context,
+    )?
+    else {
         return Ok(response);
+    };
+    let (parts, body) = response.into_head_and_body();
+    let (primary_body, mut mirrors) = qpx_http::body::tee::tee_body_lossy_with_metrics(
+        body,
+        vec![Some(writeback.max_cacheable_body_bytes)],
+        CACHE_WRITEBACK_MIRROR_CHANNEL_CAPACITY,
+        Some("cache_writeback"),
+    );
+    if let Some(mirror_body) = mirrors.pop() {
+        tokio::spawn(async move {
+            if let Err(err) = writeback
+                .store(validate_body_length(mirror_body, expected_body_length))
+                .await
+            {
+                warn!(error = ?err, "cache writeback failed");
+            }
+        });
+    } else {
+        warn!("cache writeback mirror was not created");
+    }
+    Ok(parts.map_body(|()| primary_body))
+}
+
+/// A background refresh has no client. Send replacements directly to the
+/// bounded backend writer and drop bypassed bodies without reading them.
+pub async fn refresh_at(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    mut response: Response<Body>,
+    response_time_ms: u64,
+    state: RevalidationState,
+    context: CacheStoreContext<'_>,
+) -> Result<()> {
+    if response.status() == StatusCode::NOT_MODIFIED {
+        let timing = CacheRevalidationTiming {
+            response_time_ms,
+            response_delay_secs: context.timing.response_delay_secs,
+        };
+        let replay =
+            revalidate_not_modified_at(request, policy, response, state, timing, context.backends)
+                .await?;
+        // Metadata publication requires complete, length-checked delivery.
+        let mut body = replay.into_head_and_body().1;
+        while let Some(chunk) =
+            tokio::time::timeout(context.timing.body_read_timeout, body.data()).await?
+        {
+            chunk?;
+        }
+    } else if let Some((writeback, expected)) = prepare_writeback(
+        request,
+        key,
+        policy,
+        &mut response,
+        response_time_ms,
+        context,
+    )? {
+        writeback
+            .store(validate_body_length(
+                response.into_head_and_body().1,
+                expected,
+            ))
+            .await?;
+    }
+    Ok(())
+}
+
+fn prepare_writeback(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    response: &mut Response<Body>,
+    response_time_ms: u64,
+    context: CacheStoreContext<'_>,
+) -> Result<Option<(CacheWriteback, Option<u64>)>> {
+    if !policy.enabled {
+        return Ok(None);
     }
     let request_method = request.method();
     let request_headers = request.headers();
@@ -91,11 +176,11 @@ pub async fn maybe_store_at(
         response
             .headers_mut()
             .insert(ord(CACHE_HEADER), cache_status_header("BYPASS", None)?);
-        return Ok(response);
+        return Ok(None);
     }
 
     let Some(backend) = context.backends.get(policy.backend.as_str()) else {
-        return Ok(response);
+        return Ok(None);
     };
 
     // RFC 9110 §6.6.1: a cache recipient records receipt time and supplies
@@ -128,6 +213,9 @@ pub async fn maybe_store_at(
         true,
     )?;
 
+    response
+        .headers_mut()
+        .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
     let resp_directives =
         parse_response_directives(&cache_headers, policy.target_cdn_cache_control);
     let freshness =
@@ -147,10 +235,7 @@ pub async fn maybe_store_at(
 
     let max_cacheable_body_bytes = policy.max_object_bytes;
     if !is_storable {
-        response
-            .headers_mut()
-            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-        return Ok(response);
+        return Ok(None);
     }
     let mut expected_body_length =
         match expected_body_length(request_method, response.status(), response.headers()) {
@@ -158,36 +243,24 @@ pub async fn maybe_store_at(
             Err(_) => {
                 // Malformed framing is not cacheable, but the client stream is
                 // still the protocol writer's responsibility, not the cache's.
-                response
-                    .headers_mut()
-                    .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-                return Ok(response);
+                return Ok(None);
             }
         };
     let vary = parse_vary(&cache_headers);
     let vary = match vary {
         VarySpec::Any => {
-            response
-                .headers_mut()
-                .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-            return Ok(response);
+            return Ok(None);
         }
         VarySpec::Fields(v) => v,
     };
 
     let Some(freshness_lifetime_secs) = freshness else {
-        response
-            .headers_mut()
-            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-        return Ok(response);
+        return Ok(None);
     };
 
     let Some(writeback_permit) = context.writeback_admission.try_acquire() else {
         super::metrics::writeback_admission_rejected();
-        response
-            .headers_mut()
-            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-        return Ok(response);
+        return Ok(None);
     };
 
     let storage_key =
@@ -205,10 +278,7 @@ pub async fn maybe_store_at(
     ) else {
         // Fail-closed: a Vary selector that cannot be represented losslessly
         // (e.g. obs-text) must neither be stored nor served to others.
-        response
-            .headers_mut()
-            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-        return Ok(response);
+        return Ok(None);
     };
     // A qualified no-cache/private directive can remove a named field from
     // cached metadata. Content-Range is mandatory to replay a 206, so such a
@@ -216,26 +286,17 @@ pub async fn maybe_store_at(
     if response.status() == StatusCode::PARTIAL_CONTENT
         && content_range_is_excluded(&resp_directives)
     {
-        response
-            .headers_mut()
-            .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-        return Ok(response);
+        return Ok(None);
     }
     // Exact-match partial: validate the complete 206 before publication and
     // diversify the variant with private Range/If-Range selectors. Any
     // mismatch bypasses storage without touching the client stream.
     if response.status() == StatusCode::PARTIAL_CONTENT {
         let Some(validated) = super::partial::validate_partial_store(&req, &cache_headers) else {
-            response
-                .headers_mut()
-                .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-            return Ok(response);
+            return Ok(None);
         };
         if validated.interval_len > max_cacheable_body_bytes as u64 {
-            response
-                .headers_mut()
-                .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-            return Ok(response);
+            return Ok(None);
         }
         // Content-Length is optional for a framed 206. Even when absent, the
         // cache mirror must prove the body contains exactly the range bytes
@@ -302,31 +363,7 @@ pub async fn maybe_store_at(
         _writeback_permit: writeback_permit,
     };
 
-    let (parts, body) = response.into_head_and_body();
-    let (primary_body, mut mirrors) = qpx_http::body::tee::tee_body_lossy_with_metrics(
-        body,
-        vec![Some(max_cacheable_body_bytes)],
-        CACHE_WRITEBACK_MIRROR_CHANNEL_CAPACITY,
-        Some("cache_writeback"),
-    );
-    if let Some(mirror_body) = mirrors.pop() {
-        tokio::spawn(async move {
-            if let Err(err) = writeback
-                .store(validate_body_length(mirror_body, expected_body_length))
-                .await
-            {
-                warn!(error = ?err, "cache writeback failed");
-            }
-        });
-    } else {
-        warn!("cache writeback mirror was not created");
-    }
-    let mut response = parts.map_body(|()| primary_body);
-
-    response
-        .headers_mut()
-        .insert(ord(CACHE_HEADER), cache_status_header("MISS", None)?);
-    Ok(response)
+    Ok(Some((writeback, expected_body_length)))
 }
 
 async fn remove_group_memberships(

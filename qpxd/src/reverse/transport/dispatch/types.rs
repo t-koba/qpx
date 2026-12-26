@@ -7,7 +7,7 @@ use crate::reverse::health::UpstreamEndpoint;
 use crate::reverse::router::{HttpRoute, SelectedMirrorTarget};
 use crate::reverse::transport::request_template::{ReverseReplayRecorder, ReverseRequestTemplate};
 use crate::reverse::transport::{InterimList, ReverseConnInfo};
-use crate::runtime::{self, Runtime};
+use crate::runtime;
 use hyper::{Method, Response, StatusCode};
 use qpx_core::http_message::{Request as OwnerRequest, Response as OwnerResponse};
 use qpx_core::rules::CompiledHeaderControl;
@@ -187,7 +187,6 @@ pub(super) struct ReverseCacheState {
 
 pub(super) struct ReverseCacheInput<'a> {
     pub(super) req: OwnerRequest<Body>,
-    pub(super) runtime: &'a Runtime,
     pub(super) state: &'a Arc<runtime::RuntimeState>,
     pub(super) route: &'a HttpRoute,
     pub(super) conn: &'a ReverseConnInfo,
@@ -301,7 +300,6 @@ pub(super) struct ReversePostModuleInput<'a> {
     pub(super) http_modules: crate::http::modules::HttpModuleExecution,
     pub(super) request_cache_policy: Option<qpx_core::config::CachePolicyConfig>,
     pub(super) base: &'a BaseRequestFields,
-    pub(super) runtime: &'a Runtime,
     pub(super) state: &'a Arc<runtime::RuntimeState>,
     pub(super) conn: &'a ReverseConnInfo,
     pub(super) host: &'a str,

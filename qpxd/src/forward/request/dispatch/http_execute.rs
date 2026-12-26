@@ -51,7 +51,6 @@ pub(super) async fn execute_forward_http_after_prepare(
         req: &mut req,
         upstream: &mut upstream,
         http_authority: http_authority.as_str(),
-        cache_target_key: cache_target_key.as_ref(),
         http_modules: &mut http_modules,
     })
     .await?

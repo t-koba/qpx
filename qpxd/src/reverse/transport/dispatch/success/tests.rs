@@ -196,7 +196,6 @@ edges:
                             http_modules: HttpModuleExecution::Empty,
                             request_cache_policy: Some(policy.clone()),
                             base: &base,
-                            runtime: &runtime,
                             state: &state,
                             conn: &conn,
                             host: "example.test",

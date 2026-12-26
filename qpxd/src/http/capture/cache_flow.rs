@@ -220,6 +220,39 @@ pub(crate) async fn lookup_with_deferred_snapshot(
     })
 }
 
+pub(crate) async fn refresh_cache(
+    runtime: &crate::runtime::RuntimeState,
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    response: Response<Body>,
+    receipt: CacheResponseReceipt,
+    state: RevalidationState,
+) {
+    let context = cache::CacheStoreContext {
+        timing: cache::CacheStoreTiming {
+            response_delay_secs: receipt.response_delay_secs,
+            body_read_timeout: runtime.plan.limits.timeouts.upstream_body_read_timeout(),
+            request_collapse_guard: None,
+        },
+        writeback_admission: &runtime.cache.writeback_admission,
+        backends: &runtime.cache.backends,
+    };
+    if let Err(err) = cache::refresh_at(
+        request,
+        key,
+        policy,
+        response,
+        receipt.response_time_ms,
+        state,
+        context,
+    )
+    .await
+    {
+        tracing::warn!(error = ?err, "background cache refresh failed");
+    }
+}
+
 pub(crate) async fn process_upstream_response_for_cache(
     mut response: Response<Body>,
     ctx: CacheWritebackContext<'_>,

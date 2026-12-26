@@ -1,7 +1,6 @@
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheResponseReceipt, CacheWritebackContext,
-    clone_request_head_for_revalidation, clone_revalidation_head_with_writeback_snapshot,
-    lookup_with_revalidation, process_upstream_response_for_cache,
+    CacheLookupDecision, CacheResponseReceipt, clone_request_head_for_revalidation,
+    clone_revalidation_head_with_writeback_snapshot, lookup_with_revalidation, refresh_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -40,7 +39,6 @@ pub(super) struct ForwardCacheLookupInput<'a> {
     pub(super) req: &'a mut Request<Body>,
     pub(super) upstream: &'a mut Option<crate::upstream::pool::ResolvedUpstreamProxy>,
     pub(super) http_authority: &'a str,
-    pub(super) cache_target_key: Option<&'a CacheRequestKey>,
     pub(super) http_modules: &'a mut crate::http::modules::HttpModuleExecution,
 }
 
@@ -110,11 +108,10 @@ fn maybe_spawn_forward_background_revalidation(
     if *input.context.request_method != Method::GET {
         return;
     }
-    let (Some(policy), Some(_snapshot), Some(lookup_key), Some(target_key)) = (
+    let (Some(policy), Some(_snapshot), Some(lookup_key)) = (
         input.context.cache_policy,
         input.context.request_headers_snapshot,
         input.context.cache_lookup_key,
-        input.cache_target_key,
     ) else {
         return;
     };
@@ -128,7 +125,6 @@ fn maybe_spawn_forward_background_revalidation(
     let http_authority = input.http_authority.to_string();
     let policy = policy.clone();
     let lookup_key = lookup_key.clone();
-    let target_key = target_key.clone();
     let (bg_req, snapshot) = clone_revalidation_head_with_writeback_snapshot(input.req, state);
     let upstream_timeout = input.context.upstream_timeout;
     let state = state.clone();
@@ -149,32 +145,16 @@ fn maybe_spawn_forward_background_revalidation(
             return;
         };
         let response_receipt = CacheResponseReceipt::capture(cache_started);
-        let backends = &runtime_state.cache.backends;
-        let refreshed = process_upstream_response_for_cache(
+        refresh_cache(
+            &runtime_state,
+            &snapshot,
+            &lookup_key,
+            &policy,
             resp,
-            CacheWritebackContext {
-                request_snapshot: &snapshot,
-                response_receipt: Some(response_receipt),
-                cache_target_key: Some(&target_key),
-                cache_lookup_key: Some(&lookup_key),
-                cache_policy: Some(&policy),
-                revalidation_state: Some(state),
-                request_collapse_guard: None,
-                body_read_timeout: runtime_state
-                    .plan
-                    .limits
-                    .timeouts
-                    .upstream_body_read_timeout(),
-                writeback_admission: &runtime_state.cache.writeback_admission,
-                backends,
-            },
+            response_receipt,
+            state,
         )
         .await;
-        // Dropping the primary response body aborts the cache writeback
-        // mirror; drain it so the refreshed representation is published.
-        if let Ok(response) = refreshed {
-            let _ = qpx_http::body::to_bytes(response.into_head_and_body().1).await;
-        }
     });
 }
 

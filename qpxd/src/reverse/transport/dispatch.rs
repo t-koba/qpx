@@ -7,7 +7,6 @@ use crate::http::protocol::incremental::incremental_enabled;
 use crate::http::protocol::websocket::is_websocket_upgrade;
 use crate::reverse::ReloadableReverse;
 use crate::reverse::router::HttpRoute;
-use crate::runtime::Runtime;
 use crate::upstream::origin::PreparedPlainHttp1ConnectionAffinity;
 use anyhow::{Result, anyhow};
 use qpx_core::http_message::{
@@ -93,7 +92,6 @@ pub(super) async fn dispatch_reverse_request<R: ReverseTerminalResponse>(
     req: OwnerRequest<Body>,
     base: BaseRequestFields,
     reverse: &ReloadableReverse,
-    runtime: &Runtime,
     conn: &ReverseConnInfo,
     state: Arc<crate::runtime::RuntimeState>,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
@@ -105,7 +103,7 @@ pub(super) async fn dispatch_reverse_request<R: ReverseTerminalResponse>(
             host = %qpx_core::redaction::redact_authority_userinfo(base.host().unwrap_or("")),
             method = %base.method,
         ),
-        execute_reverse_dispatch::<R>(req, base, reverse, runtime, conn, state, connection_pool),
+        execute_reverse_dispatch::<R>(req, base, reverse, conn, state, connection_pool),
     )
 }
 
@@ -113,7 +111,6 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
     req: OwnerRequest<Body>,
     base: BaseRequestFields,
     reverse: &ReloadableReverse,
-    runtime: &Runtime,
     conn: &ReverseConnInfo,
     state: Arc<crate::runtime::RuntimeState>,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
@@ -306,7 +303,6 @@ async fn execute_reverse_dispatch<R: ReverseTerminalResponse>(
         prepared,
         base,
         reverse,
-        runtime,
         conn,
         connection_pool,
     ))
@@ -387,7 +383,6 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
     prepared: PreparedReverseRequest,
     base: BaseRequestFields,
     reverse: &ReloadableReverse,
-    runtime: &Runtime,
     conn: &ReverseConnInfo,
     connection_pool: Option<&PreparedPlainHttp1ConnectionAffinity>,
 ) -> Result<(InterimList, R)> {
@@ -607,7 +602,6 @@ async fn execute_reverse_request<R: ReverseTerminalResponse>(
         http_modules,
         request_cache_policy,
         base: &base,
-        runtime,
         state: &state,
         conn,
         host,
