@@ -13,7 +13,7 @@ use anyhow::{Result, anyhow};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use packet_pool::{PacketBufferPool, pooled_bytes_from_slice};
-use poller::{SocketPoller, poll_injected_packets};
+use poller::{Outbound, SocketPoller, poll_injected_packets};
 use queue::{
     EnqueueFailure, allow_source_datagram, enqueue_broker_frame, enqueue_injected_packet,
     packet_from_bytes, record_broker_drop,
@@ -95,10 +95,9 @@ pub(super) fn new_remote_broker_socket(
 ) -> Result<QuinnEndpointSocket> {
     std_socket.set_nonblocking(true)?;
     let _ = std_socket.local_addr()?;
-    let state = Arc::new(RemoteBrokerSocket::new(std_socket, filter)?);
     let stream = tokio_broker_stream_from_std(inherited_stream)?;
     let (writer, frames) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
-    state.outbound_writer.store(Some(Arc::new(writer)));
+    let state = Arc::new(RemoteBrokerSocket::new(std_socket, filter, writer)?);
     let task = tokio::spawn(state.clone().receive(stream, frames));
     Ok(QuinnEndpointSocket::new(Arc::new(Broker { state, task })))
 }
@@ -272,7 +271,7 @@ impl Broker<LocalBrokerSocket> {
         tokio::spawn(async move {
             tokio::select! {
                 _ = stopped => return,
-                _ = broker_writer_loop(write_half, frames) => {},
+                _ = broker_writer_loop(write_half, frames, None) => {},
                 _ = local_remote_reader_loop(route, io, inner, read_half) => {},
             }
             if let (Some(state), Some(peer)) = (state.upgrade(), peer.upgrade()) {
@@ -291,7 +290,7 @@ pub(super) struct RemoteBrokerSocket {
     source_limiter: ShardedDatagramRateLimiter,
     packet_pool: Arc<PacketBufferPool>,
     filter: Arc<dyn QuinnUdpIngressFilter>,
-    outbound_writer: ArcSwapOption<mpsc::Sender<BrokerFrame>>,
+    outbound: Arc<Outbound>,
 }
 
 impl fmt::Debug for RemoteBrokerSocket {
@@ -304,6 +303,7 @@ impl RemoteBrokerSocket {
     fn new(
         std_socket: std::net::UdpSocket,
         filter: Arc<dyn QuinnUdpIngressFilter>,
+        writer: mpsc::Sender<BrokerFrame>,
     ) -> Result<Self> {
         let io = Arc::new(UdpSocket::from_std(std_socket)?);
         let inner = quinn::udp::UdpSocketState::new((&*io).into())?;
@@ -316,7 +316,10 @@ impl RemoteBrokerSocket {
             source_limiter: ShardedDatagramRateLimiter::new(BROKER_SOURCE_RATE_SHARDS),
             packet_pool: Arc::new(PacketBufferPool::new(512)),
             filter,
-            outbound_writer: ArcSwapOption::from(None),
+            outbound: Arc::new(Outbound {
+                writer,
+                space: Default::default(),
+            }),
         })
     }
 
@@ -329,10 +332,10 @@ impl RemoteBrokerSocket {
             let (read_half, write_half) = tokio::io::split(stream);
 
             tokio::select! {
-                _ = broker_writer_loop(write_half, frames) => {},
+                _ = broker_writer_loop(write_half, frames, Some(&self.outbound.space)) => {},
                 _ = remote_broker_reader_loop(&self, read_half) => {},
             }
-            self.outbound_writer.store(None);
+            // Dropping the frame receiver switches both sends and pending pollers to UDP.
         }
         receive_datagrams(&self.io, &self.inner, |addr, packet| {
             if !self.filter.allow(addr, packet) {
@@ -404,7 +407,7 @@ fn decide_inbound_route(
 
 impl AsyncUdpSocket for Broker<LocalBrokerSocket> {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(SocketPoller::new(self.state.io.clone(), false))
+        Box::pin(SocketPoller::new(self.state.io.clone(), None))
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
@@ -452,39 +455,26 @@ impl AsyncUdpSocket for Broker<LocalBrokerSocket> {
 
 impl AsyncUdpSocket for Broker<RemoteBrokerSocket> {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        let immediate = self.state.outbound_writer.load().is_some();
-        Box::pin(SocketPoller::new(self.state.io.clone(), immediate))
+        Box::pin(SocketPoller::new(
+            self.state.io.clone(),
+            Some(self.state.outbound.clone()),
+        ))
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
-        if let Some(writer) = self.state.outbound_writer.load_full() {
-            if writer.capacity() == 0 {
-                record_broker_drop("outbound_broker", "queue_full");
-                return Err(std::io::Error::new(
-                    ErrorKind::WouldBlock,
-                    "broker frame queue is full",
-                ));
-            }
-            enqueue_broker_frame(
-                &writer,
-                BrokerFrame::OutboundTransmit(OwnedTransmit {
+        match self.state.outbound.writer.try_reserve() {
+            Ok(slot) => {
+                slot.send(BrokerFrame::OutboundTransmit(OwnedTransmit {
                     destination: transmit.destination,
                     ecn: transmit.ecn,
                     contents: self.state.owned_transmit_contents(transmit.contents),
                     segment_size: transmit.segment_size,
                     src_ip: transmit.src_ip,
-                }),
-                "outbound_broker",
-            )
-            .map_err(|err| match err {
-                EnqueueFailure::Closed => {
-                    std::io::Error::new(ErrorKind::BrokenPipe, "broker closed")
-                }
-                EnqueueFailure::Full => {
-                    std::io::Error::new(ErrorKind::WouldBlock, "broker frame queue is full")
-                }
-            })?;
-            return Ok(());
+                }));
+                return Ok(());
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => return Err(ErrorKind::WouldBlock.into()),
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
         self.state.io.try_io(Interest::WRITABLE, || {
             self.state.inner.send((&*self.state.io).into(), transmit)

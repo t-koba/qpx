@@ -11,17 +11,25 @@ use tokio::sync::mpsc;
 pub(super) async fn broker_writer_loop<S>(
     mut write_half: WriteHalf<S>,
     mut frames: mpsc::Receiver<BrokerFrame>,
+    space: Option<&tokio::sync::Notify>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     while let Some(frame) = frames.recv().await {
-        if write_frame_no_flush(&mut write_half, &frame).await.is_err() {
-            break;
-        }
-        while let Ok(frame) = frames.try_recv() {
-            if write_frame_no_flush(&mut write_half, &frame).await.is_err() {
+        let mut next = frame;
+        loop {
+            if let Some(space) = space
+                && frames.capacity() == 1
+            {
+                space.notify_waiters();
+            }
+            if write_frame_no_flush(&mut write_half, &next).await.is_err() {
                 return;
             }
+            let Ok(frame) = frames.try_recv() else {
+                break;
+            };
+            next = frame;
         }
         if write_half.flush().await.is_err() {
             break;

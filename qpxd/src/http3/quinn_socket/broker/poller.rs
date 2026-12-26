@@ -1,38 +1,66 @@
 use super::super::frame::InjectedPacket;
+use super::BrokerFrame;
 use quinn::UdpPoller;
-use std::fmt;
 use std::io::IoSliceMut;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
+use tokio_util::sync::ReusableBoxFuture;
 
-pub(super) struct SocketPoller {
-    io: Arc<UdpSocket>,
-    immediate: bool,
+#[derive(Debug)]
+pub(super) struct Outbound {
+    pub(super) writer: mpsc::Sender<BrokerFrame>,
+    pub(super) space: tokio::sync::Notify,
 }
 
-impl fmt::Debug for SocketPoller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SocketPoller")
-            .field("immediate", &self.immediate)
-            .finish()
-    }
+#[derive(Debug)]
+pub(super) struct SocketPoller {
+    io: Arc<UdpSocket>,
+    outbound: Option<Arc<Outbound>>,
+    ready: ReusableBoxFuture<'static, std::io::Result<()>>,
 }
 
 impl SocketPoller {
-    pub(super) fn new(io: Arc<UdpSocket>, immediate: bool) -> Self {
-        Self { io, immediate }
+    pub(super) fn new(io: Arc<UdpSocket>, outbound: Option<Arc<Outbound>>) -> Self {
+        let ready = ReusableBoxFuture::new(writable(io.clone(), outbound.clone()));
+        Self {
+            io,
+            outbound,
+            ready,
+        }
     }
+}
+
+async fn writable(io: Arc<UdpSocket>, outbound: Option<Arc<Outbound>>) -> std::io::Result<()> {
+    if let Some(queue) = outbound {
+        // Register before checking capacity. Readiness must not reserve a slot:
+        // Quinn retries on the shared socket, not on this connection's poller.
+        let space = queue.space.notified();
+        if !queue.writer.is_closed() {
+            if queue.writer.capacity() != 0 {
+                return Ok(());
+            }
+            tokio::select! {
+                _ = space => return Ok(()),
+                _ = queue.writer.closed() => {},
+            }
+        }
+    }
+    // Unlike poll_send_ready, writable retains a waker for each connection.
+    io.writable().await
 }
 
 impl UdpPoller for SocketPoller {
     fn poll_writable(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
-        if self.immediate {
-            return Poll::Ready(Ok(()));
+        let this = self.get_mut();
+        let result = this.ready.poll(cx);
+        if result.is_ready() {
+            this.ready
+                .set(writable(this.io.clone(), this.outbound.clone()));
         }
-        self.io.poll_send_ready(cx)
+        result
     }
 }
 
@@ -89,6 +117,58 @@ mod tests {
             dst_ip: None,
             payload: bytes::Bytes::from(vec![value]),
         }
+    }
+
+    #[tokio::test]
+    async fn full_handoff_waits_for_dequeue_then_follows_direct_mode() -> anyhow::Result<()> {
+        let io = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+        let (writer, frames) = mpsc::channel(1);
+        let queue = Arc::new(Outbound {
+            writer,
+            space: Default::default(),
+        });
+        let mut poller = Box::pin(SocketPoller::new(io, Some(queue.clone())));
+        let (stream, _peer) = tokio::io::duplex(1);
+        let (_, sink) = tokio::io::split(stream);
+        let fill = || {
+            queue
+                .writer
+                .try_send(BrokerFrame::InboundDatagram(packet(1)))
+                .unwrap()
+        };
+        fill();
+        assert!(
+            poller
+                .as_mut()
+                .poll_writable(&mut TaskContext::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let task_queue = queue.clone();
+        let task = tokio::spawn(async move {
+            super::super::broker_writer_loop(sink, frames, Some(&task_queue.space)).await;
+        });
+        let timeout = std::time::Duration::from_secs(3);
+        tokio::time::timeout(
+            timeout,
+            std::future::poll_fn(|cx| poller.as_mut().poll_writable(cx)),
+        )
+        .await??;
+        // The peer isn't reading: the writer is blocked on the first frame.
+        fill();
+        assert!(
+            poller
+                .as_mut()
+                .poll_writable(&mut TaskContext::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        task.abort();
+        tokio::time::timeout(
+            timeout,
+            std::future::poll_fn(|cx| poller.as_mut().poll_writable(cx)),
+        )
+        .await??;
+        assert!(queue.writer.is_closed());
+        Ok(())
     }
 
     #[test]
