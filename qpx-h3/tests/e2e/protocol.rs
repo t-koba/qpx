@@ -704,6 +704,91 @@ async fn unknown_frame_after_request_trailers_is_ignored() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct BodyCollectHandler {
+    observed: Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>,
+}
+
+impl RequestHandler for BodyCollectHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            read_timeout: TEST_TIMEOUT,
+            max_request_body_bytes: 4,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        mut stream: RequestStream,
+    ) -> H3Result<()> {
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.recv_data().await? {
+            body.extend_from_slice(&chunk);
+        }
+        if let Some(tx) = self.observed.lock().await.take() {
+            let _ = tx.send(body);
+        }
+        let response = http::Response::builder().status(204).body(())?;
+        stream.send_response_head(&response).await?;
+        stream.finish().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_frame_between_data_frames_is_not_counted_as_body() -> Result<()> {
+    // Regression shape of CVE-2026-95101: skipped unknown-frame bytes must
+    // never enter DATA accounting, even when the unknown frame is split
+    // across writes between two DATA frames at the body-size boundary.
+    let (observed_tx, observed_rx) = oneshot::channel();
+    let handler = BodyCollectHandler {
+        observed: Arc::new(Mutex::new(Some(observed_tx))),
+    };
+    let (addr, client_config, server_task) = start_server(handler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+    open_client_control_stream(&connection).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    let authority = format!("localhost:{}", addr.port());
+    let mut headers = Vec::new();
+    encode_prefixed_int(&mut headers, 8, 0, 0);
+    encode_prefixed_int(&mut headers, 7, 0, 0);
+    encode_prefixed_int(&mut headers, 6, 0b11, 20); // Static :method POST.
+    headers.extend_from_slice(&build_head_request_headers(&authority)[3..]);
+    encode_prefixed_int(&mut headers, 4, 0b0101, 4); // Static content-length name.
+    encode_string(&mut headers, 8, 0, b"4");
+
+    let (mut send, mut recv) = connection.open_bi().await?;
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+    write_frame_raw(&mut send, FRAME_DATA, b"ab").await?;
+
+    let mut unknown_head = Vec::new();
+    push_varint(&mut unknown_head, 0x21);
+    push_varint(&mut unknown_head, 13);
+    unknown_head.extend_from_slice(b"grease-");
+    send.write_all(&unknown_head).await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    send.write_all(b"grease").await?;
+
+    write_frame_raw(&mut send, FRAME_DATA, b"cd").await?;
+    send.finish()?;
+
+    let body = timeout(TEST_TIMEOUT, observed_rx)
+        .await
+        .map_err(|_| anyhow!("timed out waiting for body collection"))?
+        .map_err(|_| anyhow!("body collector dropped its result"))?;
+    assert_eq!(body.as_slice(), b"abcd");
+
+    let (frame_type, _) = read_frame_raw(&mut recv, "response after unknown frame").await?;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dynamic_qpack_request_reaches_handler() -> Result<()> {
     let (seen_tx, seen_rx) = oneshot::channel();
