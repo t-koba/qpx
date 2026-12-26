@@ -5,6 +5,7 @@ mod listener;
 use crate::http::metrics as http_metrics;
 mod metrics;
 mod router;
+pub(crate) use router::passthrough_targets;
 mod tls;
 mod transport;
 
@@ -340,20 +341,16 @@ pub(crate) fn check_reverse_runtime(
         compiled_edge,
     )?;
 
-    if reverse.http3.as_ref().map(|h| h.enabled).unwrap_or(false) {
+    if let Some(h3) = reverse.http3.as_ref().filter(|h| h.enabled) {
         #[cfg(feature = "http3")]
-        {
-            let passthrough = reverse
-                .http3
-                .as_ref()
-                .map(|h| !h.passthrough_upstreams.is_empty())
-                .unwrap_or(false);
-            if !passthrough {
-                let _ = h3::terminate::build_reverse_tls_config(reverse)?;
-            }
+        if h3.passthrough_upstreams.is_empty() {
+            let _ = h3::terminate::build_reverse_tls_config(reverse)?;
+        } else {
+            passthrough_targets(&h3.passthrough_upstreams, upstreams)?;
         }
         #[cfg(not(feature = "http3"))]
         {
+            let _ = h3;
             return Err(anyhow!(
                 "reverse {} enables http3, but this build was compiled without feature http3",
                 reverse.name

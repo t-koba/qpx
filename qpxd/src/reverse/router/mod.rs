@@ -30,6 +30,7 @@ use crate::ipc_client::IpcUpstream;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 
 mod compile;
+pub(crate) use compile::passthrough_targets;
 mod impls;
 mod selection;
 

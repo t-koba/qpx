@@ -249,11 +249,15 @@ async fn run_exportable_sidecar_server_set(args: ExportableSidecarServerSet) -> 
         let passthrough_restore =
             restore.take_reverse_passthrough(name.as_str(), listen.as_str())?;
         let export_sink = sidecar_export.clone();
+        #[cfg(feature = "http3")]
+        let passthrough_targets = reverse::passthrough_targets(
+            &h3_cfg.passthrough_upstreams,
+            &runtime.state().resources.operational.upstreams,
+        )?;
         tasks.spawn(async move {
             let res = {
                 #[cfg(feature = "http3")]
                 {
-                    let passthrough_targets = h3_cfg.passthrough_upstreams.clone();
                     reverse::h3::passthrough::run_http3_passthrough(
                         listen_addr,
                         passthrough_targets,

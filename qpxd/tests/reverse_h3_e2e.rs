@@ -41,6 +41,9 @@ async fn reverse_http3_passthrough_smoke() -> Result<()> {
 runtime:
   acceptor_tasks_per_listener: 1
   reuse_port: false
+upstreams:
+- name: backend.invalid
+  url: https://127.0.0.1:{backend_port}
 edges:
 - kind: reverse
   name: passthrough
@@ -49,7 +52,7 @@ edges:
     enabled: true
     listen: 127.0.0.1:{front_port}
     passthrough_upstreams:
-    - 127.0.0.1:{backend_port}
+    - backend.invalid
   routes: []"#,
             front_state_yaml = front_state_yaml
         ),

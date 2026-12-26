@@ -72,7 +72,9 @@ pub(crate) fn requires_server_restart(old: &Config, new: &Config) -> bool {
         {
             return true;
         }
-        if reverse_startup_signature(old_reverse) != reverse_startup_signature(new_reverse) {
+        if reverse_startup_signature(old_reverse, old)
+            != reverse_startup_signature(new_reverse, new)
+        {
             return true;
         }
     }
@@ -157,10 +159,13 @@ fn ingress_edge_xdp_signature(listener: &IngressEdgeConfig) -> XdpSignature {
     xdp_signature(listener.xdp.as_ref())
 }
 
-fn reverse_startup_signature(reverse_edges: &ReverseEdgeConfig) -> ReverseStartupSignature {
+fn reverse_startup_signature(
+    reverse_edges: &ReverseEdgeConfig,
+    config: &Config,
+) -> ReverseStartupSignature {
     let tls_enabled = reverse_edges.tls.is_some();
     let xdp = xdp_signature(reverse_edges.xdp.as_ref());
-    let http3 = reverse_http3_signature(reverse_edges);
+    let http3 = reverse_http3_signature(reverse_edges, config);
     let h3_terminate_uses_tls = http3
         .as_ref()
         .map(|(_, passthrough_upstreams, ..)| passthrough_upstreams.is_empty())
@@ -173,7 +178,10 @@ fn reverse_startup_signature(reverse_edges: &ReverseEdgeConfig) -> ReverseStartu
     (tls_enabled, xdp, http3, h3_tls)
 }
 
-fn reverse_http3_signature(reverse_edges: &ReverseEdgeConfig) -> Option<ReverseHttp3Signature> {
+fn reverse_http3_signature(
+    reverse_edges: &ReverseEdgeConfig,
+    config: &Config,
+) -> Option<ReverseHttp3Signature> {
     let cfg = reverse_edges.http3.as_ref()?;
     if !cfg.enabled {
         return None;
@@ -184,7 +192,7 @@ fn reverse_http3_signature(reverse_edges: &ReverseEdgeConfig) -> Option<ReverseH
         .unwrap_or_else(|| reverse_edges.listen.clone());
     Some((
         listen,
-        cfg.passthrough_upstreams.clone(),
+        crate::reverse::passthrough_targets(&cfg.passthrough_upstreams, &config.upstreams).ok()?,
         cfg.passthrough_max_sessions,
         cfg.passthrough_idle_timeout_secs,
         cfg.passthrough_max_new_sessions_per_sec,

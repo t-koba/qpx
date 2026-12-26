@@ -284,7 +284,7 @@ fn hot_reload_restarts_listeners_for_h3_transport_changes() {
 }
 
 #[test]
-fn hot_reload_requires_server_restart_for_first_reverse_route() {
+fn hot_reload_restarts_passthrough_when_named_backend_moves() {
     let mut old = base_config();
     push_reverse(&mut old, reverse_edge(reverse_route("default")));
     reverse_mut(&mut old, 0).routes.clear();
@@ -300,10 +300,14 @@ fn hot_reload_requires_server_restart_for_first_reverse_route() {
         passthrough_max_amplification: 3,
     });
 
+    old.upstreams
+        .push(serde_yaml::from_str("name: h3-passthrough\nurl: https://localhost:443").unwrap());
     let mut new = old.clone();
-    reverse_mut(&mut new, 0).routes = vec![reverse_route("default")];
+    new.upstreams[0].url = "https://localhost:8443".into();
+    assert!(requires_server_restart(&old, &new));
 
-    ensure_hot_reload_compatible(&old, &new)
-        .expect("adding the first reverse route should be reload-safe with server restart");
+    reverse_mut(&mut new, 0).http3 = None;
+    reverse_mut(&mut new, 0).routes = vec![reverse_route("default")];
+    ensure_hot_reload_compatible(&old, &new).expect("switch to TCP edge");
     assert!(requires_server_restart(&old, &new));
 }

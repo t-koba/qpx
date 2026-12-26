@@ -114,6 +114,27 @@ pub(super) fn compile_upstream_pool(
     ))
 }
 
+pub(crate) fn passthrough_targets(
+    refs: &[String],
+    configs: &[UpstreamConfig],
+) -> Result<Vec<String>> {
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let upstreams = configs.iter().map(|cfg| (cfg.name.as_str(), cfg)).collect();
+    refs.iter()
+        .map(|name| {
+            let resolved = resolve_route_upstream(name, &upstreams, true)?;
+            if resolved.discovery.is_some() {
+                anyhow::bail!(
+                    "http3.passthrough_upstreams requires static upstreams; {name} uses discovery"
+                );
+            }
+            Ok(resolved.target)
+        })
+        .collect()
+}
+
 fn resolve_route_upstream(
     upstream_ref: &str,
     upstream_configs: &HashMap<&str, &UpstreamConfig>,

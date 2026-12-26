@@ -1,5 +1,7 @@
 ## HTTP proxying and traffic handling
 
+- HTTP/3 passthrough now relays to the configured named upstream URL, including after reload.
+  Use a dedicated edge with static upstreams; mixed routes and dynamic discovery are rejected.
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.

@@ -857,6 +857,12 @@ fn validate_reverse_edge_http3(
         }
     }
     if h3_passthrough {
+        if !reverse_edge.routes.is_empty() || !reverse_edge.tls_passthrough_routes.is_empty() {
+            return Err(anyhow!(
+                "reverse_edge {} http3.passthrough_upstreams requires a dedicated edge without routes or tls_passthrough_routes",
+                reverse_edge.name
+            ));
+        }
         let targets = reverse_edge
             .http3
             .as_ref()

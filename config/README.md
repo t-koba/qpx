@@ -43,7 +43,10 @@ edges:
 
 ## HTTP/3
 
-HTTP/3 is a build-time `qpxd` feature (`http3`, on by default) served by the clean-room `qpx-h3` stack: CONNECT-UDP / MASQUE, CONNECT-IP, generic extended-CONNECT relay, reverse termination, and HTTP/3 CONNECT-TCP capsule framing. Reverse HTTP/3 passthrough needs no HTTP/3 stack because it is raw UDP/QUIC routing rather than HTTP/3 framing.
+HTTP/3 is a build-time `qpxd` feature (`http3`, on by default) served by the clean-room `qpx-h3` stack: CONNECT-UDP / MASQUE, CONNECT-IP, generic extended-CONNECT relay, reverse termination, and HTTP/3 CONNECT-TCP capsule framing. Reverse HTTP/3 passthrough relays raw QUIC packets. Use a dedicated reverse edge
+without routes or TLS passthrough routes. `http3.passthrough_upstreams` accepts
+`host:port`, HTTPS or H3 URLs, and static named upstreams (no `discovery`).
+The relay resolves targets at startup and restarts on a target URL change.
 
 ### HTTP/3 response priority
 
