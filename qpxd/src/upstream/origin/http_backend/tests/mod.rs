@@ -57,6 +57,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+#[cfg(feature = "tls-rustls")]
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 
