@@ -133,7 +133,12 @@ pub(in crate::forward::h3::qpx) async fn relay_qpx_connect_udp_stream(
                     .reset(crate::runtime::tokio_deadline_after(idle_timeout));
             }
             recv = recv_connect_udp_response(&udp, &mut udp_buf, datagram_prefix.as_ref()) => {
-                let (datagram_payload, stream_payload) = recv?;
+                // A connected socket can report a previous send's path MTU
+                // error here. It is neither a response nor new activity.
+                let (datagram_payload, stream_payload) = match recv {
+                    Err(err) if err.raw_os_error() == Some(MESSAGE_TOO_LARGE) => continue,
+                    other => other?,
+                };
                 let payload_len = stream_payload.len();
                 bandwidth.charge(payload_len, idle_deadline.deadline()).await?;
                 let mut sent = false;

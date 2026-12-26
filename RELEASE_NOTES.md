@@ -18,8 +18,8 @@
   tunnels decline unavailable addresses individually. Unknown datagram contexts and
   invalid or denied IP packets no longer close the tunnel.
   Direct CONNECT-TCP and CONNECT-UDP check IPv4-mapped targets against IPv4 rules.
-  CONNECT-UDP drops packets too large for the target path instead of fragmenting
-  them. Earlier responses can no longer truncate later ones.
+  CONNECT-UDP avoids fragmentation and keeps the tunnel open even when path MTU
+  errors arrive late. Earlier responses can no longer truncate later ones.
   Chained tunnels drop datagrams too large for the next QUIC path instead of
   closing the tunnel or retrying them on the reliable stream.
   Windows Wintun waits no longer leave packet readers running after a tunnel closes.
