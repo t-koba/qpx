@@ -13,11 +13,10 @@ use crate::protocol::{
 };
 use crate::qpack::{DecodedRequestHead, QpackConnection};
 use crate::transport::{
-    DatagramDispatch, DatagramStreamState, RequestStream, ServerResponseParams,
-    discard_frame_payload, read_frame_length, read_frame_varint, truncated_frame,
+    DatagramDispatch, RequestStream, ServerResponseParams, discard_frame_payload,
+    read_frame_length, read_frame_varint, truncated_frame,
 };
 use anyhow::anyhow;
-use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -56,21 +55,21 @@ pub(super) struct RequestStreamContext {
     pub(super) control: PeerControlState,
 }
 
-async fn dispatch_with_datagram_abort<F>(
-    datagram_state: Option<Arc<DatagramStreamState>>,
-    handler: F,
-) -> Result<()>
-where
-    F: Future<Output = Result<()>>,
-{
-    if let Some(state) = datagram_state {
-        tokio::select! {
-            result = handler => result,
-            () = state.wait_for_abort() => Ok(()),
+// Keep this select at each call site: an async wrapper over this handler
+// overflows the Tokio worker stack on qpxd's forwarding path.
+macro_rules! dispatch_with_datagram_abort {
+    ($datagram_state:expr, $handler:expr $(,)?) => {{
+        let datagram_state = $datagram_state;
+        let handler = $handler;
+        if let Some(state) = datagram_state {
+            tokio::select! {
+                result = handler => result,
+                () = state.wait_for_abort() => Ok(()),
+            }
+        } else {
+            handler.await
         }
-    } else {
-        handler.await
-    }
+    }};
 }
 
 /// Decoded request awaiting a processing slot.
@@ -361,7 +360,7 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
             protocol,
             datagrams,
         );
-        return dispatch_with_datagram_abort(datagram_state, handler).await;
+        return dispatch_with_datagram_abort!(datagram_state, handler);
     }
 
     let datagram_registration = ctx
@@ -397,10 +396,9 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
             datagram_state: datagram_state.clone(),
         },
     );
-    dispatch_with_datagram_abort(
+    dispatch_with_datagram_abort!(
         datagram_state,
         handler.handle_request(request, ctx.conn_info, stream),
-    )
-    .await?;
+    )?;
     Ok(())
 }
