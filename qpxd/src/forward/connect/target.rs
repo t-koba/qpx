@@ -1,6 +1,9 @@
-//! Target parsing shared by the CONNECT-TCP and CONNECT-UDP tunnels.
+//! Target parsing and direct address selection shared by the CONNECT-TCP and CONNECT-UDP tunnels.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
+use cidr::IpCidr;
+use std::net::SocketAddr;
+use std::time::Duration;
 
 /// The tunnel protocol whose `target_host`/`target_port` is parsed; it owns
 /// the label used in rejection messages.
@@ -13,6 +16,31 @@ pub(crate) enum ConnectTargetKind {
 }
 
 impl ConnectTargetKind {
+    /// Resolve once. An empty filtered iterator means policy denied the target.
+    pub(in crate::forward) async fn direct_addresses(
+        self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+        cidrs: &[String],
+    ) -> Result<impl Iterator<Item = SocketAddr>> {
+        let label = self.label();
+        let allowed = cidrs
+            .iter()
+            .map(|s| s.parse())
+            .collect::<Result<Vec<IpCidr>, _>>()
+            .with_context(|| format!("invalid {label} destination CIDR"))?;
+        let mut addresses = tokio::time::timeout(timeout, tokio::net::lookup_host((host, port)))
+            .await
+            .with_context(|| format!("{label} target resolution timed out"))?
+            .with_context(|| format!("{label} target resolution failed"))?
+            .peekable();
+        if addresses.peek().is_none() {
+            return Err(anyhow!("{label} target resolution returned no addresses"));
+        }
+        Ok(permitted_addresses(addresses, allowed))
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Tcp => "CONNECT-TCP",
@@ -106,4 +134,46 @@ pub(crate) fn parse_connect_port(raw: &str, kind: ConnectTargetKind) -> Result<u
         return Err(anyhow!("{label} target_port must be in range 1..=65535"));
     }
     Ok(port)
+}
+
+fn permitted_addresses(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    allowed_cidrs: Vec<IpCidr>,
+) -> impl Iterator<Item = SocketAddr> {
+    // Check and dial the same address family used on the wire.
+    addresses
+        .into_iter()
+        .map(|addr| match addr {
+            SocketAddr::V6(v6) => v6
+                .ip()
+                .to_ipv4_mapped()
+                .map_or(addr, |ip| SocketAddr::new(ip.into(), v6.port())),
+            v4 => v4,
+        })
+        .filter(move |addr| {
+            allowed_cidrs.is_empty() || allowed_cidrs.iter().any(|cidr| cidr.contains(&addr.ip()))
+        })
+}
+
+#[test]
+fn direct_targets_filter_by_wire_family_in_resolver_order() {
+    let [v4, mapped, v6, denied] = [
+        "192.0.2.42:443",
+        "[::ffff:192.0.2.42]:443",
+        "[2001:db8:1::1]:53",
+        "[2001:db8:2::1]:53",
+    ]
+    .map(|addr| addr.parse::<SocketAddr>().unwrap());
+    let allowed = vec![
+        "192.0.2.0/24".parse().unwrap(),
+        "2001:db8:1::/48".parse().unwrap(),
+    ];
+    let answers = [denied, mapped, v6];
+    assert!(permitted_addresses(answers, allowed).eq([v4, v6]));
+    assert!(permitted_addresses(answers, vec![]).eq([denied, v4, v6]));
+    assert!(
+        permitted_addresses([mapped, v4], vec!["::/0".parse().unwrap()])
+            .next()
+            .is_none()
+    );
 }

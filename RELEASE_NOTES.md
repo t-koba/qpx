@@ -17,9 +17,9 @@
   CONNECT-IP checks assignments and routes against the receiving peer’s policy. Local
   tunnels decline unavailable addresses individually. Unknown datagram contexts and
   invalid or denied IP packets no longer close the tunnel.
-  Direct CONNECT-UDP checks mapped targets against IPv4 rules and drops packets
-  too large for the target path instead of fragmenting them. Earlier responses
-  can no longer truncate later ones.
+  Direct CONNECT-TCP and CONNECT-UDP check IPv4-mapped targets against IPv4 rules.
+  CONNECT-UDP drops packets too large for the target path instead of fragmenting
+  them. Earlier responses can no longer truncate later ones.
   Chained tunnels drop datagrams too large for the next QUIC path instead of
   closing the tunnel or retrying them on the reliable stream.
   Windows Wintun waits no longer leave packet readers running after a tunnel closes.

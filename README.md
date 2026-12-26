@@ -82,6 +82,7 @@ connect_tcp:
   enabled: true
   idle_timeout_secs: 120
   # Optional direct-egress CIDR restriction; empty means unrestricted by CIDR.
+  # CONNECT-TCP and CONNECT-UDP match IPv4-mapped targets against IPv4 CIDRs.
   allowed_destination_cidrs: []
 ```
 

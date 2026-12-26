@@ -274,7 +274,7 @@ A stalled capsule write resets the sending direction rather than ending it with 
 RFC 9298's two-minute guidance applies only to CONNECT-UDP; RFC 9484 defines no
 such floor for CONNECT-IP.
 
-Direct CONNECT-UDP checks IPv4-mapped targets as IPv4. It disables fragmentation
+Direct CONNECT-UDP disables fragmentation
 on Linux, Android, Apple platforms, FreeBSD and Windows and refuses to open a
 target socket if this cannot be enforced. A packet exceeding the target path MTU
 is dropped; a context-zero payload over 65,527 bytes resets the request stream.

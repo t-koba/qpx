@@ -421,29 +421,12 @@ pub(crate) async fn open_direct_connect_tcp_stream(
     allowed_destination_cidrs: &[String],
 ) -> Result<Option<tokio::net::TcpStream>> {
     use anyhow::Context;
-    use tokio::net::lookup_host;
-    use tokio::time::timeout;
-    let allowed: Vec<cidr::IpCidr> = allowed_destination_cidrs
-        .iter()
-        .map(|cidr| cidr.parse())
-        .collect::<std::result::Result<Vec<cidr::IpCidr>, _>>()
-        .context("invalid CONNECT-TCP destination CIDR")?;
-    let addresses = timeout(upstream_timeout, lookup_host((host, port)))
-        .await
-        .context("CONNECT-TCP target resolution timed out")?
-        .context("CONNECT-TCP target resolution failed")?;
-    let targets: Vec<_> = addresses
-        .into_iter()
-        .filter(|addr| allowed.is_empty() || allowed.iter().any(|cidr| cidr.contains(&addr.ip())))
-        .collect();
-    if targets.is_empty() {
-        return if allowed.is_empty() {
-            Err(anyhow!(
-                "CONNECT-TCP target resolution returned no addresses"
-            ))
-        } else {
-            Ok(None)
-        };
+    let mut targets = ConnectTargetKind::Tcp
+        .direct_addresses(host, port, upstream_timeout, allowed_destination_cidrs)
+        .await?
+        .peekable();
+    if targets.peek().is_none() {
+        return Ok(None);
     }
     let stream = qpx_core::dial::connect_tcp_staggered(
         targets,
