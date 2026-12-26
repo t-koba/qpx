@@ -112,7 +112,6 @@ pub(super) fn build_transparent_prepared(
         TransparentPreparedRequest {
             req,
             context: crate::http::pipeline::types::RequestContext {
-                runtime: None,
                 state,
                 proxy_name: proxy_name_owned,
                 listener_name: listener_name.to_string(),

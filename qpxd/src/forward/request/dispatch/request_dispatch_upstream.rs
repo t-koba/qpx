@@ -29,7 +29,7 @@ pub(super) struct ForwardRequestContext<'a> {
     pub(super) client_version: http::Version,
     pub(super) proxy_name: &'a str,
     pub(super) headers: Option<Arc<qpx_core::rules::CompiledHeaderControl>>,
-    pub(super) state: &'a crate::runtime::RuntimeState,
+    pub(super) state: &'a Arc<crate::runtime::RuntimeState>,
     pub(super) audit: &'a DispatchAuditContext,
     pub(super) response_engine:
         Option<&'a crate::http::policy::response_policy::HttpResponseRuleEngine>,

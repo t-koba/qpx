@@ -7,7 +7,6 @@ use super::request_dispatch_upstream::{
 };
 use super::types::ForwardDispatchReady;
 use crate::http::dispatch::{DispatchCacheCollapseOutcome, DispatchCacheLookupOutcome};
-use crate::runtime::Runtime;
 use anyhow::Result;
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
@@ -15,9 +14,6 @@ use qpx_http::body::Body;
 pub(super) struct ForwardPreparedHttpInput<'a> {
     pub(super) context: ForwardRequestContext<'a>,
     pub(super) ready: ForwardDispatchReady,
-    pub(super) runtime: &'a Runtime,
-    pub(super) action: &'a qpx_core::config::ActionConfig,
-    pub(super) listener_name: &'a str,
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
 }
 
@@ -30,7 +26,7 @@ pub(super) async fn execute_forward_http_after_prepare(
         request_headers_snapshot,
         cache_lookup_key,
         cache_target_key,
-        upstream,
+        mut upstream,
         upstream_timeout,
         http_authority,
         export_session,
@@ -53,9 +49,7 @@ pub(super) async fn execute_forward_http_after_prepare(
     match try_forward_cache_lookup(ForwardCacheLookupInput {
         context: cache_context,
         req: &mut req,
-        runtime: input.runtime,
-        action: input.action,
-        listener_name: input.listener_name,
+        upstream: &mut upstream,
         http_authority: http_authority.as_str(),
         cache_target_key: cache_target_key.as_ref(),
         http_modules: &mut http_modules,

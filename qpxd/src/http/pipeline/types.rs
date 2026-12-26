@@ -1,7 +1,7 @@
 use crate::http::policy::response_policy::HttpResponseRuleEngine;
 use crate::http::protocol::base_fields::BaseRequestFields;
 use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
-use crate::runtime::{CompiledListenerSettings, ExecutionPlan, Runtime, RuntimeState};
+use crate::runtime::{CompiledListenerSettings, ExecutionPlan, RuntimeState};
 use qpx_core::config::{ActionConfig, CachePolicyConfig};
 use qpx_core::http_message::Response;
 use qpx_core::rules::{CandidateRequestObservationRequirements, CompiledHeaderControl};
@@ -21,7 +21,6 @@ pub(crate) enum PolicyStage<D> {
 }
 
 pub(crate) struct RequestContext {
-    pub(crate) runtime: Option<Runtime>,
     pub(crate) state: Arc<RuntimeState>,
     pub(crate) proxy_name: String,
     pub(crate) listener_name: String,

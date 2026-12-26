@@ -21,13 +21,24 @@ pub(crate) async fn cache_contract() -> Result<()> {
         spawn_qpxd_on_random_port(&cfg_path, dir.join("qpxd-cache-forward.log"), |port| {
             let state_dir_yaml = yaml_quote_path(&state_dir);
             format!(
-                r#"edges:
+                r#"upstreams:
+- name: refresh-proxy
+  url: http://{origin_addr}
+  resilience:
+    max_upstream_concurrency: 1
+edges:
 - kind: forward
   name: forward
   listen: 127.0.0.1:{port}
   default_action:
     type: direct
-  rules: []
+  rules:
+  - name: refresh-through-proxy
+    match:
+      path: ["/swr-etag"]
+    action:
+      type: proxy
+      upstream: refresh-proxy
   cache:
     enabled: true
     backend: http-cache
@@ -110,8 +121,10 @@ caches:
     // triggering client sent its own condition. Otherwise an origin 304 for
     // the client's condition can refresh the stale cached representation as
     // though it were the origin's current one.
-    let swr_uri = format!("http://{origin_addr}/swr-etag");
-    let prime_req = format!("GET {swr_uri} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    // Only the proxy serves this target. Re-selecting while the foreground
+    // holds its sole permit would fail and must never cause a direct fetch.
+    let swr_uri = "http://127.0.0.1:9/swr-etag";
+    let prime_req = format!("GET {swr_uri} HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n");
     let (status, _, body) = send_http1_and_read_response(proxy_addr, prime_req.as_bytes()).await?;
     if status != hyper::StatusCode::OK || body != b"STALE-A" {
         return Err(anyhow!(
@@ -121,7 +134,7 @@ caches:
     wait_for_cache_index_publications(cache_store.clone(), 3).await?;
 
     let swr_req =
-        format!("GET {swr_uri} HTTP/1.1\r\nHost: {origin_addr}\r\nIf-None-Match: \"v2\"\r\n\r\n");
+        format!("GET {swr_uri} HTTP/1.1\r\nHost: 127.0.0.1:9\r\nIf-None-Match: \"v2\"\r\n\r\n");
 
     // Retry a collapsed dispatch that did not start the background refresh.
     let mut refreshed = false;

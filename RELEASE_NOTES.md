@@ -95,7 +95,9 @@
 ## Caching, TLS, and integrations
 
 - Caching adds reusable partial responses, origin-declared `No-Vary-Search`, opt-in Cache Groups,
-  configurable writeback concurrency, and improved revalidation. Stored and revalidated response
+  configurable writeback concurrency, and improved revalidation. Background refreshes
+  retain the selected forward proxy instead of falling back to direct access when
+  a second proxy selection fails. Stored and revalidated response
   fields keep non-ASCII bytes and never-index markings. Conditional requests and range lookups
   compare opaque ETags byte for byte. Cache-owned fetches reject unsolicited or conflicting
   304 responses with 502. A conditional 304 without validators permits one replay but

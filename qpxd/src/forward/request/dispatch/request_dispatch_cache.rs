@@ -1,4 +1,3 @@
-use crate::forward::request::resolve_upstream;
 use crate::http::capture::cache_flow::{
     CacheLookupDecision, CacheResponseReceipt, CacheWritebackContext,
     clone_request_head_for_revalidation, clone_revalidation_head_with_writeback_snapshot,
@@ -12,7 +11,6 @@ use crate::http::dispatch::{
     finalize_dispatch_collapsed_cache_decision, prepare_query_aware_cache_key_pair,
     record_cache_lookup_duration, record_cache_lookup_result,
 };
-use crate::runtime::Runtime;
 use crate::upstream::http1::proxy_http1_request;
 use anyhow::Result;
 use hyper::Method;
@@ -32,7 +30,7 @@ pub(super) struct ForwardCacheContext<'a> {
     pub(super) cache_policy: Option<&'a qpx_core::config::CachePolicyConfig>,
     pub(super) request_headers_snapshot: Option<&'a Request<()>>,
     pub(super) cache_lookup_key: Option<&'a CacheRequestKey>,
-    pub(super) state: &'a crate::runtime::RuntimeState,
+    pub(super) state: &'a std::sync::Arc<crate::runtime::RuntimeState>,
     pub(super) upstream_timeout: Duration,
     pub(super) audit: &'a DispatchAuditContext,
 }
@@ -40,16 +38,14 @@ pub(super) struct ForwardCacheContext<'a> {
 pub(super) struct ForwardCacheLookupInput<'a> {
     pub(super) context: ForwardCacheContext<'a>,
     pub(super) req: &'a mut Request<Body>,
-    pub(super) runtime: &'a Runtime,
-    pub(super) action: &'a qpx_core::config::ActionConfig,
-    pub(super) listener_name: &'a str,
+    pub(super) upstream: &'a mut Option<crate::upstream::pool::ResolvedUpstreamProxy>,
     pub(super) http_authority: &'a str,
     pub(super) cache_target_key: Option<&'a CacheRequestKey>,
     pub(super) http_modules: &'a mut crate::http::modules::HttpModuleExecution,
 }
 
 pub(super) async fn try_forward_cache_lookup(
-    input: ForwardCacheLookupInput<'_>,
+    mut input: ForwardCacheLookupInput<'_>,
 ) -> Result<DispatchCacheLookupOutcome> {
     let Some(snapshot) = input.context.request_headers_snapshot else {
         return Ok(DispatchCacheLookupOutcome::Continue(None));
@@ -79,7 +75,7 @@ pub(super) async fn try_forward_cache_lookup(
     match &lookup_decision {
         CacheLookupDecision::Hit(_) | CacheLookupDecision::OnlyIfCachedMiss(_) => {}
         CacheLookupDecision::StaleWhileRevalidate(_, state) => {
-            maybe_spawn_forward_background_revalidation(&input, state);
+            maybe_spawn_forward_background_revalidation(&mut input, state);
         }
         CacheLookupDecision::Miss => {
             record_cache_lookup_result(input.context.audit.kind, "miss");
@@ -108,7 +104,7 @@ pub(super) async fn try_forward_cache_lookup(
 }
 
 fn maybe_spawn_forward_background_revalidation(
-    input: &ForwardCacheLookupInput<'_>,
+    input: &mut ForwardCacheLookupInput<'_>,
     state: &qpxd_cache::RevalidationState,
 ) {
     if *input.context.request_method != Method::GET {
@@ -125,9 +121,10 @@ fn maybe_spawn_forward_background_revalidation(
     let Some(guard) = state.begin_background_revalidation() else {
         return;
     };
-    let runtime = input.runtime.clone();
-    let action = input.action.clone();
-    let listener_name = input.listener_name.to_string();
+    // A stale hit completes the foreground request. Transfer its selected
+    // route and permit instead of selecting again under a different policy.
+    let upstream = input.upstream.take();
+    let runtime_state = input.context.state.clone();
     let http_authority = input.http_authority.to_string();
     let policy = policy.clone();
     let lookup_key = lookup_key.clone();
@@ -137,10 +134,6 @@ fn maybe_spawn_forward_background_revalidation(
     let state = state.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        let runtime_state = runtime.state();
-        let upstream = resolve_upstream(&action, &runtime_state, listener_name.as_str())
-            .ok()
-            .flatten();
         let bg_req = bg_req.map_body(|()| Body::empty());
         let cache_started = tokio::time::Instant::now();
         let Ok(resp) = proxy_http1_request(

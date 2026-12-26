@@ -422,7 +422,6 @@ async fn prepare_forward_request(
         req,
         base,
         context: crate::http::pipeline::types::RequestContext {
-            runtime: Some(runtime),
             state,
             proxy_name: proxy_name_owned,
             listener_name: listener_name.to_string(),
@@ -474,9 +473,6 @@ async fn complete_forward_request(
         observation,
         mode,
     } = prepared;
-    let runtime = context.runtime.ok_or_else(|| {
-        DispatchError::Internal(anyhow!("forward prepared request missing runtime"))
-    })?;
     let state = context.state;
     let proxy_name = context.proxy_name;
     let listener_name = context.listener_name;
@@ -686,9 +682,6 @@ async fn complete_forward_request(
     };
     execute_forward_http_after_prepare(ForwardPreparedHttpInput {
         ready,
-        runtime: &runtime,
-        action: &action,
-        listener_name,
         cache_policy: cache_policy.as_ref(),
         context: ForwardRequestContext {
             request_method: &request_method,
