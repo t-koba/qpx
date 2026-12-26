@@ -362,93 +362,114 @@ async fn forward_ftp_uri_credentials_authenticate_after_ingress_stripping() {
 }
 
 #[tokio::test]
-async fn failed_ftp_listing_final_reply_aborts_response_body() {
+async fn ftp_listing_cancels_upstream_on_drop_and_aborts_body_on_failed_reply() {
     use tokio::io::AsyncBufReadExt;
     use tokio::net::TcpListener;
-    let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = control.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = control.accept().await.unwrap();
-        let mut stream = BufReader::new(stream);
-        stream
-            .get_mut()
-            .write_all(b"220 synthetic FTP server\r\n")
-            .await
-            .unwrap();
-        let mut line = String::new();
-        stream.read_line(&mut line).await.unwrap();
-        assert_eq!(line, "USER test\r\n");
-        stream
-            .get_mut()
-            .write_all(b"331 password required\r\n")
-            .await
-            .unwrap();
-        line.clear();
-        stream.read_line(&mut line).await.unwrap();
-        assert_eq!(line, "PASS pass\r\n");
-        stream
-            .get_mut()
-            .write_all(b"230 logged in\r\n")
-            .await
-            .unwrap();
-        line.clear();
-        stream.read_line(&mut line).await.unwrap();
-        assert_eq!(line, "EPSV\r\n");
-        let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let reply = format!(
-            "229 Entering Extended Passive Mode (|||{}|)\r\n",
-            data.local_addr().unwrap().port()
+    #[derive(Clone, Copy)]
+    enum End {
+        FailedReply,
+        StalledData,
+        StalledReply,
+    }
+    for end in [End::FailedReply, End::StalledData, End::StalledReply] {
+        let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = control.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = control.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            for (reply, expected) in [
+                ("220 ready", "USER test"),
+                ("331 password required", "PASS pass"),
+                ("230 logged in", "EPSV"),
+            ] {
+                stream
+                    .get_mut()
+                    .write_all(format!("{reply}\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                line.clear();
+                stream.read_line(&mut line).await.unwrap();
+                assert_eq!(line, format!("{expected}\r\n"));
+            }
+            let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let reply = format!(
+                "229 Entering Extended Passive Mode (|||{}|)\r\n",
+                data.local_addr().unwrap().port()
+            );
+            stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            let (mut data, _) = data.accept().await.unwrap();
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "LIST\r\n");
+            stream
+                .get_mut()
+                .write_all(b"150 data follows\r\n")
+                .await
+                .unwrap();
+            // Without a newline the listing is emitted only after data EOF,
+            // so dropping it then exercises the final control reply wait.
+            if matches!(end, End::StalledData) {
+                data.write_all(b"entry\r\n").await.unwrap();
+            } else {
+                data.write_all(b"entry").await.unwrap();
+                data.shutdown().await.unwrap();
+            }
+            if matches!(end, End::FailedReply) {
+                stream
+                    .get_mut()
+                    .write_all(b"426 Transfer aborted\r\n")
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
+            }
+        });
+        let runtime = ftp_forward_test_runtime();
+        let slots = runtime.state().ftp_semaphore.clone();
+        let capacity = slots.available_permits();
+        let req = OwnerRequest::from_http(
+            Request::builder()
+                .uri(format!("ftp://test:pass@{addr}/"))
+                .header("host", addr.to_string())
+                .body(Body::empty())
+                .unwrap(),
         );
-        stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
-        let (mut data, _) = data.accept().await.unwrap();
-        line.clear();
-        stream.read_line(&mut line).await.unwrap();
-        assert_eq!(line, "LIST\r\n");
-        stream
-            .get_mut()
-            .write_all(b"150 data follows\r\n")
-            .await
-            .unwrap();
-        data.write_all(b"-rw-r--r-- 1 user user 1 Jan 01 00:00 file\r\n")
-            .await
-            .unwrap();
-        data.shutdown().await.unwrap();
-        stream
-            .get_mut()
-            .write_all(b"426 Transfer aborted\r\n")
-            .await
-            .unwrap();
-    });
-    let runtime = ftp_forward_test_runtime();
-    let req = OwnerRequest::from_http(
-        Request::builder()
-            .uri(format!("ftp://test:pass@{addr}/"))
-            .header("host", addr.to_string())
-            .body(Body::empty())
-            .unwrap(),
-    );
-    let response = timeout(
-        StdDuration::from_secs(5),
-        crate::forward::handle_request_inner(
-            req,
-            runtime,
-            "ftp-test",
-            "127.0.0.1:12345".parse().unwrap(),
-            "127.0.0.1:12345".parse().unwrap(),
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = timeout(
-        StdDuration::from_secs(5),
-        qpx_http::body::to_bytes(response.into_head_and_body().1),
-    )
-    .await
-    .unwrap();
-    assert!(body.is_err(), "failed transfer must abort the body");
-    server.await.unwrap();
+        let response = timeout(
+            StdDuration::from_secs(5),
+            crate::forward::handle_request_inner(
+                req,
+                runtime,
+                "ftp-test",
+                "127.0.0.1:12345".parse().unwrap(),
+                "127.0.0.1:12345".parse().unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_head_and_body().1;
+        timeout(StdDuration::from_secs(5), async {
+            if matches!(end, End::FailedReply) {
+                assert!(
+                    qpx_http::body::to_bytes(body).await.is_err(),
+                    "failed transfer must abort the body"
+                );
+            } else {
+                body.data().await.expect("listing").unwrap();
+                assert_eq!(slots.available_permits(), capacity - 1);
+                drop(body);
+            }
+            server.await.unwrap();
+            let _all = slots
+                .acquire_many(capacity.try_into().unwrap())
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("FTP control connection and slot released");
+    }
 }
 
 #[tokio::test]

@@ -56,22 +56,20 @@ async fn stream_ftp_response_body(
         mut data,
         finalize_context,
     } = transfer;
-    let result = match transform {
+    let outcome = match transform {
         FtpResponseTransform::Raw => {
-            stream_raw_ftp_data(&mut data, max_download_bytes, client.deadline, &mut *sender).await
+            stream_raw_ftp_data(&mut data, max_download_bytes, client.deadline, sender).await
         }
         FtpResponseTransform::Listing => {
-            stream_listing_ftp_data(&mut data, max_download_bytes, client.deadline, &mut *sender)
-                .await
+            stream_listing_ftp_data(&mut data, max_download_bytes, client.deadline, sender).await
         }
-    };
+    }?;
     drop(data);
-    match result {
-        Ok(FtpBodyStreamOutcome::Complete) => {
-            client.expect_reply(&[226, 250], finalize_context).await?;
+    if outcome == FtpBodyStreamOutcome::Complete {
+        tokio::select! {
+            _ = sender.closed() => {},
+            reply = client.expect_reply(&[226, 250], finalize_context) => { reply?; }
         }
-        Ok(FtpBodyStreamOutcome::DownstreamClosed) => {}
-        Err(err) => return Err(err),
     }
     Ok(())
 }
@@ -86,7 +84,10 @@ pub(super) async fn stream_raw_ftp_data(
     let mut chunk = BytesMut::with_capacity(16 * 1024);
     loop {
         chunk.clear();
-        let read = deadline.run(reader.read_buf(&mut chunk)).await??;
+        let read = tokio::select! {
+            _ = sender.closed() => return Ok(FtpBodyStreamOutcome::DownstreamClosed),
+            read = deadline.run(reader.read_buf(&mut chunk)) => read??,
+        };
         if read == 0 {
             return Ok(FtpBodyStreamOutcome::Complete);
         }
@@ -113,7 +114,10 @@ pub(super) async fn stream_listing_ftp_data(
     let mut line = Vec::new();
     let mut chunk = [0_u8; 16 * 1024];
     loop {
-        let read = deadline.run(reader.read(&mut chunk)).await??;
+        let read = tokio::select! {
+            _ = sender.closed() => return Ok(FtpBodyStreamOutcome::DownstreamClosed),
+            read = deadline.run(reader.read(&mut chunk)) => read??,
+        };
         if read == 0 {
             if flush_ftp_listing_line(sender, &mut line, &mut emitted, deadline)
                 .await?

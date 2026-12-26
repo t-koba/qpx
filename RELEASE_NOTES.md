@@ -56,7 +56,7 @@
   covers the whole query, including TCP retries. A stalled retry no longer
   blocks replies from other nameservers.
 - FTP enforces one timeout across queueing, DNS and transfer. Slow readers can no
-  longer hold an FTP slot indefinitely.
+  longer hold an FTP slot indefinitely, and disconnecting cancels a pending download.
 - Streaming and framing are more reliable across HTTP/1, HTTP/2 and HTTP/3: direct HTTP/1
   origins can answer during uploads, HTTP/3 has configurable unread-body draining, HTTP/2 paces
   flow-controlled sends, and large HTTP/1 chunked bodies stream without the old 1 GiB framing
