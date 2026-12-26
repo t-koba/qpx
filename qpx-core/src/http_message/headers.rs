@@ -332,9 +332,8 @@ impl Headers {
 
     /// Closed cache persistence fields without a hot-path JSON round trip.
     ///
-    /// Collects textual field pairs with sensitivity (names and values
-    /// as text, per-name duplicate order, literal Content-Length spellings,
-    /// non-text omitted) while filtering the caller-supplied excluded names
+    /// Collects field bytes with sensitivity, duplicate order and literal
+    /// Content-Length spellings while filtering the caller-supplied names
     /// (cache `no-cache`/`private` fields). No pairs, maps or message parts
     /// escape; no caller-supplied serializer or field/value callback receives
     /// the framing declarations. The live head is not changed. The returned
@@ -356,23 +355,12 @@ impl Headers {
     /// let _: Vec<u8> = Headers::new().cache_fields(&Default::default());
     /// ```
     pub fn cache_fields(&self, excluded: &std::collections::HashSet<String>) -> CacheFields {
-        self.cache_fields_preserving(excluded, |_| false)
-    }
-
-    /// Capture selected fields even when their values are not ASCII text.
-    pub fn cache_fields_preserving(
-        &self,
-        excluded: &std::collections::HashSet<String>,
-        preserve_opaque: impl Fn(&str) -> bool,
-    ) -> CacheFields {
         let mut inner = Vec::with_capacity(self.inner.len());
         for (name, value) in self.inner.iter() {
             if excluded.contains(name.as_str()) {
                 continue;
             }
-            if let Some(value) = CacheFieldValue::capture(value, preserve_opaque(name.as_str())) {
-                inner.push((name.as_str().to_owned(), value));
-            }
+            inner.push((name.as_str().to_owned(), CacheFieldValue::capture(value)));
         }
         CacheFields { inner }
     }

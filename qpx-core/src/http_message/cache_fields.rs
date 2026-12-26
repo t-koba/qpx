@@ -1,8 +1,8 @@
 use super::*;
 
 /// Opaque cache fields for persistence. Duplicate order, sensitivity and literal
-/// Content-Length spellings survive capture. Non-text values require explicit
-/// selection. Hydration and length reads stay inside the owner. No pairs, maps or
+/// Content-Length spellings survive capture. Non-text values retain their bytes.
+/// Hydration and length reads stay inside the owner. No pairs, maps or
 /// message parts are returned, and no caller-supplied serializer or
 /// field/value callback receives the framing declarations.
 ///
@@ -42,16 +42,15 @@ pub(super) enum CacheFieldValue {
 }
 
 impl CacheFieldValue {
-    pub(super) fn capture(value: &HeaderValue, preserve_opaque: bool) -> Option<Self> {
+    pub(super) fn capture(value: &HeaderValue) -> Self {
         if value.is_sensitive() {
-            return (preserve_opaque || value.to_str().is_ok()).then(|| Self::Sensitive {
+            return Self::Sensitive {
                 never_index: value.as_bytes().to_vec(),
-            });
+            };
         }
         match value.to_str() {
-            Ok(text) => Some(Self::Text(text.to_owned())),
-            Err(_) if preserve_opaque => Some(Self::Opaque(value.as_bytes().to_vec())),
-            Err(_) => None,
+            Ok(text) => Self::Text(text.to_owned()),
+            Err(_) => Self::Opaque(value.as_bytes().to_vec()),
         }
     }
 
@@ -93,31 +92,15 @@ impl CacheFields {
         exclude_stored: impl Fn(&str) -> bool,
         exclude_update: impl Fn(&str) -> bool,
     ) -> Self {
-        self.merge_after_304_preserving(
-            not_modified_headers,
-            exclude_stored,
-            exclude_update,
-            |_| false,
-        )
-    }
-
-    /// As `merge_after_304`, but also retain opaque values for selected fields.
-    pub fn merge_after_304_preserving(
-        &self,
-        not_modified_headers: &Headers,
-        exclude_stored: impl Fn(&str) -> bool,
-        exclude_update: impl Fn(&str) -> bool,
-        preserve_opaque: impl Fn(&str) -> bool,
-    ) -> Self {
         let mut nm = std::collections::HashMap::<String, Vec<CacheFieldValue>>::new();
         for (name, value) in not_modified_headers.inner.iter() {
             let lower = name.as_str().to_ascii_lowercase();
             if lower == "content-length" || exclude_update(lower.as_str()) {
                 continue;
             }
-            if let Some(value) = CacheFieldValue::capture(value, preserve_opaque(&lower)) {
-                nm.entry(lower).or_default().push(value);
-            }
+            nm.entry(lower)
+                .or_default()
+                .push(CacheFieldValue::capture(value));
         }
 
         let mut out = Vec::new();
@@ -159,7 +142,6 @@ impl CacheFields {
     /// Rebuild an owner-backed head from stored pairs, preserving
     /// per-name duplicate order and literal Content-Length spellings.
     /// Invalid names or values are skipped, matching historical hydration.
-    /// Opaque values appear only for fields selected at capture.
     pub fn hydrate(&self) -> Headers {
         let mut inner = HeaderMap::new();
         for (name, value) in &self.inner {
@@ -175,16 +157,12 @@ impl CacheFields {
         Headers { inner }
     }
 
-    /// Declared length without exposing framing text, matching
-    /// `declared_content_length_in_named_values` on the historical pairs.
+    /// Validate every stored declaration, including non-text values.
     pub fn declared_content_length(&self) -> Option<u64> {
         crate::http_content_length::declared_content_length_in_named_values(
-            self.inner.iter().filter_map(|(name, value)| match value {
-                CacheFieldValue::Text(_) | CacheFieldValue::Sensitive { .. } => {
-                    Some((name, value.as_bytes()))
-                }
-                CacheFieldValue::Opaque(_) => None,
-            }),
+            self.inner
+                .iter()
+                .map(|(name, value)| (name, value.as_bytes())),
         )
         .ok()
         .flatten()

@@ -72,8 +72,8 @@ check_crate() {
 # qpx-core intentionally exposes `canonical_fields_for_serialization`, the narrow
 # owner-based header serialization API used by IPC request metadata, and
 # `CompiledMatch::matches_response_size` for known-size response-rule filtering
-# before body observation. The cache uses `cache_fields_preserving` and
-# `merge_after_304_preserving` to retain selected opaque origin fields verbatim.
+# before body observation. The cache uses `cache_fields` and `merge_after_304`
+# for all eligible field bytes; no separate opaque-field selection API.
 # CachePolicyConfig exposes `enable_cache_groups` (default false) for opt-in RFC 9875 support.
 # CachePolicyConfig exposes `target_cdn_cache_control` (default false) to opt in to RFC 9213 CDN field targeting.
 # CachePolicyConfig exposes `enable_partial_responses` (default false) for opt-in exact-match 206 partial caching.
@@ -123,7 +123,7 @@ check_crate() {
 # qpx-core exposes the Connect RPC status code vocabulary (`connect::STATUS_CODE_NAMES`),
 # the one list that proxy action and decision-service validation both check.
 # OrdinaryHeaderName now also implements FromStr; keep TryFrom<&str> as its delegating API.
-check_crate qpx-core a68a9e4d15e135d0882eb3e76e84e6a97c45cb81dce32f722f8da0f1c85d2ca8
+check_crate qpx-core 907fed850453c72dff83d9a39ee5f298a3c58a046df60d9bc3f1033fc2b990a0
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR, and

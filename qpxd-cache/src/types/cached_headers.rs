@@ -1,7 +1,7 @@
 //! Stored response heads. Stored field pairs retain sensitivity;
 //! hydration and live responses use opaque headers with owner-backed framing.
 use super::*;
-use crate::directives::{CDN_CACHE_CONTROL, parse_response_directives};
+use crate::directives::parse_response_directives;
 use http::header::{AGE, CONTENT_LENGTH, CONTENT_RANGE};
 use qpx_core::config::CachePolicyConfig;
 use qpx_core::http_message::{CacheFields, OrdinaryHeaderName};
@@ -105,7 +105,7 @@ impl CachedHeaders {
         let discard_content_digest =
             stored_body_len != 0 && headers.contains_key(&ord(CONTENT_DIGEST.as_str()));
         let merged = Self {
-            fields: self.fields.merge_after_304_preserving(
+            fields: self.fields.merge_after_304(
                 headers,
                 |name| {
                     is_hop_by_hop_header_name(name)
@@ -118,7 +118,6 @@ impl CachedHeaders {
                         "content-length" | "content-encoding" | "content-range"
                     ) || (discard_content_digest && name == CONTENT_DIGEST.as_str())
                 },
-                preserve_field_bytes,
             ),
             target_cdn_cache_control: self.target_cdn_cache_control,
             map: OnceLock::new(),
@@ -126,7 +125,7 @@ impl CachedHeaders {
         Ok((merged, date_is_origin))
     }
 
-    /// Hot admission without a JSON round trip: direct textual capture with
+    /// Hot admission without a JSON round trip: direct field capture with
     /// cache no-cache/private filtering. No raw pairs escape this adapter,
     /// and live operations use `map()`.
     pub(crate) fn from_live(
@@ -136,7 +135,7 @@ impl CachedHeaders {
     ) -> Self {
         let excluded = directives.excluded_fields().map(str::to_owned).collect();
         Self {
-            fields: headers.cache_fields_preserving(&excluded, preserve_field_bytes),
+            fields: headers.cache_fields(&excluded),
             target_cdn_cache_control,
             map: OnceLock::new(),
         }
@@ -212,16 +211,6 @@ impl CachedHeaders {
     }
 }
 
-fn preserve_field_bytes(name: &str) -> bool {
-    // A valid quoted Cache-Control extension may contain obs-text. Preserve its
-    // whole field line so adjacent cache directives survive storage and 304 merge.
-    // Keep opaque targeted policy fields visible to their fail-closed parsers.
-    name == "cache-control"
-        || name == "qpx-cache-control"
-        || name == crate::no_vary_search::NAME
-        || name == CDN_CACHE_CONTROL.as_str()
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 struct CachedResponseMetadata {
     status: u16,
@@ -239,7 +228,7 @@ struct CachedResponseMetadata {
     ignore_cdn_cache_control: bool,
 }
 
-pub(crate) const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x02";
+pub(crate) const CACHE_METADATA_MAGIC: &[u8] = b"QPX-CACHE-META\0\x03";
 
 pub fn encode_cached_response_metadata(envelope: &CachedResponseEnvelope) -> Result<Vec<u8>> {
     let metadata = CachedResponseMetadata {

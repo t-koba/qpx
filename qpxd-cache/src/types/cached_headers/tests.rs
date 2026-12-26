@@ -445,12 +445,12 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
         )
         .unwrap();
     assert_eq!(
-        &merged.pairs_for_test()[..3],
-        &[
-            ("X-Repeat".into(), "new-first".into()),
-            ("X-Repeat".into(), "new-second".into()),
-            ("Content-Length".into(), "00042, 42".into()),
-        ]
+        merged
+            .map()
+            .get_all(&ord("x-repeat"))
+            .map(|v| v.as_bytes())
+            .collect::<Vec<_>>(),
+        [b"new-first".as_slice(), b"new-second".as_slice()]
     );
     assert_eq!(merged.declared_content_length(), Some(42));
     assert_eq!(
@@ -491,8 +491,9 @@ fn merge_keeps_exact_exclusions_and_replaces_duplicate_fields_in_place() {
     assert_eq!(
         merged
             .get(http::HeaderName::from_static("x-binary-update"))
-            .unwrap(),
-        "stored"
+            .unwrap()
+            .as_bytes(),
+        b"\xff"
     );
     assert_eq!(merged.directives().max_age, Some(120));
     // Encoding the merged owner uses the unchanged persistence codec, not live pairs.
@@ -506,7 +507,7 @@ mod closed_persistence_tests {
     use super::*;
 
     #[test]
-    fn closed_persistence_preserves_historical_bytes_and_metadata() {
+    fn closed_persistence_preserves_field_bytes_and_metadata() {
         for lengths in [
             vec![],
             vec!["0"],
@@ -534,15 +535,15 @@ mod closed_persistence_tests {
             let expected: Vec<_> = raw
                 .headers()
                 .iter()
-                .filter_map(|(name, value)| {
-                    (name != "x-private" && name != "x-no-cache")
-                        .then(|| {
-                            value
-                                .to_str()
-                                .ok()
-                                .map(|value| (name.as_str().to_owned(), value.to_owned()))
-                        })
-                        .flatten()
+                .filter(|(name, _)| *name != "x-private" && *name != "x-no-cache")
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_owned(),
+                        match value.to_str() {
+                            Ok(text) => serde_json::json!(text),
+                            Err(_) => serde_json::json!(value.as_bytes()),
+                        },
+                    )
                 })
                 .collect();
             let owned = qpx_core::http_message::Response::from_http(raw);
@@ -553,7 +554,6 @@ mod closed_persistence_tests {
             };
             let mut envelope = test_envelope();
             envelope.headers = CachedHeaders::from_live(owned.headers(), &directives, true);
-            assert_eq!(envelope.headers.pairs_for_test(), expected);
             let expected_json = format!(
                 r#"{{"status":200,"headers":{},"body_len":9,"stored_at_ms":1000,"initial_age_secs":2,"response_delay_secs":1,"freshness_lifetime_secs":60,"vary_headers":[],"vary_values":[]}}"#,
                 serde_json::to_string(&expected).unwrap()

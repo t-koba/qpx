@@ -860,6 +860,7 @@ fn cache_fields_preserve_sensitivity_and_framing_without_mutating_the_head() {
                 .collect::<Vec<_>>(),
             vec![
                 (b"first".as_slice(), true),
+                (b"\xff".as_slice(), false),
                 (b"\"quoted\"\tvalue\\suffix".as_slice(), false)
             ]
         );
@@ -910,7 +911,7 @@ fn cache_revalidation_keeps_stored_framing_and_spelling_inside_the_owner() {
     ] {
         let mut pairs = vec![("X-Repeat", "old-first"), ("x-repeat", "old-second")];
         pairs.extend(lengths.iter().map(|value| ("Content-Length", *value)));
-        pairs.extend([("bad name", "unchanged"), ("x-binary-update", "stored")]);
+        pairs.push(("bad name", "unchanged"));
         let cached = CacheFields::from_cache_json(&serde_json::to_string(&pairs).unwrap()).unwrap();
         let mut raw = http::Response::new(());
         raw.headers_mut()
@@ -919,15 +920,13 @@ fn cache_revalidation_keeps_stored_framing_and_spelling_inside_the_owner() {
             .append("x-repeat", "new-second".parse().unwrap());
         raw.headers_mut()
             .append(CONTENT_LENGTH, "999".parse().unwrap());
-        raw.headers_mut()
-            .append("x-binary-update", HeaderValue::from_bytes(b"\xff").unwrap());
         let owned = Response::from_http(raw);
         let before = owned.headers().clone();
         // Even a permissive field-name policy cannot replace stored framing.
         let merged = cached.merge_after_304(owned.headers(), |_| false, |_| false);
         let mut expected = vec![("X-Repeat", "new-first"), ("X-Repeat", "new-second")];
         expected.extend(lengths.iter().map(|value| ("Content-Length", *value)));
-        expected.extend([("bad name", "unchanged"), ("x-binary-update", "stored")]);
+        expected.push(("bad name", "unchanged"));
         assert_eq!(
             merged.to_cache_json().unwrap(),
             serde_json::to_string(&expected).unwrap()
