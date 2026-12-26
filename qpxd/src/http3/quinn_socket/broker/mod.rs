@@ -8,11 +8,8 @@ use super::endpoint::{QuinnEndpointSocket, QuinnUdpIngressFilter};
 use super::frame::{BrokerFrame, InjectedPacket, OwnedTransmit, datagrams_for_transmit};
 use super::routing::{SharedRouteState, is_quic_long_header};
 use super::stream::{QuinnBrokerStream, TokioQuinnBrokerStream, tokio_broker_stream_from_std};
-use super::tasks::{
-    LocalBrokerView, SendActual, broker_writer_loop, local_remote_reader_loop,
-    remote_broker_reader_loop,
-};
-use anyhow::{Context, Result, anyhow};
+use super::tasks::{broker_writer_loop, local_remote_reader_loop, remote_broker_reader_loop};
+use anyhow::{Result, anyhow};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use packet_pool::{PacketBufferPool, pooled_bytes_from_slice};
@@ -27,7 +24,7 @@ use std::fmt;
 use std::io::{ErrorKind, IoSliceMut};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, Ordering};
+
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use tokio::io::Interest;
@@ -44,25 +41,30 @@ pub(crate) enum QuinnBrokerKind {
     ReverseTerminate,
 }
 
+// Only endpoint and control handles own the task. The task may retain the
+// socket state across awaits, but never the handle that stops it.
+#[derive(Debug)]
+pub(super) struct Broker<T> {
+    state: Arc<T>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl<T> Drop for Broker<T> {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct LocalQuinnBrokerHandle {
     pub(super) kind: QuinnBrokerKind,
     pub(super) name: String,
-    pub(super) socket: Arc<LocalBrokerSocket>,
-}
-
-impl Clone for LocalQuinnBrokerHandle {
-    fn clone(&self) -> Self {
-        Self {
-            kind: self.kind,
-            name: self.name.clone(),
-            socket: self.socket.clone(),
-        }
-    }
+    pub(super) socket: Arc<Broker<LocalBrokerSocket>>,
 }
 
 impl LocalQuinnBrokerHandle {
     pub(crate) fn detach_remote(&self) {
-        self.socket.detach_remote();
+        self.socket.state.remote.store(None);
     }
 }
 
@@ -73,8 +75,9 @@ pub(super) fn new_local_broker_socket(
     filter: Arc<dyn QuinnUdpIngressFilter>,
 ) -> Result<(QuinnEndpointSocket, LocalQuinnBrokerHandle)> {
     std_socket.set_nonblocking(true)?;
-    let socket = Arc::new(LocalBrokerSocket::new(std_socket, filter)?);
-    socket.start_recv_loop();
+    let state = Arc::new(LocalBrokerSocket::new(std_socket, filter)?);
+    let task = tokio::spawn(state.clone().receive());
+    let socket = Arc::new(Broker { state, task });
     Ok((
         QuinnEndpointSocket::new(socket.clone()),
         LocalQuinnBrokerHandle {
@@ -92,13 +95,12 @@ pub(super) fn new_remote_broker_socket(
 ) -> Result<QuinnEndpointSocket> {
     std_socket.set_nonblocking(true)?;
     let _ = std_socket.local_addr()?;
-    let socket = Arc::new(RemoteBrokerSocket::new(
-        std_socket,
-        inherited_stream,
-        filter,
-    )?);
-    socket.start_remote_tasks();
-    Ok(QuinnEndpointSocket::new(socket))
+    let state = Arc::new(RemoteBrokerSocket::new(std_socket, filter)?);
+    let stream = tokio_broker_stream_from_std(inherited_stream)?;
+    let (writer, frames) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
+    state.outbound_writer.store(Some(Arc::new(writer)));
+    let task = tokio::spawn(state.clone().receive(stream, frames));
+    Ok(QuinnEndpointSocket::new(Arc::new(Broker { state, task })))
 }
 
 // UdpSocketState can enable GRO. recv_from would discard the stride and
@@ -129,17 +131,22 @@ async fn receive_datagrams(
     }
 }
 
+struct Attachment {
+    route: Arc<SharedRouteState>,
+    writer: mpsc::Sender<BrokerFrame>,
+    _stop: tokio::sync::oneshot::Sender<()>,
+}
+
 pub(super) struct LocalBrokerSocket {
     io: Arc<UdpSocket>,
-    inner: quinn::udp::UdpSocketState,
+    inner: Arc<quinn::udp::UdpSocketState>,
     recv_tx: mpsc::Sender<InjectedPacket>,
     recv_rx: Mutex<mpsc::Receiver<InjectedPacket>>,
     source_limiter: ShardedDatagramRateLimiter,
     packet_pool: Arc<PacketBufferPool>,
     filter: Arc<dyn QuinnUdpIngressFilter>,
     local_route: SharedRouteState,
-    remote_route: Arc<SharedRouteState>,
-    remote_writer: Arc<ArcSwapOption<mpsc::Sender<BrokerFrame>>>,
+    remote: ArcSwapOption<Attachment>,
 }
 
 impl fmt::Debug for LocalBrokerSocket {
@@ -158,77 +165,69 @@ impl LocalBrokerSocket {
         let (recv_tx, recv_rx) = mpsc::channel(BROKER_RECV_QUEUE_CAPACITY);
         Ok(Self {
             io,
-            inner,
+            inner: Arc::new(inner),
             recv_tx,
             recv_rx: Mutex::new(recv_rx),
             source_limiter: ShardedDatagramRateLimiter::new(BROKER_SOURCE_RATE_SHARDS),
             packet_pool: Arc::new(PacketBufferPool::new(512)),
             filter,
             local_route: SharedRouteState::default(),
-            remote_route: Arc::new(SharedRouteState::default()),
-            remote_writer: Arc::new(ArcSwapOption::from(None)),
+            remote: ArcSwapOption::empty(),
         })
     }
 
-    fn start_recv_loop(self: &Arc<Self>) {
-        let this = self.clone();
-        tokio::spawn(async move {
-            receive_datagrams(&this.io, &this.inner, |addr, packet| {
-                if !this.filter.allow(addr, packet) {
-                    return;
-                }
-                // Established 1-RTT traffic bypasses the per-source handshake
-                // flood cap; handshakes and unknown peers stay limited below.
-                // Bounded queues and QUIC flow control still bound bypassed flows.
-                if !this.bypass_source_limiter(addr, packet)
-                    && !allow_source_datagram(&this.source_limiter, addr, "local")
-                {
-                    return;
-                }
-                match this.route_inbound(addr, packet) {
-                    RouteDecision::Drop => return,
-                    RouteDecision::Local => {}
-                    RouteDecision::Remote => {
-                        this.observe_remote_inbound(addr, packet);
-                        if let Some(writer) = this.remote_writer.load_full() {
-                            if writer.capacity() == 0 {
-                                record_broker_drop("remote_broker", "queue_full");
-                                return;
-                            }
-                            let payload = pooled_bytes_from_slice(this.packet_pool.clone(), packet);
-                            match enqueue_broker_frame(
-                                &writer,
-                                BrokerFrame::InboundDatagram(packet_from_bytes(addr, payload)),
-                                "remote_broker",
-                            ) {
-                                Ok(()) | Err(EnqueueFailure::Full) => return,
-                                Err(EnqueueFailure::Closed) => this.detach_remote(),
+    async fn receive(self: Arc<Self>) {
+        receive_datagrams(&self.io, &self.inner, |addr, packet| {
+            if !self.filter.allow(addr, packet) {
+                return;
+            }
+            // Established 1-RTT traffic bypasses the per-source handshake
+            // flood cap; handshakes and unknown peers stay limited below.
+            // Bounded queues and QUIC flow control still bound bypassed flows.
+            let peer = self.remote.load();
+            let route = peer.as_ref().map(|p| p.route.as_ref());
+            if !should_bypass_source_limit(&self.local_route, route, addr, packet)
+                && !allow_source_datagram(&self.source_limiter, addr, "local")
+            {
+                return;
+            }
+            match decide_inbound_route(&self.local_route, route, addr, packet) {
+                RouteDecision::Drop => return,
+                RouteDecision::Local => {}
+                RouteDecision::Remote => {
+                    if let Some(peer) = peer.as_ref() {
+                        if peer.route.inbound_update_needed(addr, packet) {
+                            peer.route.observe_inbound(addr, packet);
+                        }
+                        let writer = &peer.writer;
+                        if writer.capacity() == 0 {
+                            record_broker_drop("remote_broker", "queue_full");
+                            return;
+                        }
+                        let payload = pooled_bytes_from_slice(self.packet_pool.clone(), packet);
+                        match enqueue_broker_frame(
+                            writer,
+                            BrokerFrame::InboundDatagram(packet_from_bytes(addr, payload)),
+                            "remote_broker",
+                        ) {
+                            Ok(()) | Err(EnqueueFailure::Full) => return,
+                            Err(EnqueueFailure::Closed) => {
+                                self.remote.compare_and_swap(peer, None);
                             }
                         }
                     }
                 }
-                this.observe_local_inbound(addr, packet);
-                enqueue_received(
-                    &this.recv_tx,
-                    &this.packet_pool,
-                    addr,
-                    packet,
-                    "local_endpoint",
-                );
-            })
-            .await;
-        });
-    }
-
-    fn route_inbound(&self, addr: SocketAddr, packet: &[u8]) -> RouteDecision {
-        let remote_active = self.remote_writer.load().is_some();
-        decide_inbound_route(
-            &self.local_route,
-            &self.remote_route,
-            remote_active,
-            addr,
-            packet,
-        )
+            }
+            self.observe_local_inbound(addr, packet);
+            enqueue_received(
+                &self.recv_tx,
+                &self.packet_pool,
+                addr,
+                packet,
+                "local_endpoint",
+            );
+        })
+        .await;
     }
 
     fn observe_local_inbound(&self, addr: SocketAddr, packet: &[u8]) {
@@ -237,14 +236,9 @@ impl LocalBrokerSocket {
         }
         self.local_route.observe_inbound(addr, packet);
     }
+}
 
-    fn observe_remote_inbound(&self, addr: SocketAddr, packet: &[u8]) {
-        if !self.remote_route.inbound_update_needed(addr, packet) {
-            return;
-        }
-        self.remote_route.observe_inbound(addr, packet);
-    }
-
+impl Broker<LocalBrokerSocket> {
     #[cfg(unix)]
     pub(super) fn attach_remote(&self, stream: QuinnBrokerStream) -> Result<()> {
         let tokio_stream = tokio_broker_stream_from_std(stream)?;
@@ -253,35 +247,39 @@ impl LocalBrokerSocket {
 
     pub(super) fn attach_remote_tokio(&self, tokio_stream: TokioQuinnBrokerStream) -> Result<()> {
         let (read_half, write_half) = tokio::io::split(tokio_stream);
-        let (write_tx, write_rx) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
+        let (writer, frames) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let route = Arc::new(SharedRouteState::default());
+        let peer = Arc::new(Attachment {
+            route: route.clone(),
+            writer,
+            _stop: stop,
+        });
+        let state = &self.state;
+        if state
+            .remote
+            .compare_and_swap(&None::<Arc<Attachment>>, Some(peer.clone()))
+            .is_some()
         {
-            if self.remote_writer.load().is_some() {
-                return Err(anyhow!("QUIC broker remote is already attached"));
-            }
-            self.remote_writer.store(Some(Arc::new(write_tx)));
+            return Err(anyhow!("QUIC broker remote is already attached"));
         }
-        self.remote_route.reset();
-        let send_owner = Arc::new(SendActual {
-            io: self.io.clone(),
-            inner: quinn::udp::UdpSocketState::new((&*self.io).into())
-                .context("failed to create QUIC broker send socket state")?,
-        });
-        let view = LocalBrokerView {
-            remote_writer: self.remote_writer.clone(),
-            remote_route: self.remote_route.clone(),
-        };
+        // Detach drops the stop sender, including while either IPC half is
+        // blocked. A retiring reader must not detach a later handoff.
+        let peer = Arc::downgrade(&peer);
+        let io = state.io.clone();
+        let inner = state.inner.clone();
+        let state = Arc::downgrade(state);
         tokio::spawn(async move {
-            broker_writer_loop(write_half, write_rx).await;
-        });
-        tokio::spawn(async move {
-            local_remote_reader_loop(view, send_owner, read_half).await;
+            tokio::select! {
+                _ = stopped => return,
+                _ = broker_writer_loop(write_half, frames) => {},
+                _ = local_remote_reader_loop(route, io, inner, read_half) => {},
+            }
+            if let (Some(state), Some(peer)) = (state.upgrade(), peer.upgrade()) {
+                state.remote.compare_and_swap(&peer, None);
+            }
         });
         Ok(())
-    }
-
-    pub(super) fn detach_remote(&self) {
-        self.remote_writer.store(None);
-        self.remote_route.reset();
     }
 }
 
@@ -293,9 +291,7 @@ pub(super) struct RemoteBrokerSocket {
     source_limiter: ShardedDatagramRateLimiter,
     packet_pool: Arc<PacketBufferPool>,
     filter: Arc<dyn QuinnUdpIngressFilter>,
-    mode: AtomicU8,
     outbound_writer: ArcSwapOption<mpsc::Sender<BrokerFrame>>,
-    inbound_stream: Mutex<Option<QuinnBrokerStream>>,
 }
 
 impl fmt::Debug for RemoteBrokerSocket {
@@ -307,7 +303,6 @@ impl fmt::Debug for RemoteBrokerSocket {
 impl RemoteBrokerSocket {
     fn new(
         std_socket: std::net::UdpSocket,
-        inherited_stream: QuinnBrokerStream,
         filter: Arc<dyn QuinnUdpIngressFilter>,
     ) -> Result<Self> {
         let io = Arc::new(UdpSocket::from_std(std_socket)?);
@@ -321,76 +316,43 @@ impl RemoteBrokerSocket {
             source_limiter: ShardedDatagramRateLimiter::new(BROKER_SOURCE_RATE_SHARDS),
             packet_pool: Arc::new(PacketBufferPool::new(512)),
             filter,
-            mode: AtomicU8::new(RemoteMode::Brokered as u8),
             outbound_writer: ArcSwapOption::from(None),
-            inbound_stream: Mutex::new(Some(inherited_stream)),
         })
     }
 
-    fn start_remote_tasks(self: &Arc<Self>) {
-        let Some(stream) = self
-            .inbound_stream
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        else {
-            return;
-        };
-        let tokio_stream = match tokio_broker_stream_from_std(stream) {
-            Ok(stream) => stream,
-            Err(_) => {
-                self.enter_direct_mode();
+    async fn receive(
+        self: Arc<Self>,
+        stream: TokioQuinnBrokerStream,
+        frames: mpsc::Receiver<BrokerFrame>,
+    ) {
+        {
+            let (read_half, write_half) = tokio::io::split(stream);
+
+            tokio::select! {
+                _ = broker_writer_loop(write_half, frames) => {},
+                _ = remote_broker_reader_loop(&self, read_half) => {},
+            }
+            self.outbound_writer.store(None);
+        }
+        receive_datagrams(&self.io, &self.inner, |addr, packet| {
+            if !self.filter.allow(addr, packet) {
                 return;
             }
-        };
-        let (read_half, write_half) = tokio::io::split(tokio_stream);
-        let (write_tx, write_rx) = mpsc::channel(BROKER_FRAME_QUEUE_CAPACITY);
-        self.outbound_writer.store(Some(Arc::new(write_tx)));
-        tokio::spawn(async move {
-            broker_writer_loop(write_half, write_rx).await;
-        });
-        let this = self.clone();
-        tokio::spawn(async move {
-            remote_broker_reader_loop(this, read_half).await;
-        });
-    }
-
-    pub(super) fn enter_direct_mode(self: &Arc<Self>) {
-        if self
-            .mode
-            .compare_exchange(
-                RemoteMode::Brokered as u8,
-                RemoteMode::Direct as u8,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_err()
-        {
-            return;
-        }
-        self.outbound_writer.store(None);
-        let this = self.clone();
-        tokio::spawn(async move {
-            receive_datagrams(&this.io, &this.inner, |addr, packet| {
-                if !this.filter.allow(addr, packet) {
-                    return;
-                }
-                // Fail-closed: direct mode has no route state to distinguish
-                // established peers, so the per-source handshake cap still
-                // applies to every datagram here.
-                if !allow_source_datagram(&this.source_limiter, addr, "remote_direct") {
-                    return;
-                }
-                enqueue_received(
-                    &this.recv_tx,
-                    &this.packet_pool,
-                    addr,
-                    packet,
-                    "remote_endpoint",
-                );
-            })
-            .await;
-        });
+            // Fail-closed: direct mode has no route state to distinguish
+            // established peers, so the per-source handshake cap still
+            // applies to every datagram here.
+            if !allow_source_datagram(&self.source_limiter, addr, "remote_direct") {
+                return;
+            }
+            enqueue_received(
+                &self.recv_tx,
+                &self.packet_pool,
+                addr,
+                packet,
+                "remote_endpoint",
+            );
+        })
+        .await;
     }
 
     pub(super) fn enqueue_injected_packet(&self, packet: InjectedPacket, queue: &'static str) {
@@ -407,14 +369,13 @@ enum RouteDecision {
 
 fn decide_inbound_route(
     local_route: &SharedRouteState,
-    remote_route: &SharedRouteState,
-    remote_active: bool,
+    remote_route: Option<&SharedRouteState>,
     addr: SocketAddr,
     packet: &[u8],
 ) -> RouteDecision {
-    if !remote_active {
+    let Some(remote_route) = remote_route else {
         return RouteDecision::Local;
-    }
+    };
     // CID-first: known connection IDs route to their owner before any
     // address fallback, prioritizing the child/new generation so child CIDs
     // shadow parent address entries and old sessions keep parent affinity.
@@ -441,29 +402,25 @@ fn decide_inbound_route(
     RouteDecision::Drop
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemoteMode {
-    Brokered = 0,
-    Direct = 1,
-}
-
-impl AsyncUdpSocket for LocalBrokerSocket {
+impl AsyncUdpSocket for Broker<LocalBrokerSocket> {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(SocketPoller::new(self.io.clone(), false))
+        Box::pin(SocketPoller::new(self.state.io.clone(), false))
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
         for packet in datagrams_for_transmit(transmit) {
             if self
+                .state
                 .local_route
                 .outbound_update_needed(transmit.destination, packet)
             {
-                self.local_route
+                self.state
+                    .local_route
                     .observe_outbound(transmit.destination, packet);
             }
         }
-        self.io.try_io(Interest::WRITABLE, || {
-            self.inner.send((&*self.io).into(), transmit)
+        self.state.io.try_io(Interest::WRITABLE, || {
+            self.state.inner.send((&*self.state.io).into(), transmit)
         })
     }
 
@@ -473,19 +430,19 @@ impl AsyncUdpSocket for LocalBrokerSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<std::io::Result<usize>> {
-        poll_injected_packets(&self.recv_rx, cx, bufs, meta)
+        poll_injected_packets(&self.state.recv_rx, cx, bufs, meta)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.io.local_addr()
+        self.state.io.local_addr()
     }
 
     fn may_fragment(&self) -> bool {
-        self.inner.may_fragment()
+        self.state.inner.may_fragment()
     }
 
     fn max_transmit_segments(&self) -> usize {
-        self.inner.max_gso_segments()
+        self.state.inner.max_gso_segments()
     }
 
     fn max_receive_segments(&self) -> usize {
@@ -493,16 +450,14 @@ impl AsyncUdpSocket for LocalBrokerSocket {
     }
 }
 
-impl AsyncUdpSocket for RemoteBrokerSocket {
+impl AsyncUdpSocket for Broker<RemoteBrokerSocket> {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        let immediate = self.mode.load(Ordering::SeqCst) == RemoteMode::Brokered as u8;
-        Box::pin(SocketPoller::new(self.io.clone(), immediate))
+        let immediate = self.state.outbound_writer.load().is_some();
+        Box::pin(SocketPoller::new(self.state.io.clone(), immediate))
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit) -> std::io::Result<()> {
-        if self.mode.load(Ordering::SeqCst) == RemoteMode::Brokered as u8
-            && let Some(writer) = self.outbound_writer.load_full()
-        {
+        if let Some(writer) = self.state.outbound_writer.load_full() {
             if writer.capacity() == 0 {
                 record_broker_drop("outbound_broker", "queue_full");
                 return Err(std::io::Error::new(
@@ -515,7 +470,7 @@ impl AsyncUdpSocket for RemoteBrokerSocket {
                 BrokerFrame::OutboundTransmit(OwnedTransmit {
                     destination: transmit.destination,
                     ecn: transmit.ecn,
-                    contents: self.owned_transmit_contents(transmit.contents),
+                    contents: self.state.owned_transmit_contents(transmit.contents),
                     segment_size: transmit.segment_size,
                     src_ip: transmit.src_ip,
                 }),
@@ -531,8 +486,8 @@ impl AsyncUdpSocket for RemoteBrokerSocket {
             })?;
             return Ok(());
         }
-        self.io.try_io(Interest::WRITABLE, || {
-            self.inner.send((&*self.io).into(), transmit)
+        self.state.io.try_io(Interest::WRITABLE, || {
+            self.state.inner.send((&*self.state.io).into(), transmit)
         })
     }
 
@@ -542,19 +497,19 @@ impl AsyncUdpSocket for RemoteBrokerSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<std::io::Result<usize>> {
-        poll_injected_packets(&self.recv_rx, cx, bufs, meta)
+        poll_injected_packets(&self.state.recv_rx, cx, bufs, meta)
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.io.local_addr()
+        self.state.io.local_addr()
     }
 
     fn may_fragment(&self) -> bool {
-        self.inner.may_fragment()
+        self.state.inner.may_fragment()
     }
 
     fn max_transmit_segments(&self) -> usize {
-        self.inner.max_gso_segments()
+        self.state.inner.max_gso_segments()
     }
 
     fn max_receive_segments(&self) -> usize {
@@ -564,8 +519,7 @@ impl AsyncUdpSocket for RemoteBrokerSocket {
 
 fn should_bypass_source_limit(
     local_route: &SharedRouteState,
-    remote_route: &SharedRouteState,
-    remote_active: bool,
+    remote_route: Option<&SharedRouteState>,
     _addr: SocketAddr,
     packet: &[u8],
 ) -> bool {
@@ -581,20 +535,7 @@ fn should_bypass_source_limit(
     if local_route.matches_cid(packet) {
         return true;
     }
-    remote_active && remote_route.matches_cid(packet)
-}
-
-impl LocalBrokerSocket {
-    fn bypass_source_limiter(&self, addr: SocketAddr, packet: &[u8]) -> bool {
-        let remote_active = self.remote_writer.load().is_some();
-        should_bypass_source_limit(
-            &self.local_route,
-            &self.remote_route,
-            remote_active,
-            addr,
-            packet,
-        )
-    }
+    remote_route.is_some_and(|route| route.matches_cid(packet))
 }
 
 fn enqueue_received(

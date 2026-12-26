@@ -27,7 +27,6 @@ fn short_header_packet(dcid: &[u8]) -> Vec<u8> {
 #[test]
 fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() {
     let local = SharedRouteState::default();
-    let remote = SharedRouteState::default();
     let addr = test_addr(1, 5000);
     let dcid = [1u8, 2, 3, 4];
     let scid = [5u8, 6, 7, 8];
@@ -38,8 +37,7 @@ fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() 
     // Healthy established 1-RTT burst from the known addr/CID bypasses.
     assert!(should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         addr,
         &short_header_packet(&dcid),
     ));
@@ -47,8 +45,7 @@ fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() 
     // New handshake (long header) from the same known address stays limited.
     assert!(!should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         addr,
         &long_header_packet(&[9u8, 9, 9, 9], &scid),
     ));
@@ -57,8 +54,7 @@ fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() 
     let unknown = test_addr(2, 6000);
     assert!(!should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         unknown,
         &short_header_packet(&[9u8, 9, 9, 9]),
     ));
@@ -67,8 +63,7 @@ fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() 
     // not bypass, or a known peer could flood unknown CIDs uncapped.
     assert!(!should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         addr,
         &short_header_packet(&[9u8, 9, 9, 9]),
     ));
@@ -77,8 +72,7 @@ fn established_short_header_bypasses_while_handshake_and_unknown_stay_limited() 
     let migrated = test_addr(3, 7000);
     assert!(should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         migrated,
         &short_header_packet(&dcid),
     ));
@@ -95,16 +89,14 @@ fn remote_route_bypass_requires_active_remote() {
 
     assert!(should_bypass_source_limit(
         &local,
-        &remote,
-        true,
+        Some(&remote),
         addr,
         &short_header_packet(&dcid),
     ));
     // Fail-closed: stale remote knowledge must not bypass once detached.
     assert!(!should_bypass_source_limit(
         &local,
-        &remote,
-        false,
+        None,
         addr,
         &short_header_packet(&dcid),
     ));
@@ -113,7 +105,6 @@ fn remote_route_bypass_requires_active_remote() {
 #[test]
 fn established_burst_avoids_cap_while_unknown_handshake_flood_is_capped() {
     let local = SharedRouteState::default();
-    let remote = SharedRouteState::default();
     let limiter = ShardedDatagramRateLimiter::new(32);
 
     let established_addr = test_addr(5, 9000);
@@ -125,13 +116,8 @@ fn established_burst_avoids_cap_while_unknown_handshake_flood_is_capped() {
     // Healthy burst: 600 established 1-RTT datagrams never hit the limiter.
     let mut established_limited = 0usize;
     for _ in 0..600 {
-        if !should_bypass_source_limit(
-            &local,
-            &remote,
-            false,
-            established_addr,
-            &established_packet,
-        ) && !limiter.allow(established_addr)
+        if !should_bypass_source_limit(&local, None, established_addr, &established_packet)
+            && !limiter.allow(established_addr)
         {
             established_limited += 1;
         }
@@ -146,8 +132,7 @@ fn established_burst_avoids_cap_while_unknown_handshake_flood_is_capped() {
     for _ in 0..600 {
         assert!(!should_bypass_source_limit(
             &local,
-            &remote,
-            false,
+            None,
             unknown_addr,
             &handshake_packet,
         ));
@@ -185,8 +170,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             client_addr,
             &short_header_packet(&parent_dcid),
         ),
@@ -197,8 +181,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             client_addr,
             &long_header_packet(&parent_dcid, &parent_scid),
         ),
@@ -209,8 +192,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             client_addr,
             &short_header_packet(&child_dcid),
         ),
@@ -223,8 +205,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             client_addr,
             &long_header_packet(&fresh_dcid, &fresh_scid),
         ),
@@ -236,8 +217,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             unknown_addr,
             &short_header_packet(&unknown_cid),
         ),
@@ -247,8 +227,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     assert_eq!(
         decide_inbound_route(
             &local,
-            &remote,
-            true,
+            Some(&remote),
             unknown_addr,
             &long_header_packet(&fresh_dcid, &fresh_scid),
         ),
@@ -256,13 +235,7 @@ fn upgrade_handoff_prefers_child_cid_and_routes_fresh_initial_to_child() {
     );
     // Without an attached child everything stays local.
     assert_eq!(
-        decide_inbound_route(
-            &local,
-            &remote,
-            false,
-            client_addr,
-            &short_header_packet(&child_dcid),
-        ),
+        decide_inbound_route(&local, None, client_addr, &short_header_packet(&child_dcid),),
         RouteDecision::Local
     );
 }
@@ -302,4 +275,41 @@ async fn segmented_udp_reaches_ingress_as_separate_datagrams() -> std::io::Resul
             assert_eq!(observed.recv().await, Some(900));
         } => Ok(()),
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retiring_brokers_release_ports_even_with_open_handoff() -> anyhow::Result<()> {
+    use super::super::endpoint::NoopQuinnUdpIngressFilter;
+    use std::net::UdpSocket;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    let parent = UdpSocket::bind("127.0.0.1:0")?;
+    let child = UdpSocket::bind("127.0.0.1:0")?;
+    let addresses = [parent.local_addr()?, child.local_addr()?];
+    let filter = Arc::new(NoopQuinnUdpIngressFilter);
+    let (local, control) = super::new_local_broker_socket(
+        "test",
+        super::QuinnBrokerKind::Forward,
+        parent,
+        filter.clone(),
+    )?;
+    let (a, b) = UnixStream::pair()?;
+    a.set_nonblocking(true)?;
+    b.set_nonblocking(true)?;
+    control.socket.attach_remote(a)?;
+    let remote = super::new_remote_broker_socket(child, b, filter)?;
+    tokio::task::yield_now().await;
+    drop(local);
+    assert!(UdpSocket::bind(addresses[0]).is_err());
+    drop((control, remote));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        for address in addresses {
+            while UdpSocket::bind(address).is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await?;
+    Ok(())
 }

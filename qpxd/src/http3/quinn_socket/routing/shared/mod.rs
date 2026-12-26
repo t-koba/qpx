@@ -38,17 +38,6 @@ impl Default for SharedRouteState {
 }
 
 impl SharedRouteState {
-    pub(crate) fn reset(&self) {
-        for (idx, shard) in self.shards.iter().enumerate() {
-            *shard
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = RouteState::default();
-            self.addr_snapshots[idx].store(Arc::new(HashMap::new()));
-            self.cid_snapshots[idx].store(Arc::new(HashMap::new()));
-        }
-        self.known_server_cid_len_bits.store(0, Ordering::Relaxed);
-    }
-
     pub(crate) fn observe_inbound(&self, addr: SocketAddr, packet: &[u8]) {
         self.observe_inbound_at(addr, packet, Instant::now());
     }
