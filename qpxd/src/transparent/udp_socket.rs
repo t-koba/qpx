@@ -79,12 +79,17 @@ pub(super) async fn recv_transparent_datagram(
     {
         use tokio::io::Interest;
 
-        let local_addr = socket.local_addr().ok();
-        return socket
-            .async_io(Interest::READABLE, || {
-                recvmsg_with_original_dst(socket, buf, local_addr)
-            })
-            .await;
+        let local = socket.local_addr()?;
+        loop {
+            if let Some((n, src, dst)) = socket
+                .async_io(Interest::READABLE, || {
+                    recvmsg_with_original_dst(socket, buf)
+                })
+                .await?
+            {
+                return Ok((n, src, dst.filter(|addr| *addr != local)));
+            }
+        }
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -98,114 +103,93 @@ pub(super) async fn recv_transparent_datagram(
 fn recvmsg_with_original_dst(
     socket: &UdpSocket,
     buf: &mut [u8],
-    local_addr: Option<SocketAddr>,
-) -> std::io::Result<(usize, SocketAddr, Option<SocketAddr>)> {
-    use std::mem::{size_of, zeroed};
+) -> std::io::Result<Option<(usize, SocketAddr, Option<SocketAddr>)>> {
+    use socket2::{SockAddr, SockAddrStorage};
+    use std::mem::{size_of, size_of_val, zeroed};
     use std::os::fd::AsRawFd;
 
-    // SAFETY: sockaddr_storage is plain old data and zero is a valid initial value.
-    let mut src_storage: libc::sockaddr_storage = unsafe { zeroed() };
+    let mut src = SockAddrStorage::zeroed();
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast(),
         iov_len: buf.len(),
     };
-    // SAFETY: CMSG_SPACE is a pure size calculation for the supplied payload size.
-    let mut control = [0u8; unsafe {
-        libc::CMSG_SPACE(size_of::<libc::sockaddr_in6>() as libc::c_uint) as usize
-    }];
+    // Linux aligns cmsghdr records to sizeof(size_t), not byte alignment.
+    // SAFETY: CMSG_SPACE computes the padded size for one IPv6 address.
+    const SPACE: usize =
+        unsafe { libc::CMSG_SPACE(size_of::<libc::sockaddr_in6>() as libc::c_uint) as usize };
+    let mut control = [0usize; SPACE.div_ceil(size_of::<usize>())];
     // SAFETY: msghdr is fully initialized below before recvmsg observes it.
     let mut msg: libc::msghdr = unsafe { zeroed() };
-    msg.msg_name = (&mut src_storage as *mut libc::sockaddr_storage).cast();
-    msg.msg_namelen = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_name = std::ptr::from_mut(&mut src).cast();
+    msg.msg_namelen = src.size_of();
     msg.msg_iov = (&mut iov as *mut libc::iovec).cast();
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
-    #[cfg(target_env = "musl")]
-    {
-        msg.msg_controllen = control
-            .len()
-            .try_into()
-            .map_err(|_| std::io::Error::other("control buffer length exceeds msg_controllen"))?;
-    }
-    #[cfg(not(target_env = "musl"))]
-    {
-        msg.msg_controllen = control.len();
-    }
+    msg.msg_controllen = size_of_val(&control) as _;
 
     // SAFETY: msg references valid source, iovec, and control buffers for this call.
     let n = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut msg, 0) };
     if n < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let src = socket_addr_from_storage(&src_storage, msg.msg_namelen).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid UDP source address",
-        )
-    })?;
-    let mut original_dst = None;
-    // SAFETY: msg was initialized by recvmsg and control buffer remains alive.
-    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg as *const libc::msghdr) };
+    // Never route a partial packet or mistake incomplete metadata for SNI fallback.
+    if msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
+        return Ok(None);
+    }
+    // SAFETY: recvmsg filled the source storage for this IP socket.
+    let Some(src) = (unsafe { SockAddr::new(src, msg.msg_namelen) }).as_socket() else {
+        return Ok(None);
+    };
+    // SAFETY: recvmsg populated the aligned control buffer, still alive here.
+    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
     while !cmsg.is_null() {
-        // SAFETY: cmsg was produced by CMSG_FIRSTHDR/NXTHDR for this msghdr.
-        let cmsg_ref = unsafe { &*cmsg };
-        if cmsg_ref.cmsg_level == libc::SOL_IP && cmsg_ref.cmsg_type == libc::IP_ORIGDSTADDR {
-            // SAFETY: kernel labels this control message as sockaddr_in original destination.
-            let addr = unsafe { &*(libc::CMSG_DATA(cmsg).cast::<libc::sockaddr_in>()) };
-            original_dst = Some(SocketAddr::from(std::net::SocketAddrV4::new(
-                std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr)),
-                u16::from_be(addr.sin_port),
-            )));
-            break;
+        // SAFETY: libc identified this header in the returned control data.
+        let header = unsafe { &*cmsg };
+        let len = match (header.cmsg_level, header.cmsg_type) {
+            (libc::SOL_IP, libc::IP_ORIGDSTADDR) => size_of::<libc::sockaddr_in>(),
+            (libc::SOL_IPV6, libc::IPV6_ORIGDSTADDR) => size_of::<libc::sockaddr_in6>(),
+            _ => {
+                // SAFETY: cmsg belongs to msg and the buffer remains live.
+                cmsg = unsafe { libc::CMSG_NXTHDR(&msg, cmsg) };
+                continue;
+            }
+        };
+        // SAFETY: CMSG_LEN computes the header plus payload size.
+        if header.cmsg_len as u64 != u64::from(unsafe { libc::CMSG_LEN(len as _) }) {
+            return Ok(None);
         }
-        if cmsg_ref.cmsg_level == libc::SOL_IPV6 && cmsg_ref.cmsg_type == libc::IPV6_ORIGDSTADDR {
-            // SAFETY: kernel labels this control message as sockaddr_in6 original destination.
-            let addr = unsafe { &*(libc::CMSG_DATA(cmsg).cast::<libc::sockaddr_in6>()) };
-            original_dst = Some(SocketAddr::from(std::net::SocketAddrV6::new(
-                std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr),
-                u16::from_be(addr.sin6_port),
-                addr.sin6_flowinfo,
-                addr.sin6_scope_id,
-            )));
-            break;
-        }
-        // SAFETY: cmsg belongs to msg and iteration stops when libc returns null.
-        cmsg = unsafe { libc::CMSG_NXTHDR(&msg as *const libc::msghdr, cmsg) };
+        let mut dst = SockAddrStorage::zeroed();
+        // SAFETY: the kernel returned a complete IP sockaddr of the checked
+        // length. Copy into aligned storage before interpreting its family.
+        let dst = unsafe {
+            std::ptr::copy_nonoverlapping(
+                libc::CMSG_DATA(cmsg),
+                std::ptr::from_mut(&mut dst).cast(),
+                len,
+            );
+            SockAddr::new(dst, len as _)
+        };
+        return Ok(dst.as_socket().map(|dst| (n as usize, src, Some(dst))));
     }
-    if original_dst == local_addr {
-        original_dst = None;
-    }
-    Ok((n as usize, src, original_dst))
+    Ok(Some((n as usize, src, None)))
 }
 
-#[cfg(target_os = "linux")]
-fn socket_addr_from_storage(
-    storage: &libc::sockaddr_storage,
-    len: libc::socklen_t,
-) -> Option<SocketAddr> {
-    if len as usize >= std::mem::size_of::<libc::sockaddr_in>()
-        && storage.ss_family == libc::AF_INET as libc::sa_family_t
-    {
-        // SAFETY: family and length prove storage contains a sockaddr_in.
-        let addr =
-            unsafe { &*(storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in>() };
-        return Some(SocketAddr::from(std::net::SocketAddrV4::new(
-            std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr)),
-            u16::from_be(addr.sin_port),
-        )));
-    }
-    if len as usize >= std::mem::size_of::<libc::sockaddr_in6>()
-        && storage.ss_family == libc::AF_INET6 as libc::sa_family_t
-    {
-        // SAFETY: family and length prove storage contains a sockaddr_in6.
-        let addr =
-            unsafe { &*(storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in6>() };
-        return Some(SocketAddr::from(std::net::SocketAddrV6::new(
-            std::net::Ipv6Addr::from(addr.sin6_addr.s6_addr),
-            u16::from_be(addr.sin6_port),
-            addr.sin6_flowinfo,
-            addr.sin6_scope_id,
-        )));
-    }
-    None
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn truncated_datagram_is_skipped_without_losing_next_destination() {
+    let listener = bind_udp_listener("0.0.0.0:0".parse().unwrap(), false).unwrap();
+    let dst = SocketAddr::from(([127, 0, 0, 1], listener.local_addr().unwrap().port()));
+    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    sender.send_to(b"oversize", dst).await.unwrap();
+    sender.send_to(b"ok", dst).await.unwrap();
+    let mut buf = [0; 2];
+    let packet = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        recv_transparent_datagram(&listener, &mut buf),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(packet, (2, sender.local_addr().unwrap(), Some(dst)));
+    assert_eq!(&buf, b"ok");
 }
