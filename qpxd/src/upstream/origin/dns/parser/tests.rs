@@ -40,6 +40,26 @@ fn alpn_h3_value() -> Vec<u8> {
 }
 
 #[test]
+fn https_answers_follow_compressed_cname_and_its_lifetime() -> Result<()> {
+    let rdata = https_rdata(1, &[(1, &alpn_h3_value())], &[]);
+    let mut response = response_with_https_rdatalist(vec![(30, rdata.clone())]);
+    // Replace the owner of the first HTTPS answer with an unrelated name.
+    let first = parse_dns_name(&response, 12)?.1 + 4;
+    response.splice(first..first + 2, *b"\x05other\xc0\x14");
+    response[7] = 3;
+    // service.example CNAME cdn.example (suffix points into the question).
+    response.extend_from_slice(b"\xc0\x0c\0\x05\0\x01\0\0\0\x07\0\x06\x03cdn\xc0\x14");
+    response.extend_from_slice(b"\x03CDN\xc0\x14\0\x41\0\x01\0\0\0\x1e");
+    response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    response.extend_from_slice(&rdata);
+    let records = parse_https_records(&response)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].owner_name, "CDN.example");
+    assert_eq!(records[0].ttl_secs, 7);
+    Ok(())
+}
+
+#[test]
 fn https_parser_accepts_valid_port_and_ignores_unknown_keys() -> Result<()> {
     let rdata = https_rdata(
         1,

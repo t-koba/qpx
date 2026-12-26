@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_HTTPS, DNS_TYPE_SRV};
@@ -132,12 +132,9 @@ pub(super) fn normalize_dns_name(name: &str) -> String {
 }
 
 pub(super) fn parse_address_records(response: &[u8], qtype: u16) -> Result<Vec<DnsARecord>> {
-    let answers = parse_answer_records(response)?;
+    let answers = parse_answer_records(response, qtype)?;
     let mut records = Vec::new();
     for answer in answers {
-        if answer.qtype != qtype || answer.class != DNS_CLASS_IN {
-            continue;
-        }
         match qtype {
             DNS_TYPE_A if answer.rdata.len() == 4 => records.push(DnsARecord {
                 addr: IpAddr::V4(Ipv4Addr::new(
@@ -150,7 +147,7 @@ pub(super) fn parse_address_records(response: &[u8], qtype: u16) -> Result<Vec<D
             }),
             DNS_TYPE_AAAA if answer.rdata.len() == 16 => {
                 let mut octets = [0u8; 16];
-                octets.copy_from_slice(answer.rdata.as_slice());
+                octets.copy_from_slice(answer.rdata);
                 records.push(DnsARecord {
                     addr: IpAddr::V6(Ipv6Addr::from(octets)),
                     ttl_secs: answer.ttl,
@@ -163,16 +160,16 @@ pub(super) fn parse_address_records(response: &[u8], qtype: u16) -> Result<Vec<D
 }
 
 pub(super) fn parse_srv_records(response: &[u8]) -> Result<Vec<DnsSrvRecord>> {
-    let answers = parse_answer_records(response)?;
+    let answers = parse_answer_records(response, DNS_TYPE_SRV)?;
     let mut records = Vec::new();
     for answer in answers {
-        if answer.qtype != DNS_TYPE_SRV || answer.class != DNS_CLASS_IN || answer.rdata.len() < 6 {
+        if answer.rdata.len() < 6 {
             continue;
         }
         let priority = u16::from_be_bytes([answer.rdata[0], answer.rdata[1]]);
         let weight = u16::from_be_bytes([answer.rdata[2], answer.rdata[3]]);
         let port = u16::from_be_bytes([answer.rdata[4], answer.rdata[5]]);
-        let (target, _) = parse_dns_name(answer.rdata.as_slice(), 6)?;
+        let (target, _) = parse_dns_name(answer.rdata, 6)?;
         if target.is_empty() {
             continue;
         }
@@ -188,12 +185,9 @@ pub(super) fn parse_srv_records(response: &[u8]) -> Result<Vec<DnsSrvRecord>> {
 }
 
 pub(super) fn parse_https_records(response: &[u8]) -> Result<Vec<DnsHttpsRecord>> {
-    let answers = parse_answer_records(response)?;
+    let answers = parse_answer_records(response, DNS_TYPE_HTTPS)?;
     let mut records = Vec::new();
     for answer in answers {
-        if answer.qtype != DNS_TYPE_HTTPS || answer.class != DNS_CLASS_IN {
-            continue;
-        }
         if answer.rdata.len() < 3 {
             return Err(anyhow!("HTTPS DNS RDATA too short"));
         }
@@ -201,7 +195,7 @@ pub(super) fn parse_https_records(response: &[u8]) -> Result<Vec<DnsHttpsRecord>
             u16::from_be_bytes([answer.rdata[0], answer.rdata[1]]),
             2usize,
         );
-        let (target, next) = parse_dns_name(answer.rdata.as_slice(), offset)?;
+        let (target, next) = parse_dns_name(answer.rdata, offset)?;
         offset = next;
         let mut record = DnsHttpsRecord {
             owner_name: answer.owner_name,
@@ -238,12 +232,6 @@ pub(super) fn parse_https_records(response: &[u8]) -> Result<Vec<DnsHttpsRecord>
         }
         if offset != answer.rdata.len() {
             return Err(anyhow!("HTTPS DNS SvcParam truncated"));
-        }
-        if alias_mode {
-            if record.target.is_some() {
-                records.push(record);
-            }
-            continue;
         }
         if record.mandatory.iter().any(|key| {
             *key == 0 || !is_supported_https_svc_param(*key) || !record.svc_param_keys.contains(key)
@@ -325,30 +313,25 @@ fn is_supported_https_svc_param(key: u16) -> bool {
     matches!(key, 0 | 1 | 3 | 4 | 6)
 }
 
-struct AnswerRecord {
-    pub(super) owner_name: String,
-    pub(super) qtype: u16,
-    pub(super) class: u16,
-    pub(super) ttl: u32,
-    pub(super) rdata: Vec<u8>,
+struct AnswerRecord<'a> {
+    owner_name: String,
+    ttl: u32,
+    rdata: &'a [u8],
 }
 
-fn parse_answer_records(response: &[u8]) -> Result<Vec<AnswerRecord>> {
-    if response.len() < 12 {
-        return Err(anyhow!("DNS response too short"));
+fn parse_answer_records(response: &[u8], requested: u16) -> Result<Vec<AnswerRecord<'_>>> {
+    const CNAME: u16 = 5;
+    if response.len() < 12 || response[4..6] != 1u16.to_be_bytes() {
+        return Err(anyhow!("expected one DNS question"));
     }
-    let qdcount = u16::from_be_bytes([response[4], response[5]]) as usize;
-    let ancount = u16::from_be_bytes([response[6], response[7]]) as usize;
-    let mut offset = 12usize;
-    for _ in 0..qdcount {
-        let (_, next) = parse_dns_name(response, offset)?;
-        if next + 4 > response.len() {
-            return Err(anyhow!("DNS question truncated"));
-        }
-        offset = next + 4;
+    let ancount = u16::from_be_bytes([response[6], response[7]]);
+    let (question, next) = parse_dns_name(response, 12)?;
+    let mut offset = next + 4;
+    if offset > response.len() {
+        return Err(anyhow!("DNS question truncated"));
     }
-
-    let mut answers = Vec::with_capacity(ancount);
+    let mut aliases = HashMap::new();
+    let mut answers = Vec::new();
     for _ in 0..ancount {
         let (owner_name, next) = parse_dns_name(response, offset)?;
         if next + 10 > response.len() {
@@ -368,15 +351,46 @@ fn parse_answer_records(response: &[u8]) -> Result<Vec<AnswerRecord>> {
         if rdata_end > response.len() {
             return Err(anyhow!("DNS answer rdata truncated"));
         }
-        answers.push(AnswerRecord {
-            owner_name,
-            qtype,
-            class,
-            ttl,
-            rdata: response[rdata_start..rdata_end].to_vec(),
-        });
         offset = rdata_end;
+        if class != DNS_CLASS_IN {
+            continue;
+        }
+        if qtype == CNAME {
+            // Compression pointers are relative to the complete DNS message.
+            let (target, end) = parse_dns_name(response, rdata_start)?;
+            if end != rdata_end {
+                return Err(anyhow!("invalid DNS CNAME length"));
+            }
+            let key = normalize_dns_name(&owner_name);
+            let target = normalize_dns_name(&target);
+            let (existing, lifetime) = aliases.entry(key).or_insert_with(|| (target.clone(), ttl));
+            if *existing != target {
+                return Err(anyhow!("conflicting DNS aliases"));
+            }
+            *lifetime = (*lifetime).min(ttl);
+        } else if qtype == requested {
+            answers.push(AnswerRecord {
+                owner_name,
+                ttl,
+                rdata: &response[rdata_start..rdata_end],
+            });
+        }
     }
+    // Only the queried owner or its canonical name can supply this RRset.
+    let mut owner = normalize_dns_name(&question);
+    let mut lifetime = u32::MAX;
+    let mut remaining = aliases.len();
+    while let Some((target, ttl)) = aliases.get(&owner) {
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| anyhow!("DNS CNAME loop"))?;
+        owner.clone_from(target);
+        lifetime = lifetime.min(*ttl);
+    }
+    answers.retain_mut(|record| {
+        record.ttl = record.ttl.min(lifetime);
+        record.owner_name.eq_ignore_ascii_case(&owner)
+    });
     Ok(answers)
 }
 
@@ -422,7 +436,11 @@ pub(in crate::upstream::origin) fn parse_dns_name(
         if end > buf.len() {
             return Err(anyhow!("DNS label truncated"));
         }
-        labels.push(std::str::from_utf8(&buf[start..end])?.to_string());
+        let label = std::str::from_utf8(&buf[start..end])?;
+        if label.contains('.') {
+            return Err(anyhow!("cannot represent embedded dot in DNS label"));
+        }
+        labels.push(label);
         pos = end;
     }
 }

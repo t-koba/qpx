@@ -524,12 +524,13 @@ async fn dns_discovery_serves_h3_alternatives_only_when_requested() -> Result<()
 /// Runs one discovery against the fake DNS server with HTTP/3 alternatives
 /// requested, returning the endpoints and the clamped refresh delay.
 async fn discover_with_h3(
+    upstream: &str,
     answers: HashMap<(String, u16), Vec<TestDnsRecord>>,
 ) -> Result<(Vec<OriginEndpoint>, Duration)> {
     let (nameserver, server) = spawn_fake_dns_server(answers).await?;
     let config = discovery_config(UpstreamDiscoveryKind::Dns);
     let result = discover_origin_endpoints_with_nameservers(
-        "https://service.example",
+        upstream,
         &config,
         &[nameserver],
         test_dns_tuning().0,
@@ -572,7 +573,7 @@ async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
         }],
     );
 
-    let (endpoints, delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3("https://service.example", answers).await?;
 
     assert_eq!(delay, Duration::from_secs(5));
     assert_eq!(endpoints.len(), 2);
@@ -590,38 +591,46 @@ async fn dns_discovery_adds_https_rr_h3_endpoints() -> Result<()> {
 #[tokio::test]
 async fn dns_discovery_follows_https_alias_mode_for_h3_endpoints() -> Result<()> {
     let mut answers = service_a_answers();
+    // A service record at the alias owner must not compete with the target.
+    let service = |port| TestDnsRecord::Https {
+        priority: 1,
+        target: String::new(),
+        alpn: vec!["h3".to_string()],
+        port: Some(port),
+        ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
+        ipv6_hints: Vec::new(),
+        mandatory: Vec::new(),
+        ttl_secs: 20,
+    };
     answers.insert(
-        ("service.example".to_string(), DNS_TYPE_HTTPS),
-        vec![TestDnsRecord::Https {
-            priority: 0,
-            target: "alias.example".to_string(),
-            alpn: Vec::new(),
-            port: None,
-            ipv4_hints: Vec::new(),
-            ipv6_hints: Vec::new(),
-            mandatory: Vec::new(),
-            ttl_secs: 2,
-        }],
+        ("_8443._https.service.example".to_string(), DNS_TYPE_HTTPS),
+        vec![
+            TestDnsRecord::Https {
+                priority: 0,
+                target: "alias.example".to_string(),
+                alpn: Vec::new(),
+                port: None,
+                ipv4_hints: Vec::new(),
+                ipv6_hints: Vec::new(),
+                mandatory: Vec::new(),
+                ttl_secs: 2,
+            },
+            service(7443),
+        ],
     );
     answers.insert(
         ("alias.example".to_string(), DNS_TYPE_HTTPS),
-        vec![TestDnsRecord::Https {
-            priority: 1,
-            target: String::new(),
-            alpn: vec!["h3".to_string()],
-            port: Some(9443),
-            ipv4_hints: vec![Ipv4Addr::new(127, 0, 0, 12)],
-            ipv6_hints: Vec::new(),
-            mandatory: Vec::new(),
-            ttl_secs: 20,
-        }],
+        vec![service(9443)],
     );
-
-    let (endpoints, delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3("https://service.example:8443", answers).await?;
 
     assert_eq!(delay, Duration::from_secs(2));
     assert_eq!(endpoints.len(), 2);
     assert_eq!(endpoints[1].connect_authority(443)?, "127.0.0.12:9443");
+    assert_eq!(
+        endpoints[1].host_header_authority(443)?,
+        "service.example:8443"
+    );
     assert_eq!(endpoints[1].tls_server_name()?, "service.example");
     Ok(())
 }
@@ -692,7 +701,7 @@ async fn dns_discovery_orders_hints_and_resolves_dot_owner_after_alias() -> Resu
         }],
     );
 
-    let (endpoints, delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3("https://service.example", answers).await?;
 
     // The resolved dot owner's A record expires before either service or alias.
     assert_eq!(delay, Duration::from_secs(3));
@@ -736,7 +745,7 @@ async fn dns_discovery_skips_https_rrs_with_unusable_mandatory_params() -> Resul
         ],
     );
 
-    let (endpoints, delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3("https://service.example", answers).await?;
 
     assert_eq!(delay, Duration::from_secs(5)); // Skipped records cannot shorten the TTL.
     assert_eq!(endpoints.len(), 2);
@@ -777,7 +786,7 @@ async fn dns_discovery_falls_back_to_a_and_aaaa_when_https_rrset_is_malformed() 
         ],
     );
 
-    let (endpoints, delay) = discover_with_h3(answers).await?;
+    let (endpoints, delay) = discover_with_h3("https://service.example", answers).await?;
 
     // One malformed HTTPS record invalidates its whole RRset, preserving
     // only ordinary A/AAAA discovery and preventing the otherwise valid

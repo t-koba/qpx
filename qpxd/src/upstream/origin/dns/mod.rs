@@ -375,47 +375,38 @@ async fn resolve_https_h3_endpoints(
     query_timeout: Duration,
     ttl_fallback: Duration,
 ) -> Result<(Vec<OriginEndpoint>, Option<Duration>)> {
-    let mut records = query_dns_https_records(logical_host, nameservers, query_timeout).await?;
-    let mut alias_ttl = records
-        .iter()
-        .filter(|record| record.priority == 0)
-        .map(|record| Duration::from_secs(record.ttl_secs as u64))
-        .min();
-    let mut followed_aliases = HashSet::new();
-    for _ in 0..4 {
-        let aliases = records
-            .iter()
-            .filter(|record| record.priority == 0)
-            .filter_map(|record| record.target.as_deref())
-            .filter(|target| followed_aliases.insert(normalize_dns_name(target)))
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        if aliases.is_empty() {
-            break;
+    // RFC 9460 §§3, 9.1: prefix only the initial query, never an alias target.
+    let mut name = if logical_port == 443 {
+        logical_host.to_owned()
+    } else {
+        format!("_{logical_port}._https.{logical_host}")
+    };
+    let mut ttl = None::<Duration>;
+    let mut visited = HashSet::new();
+    let records = loop {
+        if visited.len() > 4 || !visited.insert(normalize_dns_name(&name)) {
+            return Ok((Vec::new(), None));
         }
-        for alias in aliases {
-            let alias_records =
-                query_dns_https_records(alias.as_str(), nameservers, query_timeout).await?;
-            for record in &alias_records {
-                if record.priority == 0 {
-                    alias_ttl = Some(match alias_ttl {
-                        Some(current) => current.min(Duration::from_secs(record.ttl_secs as u64)),
-                        None => Duration::from_secs(record.ttl_secs as u64),
-                    });
-                }
-            }
-            records.extend(alias_records);
+        let mut records = query_dns_https_records(&name, nameservers, query_timeout).await?;
+        records.sort_by_key(|record| record.priority);
+        let aliases = records.partition_point(|record| record.priority == 0);
+        if aliases == 0 {
+            break records;
         }
-    }
+        // AliasMode takes precedence. Follow one target, not a branching tree.
+        let alias = records.swap_remove(random_mod(aliases as u32) as usize);
+        let Some(target) = alias.target else {
+            return Ok((Vec::new(), None));
+        };
+        name = target;
+        ttl = Some(
+            ttl.unwrap_or(Duration::MAX)
+                .min(Duration::from_secs(alias.ttl_secs.into())),
+        );
+    };
     let mut endpoints = Vec::new();
     let mut saw_h3 = false;
-    let mut ttl = alias_ttl;
-    let mut service_records = records
-        .into_iter()
-        .filter(|record| record.priority != 0)
-        .collect::<Vec<_>>();
-    service_records.sort_by_key(|record| record.priority);
-    for record in service_records {
+    for record in records {
         if !record.alpn.iter().any(|alpn| alpn == b"h3") {
             continue;
         }
@@ -433,41 +424,34 @@ async fn resolve_https_h3_endpoints(
             Some(current) => current.min(Duration::from_secs(record.ttl_secs as u64)),
             None => Duration::from_secs(record.ttl_secs as u64),
         });
+        let endpoint = |addr: std::net::IpAddr| {
+            OriginEndpoint::discovered(
+                h3_upstream.as_str(),
+                addr.to_string(),
+                connect_port,
+                logical_host.to_string(),
+                logical_port,
+                logical_host.to_string(),
+            )
+        };
         if record.ipv4_hints.is_empty() && record.ipv6_hints.is_empty() {
             let (addresses, address_delay) =
                 resolve_host_records(target, nameservers, query_timeout, ttl_fallback).await?;
             ttl = Some(ttl.unwrap_or(address_delay).min(address_delay));
-            endpoints.extend(addresses.into_iter().map(|address| {
-                OriginEndpoint::discovered(
-                    h3_upstream.as_str(),
-                    address.addr.to_string(),
-                    connect_port,
-                    logical_host.to_string(),
-                    logical_port,
-                    logical_host.to_string(),
-                )
-            }));
+            endpoints.extend(addresses.into_iter().map(|address| endpoint(address.addr)));
         } else {
-            endpoints.extend(record.ipv4_hints.iter().map(|addr| {
-                OriginEndpoint::discovered(
-                    h3_upstream.as_str(),
-                    addr.to_string(),
-                    connect_port,
-                    logical_host.to_string(),
-                    logical_port,
-                    logical_host.to_string(),
-                )
-            }));
-            endpoints.extend(record.ipv6_hints.iter().map(|addr| {
-                OriginEndpoint::discovered(
-                    h3_upstream.as_str(),
-                    addr.to_string(),
-                    connect_port,
-                    logical_host.to_string(),
-                    logical_port,
-                    logical_host.to_string(),
-                )
-            }));
+            endpoints.extend(
+                record
+                    .ipv4_hints
+                    .into_iter()
+                    .map(|addr| endpoint(addr.into())),
+            );
+            endpoints.extend(
+                record
+                    .ipv6_hints
+                    .into_iter()
+                    .map(|addr| endpoint(addr.into())),
+            );
         }
     }
     Ok((endpoints, ttl.filter(|_| saw_h3)))

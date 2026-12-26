@@ -3,6 +3,8 @@
 - HTTP/3 uses the qpx-H3 stack for listeners and upstreams, including dual-stack HTTPS/SVCB discovery and
   cross-host Alt-Svc with origin TLS identity, CONNECT-UDP/MASQUE, CONNECT-IP and extended CONNECT.
   DNS HTTPS and Alt-Svc discovery select only the `h3` protocol qpx negotiates.
+  DNS discovery follows the queried name’s CNAME chain and looks up HTTPS records
+  for the origin port, following a single service alias chain before selecting endpoints.
   Automatic HTTP/3 requests identify the alternative with `Alt-Used`. On a 421
   response, qpx forgets that alternative and retries over HTTPS. It ignores
   Alt-Svc advertisements in 421 responses.
