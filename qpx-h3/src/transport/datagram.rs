@@ -186,10 +186,6 @@ impl DatagramDispatch {
         }
     }
 
-    async fn unregister(&self, stream_id: u64) {
-        self.remove_route(stream_id);
-    }
-
     pub(crate) async fn run(self: Arc<Self>) {
         loop {
             let datagram = match self.conn.read_datagram().await {
@@ -259,14 +255,7 @@ pub(crate) struct DatagramRegistration {
 
 impl Drop for DatagramRegistration {
     fn drop(&mut self) {
-        let dispatch = self.dispatch.clone();
-        let stream_id = self.stream_id;
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        handle.spawn(async move {
-            dispatch.unregister(stream_id).await;
-        });
+        self.dispatch.remove_route(self.stream_id);
     }
 }
 
