@@ -1,4 +1,13 @@
+//! HTTP proxy and server daemon library.
+//!
+//! `qpxd` owns traffic handling, protocol processing, routing, TLS, caching,
+//! and policy enforcement at the edge. This library exposes the embeddable
+//! [`Daemon`] and [`Runtime`] entry points and the [`module_api`] contract for
+//! registering in-process HTTP modules; the binary entry point is
+//! [`main_entry`].
+
 #![recursion_limit = "256"]
+#![warn(missing_docs)]
 
 #[cfg(test)]
 pub(crate) fn test_env_lock() -> &'static std::sync::Mutex<()> {
@@ -68,6 +77,13 @@ mod upstream;
 mod windows_handoff;
 mod xdp;
 
+/// Public in-process HTTP module API.
+///
+/// Defines module factories and hooks, the compiled module registry, and
+/// opaque request, response, body, and trailer facades. Modules run at the
+/// stages declared in [`crate::module_api::HttpModuleCapabilities`] and are
+/// registered through [`crate::DaemonBuilder`] or
+/// [`crate::module_api::HttpModuleRegistryBuilder`].
 pub mod module_api {
     pub use crate::http::modules::{
         Body, BodyAccess, BodyError, BodyFrame, CacheLookupStatus, HttpModule,
@@ -97,7 +113,9 @@ pub mod module_api {
     /// ```
     #[cfg(feature = "http3")]
     pub struct RpcStreamSummary {
+        /// Number of decoded RPC messages.
         pub message_count: usize,
+        /// Total payload bytes across decoded RPC messages.
         pub message_bytes: u64,
         trailers: Option<Trailers>,
     }
@@ -158,8 +176,11 @@ pub mod module_api {
 
     /// Current counts and last event ID extracted from an SSE stream.
     pub struct SseStreamSummary {
+        /// Number of completed data-carrying events.
         pub event_count: u64,
+        /// Total response-body bytes fed to the observer.
         pub byte_count: u64,
+        /// Most recent event ID observed, capped at the streaming limit.
         pub last_event_id: Option<String>,
     }
 
@@ -475,6 +496,10 @@ pub mod fuzz_support {
     }
 }
 
+/// Runs the `qpxd` binary entry point from process arguments.
+///
+/// Applies binary-only startup hygiene for the `run` subcommand before
+/// dispatching to the CLI event loop.
 pub fn main_entry() -> anyhow::Result<()> {
     // Stock-binary bootstrap: block SIGUSR2 and sweep inherited fds, but
     // only for the `run` subcommand — non-run commands (check/explain/match)

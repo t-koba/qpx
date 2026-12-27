@@ -71,24 +71,31 @@ impl<'a> HttpModuleRequestView<'a> {
         }
     }
 
+    /// Returns the request method.
     pub fn method(&self) -> &Method {
         self.method
     }
+    /// Returns the request HTTP version.
     pub fn version(&self) -> Version {
         self.version
     }
+    /// Returns the request URI scheme, if present.
     pub fn scheme(&self) -> Option<&str> {
         self.uri.scheme_str()
     }
+    /// Returns the request URI host, falling back to the Host header.
     pub fn host(&self) -> Option<&str> {
         request_host(self.uri, self.headers)
     }
+    /// Returns the request URI path.
     pub fn path(&self) -> &str {
         self.uri.path()
     }
+    /// Returns the request URI query, if present.
     pub fn query(&self) -> Option<&str> {
         self.uri.query()
     }
+    /// Returns the request URI authority, if present.
     pub fn authority(&self) -> Option<&str> {
         self.uri.authority().map(|value| value.as_str())
     }
@@ -102,9 +109,11 @@ impl<'a> HttpModuleRequestView<'a> {
             Err(_) => self.headers.contains_content_length(),
         }
     }
+    /// Returns the request URI.
     pub fn uri(&self) -> &http::Uri {
         self.uri
     }
+    /// Returns the request URI rendered as a string.
     pub fn uri_string(&self) -> Cow<'_, str> {
         Cow::Owned(self.uri.to_string())
     }

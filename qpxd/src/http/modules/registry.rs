@@ -11,6 +11,8 @@ pub(crate) fn default_http_module_registry() -> Arc<HttpModuleRegistry> {
         .clone()
 }
 
+/// Builder that registers custom and built-in [`HttpModuleFactory`]
+/// implementations by type name.
 pub struct HttpModuleRegistryBuilder {
     factories: HashMap<String, Arc<dyn HttpModuleFactory>>,
 }
@@ -22,12 +24,15 @@ impl Default for HttpModuleRegistryBuilder {
 }
 
 impl HttpModuleRegistryBuilder {
+    /// Creates an empty registry builder with no factories registered.
     pub fn new() -> Self {
         Self {
             factories: HashMap::new(),
         }
     }
 
+    /// Creates a registry builder with the built-in `cache_purge`,
+    /// `subrequest`, and `response_compression` factories registered.
     pub fn with_builtins() -> Self {
         let mut builder = Self::new();
         builder.register_builtin("cache_purge", cache_purge::CachePurgeModuleFactory);
@@ -50,6 +55,8 @@ impl HttpModuleRegistryBuilder {
             .insert(type_name.to_string(), Arc::new(factory));
     }
 
+    /// Registers `factory` under `type_name`, failing on an empty or duplicate
+    /// name.
     pub fn register_factory<F>(
         &mut self,
         type_name: impl Into<String>,
@@ -61,6 +68,8 @@ impl HttpModuleRegistryBuilder {
         self.register_factory_arc(type_name, Arc::new(factory))
     }
 
+    /// Registers a shared factory under `type_name`; fails on an empty or
+    /// duplicate name without replacing the existing registration.
     pub fn register_factory_arc(
         &mut self,
         type_name: impl Into<String>,
@@ -83,6 +92,7 @@ impl HttpModuleRegistryBuilder {
         Ok(self)
     }
 
+    /// Builds the immutable registry from the registered factories.
     pub fn build(self) -> HttpModuleRegistry {
         HttpModuleRegistry {
             factories: self
@@ -94,16 +104,19 @@ impl HttpModuleRegistryBuilder {
     }
 }
 
+/// Compiled HTTP module registry used to resolve configured module type names.
 #[derive(Clone)]
 pub struct HttpModuleRegistry {
     factories: HashMap<Arc<str>, Arc<dyn HttpModuleFactory>>,
 }
 
 impl HttpModuleRegistry {
+    /// Creates a registry builder pre-populated with the built-in factories.
     pub fn builder() -> HttpModuleRegistryBuilder {
         HttpModuleRegistryBuilder::with_builtins()
     }
 
+    /// Returns the factory registered for `type_name`, if any.
     pub fn get(&self, type_name: &str) -> Option<&Arc<dyn HttpModuleFactory>> {
         self.factories.get(type_name)
     }

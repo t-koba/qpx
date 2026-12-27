@@ -21,6 +21,7 @@
 - At the edge, qpx can map explicitly trusted headers, verified client certificates, JWTs, introspected Bearer tokens, DPoP proofs, or signed assertions into context for an external decision service. qid remains responsible for identity issuance, sessions, tokens, and user-level policy.
 - Configuration validation reflects the runtime schema and bounds. HTTP/1 header limits and idle, handshake, DNS, metrics-I/O, and upgrade-drain timeouts are configurable; reloads follow symlink replacement, and upgrades drain accepted connections before closing listeners.
 - HTTP/3 metrics attribute server-side stream datagrams to their listener and distinguish stream payloads from broker packet handling; origin-pool latency and saturation stay aggregated without per-origin labels. WebDAV ACLs inherit collection policies and filter search results.
+- Rust API documentation covers qpxd daemon/runtime and in-process HTTP modules, plus qpxf FastCGI configuration, execution, routing, and server APIs.
 
 ## Upgrade actions
 

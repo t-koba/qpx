@@ -19,6 +19,9 @@ use super::response::HttpModuleResponse;
 use super::session::{HttpModuleSession, HttpModuleSessionInit, ModuleRequestAuthority};
 use super::views::{FrozenRequestSnapshot, HttpModuleRequestView, ModuleResponseCarrier};
 
+/// Per-request state passed to [`crate::module_api::HttpModule::call`] with
+/// routing metadata, mutable extensions, response-header queueing, and
+/// subrequest helpers.
 pub struct HttpModuleContext {
     pub(super) request_authority: Option<ModuleRequestAuthority>,
     pub(super) runtime: Arc<RuntimeState>,
@@ -66,34 +69,44 @@ impl HttpModuleContext {
         }
     }
 
+    /// Returns the proxy kind (`forward`, `reverse`, `transparent`, or
+    /// `mitm`).
     pub fn proxy_kind(&self) -> &'static str {
         self.session.proxy_kind.as_str()
     }
 
+    /// Returns the configured proxy edge name.
     pub fn proxy_name(&self) -> &str {
         self.session.proxy_name.as_str()
     }
 
+    /// Returns the listener or reverse-edge scope name.
     pub fn scope_name(&self) -> &str {
         self.session.scope_name.as_str()
     }
 
+    /// Returns the reverse route name, when present.
     pub fn route_name(&self) -> Option<&str> {
         self.session.route_name.as_deref()
     }
 
+    /// Returns the client peer IP address.
     pub fn remote_ip(&self) -> IpAddr {
         self.session.remote_ip
     }
 
+    /// Returns the TLS SNI host, when present.
     pub fn sni(&self) -> Option<&str> {
         self.session.sni.as_deref()
     }
 
+    /// Returns the authenticated identity user, when present.
     pub fn identity_user(&self) -> Option<&str> {
         self.session.identity_user.as_deref()
     }
 
+    /// Returns the captured request-head view when request snapshotting is
+    /// enabled.
     pub fn frozen_request(&self) -> Option<HttpModuleRequestView<'_>> {
         self.session
             .request
@@ -101,22 +114,28 @@ impl HttpModuleContext {
             .map(HttpModuleRequestView::from_frozen)
     }
 
+    /// Returns the current response status, once known.
     pub fn response_status(&self) -> Option<StatusCode> {
         self.session.response_status
     }
 
+    /// Returns the cache policy applied to this request, when present.
     pub fn cache_policy(&self) -> Option<&CachePolicyConfig> {
         self.session.cache_policy.as_ref()
     }
 
+    /// Returns the default scheme used to build cache keys for this request,
+    /// when known.
     pub fn cache_default_scheme(&self) -> Option<&str> {
         self.session.cache_default_scheme.as_deref()
     }
 
+    /// Returns per-request module extension storage shared across stages.
     pub fn extensions(&self) -> &Extensions {
         &self.session.extensions
     }
 
+    /// Returns mutable per-request module extension storage.
     pub fn extensions_mut(&mut self) -> &mut Extensions {
         &mut self.session.extensions
     }
@@ -297,6 +316,8 @@ impl HttpModuleContext {
         CacheRequestKey::for_target(&minimal, default_scheme)
     }
 
+    /// Purges all cached method groups for `key` under this request's cache
+    /// policy, returning `false` when no cache policy applies.
     pub async fn purge_cache_target(&self, key: &CacheRequestKey) -> Result<bool> {
         let Some(policy) = self.session.cache_policy.clone() else {
             return Ok(false);

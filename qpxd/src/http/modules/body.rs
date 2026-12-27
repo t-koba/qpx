@@ -45,6 +45,7 @@ pub struct Trailers {
 }
 
 impl Trailers {
+    /// Creates an empty trailer collection.
     pub fn new() -> Self {
         Self::default()
     }
@@ -59,6 +60,7 @@ impl Trailers {
         self.inner.insert(name, value);
     }
 
+    /// Appends a trailer value, preserving existing values for the same name.
     pub fn append(&mut self, name: HeaderName, value: HeaderValue) {
         self.inner.append(name, value);
     }
@@ -123,6 +125,8 @@ pub struct TrailerMetadata<'a> {
 }
 
 impl TrailerMetadata<'_> {
+    /// Returns the first application-metadata value for `name`, or `None` for
+    /// reserved or missing names.
     pub fn get(&self, name: &HeaderName) -> Option<&HeaderValue> {
         if is_reserved_trailer_name(name) {
             return None;
@@ -130,15 +134,19 @@ impl TrailerMetadata<'_> {
         self.inner.get(name)
     }
 
+    /// Iterates over all application-metadata values for `name` in order;
+    /// reserved names yield an empty iterator.
     pub fn get_all(&self, name: &HeaderName) -> impl Iterator<Item = &HeaderValue> + '_ {
         let include = !is_reserved_trailer_name(name);
         self.inner.get_all(name).iter().filter(move |_| include)
     }
 
+    /// Returns whether `name` has an application-metadata value.
     pub fn contains_key(&self, name: &HeaderName) -> bool {
         self.get_all(name).next().is_some()
     }
 
+    /// Iterates over non-reserved application metadata entries in map order.
     pub fn iter(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> + '_ {
         self.inner
             .iter()
@@ -166,7 +174,9 @@ impl fmt::Debug for Trailers {
 /// One ordered module body frame. Trailers remain opaque but forwardable.
 #[derive(Debug)]
 pub enum BodyFrame {
+    /// A chunk of body data.
     Data(Bytes),
+    /// The stream's trailing metadata.
     Trailers(Trailers),
 }
 
@@ -175,10 +185,12 @@ pub enum BodyFrame {
 pub struct BodyError(transport::BodyError);
 
 impl BodyError {
+    /// Creates a stream error with a display message.
     pub fn new(message: impl Into<String>) -> Self {
         Self(transport::BodyError::new(message))
     }
 
+    /// Creates the canonical aborted-stream error.
     pub fn aborted() -> Self {
         Self(transport::BodyError::aborted())
     }
@@ -255,6 +267,7 @@ impl Default for Body {
 }
 
 impl Body {
+    /// Creates an empty body.
     pub fn empty() -> Self {
         Self::from_transport(transport::Body::empty())
     }
@@ -273,19 +286,25 @@ impl Body {
         ))
     }
 
+    /// Creates a bounded body channel with the default capacity of 16 frames.
     pub fn channel() -> (Sender, Self) {
         Self::channel_with_capacity(16)
     }
 
+    /// Creates a bounded body channel with the given frame capacity.
     pub fn channel_with_capacity(capacity: usize) -> (Sender, Self) {
         let (inner, body) = transport::Body::channel_with_capacity(capacity);
         (Sender { inner }, Self::from_transport(body))
     }
 
+    /// Creates a body that replays `bytes` once from memory with optional
+    /// trailers.
     pub fn replay(bytes: Bytes, trailers: Option<Trailers>) -> Self {
         Self::from_transport(transport::Body::replay(bytes, trailers.map(|t| t.inner)))
     }
 
+    /// Creates a body that replays `chunks` in order with optional trailers;
+    /// empty chunks are dropped.
     pub fn replay_chunks(chunks: Vec<Bytes>, trailers: Option<Trailers>) -> Self {
         Self::from_transport(transport::Body::replay_chunks(
             chunks,
@@ -293,6 +312,8 @@ impl Body {
         ))
     }
 
+    /// Limits produced data to `max_bytes`, failing reads once more data would
+    /// be produced.
     pub fn limit_bytes(self, max_bytes: usize) -> Self {
         Self {
             inner: self.inner.limit_bytes(max_bytes),
@@ -300,6 +321,8 @@ impl Body {
         }
     }
 
+    /// Reads the next data chunk; returns `None` at end of data. Trailers are
+    /// retained for [`Self::trailers`].
     pub async fn data(&mut self) -> Option<Result<Bytes, BodyError>> {
         if self.failure.is_some() {
             return None;
@@ -318,6 +341,7 @@ impl Body {
             .map(|t| t.map(|inner| Trailers { inner }))
     }
 
+    /// Reads the next ordered [`BodyFrame`], returning `None` at end of stream.
     pub async fn next_frame(&mut self) -> Option<Result<BodyFrame, BodyError>> {
         use http_body_util::BodyExt as _;
         if self.failure.is_some() {
@@ -407,14 +431,18 @@ pub struct Sender {
 }
 
 impl Sender {
+    /// Sends a data frame, waiting for channel capacity.
     pub async fn send_data(&mut self, data: Bytes) -> Result<(), BodyError> {
         self.inner.send_data(data).await.map_err(BodyError)
     }
 
+    /// Attempts to send a data frame without waiting, failing when the channel
+    /// is full or closed.
     pub fn try_send_data(&mut self, data: Bytes) -> Result<(), BodyError> {
         self.inner.try_send_data(data).map_err(BodyError)
     }
 
+    /// Sends a trailer frame, waiting for channel capacity.
     pub async fn send_trailers(&mut self, trailers: Trailers) -> Result<(), BodyError> {
         self.inner
             .send_trailers(trailers.inner)
@@ -422,12 +450,15 @@ impl Sender {
             .map_err(BodyError)
     }
 
+    /// Attempts to send a trailer frame without waiting, failing when the
+    /// channel is full or closed.
     pub fn try_send_trailers(&mut self, trailers: Trailers) -> Result<(), BodyError> {
         self.inner
             .try_send_trailers(trailers.inner)
             .map_err(BodyError)
     }
 
+    /// Sends a data or trailer frame, waiting for channel capacity.
     pub async fn send_frame(&mut self, frame: BodyFrame) -> Result<(), BodyError> {
         match frame {
             BodyFrame::Data(data) => self.send_data(data).await,
@@ -435,12 +466,16 @@ impl Sender {
         }
     }
 
+    /// Aborts the stream with [`BodyError::aborted`], emitting already queued
+    /// frames first.
     pub fn abort(&mut self) {
         self.inner.abort();
     }
+    /// Returns whether the receiving body has been dropped.
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
     }
+    /// Resolves when the receiving body is dropped.
     pub async fn closed(&self) {
         self.inner.closed().await;
     }

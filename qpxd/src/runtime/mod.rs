@@ -70,6 +70,7 @@ pub(crate) fn tokio_deadline_after(duration: Duration) -> TokioInstant {
 
 pub(crate) use qpx_http::now_millis;
 
+/// Clonable handle to the active proxy state across hot reloads.
 #[derive(Clone)]
 pub struct Runtime {
     state: Arc<ArcSwap<RuntimeState>>,
@@ -109,27 +110,42 @@ pub(crate) fn all_generations_drained(entries: &[TrackedConnectionSemaphore]) ->
     entries.iter().all(TrackedConnectionSemaphore::is_idle)
 }
 
+/// One compiled generation of proxy configuration and runtime components.
 #[derive(Clone)]
 pub struct RuntimeState {
+    /// Loaded configuration resources for this generation.
     pub resources: RuntimeResources,
+    /// Compiled routing, policy, and execution plan.
     pub plan: Arc<RuntimePlan>,
+    /// Configured response message texts.
     pub messages: MessageTexts,
+    /// Semaphore limiting concurrent FTP sessions.
     pub ftp_semaphore: Arc<Semaphore>,
+    /// Semaphore limiting concurrent client connections.
     pub connection_semaphore: Arc<Semaphore>,
+    /// Semaphore limiting concurrent HTTP/3 request-body drains.
     pub h3_request_body_drain_semaphore: Arc<Semaphore>,
+    /// Compiled authentication, identity, decision, and destination security
+    /// state.
     pub security: SecurityRuntime,
+    /// Compiled rules, connection filters, rate limiters, and destination
+    /// policy.
     pub policy: PolicyRuntime,
+    /// Cache backends and runtime cache coordination state.
     pub cache: CacheRuntime,
+    /// Metric names and optional capture exporter.
     pub observability: ObsRuntime,
     /// Per-runtime connection pools (carried across reloads by [`Runtime::swap`]).
     pub(crate) pools: Arc<crate::pool::PoolRegistry>,
 }
 
 impl Runtime {
+    /// Builds a runtime from `config` using the default HTTP module registry.
     pub fn new(config: Config) -> Result<Self> {
         Self::with_http_module_registry(config, default_http_module_registry())
     }
 
+    /// Builds a runtime from `config` using the supplied HTTP module registry.
     pub fn with_http_module_registry(
         config: Config,
         http_module_registry: Arc<HttpModuleRegistry>,
@@ -148,6 +164,7 @@ impl Runtime {
         })
     }
 
+    /// Returns the current runtime state snapshot.
     pub fn state(&self) -> Arc<RuntimeState> {
         self.state.load_full()
     }
@@ -171,6 +188,10 @@ impl Runtime {
         all_generations_drained(&self.connection_drain_snapshot())
     }
 
+    /// Atomically installs `new_state` for subsequent requests.
+    ///
+    /// Carries the process-lived connection pools into the new generation and
+    /// tracks the incoming connection semaphore for the upgrade drain.
     pub fn swap(&self, mut new_state: RuntimeState) {
         // Connection pools are process-lived caches: carry the existing registry across
         // the reload so pooled connections survive, but adopt the new config's limits.
@@ -218,10 +239,14 @@ impl qpx_acme::ConfigProvider for Runtime {
 }
 
 impl RuntimeState {
+    /// Compiles the execution plan for `config` using the default HTTP module
+    /// registry.
     pub fn compile_plan(config: Config) -> Result<RuntimePlan> {
         Self::compile_plan_with_http_module_registry(config, default_http_module_registry())
     }
 
+    /// Compiles the execution plan for `config` using the supplied HTTP module
+    /// registry.
     pub fn compile_plan_with_http_module_registry(
         config: Config,
         http_module_registry: Arc<HttpModuleRegistry>,
@@ -231,10 +256,14 @@ impl RuntimeState {
         PlanCompiler { config: &resources }.compile()
     }
 
+    /// Builds a runtime state for `config` using the default HTTP module
+    /// registry.
     pub fn build(config: Config) -> Result<Self> {
         Self::build_with_http_module_registry(config, default_http_module_registry())
     }
 
+    /// Builds a runtime state for `config` using the supplied HTTP module
+    /// registry.
     pub fn build_with_http_module_registry(
         config: Config,
         http_module_registry: Arc<HttpModuleRegistry>,
@@ -303,6 +332,8 @@ impl RuntimeState {
         })
     }
 
+    /// Starts a capture export session when the observability exporter is
+    /// enabled.
     pub fn export_session(
         &self,
         client: impl ToString,
@@ -316,6 +347,8 @@ impl RuntimeState {
         )
     }
 
+    /// Starts a capture export session for `plan` when capture is enabled for
+    /// the plan and an exporter is configured.
     pub fn export_session_for_plan(
         &self,
         plan: &ExecutionPlan,
@@ -335,6 +368,7 @@ impl RuntimeState {
         ))
     }
 
+    /// Returns the configured CA certificate path, when a CA store is present.
     pub fn ca_cert_path(&self) -> Option<PathBuf> {
         self.security
             .destination
@@ -344,6 +378,8 @@ impl RuntimeState {
             .map(|ca| ca.cert_path())
     }
 
+    /// Returns compiled listener settings for the named forward or transparent
+    /// ingress edge.
     pub fn ingress_edge_settings(&self, name: &str) -> Option<&CompiledListenerSettings> {
         if let Some(edge) = self.plan.forward_edge(name) {
             return Some(&edge.listener);
@@ -351,10 +387,12 @@ impl RuntimeState {
         self.plan.transparent_edge(name).map(|edge| &edge.listener)
     }
 
+    /// Returns the configured reverse edge for `name`, if present.
     pub fn reverse_config(&self, name: &str) -> Option<&ReverseEdgeConfig> {
         self.resources.reverse_config(name)
     }
 
+    /// Returns the HTTP module registry used by this runtime state.
     pub fn http_module_registry(&self) -> &Arc<HttpModuleRegistry> {
         self.resources.http_module_registry()
     }
@@ -380,6 +418,8 @@ impl RuntimeState {
             || qpx_observability::otel_enabled()
     }
 
+    /// Returns whether `host` matches a TLS verification exception configured
+    /// for `listener`.
     pub fn tls_verify_exception_matches(&self, listener: &str, host: &str) -> bool {
         #[cfg(feature = "mitm")]
         {
