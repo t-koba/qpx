@@ -1,6 +1,7 @@
 use super::*;
 
-const DEPENDENCY_DUPLICATE_NAME_MAX: usize = 32;
+// Tokio 1.55.1 requires a distinct windows-link version alongside existing consumers.
+const DEPENDENCY_DUPLICATE_NAME_MAX: usize = 33;
 const DENY_SKIP_ENTRY_MAX: usize = 35;
 
 pub(crate) fn check_dependency_duplicate_baseline(root: &Path) -> Result<()> {
