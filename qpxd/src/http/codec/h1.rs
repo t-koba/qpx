@@ -11,7 +11,7 @@ use crate::upstream::raw_http1::InterimResponseHead;
 use anyhow::{Result, anyhow};
 use bytes::{Buf, Bytes, BytesMut};
 use http::{Method, Request, StatusCode, Uri, Version};
-use hyper::header::{EXPECT, HeaderMap, TRANSFER_ENCODING};
+use hyper::header::{EXPECT, HOST, HeaderMap, TRANSFER_ENCODING};
 use qpx_core::http_message::Response as OwnerResponse;
 use qpx_http::body::Body;
 use qpx_observability::RequestHandler;
@@ -588,6 +588,7 @@ fn finish_parsed_http1_request(
     let empty_path_absolute_options = is_empty_path_absolute_options_target(&method, target, &uri);
     let version = parse_version(request.version, "missing HTTP version")?;
     let headers = parse_header_map_recycled(request.headers)?;
+    validate_request_host(&headers, version)?;
     let body_kind = determine_request_body_kind(&headers, version)?;
     let keep_alive = http1_keep_alive(version, &headers);
     let upgrade = request_has_upgrade(&headers);
@@ -656,6 +657,25 @@ fn request_has_upgrade(headers: &HeaderMap) -> bool {
 
 fn expect_continue(headers: &HeaderMap) -> bool {
     qpx_core::http_token::header_values_contain_token(headers, &EXPECT, "100-continue")
+}
+
+fn validate_request_host(headers: &HeaderMap, version: Version) -> Result<()> {
+    let mut values = headers.get_all(HOST).iter();
+    let Some(value) = values.next() else {
+        return if version == Version::HTTP_11 {
+            Err(anyhow!("missing Host header in HTTP/1.1 request"))
+        } else {
+            Ok(())
+        };
+    };
+    if values.next().is_some() {
+        return Err(anyhow!("multiple Host headers are not allowed"));
+    }
+    let host = value.to_str().map_err(|_| anyhow!("invalid Host header"))?;
+    if qpx_http::protocol::address::parse_authority_host_port(host, 80).is_none() {
+        return Err(anyhow!("invalid Host header"));
+    }
+    Ok(())
 }
 
 fn determine_request_body_kind(headers: &HeaderMap, version: Version) -> Result<RequestBodyKind> {

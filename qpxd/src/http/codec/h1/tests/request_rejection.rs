@@ -48,6 +48,21 @@ async fn rejected_request_heads_close_without_reaching_service() {
             "POST /first HTTP/1.1\r\nHost : example.test\r\n\r\n",
             "HTTP/1.1 400",
         ),
+        // RFC 9112 §3.2 requires Host on HTTP/1.1 and rejects duplicates or
+        // invalid values before any downstream service sees the request.
+        ("POST /first HTTP/1.1\r\n\r\n", "HTTP/1.1 400"),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test\r\nHost: other.test\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.1\r\nHost: example.test/path\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
+        (
+            "POST /first HTTP/1.0\r\nHost: example.test\r\nHost: other.test\r\n\r\n",
+            "HTTP/1.1 400",
+        ),
         // HTTP/1.0 does not define Transfer-Encoding.
         (
             "POST /first HTTP/1.0\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
@@ -141,8 +156,9 @@ async fn http11_chunked_and_http10_plain_controls_reach_service() {
     for request in [
         // Valid chunked control: empty chunked body.
         "POST /chunked HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
-        // Valid HTTP/1.0 without Transfer-Encoding.
+        // Valid HTTP/1.0 without Transfer-Encoding; Host is optional there.
         "GET /plain HTTP/1.0\r\nHost: example.test\r\n\r\n",
+        "GET /plain HTTP/1.0\r\n\r\n",
         // Valid HTTP/1.1 without Transfer-Encoding.
         "GET /plain HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
     ] {
