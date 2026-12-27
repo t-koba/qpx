@@ -124,7 +124,9 @@ check_crate() {
 # qpx-core exposes the Connect RPC status code vocabulary (`connect::STATUS_CODE_NAMES`),
 # the one list that proxy action and decision-service validation both check.
 # OrdinaryHeaderName now also implements FromStr; keep TryFrom<&str> as its delegating API.
-check_crate qpx-core b7d66d41d861a313f365014f3e75b3c6cee3913e30f890777b4d7b6f4d1b8a43
+# RuntimeConfig exposes h3_max_field_section_size_bytes (default 131072,
+# bounded to the QUIC varint range) for the HTTP/3 field-section cap.
+check_crate qpx-core 08bbeb7f3990b80eef0dbaa871d06c4c72501029ef4ffb8bf13456b30a1dbab0
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR, and
