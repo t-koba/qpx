@@ -368,17 +368,22 @@ Security-focused CI includes:
 `.cargo/config.toml` sets `[registry] global-min-publish-age = "3 days"`, so
 Cargo 1.100+ skips registry versions published more recently than three days
 when resolving dependencies. This pre-resolution control complements the
-`cargo audit`/`cargo deny` gate; the committed `Cargo.lock` and `--locked
---offline` CI builds are unaffected. Cargo older than 1.100 warns and ignores
-the key.
+`cargo audit`/`cargo deny` gate. The workspace root and standalone
+`fuzz/Cargo.toml` have separate lockfiles; refresh the lock for each manifest
+whose dependency graph changes. A `--locked` command uses its manifest's lock
+without re-resolving when that lock already satisfies the manifest. Cargo older
+than 1.100 warns and ignores the key.
 
 For an urgent patch to a version still inside the window, override the check
-for that one update. The resulting version stays in `Cargo.lock` until a later
-`cargo update` re-resolves it:
+for that one lockfile update. The exact version remains pinned in that lock
+until a later `cargo update` changes it:
 
 ```sh
 CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
 ```
+
+For the standalone fuzz lock, pass `--manifest-path fuzz/Cargo.toml` to the
+same command.
 
 ## Helper Scripts
 
