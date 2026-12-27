@@ -44,6 +44,7 @@ skip = [
   { crate = "wit-bindgen@0.51.0", reason = "Wasmtime 50 and WIT tooling currently depend on distinct wit-bindgen generations" },
   { crate = "windows-sys@0.48.0", reason = "transitive Windows support crates have not converged on a single windows-sys version" },
   { crate = "windows-sys@0.52.0", reason = "transitive Windows support crates have not converged on a single windows-sys version" },
+  { crate = "windows-link@0.101.0", reason = "Tokio 1.55.1 uses windows-link 0.101.0 while existing Windows support dependencies retain 0.2.1" },
   { crate = "windows-targets@0.48.5", reason = "old windows-sys versions retain matching windows-targets generations" },
   { crate = "windows-targets@0.52.6", reason = "old windows-sys versions retain matching windows-targets generations" },
   { crate = "windows_aarch64_gnullvm@0.48.5", reason = "old windows-targets generation retained transitively" },
