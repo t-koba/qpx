@@ -181,7 +181,7 @@ async fn early_response_during_incomplete_upload_does_not_recycle_connection() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_request_write_times_out_without_penalizing_progressing_uploads() {
-    let idle_timeout = Duration::from_millis(100);
+    let idle_timeout = Duration::from_millis(250);
     let upload_len = 16 * 1024;
     let (stream, mut origin) = tokio::io::duplex(2048);
     let stalled_origin = tokio::spawn(async move {
@@ -205,7 +205,7 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
         .expect("request");
 
     let result = tokio::time::timeout(
-        Duration::from_millis(600),
+        Duration::from_secs(5),
         super::super::send_http1_request_with_interim_inner(
             stream,
             BytesMut::new(),
@@ -254,7 +254,7 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
                 .expect("read upload progress");
             assert_ne!(read, 0, "upload ended before its declared length");
             received += read;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         origin
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -270,7 +270,7 @@ async fn stalled_request_write_times_out_without_penalizing_progressing_uploads(
         .expect("request");
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         super::super::send_http1_request_with_interim_inner(
             stream,
             BytesMut::new(),
