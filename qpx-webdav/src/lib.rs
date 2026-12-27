@@ -1,5 +1,7 @@
 //! WebDAV and CalDAV origin semantics for qpxd.
 
+#![warn(missing_docs)]
+
 mod acl;
 mod caldav;
 mod filesystem;

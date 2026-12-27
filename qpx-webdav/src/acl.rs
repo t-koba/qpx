@@ -5,37 +5,57 @@ use quick_xml::name::ResolveResult;
 use quick_xml::reader::NsReader;
 use serde::{Deserialize, Serialize};
 
+/// A DAV access-control privilege checked against an [`AclPolicy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DavPrivilege {
+    /// Read access to a resource (`DAV:read`).
     Read,
+    /// Write access to a resource (`DAV:write`), covering mutation methods.
     Write,
+    /// Permission to read a resource's ACL (`DAV:read-acl`).
     ReadAcl,
+    /// Permission to replace a resource's ACL (`DAV:write-acl`).
     WriteAcl,
+    /// Every privilege; satisfies any required privilege check.
     All,
 }
 
+/// Principal an [`Ace`] applies to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AclPrincipal {
+    /// Any request, authenticated or not.
     All,
+    /// Any authenticated request with a subject.
     Authenticated,
+    /// A named subject, group, role, or entitlement matched by href value.
     Href(String),
 }
 
+/// One access-control entry: a principal, a grant or deny effect, and the
+/// privileges it covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ace {
+    /// Principal whose requests this entry matches.
     pub principal: AclPrincipal,
+    /// Whether matched privileges are granted (`true`) or denied (`false`).
     pub grant: bool,
+    /// Privileges this entry applies to.
     pub privileges: Vec<DavPrivilege>,
 }
 
+/// Ordered set of access-control entries evaluated for a WebDAV resource.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclPolicy {
+    /// Entries in document order.
     pub entries: Vec<Ace>,
 }
 
 impl AclPolicy {
+    /// Evaluates the entries for `context`: a matching deny wins over grants,
+    /// and a privilege is allowed only when at least one matching entry grants
+    /// it directly or through [`DavPrivilege::All`].
     pub fn allows(&self, context: &WebDavRequestContext, required: DavPrivilege) -> bool {
         let mut granted = false;
         for ace in &self.entries {
@@ -55,6 +75,11 @@ impl AclPolicy {
         granted
     }
 
+    /// Parses a `DAV:acl` XML request body of at most 64 KiB.
+    ///
+    /// Only `DAV:` elements are accepted; document type and entity
+    /// declarations are rejected, and every ACE must carry a principal, a
+    /// grant/deny effect, and at least one privilege.
     pub fn parse(xml: &[u8]) -> Result<Self> {
         if xml.len() > 64 * 1024 {
             return Err(anyhow!("WebDAV ACL XML exceeds 64 KiB"));

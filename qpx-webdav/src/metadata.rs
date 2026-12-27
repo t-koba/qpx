@@ -21,6 +21,10 @@ const CHECKOUTS: TableDefinition<&str, &str> = TableDefinition::new("webdav_chec
 const BINDINGS: TableDefinition<&str, &str> = TableDefinition::new("webdav_bindings_v1");
 const CONTENT_TYPES: TableDefinition<&str, &str> = TableDefinition::new("webdav_content_types_v1");
 
+/// Persistent metadata store backed by a redb database file.
+///
+/// Properties, content types, and bindings are served from an in-memory
+/// snapshot that is updated after each committed write.
 #[derive(Debug)]
 pub struct RedbMetadataStore {
     database: Database,
@@ -36,6 +40,8 @@ struct MetadataReadSnapshot {
 }
 
 impl RedbMetadataStore {
+    /// Opens or creates the metadata database at `path`, creating missing
+    /// parent directories and tables, and loads the read snapshot.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         if let Some(parent) = path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;

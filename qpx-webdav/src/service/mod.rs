@@ -37,19 +37,30 @@ mod tests;
 use parse::{SearchPredicate, parse_basic_search};
 use properties::{is_protected_live_property, parse_property_update_allow_empty};
 
+/// Result of the service's authorization hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AclDecision {
+    /// The request may proceed.
     Allow,
+    /// The request is rejected with `403 Forbidden`.
     Deny,
 }
 
+/// Identity and policy attributes of the requester, used for ACL
+/// evaluation and version checkout ownership.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WebDavRequestContext {
+    /// Authenticated subject, if the request is authenticated.
     pub subject: Option<String>,
+    /// Tenant the subject belongs to.
     pub tenant: Option<String>,
+    /// Groups the subject is a member of.
     pub groups: Vec<String>,
+    /// Roles assigned to the subject.
     pub roles: Vec<String>,
+    /// Entitlements granted to the subject.
     pub entitlements: Vec<String>,
+    /// Authentication assurance level reported for the subject.
     pub assurance: Option<String>,
 }
 
@@ -70,6 +81,7 @@ struct CachedResourcePath {
     resource: ResourceId,
 }
 
+/// WebDAV/CalDAV request service that dispatches methods over a [`WebDavStore`].
 pub struct WebDavService<S> {
     store: Arc<S>,
     resource_path_cache: ArcSwapOption<CachedResourcePath>,
@@ -92,6 +104,8 @@ fn parse_depth(headers: &Headers, max_depth: usize) -> Result<usize> {
 }
 
 impl<S: WebDavStore> WebDavService<S> {
+    /// Creates a service over `store` with an allow-all authorizer and the
+    /// default depth, multistatus, and lock-timeout limits.
     pub fn new(store: Arc<S>) -> Self {
         Self {
             store,
@@ -102,6 +116,8 @@ impl<S: WebDavStore> WebDavService<S> {
             max_lock_timeout_seconds: 86_400,
         }
     }
+    /// Replaces the authorization hook evaluated before every method; the
+    /// default hook allows all requests.
     pub fn with_authorizer(
         mut self,
         authorizer: impl Fn(&WebDavRequestContext, &ResourceId, &Method) -> AclDecision
@@ -112,6 +128,8 @@ impl<S: WebDavStore> WebDavService<S> {
         self.authorizer = Arc::new(authorizer);
         self
     }
+    /// Sets the maximum traversal depth, multistatus entry count, and lock
+    /// timeout in seconds; all three must be greater than zero.
     pub fn with_limits(
         mut self,
         max_depth: usize,
@@ -126,6 +144,10 @@ impl<S: WebDavStore> WebDavService<S> {
         self.max_lock_timeout_seconds = max_lock_timeout_seconds;
         Ok(self)
     }
+    /// Handles `request` for the resource named by the request target and
+    /// returns the full response body.
+    ///
+    /// Fails on malformed resource paths, XML errors, or storage errors.
     pub fn handle(
         &self,
         request: Request<Vec<u8>>,
@@ -134,6 +156,9 @@ impl<S: WebDavStore> WebDavService<S> {
         let prepared = self.prepare_request(&request, context, None)?;
         self.handle_prepared(request, context, prepared)
     }
+    /// Handles `request` for an already-resolved `request_resource` and
+    /// returns the response body as shared bytes without exposing a file
+    /// region.
     pub fn handle_bytes_for_resource(
         &self,
         request: Request<Vec<u8>>,
@@ -143,6 +168,9 @@ impl<S: WebDavStore> WebDavService<S> {
         let prepared = self.prepare_request(&request, context, Some(request_resource))?;
         self.handle_prepared_bytes(request, context, prepared, false)
     }
+    /// Like [`Self::handle_bytes_for_resource`], but GET responses may carry
+    /// a [`crate::ResourceFileRegion`] extension for zero-copy file output
+    /// when the store supports it.
     pub fn handle_bytes_for_resource_file_backed(
         &self,
         request: Request<Vec<u8>>,
@@ -152,6 +180,8 @@ impl<S: WebDavStore> WebDavService<S> {
         let prepared = self.prepare_request(&request, context, Some(request_resource))?;
         self.handle_prepared_bytes(request, context, prepared, true)
     }
+    /// Parses a request path into a [`ResourceId`], caching the most recently
+    /// used path.
     pub fn resource_for_path(&self, path: &str) -> Result<ResourceId> {
         if let Some(cached) = self.resource_path_cache.load_full()
             && cached.path.as_ref() == path

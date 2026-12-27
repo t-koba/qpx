@@ -25,7 +25,7 @@ This document explains the structural gates enforced by `cargo xtask structure` 
   - the CI `public-api` job installs `cargo-public-api` and runs this script
 - `bash ./scripts/check-ci-acceptance-gates.sh`
   - CI acceptance-gate presence checks for MSRV, fmt, workspace build/test, clippy, docs, coverage, public API, unused-dependency scan, dependency audits/policy, e2e/config audits, perf smoke, advanced transport perf, nightly Criterion bench, ASAN test coverage, fuzz target coverage, and CodeQL jobs
-  - `qpx-acme`, `qpx-auth`, `qpx-h3`, `qpx-observability`, and `qpx-wasm` keep `#![warn(missing_docs)]` enabled under the doc gate
+  - `qpx-acme`, `qpx-auth`, `qpx-h3`, `qpx-observability`, `qpx-wasm`, and `qpx-webdav` keep `#![warn(missing_docs)]` enabled under the doc gate
   - dispatch access, pool-shaping, streaming-limit, DATAGRAM, mirror, decision_service-response, secure-file, and TLS-boundary gates, to keep shared decision_service/audit helpers, H2 reservations, H3 request-open actors, QPX H3 inflight-aware pooling, H3 fail-closed request limits, prefix-aware DATAGRAM send paths, lock-free DATAGRAM receive snapshots, bounded mirror fan-out, cancellable bounded decision_service response collection, hardlink-resistant secure writes, and qpx-core TLS primitives from regressing
   - `deny.toml` skip-entry baseline, to prevent new multiple-version exceptions without ratcheting
   - forward/reverse refactor spike section checks: `docs/refactor-fwd-rev.md` non-goals and `docs/refactor-crate-boundaries.md` split-criteria sentences
@@ -48,7 +48,7 @@ Line counts are not gates. Do not contort code, remove useful behavior, or split
 - `qpx-auth`, `qpx-h3`, `qpx-wasm`, and `qpxc` are explicitly `#![forbid(unsafe_code)]`; `cargo xtask structure` keeps those markers present. Crates that still require audited `unsafe` remain covered by the documented unsafe gate.
 - `qpx-h3` exposes a crate-specific `H3Error` enum rather than aliasing `anyhow::Error`; `cargo xtask structure` rejects public library aliases or re-exports back to `anyhow::Error` or `anyhow::Result`, and rejects public functions, inherent methods, trait methods, trait associated type defaults, public struct fields, and non-error enum variants that expose `anyhow::Result` or `anyhow::Error`, including items inside inline public modules.
 - `ARCHITECTURE.md` records crate boundaries and quality gates and is kept current with behavior changes.
-- `qpx-acme`, `qpx-auth`, `qpx-h3`, `qpx-observability`, and `qpx-wasm` have `#![warn(missing_docs)]` enabled and fixed by `cargo xtask structure`; extend the same posture to the remaining library crates as their public docs are completed.
+- `qpx-acme`, `qpx-auth`, `qpx-h3`, `qpx-observability`, `qpx-wasm`, and `qpx-webdav` have `#![warn(missing_docs)]` enabled and fixed by `cargo xtask structure`; extend the same posture to the remaining library crates as their public docs are completed.
 - CI enforces a line coverage floor of 20% with `cargo llvm-cov --workspace --locked --fail-under-lines 20`. Raise this threshold when coverage work lands.
 - public API fingerprints are enforced by `scripts/check-public-api.sh`; `cargo xtask structure` verifies that the script keeps exactly the expected library crates and a 64-hex SHA-256 fingerprint for each. Intentional API changes must update the corresponding hash in the same change.
 - `scripts/check-ci-acceptance-gates.sh` is run by the structure workflow so required CI gates cannot be removed silently.

@@ -9,6 +9,10 @@ use std::sync::Arc;
 pub struct ResourceId(Arc<str>);
 
 impl ResourceId {
+    /// Parses a root-relative request path into a canonical identifier,
+    /// dropping any query or fragment and percent-decoding the path.
+    ///
+    /// Fails on invalid UTF-8, path traversal, or forbidden characters.
     pub fn parse(path: &str) -> Result<Self> {
         let (path, _) = path.split_once(['?', '#']).unwrap_or((path, ""));
         // Only raw delimiters separate a URI path from query or fragment.
@@ -74,10 +78,12 @@ impl ResourceId {
         Ok(Self(Arc::from(path)))
     }
 
+    /// Returns the identifier of the WebDAV root collection (`/`).
     pub fn root() -> Self {
         Self(Arc::from("/"))
     }
 
+    /// Returns the canonical root-relative path.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -119,14 +125,17 @@ impl ResourceId {
                 .is_some_and(|suffix| suffix.starts_with('/'))
     }
 
+    /// Returns true when this identifier names the root collection.
     pub fn is_root(&self) -> bool {
         self.0.as_ref() == "/"
     }
 
+    /// Iterates over the non-empty path segments, without the leading slash.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('/').filter(|segment| !segment.is_empty())
     }
 
+    /// Returns the parent collection, or `None` for the root identifier.
     pub fn parent(&self) -> Option<Self> {
         if self.is_root() {
             return None;

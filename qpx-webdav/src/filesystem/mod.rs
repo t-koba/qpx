@@ -60,6 +60,11 @@ struct ReadCacheSnapshot {
     entries: Vec<ReadCacheEntry>,
 }
 
+/// Filesystem-backed WebDAV data store rooted at a configured directory.
+///
+/// All I/O goes through the directory capability acquired at open time;
+/// symlinks are never followed, and recently read small bodies are
+/// served from an in-memory read cache.
 #[derive(Debug)]
 pub struct FileSystemDataStore {
     root: PathBuf,
@@ -68,6 +73,10 @@ pub struct FileSystemDataStore {
 }
 
 impl FileSystemDataStore {
+    /// Opens or creates the root directory and acquires its capability.
+    ///
+    /// Configured ancestor directories are created as needed and the root
+    /// leaf is opened without following symlinks.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = std::path::absolute(root)?;
         // Configuration may have linked ancestors. Acquire them once using

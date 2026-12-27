@@ -89,6 +89,7 @@ pub(crate) fn check_workspace_lint_posture(root: &Path) -> Result<()> {
             "qpx-wasm/src/lib.rs",
             &["#![warn(missing_docs)]", "#![forbid(unsafe_code)]"][..],
         ),
+        ("qpx-webdav/src/lib.rs", &["#![warn(missing_docs)]"][..]),
         ("qpxc/src/main.rs", &["#![forbid(unsafe_code)]"][..]),
     ] {
         let content =
