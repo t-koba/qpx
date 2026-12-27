@@ -1,6 +1,7 @@
 ## HTTP proxying and protocol handling
 
 - HTTP/1 rejects HTTP/1.1 requests without a valid Host field and closes requests with duplicate or malformed Host fields before routing; HTTP/1.0 may omit Host.
+- Concurrent HTTP/3 and broker channel draining uses Tokio’s dedicated-parker fix to avoid lost wakeups that could stall runtime progress.
 - HTTP/3 now uses the qpx-owned stack for both listeners and upstreams, including DNS HTTPS/SVCB discovery, cross-host Alt-Svc, and `h3://` health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, and extended CONNECT; optional CONNECT-TCP follows draft-18. Its field-section cap defaults to 128 KiB like the HTTP/1.1 and HTTP/2 edge header limits and can be raised with `runtime.h3_max_field_section_size_bytes`. Address-pinned subrequests and HTTPS endpoints from configured DNS resolvers remain bound to their selected addresses; guarded subrequests reject non-global targets, NAT64 translation prefixes, deprecated 6to4, and IPv6 documentation ranges, while allowing registered globally reachable exceptions in 192.0.0.0/24 and 2001::/23 and adjacent public IPv4 space.
 - Established HTTP/3 CONNECT tunnels carry tunnel traffic without the ordinary request-body limit, so long-lived uploads are not cut off when they pass it.
 - Direct HTTP/3 CONNECT-UDP setup retries another permitted DNS address when creating or connecting its UDP socket fails, within one upstream timeout.
