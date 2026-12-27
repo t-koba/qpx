@@ -81,33 +81,13 @@ fn ip_is_non_global_for_subrequest(ip: IpAddr) -> bool {
             if let Some(mapped) = ip.to_ipv4_mapped() {
                 return ipv4_is_non_global_for_subrequest(mapped);
             }
-            if let Some(mapped) = ipv6_embedded_nat64_ipv4(ip)
-                && ipv4_is_non_global_for_subrequest(mapped)
-            {
-                return true;
-            }
             ipv6_is_non_global_for_subrequest(ip)
         }
     }
 }
 
-fn ipv6_embedded_nat64_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
-    let octets = ip.octets();
-    let well_known_96 = octets[..12] == [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
-    if well_known_96 {
-        return Some(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
-    }
-    let local_use_48 = octets[..6] == [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01];
-    if local_use_48 {
-        return Some(Ipv4Addr::new(octets[6], octets[7], octets[8], octets[9]));
-    }
-    None
-}
-
 fn ipv4_is_non_global_for_subrequest(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
@@ -120,6 +100,8 @@ fn ipv4_is_non_global_for_subrequest(ip: Ipv4Addr) -> bool {
         || (a == 100 && (64..=127).contains(&b))
         || (a == 198 && (18..=19).contains(&b))
         || (a == 192 && b == 0)
+        // RFC 7526 deprecates the 6to4 relay anycast prefix.
+        || (a == 192 && b == 88 && c == 99)
 }
 
 fn ipv6_is_non_global_for_subrequest(ip: Ipv6Addr) -> bool {
@@ -132,7 +114,6 @@ fn ipv6_is_non_global_for_subrequest(ip: Ipv6Addr) -> bool {
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
         || (segments[0] & 0xe000) != 0x2000
         || ipv6_is_special_purpose_global_unicast(segments)
-        || ipv6_embedded_6to4_ipv4(ip).is_some_and(ipv4_is_non_global_for_subrequest)
 }
 
 fn ipv6_is_special_purpose_global_unicast(segments: [u16; 8]) -> bool {
@@ -141,12 +122,4 @@ fn ipv6_is_special_purpose_global_unicast(segments: [u16; 8]) -> bool {
     let ietf_protocol_assignment_2001_23 = segments[0] == 0x2001 && segments[1] <= 0x01ff;
     let six_to_four_2002_16 = segments[0] == 0x2002;
     discard_only_100_64 || ietf_protocol_assignment_2001_23 || six_to_four_2002_16
-}
-
-fn ipv6_embedded_6to4_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
-    let octets = ip.octets();
-    if octets[0] == 0x20 && octets[1] == 0x02 {
-        return Some(Ipv4Addr::new(octets[2], octets[3], octets[4], octets[5]));
-    }
-    None
 }

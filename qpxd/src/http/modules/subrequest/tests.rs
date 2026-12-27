@@ -26,7 +26,7 @@ fn private_redirect_detection_handles_ipv4_mapped_ipv6() {
 }
 
 #[test]
-fn private_redirect_detection_handles_nat64_embedded_ipv4() {
+fn private_redirect_detection_rejects_nat64_translation_prefixes() {
     assert!(redirect_ip_is_private(IpAddr::V6(
         "64:ff9b::7f00:1".parse().unwrap()
     )));
@@ -47,6 +47,12 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
         198, 18, 0, 1
     ))));
     assert!(redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 88, 99, 2
+    ))));
+    assert!(!redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 88, 98, 2
+    ))));
+    assert!(redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
         224, 0, 0, 1
     ))));
     assert!(redirect_ip_is_private(IpAddr::V6(Ipv6Addr::LOCALHOST)));
@@ -61,6 +67,9 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
     )));
     assert!(redirect_ip_is_private(IpAddr::V6(
         "2002:0a00:0001::1".parse().unwrap()
+    )));
+    assert!(redirect_ip_is_private(IpAddr::V6(
+        "2002:0808:0808::1".parse().unwrap()
     )));
     assert!(!redirect_ip_is_private(IpAddr::V6(
         "2606:4700:4700::1111".parse().unwrap()
