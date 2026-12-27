@@ -53,8 +53,11 @@ impl fmt::Debug for CgiResponseHeaders {
 /// A CGI-style response from an executor.
 #[derive(Debug, Clone)]
 pub struct CgiResponse {
+    /// HTTP status code for the response.
     pub status: u16,
+    /// Response headers in emitted order.
     pub headers: CgiResponseHeaders,
+    /// Response body bytes.
     pub body: Bytes,
 }
 

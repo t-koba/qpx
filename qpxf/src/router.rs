@@ -1,3 +1,6 @@
+//! Handler routing: compile `QpxfConfig` handlers into executors and match
+//! requests by script name and host.
+
 use crate::config::{BackendConfig, QpxfConfig, VerifiedContextMode};
 use crate::executor::Executor;
 use crate::executor::cgi::CgiExecutor;
@@ -18,13 +21,17 @@ struct CompiledHandler {
     verified_context: VerifiedContextMode,
 }
 
+/// Handler router compiled from a `QpxfConfig`.
 pub type Router = CompiledRuntime;
 
+/// Executors compiled from the configured handlers, in routing order.
 pub struct CompiledRuntime {
     handlers: Vec<CompiledHandler>,
 }
 
 impl CompiledRuntime {
+    /// Build an executor for every configured handler, compiling path
+    /// regexes. Fails when a backend cannot be constructed.
     pub fn new(config: &QpxfConfig) -> Result<Self> {
         let mut handlers = Vec::new();
         for h in &config.handlers {

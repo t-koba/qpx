@@ -7,6 +7,8 @@ const MAX_WASM_MODULE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_WASM_MEMORY_MB: u64 = 4096;
 
 impl QpxfConfig {
+    /// Check configuration bounds and handler/backend combinations, failing
+    /// on the first violation.
     pub fn validate(&self) -> Result<()> {
         if self.workers == 0 {
             return Err(anyhow!("workers must be >= 1"));

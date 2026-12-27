@@ -1,3 +1,6 @@
+//! `qpxf` configuration: listener and execution bounds plus handler routing
+//! to CGI, WASM, FastCGI, and SCGI backends.
+
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,54 +61,77 @@ pub struct QpxfConfig {
     pub handlers: Vec<HandlerConfig>,
 }
 
+/// One routing rule: requests matching `r#match` run on `backend`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandlerConfig {
+    /// Conditions a request must satisfy for this handler to be selected.
     pub r#match: MatchConfig,
+    /// How verified identity and authorization context reaches the backend.
     #[serde(default)]
     pub verified_context: VerifiedContextMode,
+    /// Executor backend for matched requests.
     pub backend: BackendConfig,
 }
 
+/// How verified identity and authorization context is handed to a backend.
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifiedContextMode {
+    /// Pass no verified context to the backend.
     #[default]
     None,
+    /// Render verified context as `QPX_VERIFIED_*` CGI environment variables.
     CgiEnv,
+    /// Render verified context as `QPX_VERIFIED_*` WASI environment variables.
     Wasi,
 }
 
+/// Handler conditions; every present condition must match.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchConfig {
+    /// Script-name path prefix, matched on a path-segment boundary.
     #[serde(default)]
     pub path_prefix: Option<String>,
+    /// Regular expression matched against the script name.
     #[serde(default)]
     pub path_regex: Option<String>,
+    /// Expected host, compared case-insensitively.
     #[serde(default)]
     pub host: Option<String>,
 }
 
+/// Function backend a handler executes matched requests on.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type")]
 pub enum BackendConfig {
+    /// Run scripts as CGI subprocesses.
     #[serde(rename = "cgi")]
     Cgi(CgiBackendConfig),
+    /// Run a WASM module under WASI.
     #[serde(rename = "wasm")]
     Wasm(WasmBackendConfig),
+    /// Forward requests to a persistent FastCGI backend.
     #[serde(rename = "fastcgi")]
     FastCgi(FastCgiBackendConfig),
+    /// Forward requests to a persistent SCGI backend.
     #[serde(rename = "scgi")]
     Scgi(ScgiBackendConfig),
 }
 
+/// CGI subprocess backend configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CgiBackendConfig {
+    /// Directory containing CGI scripts; canonicalized and used for
+    /// containment checks.
     pub root: PathBuf,
+    /// Per-execution timeout in milliseconds.
     #[serde(default = "default_cgi_timeout_ms")]
     pub timeout_ms: u64,
+    /// Host environment variable names passed through to CGI processes;
+    /// reserved CGI variable names are rejected.
     #[serde(default)]
     pub env_passthrough: Vec<String>,
     /// Maximum CGI stdout size (bytes).
@@ -116,21 +142,29 @@ pub struct CgiBackendConfig {
     pub max_stderr_bytes: usize,
 }
 
+/// WASM (WASI) backend configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WasmBackendConfig {
+    /// Path to the WASM module file.
     pub module: PathBuf,
+    /// Precompile the module when the executor is built.
     #[serde(default)]
     pub precompile: bool,
+    /// Optional instance pool; absent means a single instance.
     #[serde(default)]
     pub pool: Option<WasmPoolConfig>,
     /// Maximum WASM module file size accepted by the executor (bytes).
     #[serde(default = "default_wasm_max_module_bytes")]
     pub max_module_bytes: u64,
+    /// Per-instance memory limit in mebibytes.
     #[serde(default = "default_wasm_max_memory_mb")]
     pub max_memory_mb: u64,
+    /// Per-execution timeout in milliseconds.
     #[serde(default = "default_wasm_timeout_ms")]
     pub timeout_ms: u64,
+    /// Static environment variables set for every execution; empty keys and
+    /// reserved CGI variable names are rejected.
     #[serde(default)]
     pub env: HashMap<String, String>,
     /// Maximum WASM stdin size accepted by the executor (bytes).
@@ -144,40 +178,57 @@ pub struct WasmBackendConfig {
     pub max_stderr_bytes: usize,
 }
 
+/// WASM instance pool configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WasmPoolConfig {
+    /// Instances created eagerly at startup; effectively at least 1 and at
+    /// most `max_instances`.
     #[serde(default)]
     pub min_idle: usize,
+    /// Maximum number of concurrent WASM instances.
     #[serde(default = "default_wasm_pool_max_instances")]
     pub max_instances: usize,
+    /// Precompile the module at startup, like `WasmBackendConfig::precompile`.
     #[serde(default)]
     pub prewarm: bool,
 }
 
+/// FastCGI backend configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FastCgiBackendConfig {
+    /// Backend address: a TCP authority or an `unix://` socket path.
     pub address: String,
+    /// Per-request timeout in milliseconds.
     #[serde(default = "default_persistent_backend_timeout_ms")]
     pub timeout_ms: u64,
+    /// Script-name prefixes mapped longest-first to the backend script
+    /// name, splitting the remainder into path info at a segment boundary.
     #[serde(default)]
     pub script_name_prefixes: Vec<String>,
+    /// Connection pool configuration.
     #[serde(default)]
     pub pool: FastCgiPoolConfig,
+    /// Maximum request body forwarded to the backend (bytes).
     #[serde(default = "default_max_stdin_bytes")]
     pub max_stdin_bytes: usize,
+    /// Maximum backend stdout captured per request (bytes).
     #[serde(default = "default_max_stdout_bytes")]
     pub max_stdout_bytes: usize,
+    /// Maximum backend stderr captured per request (bytes).
     #[serde(default = "default_max_stderr_bytes")]
     pub max_stderr_bytes: usize,
 }
 
+/// FastCGI connection pool configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FastCgiPoolConfig {
+    /// Maximum concurrent backend requests.
     #[serde(default = "default_persistent_backend_max_concurrency")]
     pub max_concurrency: usize,
+    /// Maximum idle backend connections kept for reuse.
     #[serde(default = "default_fastcgi_pool_max_idle")]
     pub max_idle: usize,
     /// Set the FCGI_KEEP_CONN flag and reuse idle backend connections.
@@ -196,20 +247,29 @@ impl Default for FastCgiPoolConfig {
     }
 }
 
+/// SCGI backend configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScgiBackendConfig {
+    /// Backend address: a TCP authority or an `unix://` socket path.
     pub address: String,
+    /// Per-request timeout in milliseconds.
     #[serde(default = "default_persistent_backend_timeout_ms")]
     pub timeout_ms: u64,
+    /// Script-name prefixes mapped longest-first to the backend script
+    /// name, splitting the remainder into path info at a segment boundary.
     #[serde(default)]
     pub script_name_prefixes: Vec<String>,
+    /// Maximum concurrent backend requests.
     #[serde(default = "default_persistent_backend_max_concurrency")]
     pub max_concurrency: usize,
+    /// Maximum request body forwarded to the backend (bytes).
     #[serde(default = "default_max_stdin_bytes")]
     pub max_stdin_bytes: usize,
+    /// Maximum backend stdout captured per request (bytes).
     #[serde(default = "default_max_stdout_bytes")]
     pub max_stdout_bytes: usize,
+    /// Maximum backend stderr captured per request (bytes).
     #[serde(default = "default_max_stderr_bytes")]
     pub max_stderr_bytes: usize,
 }

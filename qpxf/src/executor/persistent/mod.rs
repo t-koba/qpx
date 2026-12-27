@@ -1,3 +1,6 @@
+//! Persistent FastCGI and SCGI executors forwarding requests over pooled
+//! backend connections.
+
 mod fastcgi_io;
 mod pool;
 mod scgi_io;
@@ -20,6 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 
+/// Executor forwarding requests to a FastCGI backend over a connection pool.
 pub struct FastCgiExecutor {
     timeout: Duration,
     pool: Arc<FastCgiConnectionPool>,
@@ -30,6 +34,7 @@ pub struct FastCgiExecutor {
 }
 
 impl FastCgiExecutor {
+    /// Build an executor from its backend configuration.
     pub fn new(config: &FastCgiBackendConfig) -> Result<Self> {
         Ok(Self {
             timeout: Duration::from_millis(config.timeout_ms),
@@ -112,11 +117,13 @@ impl Executor for FastCgiExecutor {
     }
 }
 
+/// Executor forwarding requests to an SCGI backend over a connection pool.
 pub struct ScgiExecutor {
     inner: PersistentExecutor,
 }
 
 impl ScgiExecutor {
+    /// Build an executor from its backend configuration.
     pub fn new(config: &ScgiBackendConfig) -> Result<Self> {
         Ok(Self {
             inner: PersistentExecutor::new(

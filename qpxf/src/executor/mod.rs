@@ -47,10 +47,15 @@ pub use response::{CgiResponse, CgiResponseHead, CgiResponseHeaders};
 pub struct Execution {
     /// Existing backend stdout limit, also bounding pre-commit response staging.
     pub max_stdout_bytes: usize,
+    /// Request body chunks fed to the backend.
     pub stdin: mpsc::Sender<Bytes>,
+    /// Backend stdout chunks carrying the response.
     pub stdout: mpsc::Receiver<Bytes>,
+    /// Backend stderr chunks.
     pub stderr: mpsc::Receiver<Bytes>,
+    /// Send to abort the execution.
     pub abort: oneshot::Sender<()>,
+    /// Task handle that completes when the execution finishes.
     pub done: JoinHandle<Result<()>>,
 }
 
@@ -60,5 +65,6 @@ pub struct Execution {
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Executor: Send + Sync {
+    /// Start executing `req`, returning the live stdin/stdout/stderr channels.
     async fn start(&self, req: CgiRequest) -> Result<Execution>;
 }

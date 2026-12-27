@@ -1,3 +1,5 @@
+//! WASM executor running WASI modules from a bounded instance pool.
+
 use super::{CgiRequest, Execution, Executor};
 use crate::config::WasmBackendConfig;
 use anyhow::Result;
@@ -6,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// Executor running a WASI module over a bounded instance pool.
 pub struct WasmExecutor {
     max_stdout_bytes: usize,
     instances: Vec<Arc<qpx_wasm::WasmExecutor>>,
@@ -14,6 +17,8 @@ pub struct WasmExecutor {
 }
 
 impl WasmExecutor {
+    /// Build the executor and its initial instances from the backend
+    /// configuration.
     pub fn new(config: &WasmBackendConfig) -> Result<Self> {
         let pool = config.pool.as_ref();
         let max_instances = pool.map(|pool| pool.max_instances).unwrap_or(1).max(1);

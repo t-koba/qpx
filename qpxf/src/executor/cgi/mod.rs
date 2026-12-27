@@ -1,3 +1,6 @@
+//! CGI subprocess executor: runs scripts under the configured root with a
+//! generated CGI environment.
+
 mod env;
 mod output;
 #[cfg(test)]
@@ -26,6 +29,7 @@ const ETXTBSY_MAX_ATTEMPTS: usize = 10;
 /// Delay between two ETXTBSY spawn attempts.
 const ETXTBSY_RETRY_DELAY: Duration = Duration::from_millis(10);
 
+/// Executor that runs CGI scripts as subprocesses under a configured root.
 pub struct CgiExecutor {
     root: PathBuf,
     /// Canonicalized root path for containment checks.
@@ -43,6 +47,7 @@ struct ResolvedCgiScript {
 }
 
 impl CgiExecutor {
+    /// Build an executor, canonicalizing and validating the CGI root.
     pub fn new(config: &CgiBackendConfig) -> Result<Self> {
         let canonical_root = config.root.canonicalize().map_err(|e| {
             anyhow!(
