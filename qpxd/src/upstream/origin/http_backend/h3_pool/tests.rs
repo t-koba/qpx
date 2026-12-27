@@ -262,6 +262,12 @@ async fn pinned_origins_do_not_share_alt_svc_routes() {
         assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_some());
     }
     record_h3_alt_svc(&origin, &alt_svc_headers(&["clear"])).await;
+
+    // A guarded subrequest must not cache a private alternative for the
+    // unpinned origin with the same authority.
+    record_h3_alt_svc(&pinned, &alt_svc_headers(&[r#"h3="10.0.0.5:443"; ma=60"#])).await;
+    assert!(cached_alt_svc_h3_endpoint(&pinned).await.unwrap().is_none());
+    assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
