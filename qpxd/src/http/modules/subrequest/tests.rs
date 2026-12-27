@@ -53,6 +53,21 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
         192, 88, 98, 2
     ))));
     assert!(redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 0, 1
+    ))));
+    assert!(!redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 0, 9
+    ))));
+    assert!(!redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 0, 10
+    ))));
+    assert!(!redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 1, 1
+    ))));
+    assert!(redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 2, 1
+    ))));
+    assert!(redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
         224, 0, 0, 1
     ))));
     assert!(redirect_ip_is_private(IpAddr::V6(Ipv6Addr::LOCALHOST)));

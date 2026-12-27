@@ -87,7 +87,7 @@ fn ip_is_non_global_for_subrequest(ip: IpAddr) -> bool {
 }
 
 fn ipv4_is_non_global_for_subrequest(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
+    let [a, b, c, d] = ip.octets();
     ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
@@ -99,7 +99,7 @@ fn ipv4_is_non_global_for_subrequest(ip: Ipv4Addr) -> bool {
         || a >= 240
         || (a == 100 && (64..=127).contains(&b))
         || (a == 198 && (18..=19).contains(&b))
-        || (a == 192 && b == 0)
+        || (a == 192 && b == 0 && c == 0 && !matches!(d, 9 | 10))
         // RFC 7526 deprecates the 6to4 relay anycast prefix.
         || (a == 192 && b == 88 && c == 99)
 }
