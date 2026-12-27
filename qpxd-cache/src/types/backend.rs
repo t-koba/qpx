@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Storage backend contract for cache objects, response metadata, and variant
+/// indexes.
+///
+/// Implementations may provide backend-enforced commit leases and streaming body
+/// handles; wrappers must delegate those capabilities. Methods with default
+/// implementations may be overridden for efficiency or remote coordination.
 // async-trait emits `#[must_use]` on the boxed future, which is already `#[must_use]`;
 // newer clippy reports it as `double_must_use`.
 #[allow(clippy::double_must_use)]
@@ -30,8 +36,11 @@ pub trait CacheBackend: Send + Sync {
         self.lock_commit(namespace, index).await
     }
 
+    /// Reads the raw object stored at `key`; `None` is a miss.
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<Bytes>>;
+    /// Reads raw objects for `keys`, returning one entry per key in order.
     async fn get_many(&self, namespace: &str, keys: &[String]) -> Result<Vec<Option<Bytes>>>;
+    /// Reads and decodes the variant index at `key`. Malformed JSON is an error.
     async fn get_decoded_variant_index(
         &self,
         namespace: &str,
@@ -42,6 +51,8 @@ pub trait CacheBackend: Send + Sync {
         };
         Ok(Some(Arc::new(serde_json::from_slice(&raw)?)))
     }
+    /// Reads and decodes cached response envelopes for `keys` in order. Objects
+    /// without the cache metadata magic are treated as missing.
     async fn get_decoded_response_metadata_many(
         &self,
         namespace: &str,
@@ -69,6 +80,7 @@ pub trait CacheBackend: Send + Sync {
         Ok(None)
     }
 
+    /// Reads one stored cache body, defaulting to wrapping `get` bytes in memory.
     async fn get_object(&self, namespace: &str, key: &str) -> Result<Option<CachedBody>> {
         Ok(self.get(namespace, key).await?.map(CachedBody::from_bytes))
     }
@@ -85,7 +97,10 @@ pub trait CacheBackend: Send + Sync {
             "cache backend must implement streaming get_object_stream"
         ))
     }
+    /// Writes a raw object under `key` with the given TTL in seconds.
     async fn put(&self, namespace: &str, key: &str, value: &[u8], ttl_secs: u64) -> Result<()>;
+    /// Writes one stored cache body. The default stores in-memory bodies through
+    /// `put` and rejects file-backed bodies.
     async fn put_object(
         &self,
         namespace: &str,
@@ -193,5 +208,6 @@ pub trait CacheBackend: Send + Sync {
             .await?;
         Ok(body_len)
     }
+    /// Deletes the object stored at `key`.
     async fn delete(&self, namespace: &str, key: &str) -> Result<()>;
 }

@@ -14,12 +14,25 @@ impl CachedResponseCandidate {
     }
 }
 
+/// Normalized request key identifying one cache primary and optional content
+/// variant.
+///
+/// The method is a cache method group, scheme and authority are normalized (see
+/// `normalize_authority`), and `content_digest` binds content-dependent variants
+/// without changing the primary index.
 #[derive(Debug, Clone)]
 pub struct CacheRequestKey {
+    /// Cache method group (`GET`, `HEAD`, or an uppercased method).
     pub method: std::sync::Arc<str>,
+    /// Lowercased scheme, defaulting to the caller's scheme for origin-form
+    /// targets.
     pub scheme: std::sync::Arc<str>,
+    /// Normalized authority (lowercased host, default port removed).
     pub authority: std::sync::Arc<str>,
+    /// Origin-form path and query, defaulting to `/`.
     pub path_and_query: std::sync::Arc<str>,
+    /// Optional RFC 10008 content digest binding request-content variants (such
+    /// as QUERY).
     pub content_digest: Option<std::sync::Arc<str>>,
     pub(crate) primary_index_storage_key: std::sync::Arc<OnceLock<std::sync::Arc<str>>>,
 }
@@ -46,10 +59,20 @@ pub struct CacheRequestKey {
 /// }
 /// ```
 pub enum LookupOutcome {
+    /// A usable stored response, fresh or stale within request-permitted bounds,
+    /// with `Age` and `Cache-Status` rendered.
     Hit(Response<Body>),
+    /// A stale response inside its `stale-while-revalidate` window; serve it and
+    /// refresh the variant in the background using the carried state.
     StaleWhileRevalidate(Box<Response<Body>>, RevalidationState),
+    /// No usable stored response was found.
     Miss,
+    /// A stored variant requires origin revalidation before it can be served;
+    /// attach cached validators with `attach_revalidation_headers` and keep the
+    /// state for stale-if-error handling.
     Revalidate(RevalidationState),
+    /// An `only-if-cached` request had no usable stored response and must not
+    /// contact the origin.
     OnlyIfCachedMiss,
 }
 
@@ -84,17 +107,23 @@ pub enum LookupOutcome {
 /// ```
 #[derive(Clone)]
 pub struct RevalidationState {
+    /// Backend holding the stored variant.
     pub backend: Arc<dyn CacheBackend>,
+    /// Effective cache namespace holding the variant.
     pub namespace: String,
+    /// Storage key of the stored variant.
     pub variant_key: String,
     pub(crate) stored_key: CacheRequestKey,
     /// The stored response and request have the same target URI. RFC 9111
     /// scopes validators to the URI that produced the stored response;
     /// No-Vary-Search extends response reuse matching, not validator sourcing.
     pub(crate) same_uri: bool,
+    /// Method group of the request that selected this state.
     pub request_method: Method,
+    /// Parsed request cache directives from the lookup request.
     pub request_directives: RequestDirectives,
     pub(crate) envelope: CachedResponseEnvelope,
+    /// Stored response's `stale-if-error` window in seconds, if present.
     pub stale_if_error_secs: Option<u64>,
     /// Per-runtime background-revalidation registry, carried so the spawned task
     /// can dedupe without a process-global.

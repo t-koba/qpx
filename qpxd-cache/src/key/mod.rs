@@ -25,10 +25,22 @@ thread_local! {
 }
 
 impl CacheRequestKey {
+    /// Builds the cache key for looking up a request, returning `None` when the
+    /// request has no usable authority.
+    ///
+    /// The scheme defaults to `default_scheme` for origin-form targets, the
+    /// authority comes from the absolute target or the first `Host` header and
+    /// is normalized, and the method is reduced to its cache method group.
+    /// Identical consecutive request heads reuse the normalized components.
     pub fn for_lookup<B>(req: &OwnerRequest<B>, default_scheme: &str) -> Result<Option<Self>> {
         Self::for_target(req, default_scheme)
     }
 
+    /// Builds the target cache key used by storage and invalidation, with the
+    /// same normalization and `None` behavior as `for_lookup`.
+    ///
+    /// Callers that already hold only the method, target URI, and first `Host`
+    /// value can pass a reduced request head instead of a full request.
     pub fn for_target<B>(req: &OwnerRequest<B>, default_scheme: &str) -> Result<Option<Self>> {
         let host_name = host_name();
         let host = req.headers().get(&host_name);
@@ -116,10 +128,15 @@ impl CacheRequestKey {
         )
     }
 
+    /// Hex SHA-256 of the primary key components (method group, scheme,
+    /// authority, path, and query). Variants and content digests share this
+    /// primary hash.
     pub fn primary_hash(&self) -> String {
         self.primary_hash_arc().to_string()
     }
 
+    /// Rebuilds this key's absolute target URL, or `None` when the components
+    /// do not form a valid URL.
     pub fn absolute_url(&self) -> Option<Url> {
         Url::parse(
             format!(
@@ -131,6 +148,8 @@ impl CacheRequestKey {
         .ok()
     }
 
+    /// Returns a copy of this key with a different method group, leaving the
+    /// scheme, authority, path and query, and content digest unchanged.
     pub fn with_method_group(&self, method: impl Into<String>) -> Self {
         Self {
             method: Arc::from(method.into()),
@@ -142,6 +161,9 @@ impl CacheRequestKey {
         }
     }
 
+    /// Returns a copy of this key bound to a request content digest, which
+    /// distinguishes content-bound variants (such as QUERY) without changing the
+    /// primary hash or index.
     pub fn with_content_digest(&self, digest: impl Into<String>) -> Self {
         let mut key = self.clone();
         key.content_digest = Some(std::sync::Arc::from(digest.into()));
@@ -224,6 +246,11 @@ pub fn cache_method_group(method: &Method) -> String {
     }
 }
 
+/// Normalizes an authority string for cache keying: trims whitespace, lowercases
+/// the host, removes the scheme's default port, and brackets IPv6 literals.
+///
+/// The scheme only selects the default port (`https` uses 443, anything else
+/// uses 80). Returns `None` when the authority is empty or invalid.
 pub fn normalize_authority(raw: &str, scheme: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {

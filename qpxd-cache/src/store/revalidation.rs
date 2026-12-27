@@ -2,6 +2,16 @@ use super::*;
 use crate::freshness::{Validation, validation};
 use tracing::warn;
 
+/// Refreshes `state` from an origin 304 received at the current time and returns
+/// the response to send to the client.
+///
+/// A validator conflict returns a 502; a replay-only validation replays the
+/// stored response without extending freshness or adopting new validators.
+/// Otherwise the 304 headers refresh the stored metadata, whose publication
+/// waits for complete delivery of the replayed body (or happens immediately for
+/// `HEAD` and unsatisfiable ranges, which stream no body). When the policy is
+/// disabled, targets a different cache control mode, or has no matching
+/// backend, the 304 is returned unchanged.
 pub async fn revalidate_not_modified<B>(
     request: &OwnerRequest<B>,
     policy: &CachePolicyConfig,
@@ -26,11 +36,18 @@ pub async fn revalidate_not_modified<B>(
 
 /// Both age calculation inputs refer to arrival of the upstream 304 head.
 pub struct CacheRevalidationTiming {
+    /// Wall-clock milliseconds when the upstream 304 head arrived.
     pub response_time_ms: u64,
+    /// Whole seconds from request dispatch to that 304 head, used for age
+    /// calculation.
     pub response_delay_secs: u64,
 }
 
-/// Refresh using the recorded upstream head receipt, not the writeback clock.
+/// Refreshes `state` using the recorded upstream 304 head receipt, not the
+/// writeback clock, and returns the replay response for the client.
+///
+/// See `revalidate_not_modified` for the 304 merge, replay-only, and metadata
+/// publication contract.
 pub async fn revalidate_not_modified_at<B>(
     request: &OwnerRequest<B>,
     policy: &CachePolicyConfig,

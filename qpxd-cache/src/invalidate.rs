@@ -14,6 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use url::Url;
 
+/// Invalidates stored responses after an upstream response.
+///
+/// Follows RFC 9111 §4.4: a 2xx or 3xx response to an unsafe method invalidates
+/// cached responses for the target URI, its method groups, and same-authority
+/// `Location` / `Content-Location` targets. With Cache Groups enabled, an
+/// unsafe-method response carrying `Cache-Group-Invalidation` also invalidates
+/// the listed groups. Safe responses and disabled policies are a no-op.
 pub async fn maybe_invalidate(
     request_method: &Method,
     response_status: StatusCode,
@@ -250,6 +257,12 @@ pub(crate) async fn invalidate_variant(
     Ok(retired)
 }
 
+/// Purges every stored response for `key`'s target URI.
+///
+/// Removes the target's variants, bodies, and group memberships across all
+/// method groups sharing its primary key. Returns `true` when an enabled policy
+/// resolved a backend, including when nothing was stored, and `false` when the
+/// policy is disabled or no backend matches.
 pub async fn purge_cache_key(
     key: &CacheRequestKey,
     policy: &CachePolicyConfig,

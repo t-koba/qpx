@@ -1,3 +1,13 @@
+//! RFC 9111 HTTP proxy cache primitives used by `qpxd`.
+//!
+//! `qpxd-cache` owns cache entries, freshness and Vary selection, request
+//! collapse, revalidation, invalidation, opt-in RFC 9875 Cache Groups, and the
+//! memory, disk, Redis, and HTTP storage backends. `qpxd` owns request-path
+//! orchestration, policy integration, and runtime assembly; `qid` owns identity,
+//! sessions, tokens, policy decisions, and audit.
+
+#![warn(missing_docs)]
+
 mod backend_disk;
 mod backend_http;
 mod backend_redis;

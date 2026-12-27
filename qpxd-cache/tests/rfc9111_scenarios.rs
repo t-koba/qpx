@@ -1,3 +1,4 @@
+//! RFC 9111 cache scenarios exercised against the public `qpxd-cache` API.
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bytes::Bytes;

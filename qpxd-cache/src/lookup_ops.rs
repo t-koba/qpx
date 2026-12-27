@@ -81,6 +81,18 @@ fn matches_candidate(
     true
 }
 
+/// Looks up a stored response for `request` without contacting the origin.
+///
+/// A fresh variant, or a stale one the request permits (`max-stale`, or
+/// `only-if-cached` with `stale-while-revalidate`), is returned as a ready
+/// response in `LookupOutcome::Hit`, including a `304` when a client condition
+/// matches. A stale variant inside
+/// `stale-while-revalidate` carries the state needed to queue a background
+/// refresh. Variants that need origin revalidation return
+/// `LookupOutcome::Revalidate` so the caller can attach cached validators and
+/// retain the state for stale-if-error; an `only-if-cached` request cannot
+/// revalidate and returns `LookupOutcome::OnlyIfCachedMiss` instead. Backend
+/// errors are logged and treated as a miss, never as a lookup failure.
 pub async fn lookup(
     request: &OwnerRequest<()>,
     key: &CacheRequestKey,
@@ -477,6 +489,9 @@ pub fn attach_revalidation_headers(
     true
 }
 
+/// Builds the 504 gateway-timeout response for an `only-if-cached` request with
+/// no usable stored response, with a `Cache-Status: qpx; fwd=bypass` header and
+/// `message` as the body.
 pub fn build_only_if_cached_miss_response(message: &str) -> Response<Body> {
     let mut response = Response::new(Body::from(message.to_owned()));
     *response.status_mut() = StatusCode::GATEWAY_TIMEOUT;
@@ -501,6 +516,14 @@ fn request_allows_stale(req: &RequestDirectives, staleness: u64) -> bool {
     }
 }
 
+/// Builds a stale-hit response after an upstream error when the stored response
+/// permits it.
+///
+/// Returns `None` while the entry is still fresh, when response directives
+/// forbid stale reuse, when there is no `stale-if-error` window, when staleness
+/// exceeds that window, or when request directives disallow stale reuse.
+/// Otherwise loads the stored body (or builds a bodyless response for `HEAD`)
+/// as a cache hit.
 pub async fn maybe_build_stale_if_error_response(
     state: &RevalidationState,
 ) -> Option<Response<Body>> {

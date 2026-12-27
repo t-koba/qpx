@@ -12,6 +12,10 @@ use tokio::time::timeout;
 const CACHE_BODY_MEMORY_BYTES: usize = 64 * 1024;
 const CACHE_BODY_FILE_CHUNK_BYTES: usize = 64 * 1024;
 
+/// Streaming handle to a stored cache body, pairing the body with its expected
+/// length and the backend producer's completion signal.
+///
+/// Backends return this from `CacheBackend::get_object_stream`.
 #[derive(Debug)]
 pub struct CachedBodyStream {
     pub(crate) len: u64,
@@ -49,9 +53,12 @@ impl CachedBodyStream {
     }
 }
 
+/// Cached response body storage representation.
 #[derive(Debug, Clone)]
 pub enum CachedBody {
+    /// Body bytes held in memory.
     Memory(Bytes),
+    /// Body spooled to a temporary file and shared lazily through `Arc`.
     File(Arc<CachedBodyFile>),
 }
 

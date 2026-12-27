@@ -49,18 +49,41 @@ pub use self::revalidation::{
 };
 use self::writeback::{CACHE_WRITEBACK_MIRROR_CHANNEL_CAPACITY, CacheWriteback};
 
+/// Timing and request-collapse inputs for one cache writeback.
 pub struct CacheStoreTiming {
+    /// Whole seconds from request dispatch to arrival of the upstream response
+    /// head, used for RFC 9111 age calculation. Must end at the same head as the
+    /// response receipt time.
     pub response_delay_secs: u64,
+    /// Maximum time to wait for each body read while the writeback consumes the
+    /// mirrored response body.
     pub body_read_timeout: Duration,
+    /// Request-collapse leader guard held until the writeback completes or is
+    /// dropped, waking waiting followers; `None` when this request does not lead
+    /// a collapse group.
     pub request_collapse_guard: Option<RequestCollapseGuard>,
 }
 
+/// Inputs for deciding and scheduling one response cache writeback.
 pub struct CacheStoreContext<'a> {
+    /// Per-response timing and request-collapse inputs.
     pub timing: CacheStoreTiming,
+    /// Bounds concurrent background writebacks; when no slot is available the
+    /// response is delivered unstored and the rejection is counted.
     pub writeback_admission: &'a CacheWritebackAdmission,
+    /// Named backends available for the policy's configured backend.
     pub backends: &'a HashMap<String, Arc<dyn CacheBackend>>,
 }
 
+/// Stores a cacheable upstream response without blocking client delivery.
+///
+/// Takes the response after its head arrived at the current time and returns a
+/// response that streams to the client independently. A storable response is
+/// mirrored into a bounded background writeback that holds the request-collapse
+/// guard until publication completes or the writeback drops; backend writeback
+/// failures are logged and never alter the delivered response. Non-storable
+/// responses, disabled policies, unknown backends, and rejected writeback
+/// admission pass through without storing.
 pub async fn maybe_store(
     request: &OwnerRequest<()>,
     key: &CacheRequestKey,

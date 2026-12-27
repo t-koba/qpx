@@ -41,6 +41,8 @@ const REQUEST_COLLAPSE_SHARDS: usize = 64;
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait CommitLease: Send + Sync {
+    /// Releases the backend-enforced publication lease. Calling it twice must be
+    /// harmless, and a dropped lease must still be best-effort releasable.
     async fn release(&self) -> Result<()>;
 
     /// Re-checks that this client still owns the backend-enforced lease.
@@ -361,11 +363,17 @@ impl InFlightLookups {
     }
 }
 
+/// Result of joining the request-collapse group for one cache key.
 pub enum RequestCollapseJoin {
+    /// This caller leads the fill and must hold the guard until the response is
+    /// stored or abandoned; dropping it wakes all followers.
     Leader(RequestCollapseGuard),
+    /// Another caller leads the fill; wait for it and retry the lookup if woken.
     Follower(RequestCollapseWaiter),
 }
 
+/// Leader guard for a request-collapse fill; dropping it removes the group entry
+/// and wakes all followers.
 pub struct RequestCollapseGuard {
     registry: Arc<InFlightLookups>,
     key: Arc<str>,

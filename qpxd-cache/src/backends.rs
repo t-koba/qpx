@@ -4,6 +4,10 @@ use qpx_core::config::CacheBackendConfig;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Builds the configured cache backends keyed by their configured names.
+///
+/// `generated_user_agent` and `http1_max_header_bytes` configure HTTP backends;
+/// an unknown backend kind is rejected.
 pub fn build_backends(
     configs: &[CacheBackendConfig],
     generated_user_agent: Option<&str>,

@@ -122,6 +122,12 @@ pub async fn load_variant_index(
     Ok(parsed)
 }
 
+/// Returns the effective storage namespace for a cache policy.
+///
+/// Uses the policy's trimmed non-empty `namespace`, otherwise `fallback`, and
+/// appends internal generation markers for enabled Cache Groups, targeted
+/// `CDN-Cache-Control` mode, and the current cache-control capture semantics, so
+/// incompatible entries never share a namespace.
 pub fn cache_namespace(policy: &CachePolicyConfig, fallback: &str) -> String {
     let namespace = policy
         .namespace
