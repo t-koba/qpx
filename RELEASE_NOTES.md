@@ -1,6 +1,6 @@
 ## HTTP proxying and protocol handling
 
-- HTTP/3 now uses the qpx-owned stack for both listeners and upstreams, including DNS HTTPS/SVCB discovery, cross-host Alt-Svc, and `h3://` health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, and extended CONNECT; optional CONNECT-TCP follows draft-18. Address-pinned subrequests and HTTPS endpoints from configured DNS resolvers remain bound to their selected addresses.
+- HTTP/3 now uses the qpx-owned stack for both listeners and upstreams, including DNS HTTPS/SVCB discovery, cross-host Alt-Svc, and `h3://` health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, and extended CONNECT; optional CONNECT-TCP follows draft-18. Its default 128 KiB field-section cap matches the HTTP/1.1 and HTTP/2 edge header limits. Address-pinned subrequests and HTTPS endpoints from configured DNS resolvers remain bound to their selected addresses.
 - Direct HTTP/3 CONNECT-UDP setup retries another permitted DNS address when creating or connecting its UDP socket fails, within one upstream timeout.
 - HTTP/3 requests avoid an extra scheduled cleanup task when removing per-stream DATAGRAM routing state.
 - HTTP/3 datagrams for requests without datagram semantics reset only that request stream; datagrams after its receive side closes are dropped without disrupting the connection.

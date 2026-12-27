@@ -27,7 +27,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
 use tracing::warn;
 
-const DEFAULT_MAX_FIELD_SECTION_SIZE: u64 = 256 * 1024;
+const DEFAULT_MAX_FIELD_SECTION_SIZE: u64 = qpx_core::config::DEFAULT_HTTP1_MAX_HEADER_BYTES as u64;
 
 /// Extended CONNECT protocol selected for a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub struct Settings {
     pub max_concurrent_uni_streams: usize,
     /// Read timeout.
     pub read_timeout: Duration,
-    /// Maximum field section size.
+    /// Maximum field section size. Defaults to the shared edge header cap.
     pub max_field_section_size: u64,
     /// Maximum frame payload size.
     pub max_frame_payload_bytes: usize,

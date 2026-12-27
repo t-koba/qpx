@@ -1,11 +1,16 @@
 use super::*;
 
 #[test]
-fn h2_header_list_cap_matches_h1_edge_cap() {
+fn h2_and_h3_header_caps_match_h1_edge_cap() {
+    let h1_cap = crate::http::codec::h1_common::MAX_HEADER_BYTES;
     assert_eq!(
-        H2_MAX_HEADER_LIST_SIZE as usize,
-        crate::http::codec::h1_common::MAX_HEADER_BYTES,
+        H2_MAX_HEADER_LIST_SIZE as usize, h1_cap,
         "H2 pre-decode cap must stay aligned with the H1 edge cap",
+    );
+    assert_eq!(
+        qpx_h3::Settings::default().max_field_section_size as usize,
+        h1_cap,
+        "H3 field-section cap must stay aligned with the H1 edge cap",
     );
 }
 
