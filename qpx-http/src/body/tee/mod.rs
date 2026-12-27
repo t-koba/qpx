@@ -7,6 +7,8 @@ use tokio::time::{Duration, timeout};
 #[cfg(test)]
 const MIRROR_BACKPRESSURE_TIMEOUT: Duration = Duration::from_millis(25);
 
+/// Test helper: tees `source` with mirror backpressure governed by
+/// `MIRROR_BACKPRESSURE_TIMEOUT`.
 #[cfg(test)]
 pub fn tee_body(
     source: Body,
@@ -16,6 +18,8 @@ pub fn tee_body(
     tee_body_with_backpressure(source, mirror_limits, capacity, MIRROR_BACKPRESSURE_TIMEOUT)
 }
 
+/// Test helper: tees `source`, timing out a full mirror after
+/// `mirror_backpressure_timeout`.
 #[cfg(test)]
 pub fn tee_body_with_backpressure(
     mut source: Body,
@@ -32,6 +36,8 @@ pub fn tee_body_with_backpressure(
     )
 }
 
+/// Test helper: tees `source` with lossy mirrors (see
+/// [`tee_body_lossy_with_metrics`]).
 #[cfg(test)]
 pub fn tee_body_lossy(
     source: Body,
