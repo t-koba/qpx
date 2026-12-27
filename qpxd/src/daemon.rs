@@ -12,7 +12,7 @@ use std::sync::Arc;
 #[cfg(feature = "tls-rustls")]
 use qpx_core::tls::write_ca_files;
 
-/// Clonable daemon handle that parses CLI commands or runs loaded proxy
+/// Cloneable daemon handle that parses CLI commands or runs loaded proxy
 /// configuration with its HTTP module registry.
 #[derive(Clone)]
 pub struct Daemon {

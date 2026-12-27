@@ -70,7 +70,7 @@ pub(crate) fn tokio_deadline_after(duration: Duration) -> TokioInstant {
 
 pub(crate) use qpx_http::now_millis;
 
-/// Clonable handle to the active proxy state across hot reloads.
+/// Cloneable handle to the active proxy state across hot reloads.
 #[derive(Clone)]
 pub struct Runtime {
     state: Arc<ArcSwap<RuntimeState>>,
