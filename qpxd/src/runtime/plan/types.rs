@@ -141,6 +141,7 @@ pub struct H3ChannelLimits {
     pub max_uni_streams: usize,
     pub allow_connection_migration: bool,
     pub datagram_channel_capacity: usize,
+    pub max_field_section_size: u64,
     pub request_body_drain: H3RequestBodyDrainConfig,
 }
 

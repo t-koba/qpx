@@ -306,6 +306,9 @@ pub struct RuntimeConfig {
     #[serde(default = "default_runtime_http1_max_header_bytes")]
     #[schemars(range(min = 1))]
     pub http1_max_header_bytes: usize,
+    #[serde(default = "default_runtime_h3_max_field_section_size_bytes")]
+    #[schemars(range(min = 1))]
+    pub h3_max_field_section_size_bytes: u64,
     #[serde(default = "default_runtime_http_header_read_timeout_ms")]
     #[schemars(range(min = 1))]
     pub http_header_read_timeout_ms: u64,
@@ -411,6 +414,7 @@ impl Default for RuntimeConfig {
                 default_runtime_h2_initial_connection_window_size_bytes(),
             tls_peek_timeout_ms: default_runtime_tls_peek_timeout_ms(),
             http1_max_header_bytes: default_runtime_http1_max_header_bytes(),
+            h3_max_field_section_size_bytes: default_runtime_h3_max_field_section_size_bytes(),
             http_header_read_timeout_ms: default_runtime_http_header_read_timeout_ms(),
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
             upgrade_drain_deadline_secs: None,

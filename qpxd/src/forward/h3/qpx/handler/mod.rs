@@ -37,6 +37,7 @@ impl qpx_h3::RequestHandler for ForwardQpxHandler {
             max_concurrent_uni_streams: limits.h3.max_uni_streams,
             read_timeout: Duration::from_millis(limits.timeouts.h3_read_timeout_ms),
             datagram_channel_capacity: limits.h3.datagram_channel_capacity,
+            max_field_section_size: limits.h3.max_field_section_size,
             max_connection_duration: limits
                 .timeouts
                 .max_connection_duration_ms

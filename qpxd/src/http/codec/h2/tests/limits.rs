@@ -12,6 +12,11 @@ fn h2_and_h3_header_caps_match_h1_edge_cap() {
         h1_cap,
         "H3 field-section cap must stay aligned with the H1 edge cap",
     );
+    assert_eq!(
+        qpx_core::config::RuntimeConfig::default().h3_max_field_section_size_bytes as usize,
+        h1_cap,
+        "H3 field-section config default must stay aligned with the H1 edge cap",
+    );
 }
 
 #[tokio::test]

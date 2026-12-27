@@ -211,6 +211,11 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.http1_max_header_bytes == 0 {
         return Err(anyhow!("runtime.http1_max_header_bytes must be >= 1"));
     }
+    if runtime.h3_max_field_section_size_bytes == 0 {
+        return Err(anyhow!(
+            "runtime.h3_max_field_section_size_bytes must be >= 1"
+        ));
+    }
     if runtime.http_header_read_timeout_ms == 0 {
         return Err(anyhow!("runtime.http_header_read_timeout_ms must be >= 1"));
     }
