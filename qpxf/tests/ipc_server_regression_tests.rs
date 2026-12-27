@@ -64,6 +64,21 @@ mod regression {
         tokio::task::JoinHandle<()>,
         tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<()>>,
     ) {
+        spawn_qpxf_with_cgi_timeout(root, workers, max_stdin_bytes, input_idle_timeout_ms, 5000)
+            .await
+    }
+
+    async fn spawn_qpxf_with_cgi_timeout(
+        root: &std::path::Path,
+        workers: usize,
+        max_stdin_bytes: usize,
+        input_idle_timeout_ms: u64,
+        cgi_timeout_ms: u64,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        tokio::sync::mpsc::UnboundedReceiver<anyhow::Result<()>>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let cfg_yaml = format!(
@@ -78,14 +93,15 @@ handlers:
     backend:
       type: cgi
       root: "{}"
-      timeout_ms: 5000
+      timeout_ms: {cgi_timeout_ms}
       env_passthrough: []
 "#,
             addr.port(),
             workers,
             max_stdin_bytes,
             input_idle_timeout_ms,
-            root.display()
+            root.display(),
+            cgi_timeout_ms = cgi_timeout_ms
         );
         let cfg: qpxf::config::QpxfConfig = serde_yaml::from_str(&cfg_yaml).unwrap();
         let router = Arc::new(qpxf::router::Router::new(&cfg).unwrap());
@@ -422,7 +438,12 @@ handlers:
             "noisy-duplex.sh",
             &format!("#!/bin/sh\n{noise}\n{headers}\n{noise}\ncat\n"),
         );
-        let (addr, server_task, _) = spawn_qpxf(&tmp, 2, 16 * 1024 * 1024, 2000).await;
+        // Duplex completeness, not executor-timeout enforcement, is the contract
+        // here: the 5s fixture deadline can kill a legitimate 8 MiB transfer on
+        // slow runners, so use the product-default CGI timeout. The per-iteration
+        // 10s wrapper below still bounds a genuine hang.
+        let (addr, server_task, _) =
+            spawn_qpxf_with_cgi_timeout(&tmp, 2, 16 * 1024 * 1024, 2000, 30_000).await;
         let shm_ring_size = 256 * 1024;
         // The 8 MiB payload is 32x larger than each ring and exceeds all 16-chunk queues.
         // Its binary pattern detects missing, duplicated, or reordered bytes across ring and
