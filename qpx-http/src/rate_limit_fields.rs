@@ -10,23 +10,38 @@ use http::HeaderValue;
 const MAX_STRUCTURED_INTEGER: u64 = 999_999_999_999_999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One `RateLimit-Policy` list member describing a service limit.
 pub struct RateLimitPolicyField {
+    /// Policy name, serialized as a Structured Fields String.
     pub name: String,
+    /// Quota available in the window (`q`).
     pub quota: u64,
+    /// Window length in seconds (`w`), at least 1.
     pub window_seconds: u64,
+    /// Optional quota unit (`qu`).
     pub quota_unit: Option<String>,
+    /// Optional partition key emitted as a `pk` byte sequence.
     pub partition_key: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One `RateLimit` list member reporting the current limit state.
 pub struct RateLimitField {
+    /// Policy name this state belongs to.
     pub name: String,
+    /// Remaining quota in the current window (`a`).
     pub remaining: u64,
+    /// Optional seconds until the current window resets (`w`).
     pub reset_seconds: Option<u64>,
+    /// Optional partition key emitted as a `pk` byte sequence.
     pub partition_key: Option<Vec<u8>>,
 }
 
 impl RateLimitPolicyField {
+    /// Serializes the policy as a `RateLimit-Policy` list member.
+    ///
+    /// Rejects a zero window, values beyond the Structured Fields integer
+    /// range, and non-visible-ASCII strings.
     pub fn to_header_value(&self) -> Result<HeaderValue> {
         validate_integer(self.quota, "quota")?;
         validate_integer(self.window_seconds, "window")?;
@@ -48,6 +63,10 @@ impl RateLimitPolicyField {
 }
 
 impl RateLimitField {
+    /// Serializes the state as a `RateLimit` list member.
+    ///
+    /// Rejects values beyond the Structured Fields integer range and
+    /// non-visible-ASCII strings.
     pub fn to_header_value(&self) -> Result<HeaderValue> {
         validate_integer(self.remaining, "remaining quota")?;
         if let Some(reset) = self.reset_seconds {

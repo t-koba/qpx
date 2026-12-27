@@ -11,19 +11,29 @@ use thiserror::Error;
 static PROXY_STATUS: HeaderName = HeaderName::from_static("proxy-status");
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons `Proxy-Status` field handling fails.
 pub enum ProxyStatusError {
     #[error("Proxy-Status is not a valid RFC 9651 List: {0}")]
+    /// An existing field is not a valid RFC 9651 List.
     StructuredField(String),
     #[error("Proxy-Status member must identify a proxy with a String or Token")]
+    /// A list member or parameter target is not a valid proxy identifier.
     InvalidMember,
     #[error("proxy identifier is not a valid RFC 9651 String")]
+    /// Proxy identifier cannot be encoded as a Token or String.
     InvalidProxyIdentifier,
     #[error("Proxy-Status error type is not a valid RFC 9651 Token")]
+    /// The error type is not a valid RFC 9651 Token.
     InvalidErrorType,
     #[error("Proxy-Status cannot be represented as an HTTP field value")]
+    /// Field cannot be represented as an HTTP field value.
     InvalidHeaderValue,
 }
 
+/// Appends `proxy_identifier` as the last member of the `Proxy-Status` list.
+///
+/// Existing members are validated and preserved; a present field is
+/// re-serialized. Rejects invalid existing members or identifiers.
 pub fn append_proxy_status(
     headers: &mut impl OrdinaryHeaderMut,
     proxy_identifier: &str,
@@ -122,6 +132,8 @@ thread_local! {
     };
 }
 
+/// Returns the cached Structured Fields encoding of a proxy identifier, as a
+/// Token when it is a valid token or otherwise as a String.
 pub fn proxy_identifier_value(identifier: &str) -> Result<HeaderValue, ProxyStatusError> {
     CACHED_PROXY_IDENTIFIERS.with_borrow_mut(|cached| {
         if let Some(index) = cached

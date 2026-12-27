@@ -77,10 +77,12 @@ pub(crate) fn check_workspace_lint_posture(root: &Path) -> Result<()> {
             "qpx-auth/src/lib.rs",
             &["#![warn(missing_docs)]", "#![forbid(unsafe_code)]"][..],
         ),
+        ("qpx-core/src/lib.rs", &["#![warn(missing_docs)]"][..]),
         (
             "qpx-h3/src/lib.rs",
             &["#![warn(missing_docs)]", "#![forbid(unsafe_code)]"][..],
         ),
+        ("qpx-http/src/lib.rs", &["#![warn(missing_docs)]"][..]),
         (
             "qpx-observability/src/lib.rs",
             &["#![warn(missing_docs)]"][..],

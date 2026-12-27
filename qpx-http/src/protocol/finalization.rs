@@ -14,7 +14,13 @@ mod sealed {
     impl<B> Response for qpx_core::http_message::Response<B> {}
 }
 
+/// Header map operations required by shared response finalization.
+///
+/// Ordinary field mutation comes from [`OrdinaryHeaderMut`]; `Content-Length`
+/// can only be removed here because its stored values stay private to the
+/// message owner.
 pub trait FinalizationHeaders: sealed::Headers + OrdinaryHeaderMut {
+    /// Removes every `Content-Length` field.
     fn remove_content_length(&mut self);
 }
 
@@ -43,15 +49,25 @@ impl FinalizationHeaders for Headers {
 /// let _: &mut http::HeaderMap = FinalizeResponse::headers_mut(&mut response);
 /// ```
 pub trait FinalizeResponse: sealed::Response {
+    /// Body type that can be reset to an empty value when a body is stripped.
     type Body: Default;
+    /// Header map type for this response.
     type Headers: FinalizationHeaders;
+    /// Returns the response status code.
     fn status(&self) -> StatusCode;
+    /// Returns a mutable reference to the response status code.
     fn status_mut(&mut self) -> &mut StatusCode;
+    /// Returns the response headers.
     fn headers(&self) -> &Self::Headers;
+    /// Returns mutable access to the response headers.
     fn headers_mut(&mut self) -> &mut Self::Headers;
+    /// Returns the response body.
     fn body(&self) -> &Self::Body;
+    /// Returns mutable access to the response body.
     fn body_mut(&mut self) -> &mut Self::Body;
+    /// Returns the response extensions.
     fn extensions(&self) -> &Extensions;
+    /// Returns mutable access to the response extensions.
     fn extensions_mut(&mut self) -> &mut Extensions;
 }
 

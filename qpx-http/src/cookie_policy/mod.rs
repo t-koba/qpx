@@ -1,3 +1,4 @@
+//! RFC 6265 Cookie and Set-Cookie parsing, validation, and security policy enforcement.
 use anyhow::{Result, anyhow};
 #[cfg(test)]
 use http::HeaderMap;
@@ -6,50 +7,85 @@ use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// RFC 6265bis `SameSite` attribute values.
 pub enum SameSite {
+    /// Send the cookie only for same-site requests.
     Strict,
+    /// Send the cookie for same-site requests and top-level cross-site navigations.
     Lax,
+    /// Send the cookie for all requests; requires `Secure`.
     None,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// A `name=value` pair parsed from a `Cookie` request field.
 pub struct CookiePair {
+    /// Cookie name.
     pub name: String,
+    /// Cookie value with surrounding double quotes removed.
     pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Parsed `Set-Cookie` response field.
 pub struct SetCookie {
+    /// Cookie name.
     pub name: String,
+    /// Cookie value without surrounding quotes.
     pub value: String,
+    /// Whether the original cookie value was enclosed in double quotes.
     pub quoted: bool,
+    /// Raw `Expires` attribute value, validated as an HTTP date.
     pub expires: Option<String>,
+    /// `Max-Age` lifetime in seconds.
     pub max_age: Option<i64>,
+    /// Normalized `Domain` attribute (lowercase, leading dot removed).
     pub domain: Option<String>,
+    /// `Path` attribute; validated to begin with `/`.
     pub path: Option<String>,
+    /// Whether the `Secure` attribute is set.
     pub secure: bool,
+    /// Whether the `HttpOnly` attribute is set.
     pub http_only: bool,
+    /// `SameSite` attribute, if present.
     pub same_site: Option<SameSite>,
+    /// Whether the `Partitioned` attribute is set.
     pub partitioned: bool,
+    /// Unrecognized extension attributes, preserved for round-tripping.
     pub extensions: Vec<CookieAttribute>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// An unrecognized `Set-Cookie` attribute preserved verbatim.
 pub struct CookieAttribute {
+    /// Attribute name.
     pub name: String,
+    /// Optional attribute value.
     pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Policy applied to `Set-Cookie` fields before forwarding.
 pub struct CookieSecurityPolicy {
+    /// Add `Secure` to every cookie; requires a secure transport.
     pub require_secure: bool,
+    /// Add `HttpOnly` to every cookie.
     pub require_http_only: bool,
+    /// When set, replaces each cookie's `SameSite` attribute.
     pub same_site: Option<SameSite>,
+    /// Add `Partitioned` (and `Secure`) to every cookie; requires a secure transport.
     pub require_partitioned: bool,
+    /// Maximum accepted length in bytes of one `Set-Cookie` field value.
     pub max_field_bytes: usize,
 }
 
 impl CookieSecurityPolicy {
+    /// Rewrites every `Set-Cookie` field according to this policy, preserving
+    /// field order.
+    ///
+    /// Fails when a Secure or Partitioned requirement is applied on an insecure
+    /// transport, when a field exceeds `max_field_bytes`, or when any field
+    /// fails parsing or re-serialization.
     pub fn apply_response(
         &self,
         headers: &mut impl OrdinaryHeaderMut,
@@ -97,6 +133,11 @@ impl CookieSecurityPolicy {
 }
 
 impl SetCookie {
+    /// Parses a `Set-Cookie` field value.
+    ///
+    /// Rejects duplicate attributes, malformed `Expires`, `Max-Age`, `Domain`,
+    /// `Path` and `SameSite` values, invalid extension attributes, and cookies
+    /// that violate the prefix or `Secure` rules checked by [`Self::validate`].
     pub fn parse(value: &str) -> Result<Self> {
         let mut parts = value.split(';');
         let pair_source = parts.next().unwrap_or_default().trim();
@@ -189,6 +230,9 @@ impl SetCookie {
         Ok(cookie)
     }
 
+    /// Checks cookie name and value syntax, extension attributes, the
+    /// `__Secure-` and `__Host-` prefix rules, and `Secure` requirements for
+    /// `SameSite=None` and `Partitioned`.
     pub fn validate(&self) -> Result<()> {
         validate_cookie_name(&self.name)?;
         validate_cookie_value(&self.value)?;
@@ -214,6 +258,8 @@ impl SetCookie {
         Ok(())
     }
 
+    /// Serializes the cookie back into a `Set-Cookie` field value after
+    /// validating it and its `Expires` attribute.
     pub fn serialize(&self) -> Result<String> {
         self.validate()?;
         let value = if self.quoted {
@@ -285,6 +331,10 @@ fn validate_extension_attribute(name: &str, value: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Parses a `Cookie` request field into pairs; an empty field yields no
+/// pairs.
+///
+/// Rejects pairs without `=`, invalid names, and invalid values.
 pub fn parse_cookie_header(value: &str) -> Result<Vec<CookiePair>> {
     if value.is_empty() {
         return Ok(Vec::new());

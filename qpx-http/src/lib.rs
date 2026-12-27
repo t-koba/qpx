@@ -4,6 +4,8 @@
 //! This crate is grown incrementally as modules with self-contained dependencies
 //! are lifted out of `qpxd`; consumers import them directly from this crate.
 
+#![warn(missing_docs)]
+
 pub mod api_metadata;
 pub mod body;
 pub mod client_cert;

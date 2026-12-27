@@ -1,3 +1,4 @@
+//! Tee a body into a primary stream and lossy mirror streams.
 use crate::body::{Body, Sender};
 use bytes::Bytes;
 #[cfg(test)]
@@ -40,6 +41,12 @@ pub fn tee_body_lossy(
     tee_body_lossy_with_metrics(source, mirror_limits, capacity, None)
 }
 
+/// Tees `source` into a primary body and one mirror per entry of
+/// `mirror_limits` (each entry being an optional byte limit).
+///
+/// Mirrors are lossy: frames are dropped when a mirror is full or exceeds its
+/// limit instead of blocking the primary, and drops are recorded under
+/// `drop_metric_label` when provided.
 pub fn tee_body_lossy_with_metrics(
     mut source: Body,
     mirror_limits: Vec<Option<usize>>,

@@ -6,28 +6,45 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Parsed RFC 6266 `Content-Disposition` field value.
 pub struct ContentDisposition {
+    /// Disposition type in lowercase.
     pub disposition: String,
+    /// Lowercased parameters; extended (`*`) values are decoded and UTF-8
+    /// charset parameters keep their `*` suffix.
     pub parameters: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons `Content-Disposition` parsing or serialization fails.
 pub enum ContentDispositionError {
     #[error("Content-Disposition is not visible ASCII")]
+    /// Field value is not visible ASCII.
     InvalidBytes,
     #[error("Content-Disposition disposition type is invalid")]
+    /// Disposition type is missing or not an HTTP token.
     InvalidDisposition,
     #[error("Content-Disposition parameter is malformed")]
+    /// A parameter is malformed, has an invalid name, or fails quoting.
     InvalidParameter,
     #[error("Content-Disposition contains a duplicate parameter: {0}")]
+    /// The same parameter name occurs more than once.
     DuplicateParameter(String),
     #[error("Content-Disposition extended parameter uses an unsupported charset")]
+    /// An extended parameter uses a charset other than UTF-8.
     UnsupportedCharset,
     #[error("Content-Disposition extended parameter is malformed")]
+    /// An extended parameter lacks a charset/language/value or its
+    /// percent-encoded payload is invalid UTF-8.
     InvalidExtendedValue,
 }
 
 impl ContentDisposition {
+    /// Parses a `Content-Disposition` field, decoding RFC 5987 extended
+    /// parameters.
+    ///
+    /// Rejects non-ASCII values, malformed parameters, duplicate names,
+    /// unsupported extended charsets, and invalid percent-encoded values.
     pub fn parse(value: &HeaderValue) -> Result<Self, ContentDispositionError> {
         let source = value
             .to_str()
@@ -64,6 +81,8 @@ impl ContentDisposition {
         })
     }
 
+    /// Returns the preferred filename, preferring decoded `filename*` over
+    /// `filename`.
     pub fn filename(&self) -> Option<&str> {
         self.parameters
             .get("filename*")
@@ -71,6 +90,9 @@ impl ContentDisposition {
             .map(String::as_str)
     }
 
+    /// Serializes the disposition and parameters, rejecting a non-token
+    /// disposition, invalid or duplicate parameter names, and `*`-suffixed
+    /// parameter names.
     pub fn to_header_value(&self) -> Result<HeaderValue, ContentDispositionError> {
         if !is_http_token(&self.disposition) {
             return Err(ContentDispositionError::InvalidDisposition);

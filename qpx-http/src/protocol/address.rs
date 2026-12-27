@@ -1,9 +1,21 @@
+//! Authority parsing and host/port formatting helpers shared by HTTP protocol code.
 use http::uri::Authority;
 
+/// Parses an authority `host[:port]` into a lowercase host and a port,
+/// falling back to `default_port` when the port is omitted.
+///
+/// IPv6 brackets are removed from the returned host. Rejects userinfo,
+/// absolute-form and path/query/fragment delimiters, bracketed non-IP
+/// literals, missing hosts, and invalid or absent explicit ports.
 pub fn parse_authority_host_port(input: &str, default_port: u16) -> Option<(String, u16)> {
     parse_authority_host_port_with_default(input, Some(default_port))
 }
 
+/// Parses an authority `host[:port]` into a lowercase host and port, using
+/// `default_port` only when the port is omitted.
+///
+/// Rejects the same inputs as [`parse_authority_host_port`]; when `default_port`
+/// is `None`, an explicit port is required.
 pub fn parse_authority_host_port_with_default(
     input: &str,
     default_port: Option<u16>,
@@ -16,6 +28,10 @@ pub fn parse_authority_host_port_with_default(
     Some((host, port))
 }
 
+/// Validates and parses an authority `host[:port]`, returning the original
+/// [`Authority`] and the resolved port (using `default_port` when omitted).
+///
+/// Rejects the same inputs as [`parse_authority_host_port`].
 pub fn parse_authority_with_default_port(
     input: &str,
     default_port: Option<u16>,
@@ -114,6 +130,8 @@ pub(crate) fn has_explicit_port(authority: &str) -> bool {
         .map_or_else(|| authority.contains(':'), |suffix| suffix.starts_with(':'))
 }
 
+/// Formats a host and port as `host:port`, bracketing `host` when it contains a
+/// colon and is not already bracketed.
 pub fn format_authority_host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{}]:{}", host, port)

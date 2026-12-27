@@ -13,6 +13,12 @@ pub fn connection_nominated_header_names(
         .filter_map(|token| HeaderName::from_bytes(token.as_bytes()).ok())
 }
 
+/// Removes hop-by-hop fields and fields nominated by `Connection` from `headers`.
+///
+/// When `preserve_upgrade` is true and `Connection` nominates `upgrade`, the
+/// `Upgrade` field is retained alongside `Connection: upgrade`; otherwise both
+/// are removed. A `Content-Length` nominated by `Connection` is removed through
+/// `FinalizationHeaders::remove_content_length`.
 pub fn sanitize_hop_by_hop_headers(headers: &mut impl FinalizationHeaders, preserve_upgrade: bool) {
     let connection = OrdinaryHeaderName::try_from(CONNECTION).expect("ordinary");
     let upgrade = OrdinaryHeaderName::try_from("upgrade").expect("ordinary");
@@ -118,6 +124,8 @@ fn is_well_known_hop_token(token: &str) -> bool {
         || token.eq_ignore_ascii_case("transfer-encoding")
 }
 
+/// Appends a `Via` field entry (`<version> <proxy_name>`) for `version` when the
+/// value can be represented as an HTTP field value.
 pub fn append_via_for_version(
     headers: &mut impl OrdinaryHeaderMut,
     version: Version,
@@ -128,6 +136,8 @@ pub fn append_via_for_version(
     }
 }
 
+/// Returns the cached `Via` field value for `version` and `proxy_name`, or
+/// `None` when it is not a valid field value.
 pub fn via_header_value(version: Version, proxy_name: &str) -> Option<HeaderValue> {
     CACHED_VIA_VALUES.with_borrow_mut(|cached| {
         if let Some(index) = cached

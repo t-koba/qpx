@@ -6,18 +6,23 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex as StdMutex;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 
+/// Returns `hash(key) % max(shards, 1)` to pick a shard index.
 pub fn modulo<T: Hash + ?Sized>(key: &T, shards: usize) -> usize {
     hash_usize(key) % shards.max(1)
 }
 
+/// Returns `key % max(shards, 1)` as a shard index; a zero shard count yields 0.
 pub fn modulo_u64(key: u64, shards: usize) -> usize {
     (key % shards.max(1) as u64) as usize
 }
 
+/// Returns `hash(key) & mask`; `mask` should be `shards - 1` for a
+/// power-of-two shard count.
 pub fn masked<T: Hash + ?Sized>(key: &T, mask: usize) -> usize {
     hash_usize(key) & mask
 }
 
+/// Creates `max(shards, 1)` standard mutexes, each initialized by `init`.
 pub fn sync_mutex_shards<T>(shards: usize, mut init: impl FnMut() -> T) -> Vec<StdMutex<T>> {
     let shards = shards.max(1);
     (0..shards).map(|_| StdMutex::new(init())).collect()
@@ -28,6 +33,8 @@ fn async_mutex_shards<T>(shards: usize, mut init: impl FnMut() -> T) -> Vec<Asyn
     (0..shards).map(|_| AsyncMutex::new(init())).collect()
 }
 
+/// Map of key-value `HashMap` shards, each guarded by an async mutex and
+/// selected by key hash.
 pub struct AsyncShardMap<K, V> {
     shards: Vec<AsyncMutex<HashMap<K, V>>>,
 }
@@ -36,12 +43,14 @@ impl<K, V> AsyncShardMap<K, V>
 where
     K: Eq + Hash,
 {
+    /// Creates a map with `max(shards, 1)` shards.
     pub fn new(shards: usize) -> Self {
         Self {
             shards: async_mutex_shards(shards, HashMap::new),
         }
     }
 
+    /// Locks and returns the shard containing borrowed key `key`.
     pub async fn lock<Q>(&self, key: &Q) -> AsyncMutexGuard<'_, HashMap<K, V>>
     where
         K: Borrow<Q>,

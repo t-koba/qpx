@@ -1,3 +1,5 @@
+//! Client-side TLS handshake builder over the shared `BoxTlsStream` abstraction,
+//! with rustls and native-tls backends selected by crate features.
 use anyhow::Result;
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use qpx_core::tls::UpstreamCertificateInfo;
@@ -5,10 +7,21 @@ use qpx_core::tls::UpstreamCertificateInfo;
 use qpx_core::tls::extract_upstream_certificate_info;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+/// Object-safe async byte stream usable as a TLS transport.
 pub trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T> IoStream for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
+/// Boxed TLS transport stream.
 pub type BoxTlsStream = Box<dyn IoStream>;
 
+/// Performs a client TLS handshake with ALPN `http/1.1` over `stream` for
+/// `domain`, returning the TLS stream and the peer certificate info.
+///
+/// `verify` controls certificate chain verification and `trust` adds compiled
+/// trust anchors, pins and optional client authentication.
+///
+/// Fails if the handshake fails, the domain is not a valid server name, trust
+/// validation rejects the peer certificate, or no TLS backend feature is
+/// enabled.
 pub async fn connect_client_http1<S>(
     domain: &str,
     stream: S,
@@ -21,6 +34,16 @@ where
     imp::connect_client_http1(domain, stream, verify, trust).await
 }
 
+/// Performs a client TLS handshake offering ALPN `h2` then `http/1.1` over
+/// `stream` for `domain`.
+///
+/// Returns the TLS stream, whether `h2` was negotiated, and the peer
+/// certificate info. `verify` controls chain verification and `trust` adds
+/// compiled trust anchors, pins and optional client authentication.
+///
+/// Fails if the handshake fails, the domain is not a valid server name, trust
+/// validation rejects the peer certificate, or no TLS backend feature is
+/// enabled.
 pub async fn connect_client_h2_h1<S>(
     domain: &str,
     stream: S,
@@ -33,6 +56,15 @@ where
     imp::connect_client_h2_h1(domain, stream, verify, trust).await
 }
 
+/// Performs a client TLS handshake for `domain` with no ALPN and returns the
+/// peer certificate info from the discarded connection.
+///
+/// `verify` controls chain verification and `trust` adds compiled trust
+/// anchors, pins and optional client authentication.
+///
+/// Fails if the handshake fails, the domain is not a valid server name, trust
+/// validation rejects the peer certificate, or no TLS backend feature is
+/// enabled.
 pub async fn preview_client_certificate<S>(
     domain: &str,
     stream: S,

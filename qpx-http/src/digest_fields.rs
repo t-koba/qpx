@@ -1,3 +1,4 @@
+//! RFC 9530 Content-Digest and Repr-Digest field parsing and SHA-256 verification.
 use crate::structured_fields::{BareItem, ListEntry, parse_dictionary_fields};
 use anyhow::{Result, anyhow};
 use base64::Engine;
@@ -6,15 +7,24 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
+/// RFC 9530 `Content-Digest` header name.
 pub static CONTENT_DIGEST: HeaderName = HeaderName::from_static("content-digest");
+/// RFC 9530 `Repr-Digest` header name.
 pub static REPR_DIGEST: HeaderName = HeaderName::from_static("repr-digest");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Parsed digest members keyed by algorithm name.
 pub struct DigestField {
+    /// Digest byte values keyed by algorithm name.
     pub digests: HashMap<String, Vec<u8>>,
 }
 
 impl DigestField {
+    /// Parses the named digest field into a [`DigestField`].
+    ///
+    /// Returns `Ok(None)` when the field is absent; rejects a present but empty
+    /// field, invalid Structured Field dictionaries, non-byte-sequence digest
+    /// members, and digest members with parameters.
     pub fn parse(headers: &HeaderMap, name: &HeaderName) -> Result<Option<Self>> {
         let Some(dictionary) = parse_dictionary_fields(headers, name)
             .map_err(|error| anyhow!("invalid {} Structured Field: {error}", name.as_str()))?
@@ -44,6 +54,8 @@ impl DigestField {
         Ok(Some(Self { digests }))
     }
 
+    /// Verifies the `sha-256` digest member against `representation`; fails
+    /// when the member is missing or does not match.
     pub fn verify_sha256(&self, representation: &[u8]) -> Result<()> {
         let expected = self
             .digests
@@ -57,6 +69,8 @@ impl DigestField {
     }
 }
 
+/// Returns a field value carrying the RFC 9530 `sha-256` structured byte
+/// sequence for `representation`.
 pub fn sha256_header_value(representation: &[u8]) -> Result<HeaderValue> {
     let digest = STANDARD.encode(Sha256::digest(representation));
     HeaderValue::from_str(&format!("sha-256=:{digest}:"))

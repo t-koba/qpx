@@ -1,3 +1,5 @@
+//! HTTP body abstraction: replayable, streaming, limited and file-backed bodies
+//! with trailers and retained transport resources.
 pub mod metrics;
 pub mod spool;
 pub mod tee;
@@ -24,12 +26,14 @@ enum BodyErrorKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Error produced by [`Body`], [`Sender`] and body helper operations.
 pub struct BodyError {
     message: std::sync::Arc<str>,
     kind: BodyErrorKind,
 }
 
 impl BodyError {
+    /// Creates a general body error with `message`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: std::sync::Arc::<str>::from(message.into()),
@@ -37,6 +41,7 @@ impl BodyError {
         }
     }
 
+    /// Creates the error used when a body channel is aborted.
     pub fn aborted() -> Self {
         Self::new("body aborted")
     }
@@ -90,6 +95,11 @@ impl From<ChannelSendError> for BodyError {
     }
 }
 
+/// A response or request body that can be empty, replayed in memory, streamed
+/// through a channel, or wrapped from any [`http_body::Body`].
+///
+/// It can also carry a file extent, trailers, and retained transport
+/// resources until the body is dropped.
 pub struct Body {
     inner: BodyInner,
     file_region: Option<FileRegion>,
@@ -137,18 +147,22 @@ pub struct FileRegion {
 }
 
 impl FileRegion {
+    /// Returns the backing file.
     pub fn file(&self) -> &File {
         self.file.as_ref()
     }
 
+    /// Returns the starting byte offset of the extent.
     pub fn offset(&self) -> u64 {
         self.offset
     }
 
+    /// Returns the extent length in bytes.
     pub fn len(&self) -> u64 {
         self.len
     }
 
+    /// Returns whether the extent is empty.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -181,6 +195,7 @@ struct BodyCloseSignal {
 }
 
 impl Body {
+    /// Creates an empty body with no trailers.
     pub fn empty() -> Self {
         Self {
             inner: BodyInner::Empty,
@@ -194,10 +209,14 @@ impl Body {
         }
     }
 
+    /// Creates a channel-backed body and its [`Sender`] with the default
+    /// capacity of 16 frames.
     pub fn channel() -> (Sender, Self) {
         Self::channel_with_capacity(16)
     }
 
+    /// Creates a channel-backed body and its [`Sender`] with the given frame
+    /// capacity.
     pub fn channel_with_capacity(capacity: usize) -> (Sender, Self) {
         let (sender, body) = Channel::<Bytes, BodyError>::new(capacity);
         let close_signal = Arc::new(BodyCloseSignal {
@@ -221,6 +240,8 @@ impl Body {
         )
     }
 
+    /// Creates a body that replays the given bytes and optional trailers from
+    /// memory.
     pub fn replay(bytes: Bytes, trailers: Option<HeaderMap>) -> Self {
         if bytes.is_empty() && trailers.is_none() {
             return Self::empty();
@@ -240,6 +261,8 @@ impl Body {
         }
     }
 
+    /// Creates a body that replays the given chunks and optional trailers from
+    /// memory, dropping empty chunks.
     pub fn replay_chunks(chunks: Vec<Bytes>, trailers: Option<HeaderMap>) -> Self {
         let remaining_len = chunks.iter().map(|chunk| chunk.len() as u64).sum();
         let chunks = chunks
@@ -265,6 +288,7 @@ impl Body {
         }
     }
 
+    /// Wraps any `http_body::Body` with matching data and error types.
     pub fn wrap<B>(body: B) -> Self
     where
         B: http_body::Body<Data = Bytes, Error = BodyError> + Send + 'static,
@@ -419,6 +443,9 @@ impl Body {
         Some(region)
     }
 
+    /// Wraps the body so reads fail with a limit error once more than
+    /// `max_bytes` of data are produced. Materialized bodies already within the
+    /// limit are returned unchanged.
     pub fn limit_bytes(self, max_bytes: usize) -> Self {
         if max_bytes == usize::MAX || self.materialized_len_within(max_bytes) {
             return self;
@@ -443,6 +470,8 @@ impl Body {
         }
     }
 
+    /// Reads the next data frame. Trailers encountered before further data are
+    /// stored for [`Self::trailers`], and `None` marks the end of data.
     pub async fn data(&mut self) -> Option<Result<Bytes, BodyError>> {
         self.file_region = None;
         if self.pending_trailers.is_some() || self.stream_finished {
@@ -469,6 +498,8 @@ impl Body {
         }
     }
 
+    /// Returns the trailers after the data ends, draining the stream if
+    /// necessary.
     pub async fn trailers(&mut self) -> Result<Option<HeaderMap>, BodyError> {
         self.file_region = None;
         if self.pending_trailers.is_some() {
@@ -688,6 +719,7 @@ impl BodyInner {
 }
 
 #[derive(Debug)]
+/// Writable half of a channel-backed [`Body`].
 pub struct Sender {
     inner: Option<ChannelSender<Bytes, BodyError>>,
     close_signal: Arc<BodyCloseSignal>,
@@ -751,6 +783,7 @@ impl http_body::Body for LimitedBody {
 }
 
 impl Sender {
+    /// Sends a data frame, waiting for channel capacity.
     pub async fn send_data(&mut self, data: Bytes) -> Result<(), BodyError> {
         match self.inner.as_mut() {
             Some(inner) => inner.send_data(data).await.map_err(BodyError::from),
@@ -758,6 +791,8 @@ impl Sender {
         }
     }
 
+    /// Attempts to send a data frame without waiting; fails when the channel is
+    /// full or the sender is closed.
     pub fn try_send_data(&mut self, data: Bytes) -> Result<(), BodyError> {
         match self.inner.as_mut() {
             Some(inner) => inner
@@ -767,6 +802,7 @@ impl Sender {
         }
     }
 
+    /// Sends a trailer frame, waiting for channel capacity.
     pub async fn send_trailers(&mut self, trailers: HeaderMap) -> Result<(), BodyError> {
         match self.inner.as_mut() {
             Some(inner) => inner.send_trailers(trailers).await.map_err(BodyError::from),
@@ -774,6 +810,8 @@ impl Sender {
         }
     }
 
+    /// Attempts to send a trailer frame without waiting; fails when the channel
+    /// is full or the sender is closed.
     pub fn try_send_trailers(&mut self, trailers: HeaderMap) -> Result<(), BodyError> {
         match self.inner.as_mut() {
             Some(inner) => inner
@@ -783,25 +821,31 @@ impl Sender {
         }
     }
 
+    /// Aborts the channel with [`BodyError::aborted`].
     pub fn abort(&mut self) {
         self.abort_with(BodyError::aborted());
     }
 
+    /// Aborts the channel with `error` and closes the sender.
     pub fn abort_with(&mut self, error: BodyError) {
         if let Some(inner) = self.inner.take() {
             inner.abort(error);
         }
     }
 
+    /// Returns whether the receiving [`Body`] has been dropped.
     pub fn is_closed(&self) -> bool {
         self.close_signal.token.is_cancelled()
     }
 
+    /// Resolves when the receiving [`Body`] is dropped.
     pub async fn closed(&self) {
         self.close_signal.token.cancelled().await;
     }
 }
 
+/// Collects an entire body into [`Bytes`], converting its error into
+/// [`BodyError`].
 pub async fn to_bytes<B>(body: B) -> Result<Bytes, BodyError>
 where
     B: http_body::Body<Data = Bytes>,

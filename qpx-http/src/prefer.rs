@@ -6,20 +6,33 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One parsed RFC 7240 preference.
 pub struct Preference {
+    /// Lowercased preference token.
     pub token: String,
+    /// Optional preference value.
     pub value: Option<String>,
+    /// Lowercased preference parameters; valueless parameters map to `None`.
     pub parameters: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons `Prefer` field parsing fails.
 pub enum PreferError {
     #[error("Prefer field contains invalid bytes")]
+    /// Field value is not ASCII.
     InvalidBytes,
     #[error("Prefer field contains a malformed preference")]
+    /// Field contains a malformed or empty preference, a non-token name, or a
+    /// duplicate parameter.
     InvalidPreference,
 }
 
+/// Parses a `Prefer` field into preferences, keeping the first instance of a
+/// duplicate token while still validating later ones.
+///
+/// Rejects non-ASCII input, malformed pairs, empty preferences, non-token
+/// names and duplicate parameters.
 pub fn parse_prefer(value: &HeaderValue) -> Result<Vec<Preference>, PreferError> {
     let source = value.to_str().map_err(|_| PreferError::InvalidBytes)?;
     let mut preferences = Vec::new();

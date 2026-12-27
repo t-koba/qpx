@@ -1,3 +1,4 @@
+//! HTTP request validation, response normalization, and header/field semantics.
 mod hop_by_hop;
 pub use hop_by_hop::*;
 
@@ -51,6 +52,8 @@ impl InterimHeadBudget {
     }
 }
 
+/// Validates that `status` is an HTTP status code in the 100..=599 range,
+/// naming `context` in the error when it is not.
 pub fn validate_http_status_class(status: StatusCode, context: &str) -> anyhow::Result<StatusCode> {
     let code = status.as_u16();
     if !(100..=599).contains(&code) {
@@ -115,6 +118,10 @@ pub fn capsule_protocol_enabled(headers: &HeaderMap) -> bool {
     capsule_protocol_values_enabled(headers.get_all("capsule-protocol").iter())
 }
 
+/// Whether an owner-side request enables Capsule-Protocol (RFC 9297 §3.4).
+///
+/// Applies the same rules as [`capsule_protocol_enabled`]: exactly one field
+/// occurrence parsing as the Structured Field Boolean `true`.
 pub fn request_capsule_protocol_enabled(headers: &Headers) -> bool {
     let name = OrdinaryHeaderName::try_from("capsule-protocol").expect("ordinary");
     capsule_protocol_values_enabled(headers.get_all(&name))
@@ -130,6 +137,10 @@ fn capsule_protocol_values_enabled<'a>(mut values: impl Iterator<Item = &'a Head
     parse_item(value.as_bytes()).is_ok_and(|item| matches!(item.bare_item, BareItem::Boolean(true)))
 }
 
+/// Replaces the `Host` field with the authority of an absolute-form request
+/// target, when the target carries one that encodes as a field value.
+///
+/// Fails only when `Host` cannot be addressed as an ordinary field name.
 pub fn sync_host_header_from_absolute_target(
     headers: &mut Headers,
     target: &http::Uri,
@@ -144,22 +155,39 @@ pub fn sync_host_header_from_absolute_target(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Reasons an incoming request or trailer set fails HTTP validation.
 pub enum RequestValidationError {
+    /// More than one `Host` field was received.
     MultipleHostHeaders,
+    /// The `Host` field is empty after trimming whitespace.
     EmptyHostHeader,
+    /// The `Host` field is not a valid authority.
     InvalidHostHeader,
+    /// The request carries neither a URI authority nor a `Host` field where HTTP requires one.
     MissingHost,
+    /// A CONNECT request has no authority-form target.
     MissingConnectAuthority,
+    /// A CONNECT target is not valid authority-form (or extended CONNECT form).
     InvalidConnectTarget,
+    /// The request target has a form forbidden for the method or version.
     InvalidRequestTarget,
+    /// The `Host` field disagrees with the request URI authority.
     HostAuthorityMismatch,
+    /// A `Content-Length` field is malformed or has conflicting values.
     InvalidContentLength,
+    /// The request contains both `Transfer-Encoding` and `Content-Length`.
     BothTransferEncodingAndContentLength,
+    /// `Transfer-Encoding` is not a valid HTTP/1 coding list ending in a single `chunked`.
     InvalidTransferEncoding,
+    /// An HTTP/1 request combines `Upgrade` with `Content-Length`.
     UpgradeWithContentLength,
+    /// An HTTP/2 or HTTP/3 request contains a connection-specific field.
     InvalidH2H3ConnectionHeader,
+    /// An HTTP/2 or HTTP/3 `TE` field contains anything other than `trailers`.
     InvalidH2H3TeHeader,
+    /// The `Expect` field is empty or contains a token other than `100-continue`.
     InvalidExpectHeader,
+    /// A trailer field name is prohibited in trailers.
     InvalidTrailerField,
 }
 
@@ -194,6 +222,8 @@ impl fmt::Display for RequestValidationError {
 }
 
 impl RequestValidationError {
+    /// Returns the response status for this failure: 417 for a bad `Expect`
+    /// field, 400 otherwise.
     pub fn http_status(&self) -> StatusCode {
         match self {
             Self::InvalidExpectHeader => StatusCode::EXPECTATION_FAILED,
@@ -203,20 +233,27 @@ impl RequestValidationError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// An incoming request that passed validation, carrying its resolved authority.
 pub struct ValidatedIncomingRequest {
     authority: Option<http::uri::Authority>,
 }
 
 impl ValidatedIncomingRequest {
+    /// Returns the resolved request authority, if any.
     pub fn authority(&self) -> Option<&http::uri::Authority> {
         self.authority.as_ref()
     }
 
+    /// Consumes the validated request and returns the resolved authority.
     pub fn into_authority(self) -> Option<http::uri::Authority> {
         self.authority
     }
 }
 
+/// Validates an incoming request and discards the resolved authority.
+///
+/// Equivalent to [`validate_incoming_request_with_metadata`] followed by
+/// dropping its result.
 pub fn validate_incoming_request<B>(req: &OwnerRequest<B>) -> Result<(), RequestValidationError> {
     validate_incoming_request_with_metadata(req).map(|_| ())
 }
@@ -318,6 +355,13 @@ fn parse_host_header(headers: &Headers) -> Result<Option<AuthorityParts>, Reques
     }
 }
 
+/// Validates an incoming request and returns its resolved authority.
+///
+/// Rejects malformed framing (Content-Length, Transfer-Encoding, Upgrade),
+/// invalid `Expect`, connection-specific or misplaced `TE` fields in
+/// HTTP/2–HTTP/3, invalid request targets, and missing or conflicting
+/// `Host`/authority. For HTTP/1 absolute-form requests the target authority
+/// replaces `Host`.
 pub fn validate_incoming_request_with_metadata<B>(
     req: &OwnerRequest<B>,
 ) -> Result<ValidatedIncomingRequest, RequestValidationError> {
@@ -401,6 +445,9 @@ pub fn validate_incoming_request_with_metadata<B>(
     })
 }
 
+/// Rejects trailers containing any field name prohibited in trailers
+/// (hop-by-hop, framing, routing, authentication, request modifiers and
+/// content metadata fields).
 pub fn validate_request_trailers(trailers: &HeaderMap) -> Result<(), RequestValidationError> {
     // RFC 9110 Section 6.5.1: only fields explicitly defined as safe-in-trailers are allowed.
     // As an intermediary, we at least reject known-framing/routing/auth/content-format fields.
@@ -411,6 +458,8 @@ pub fn validate_request_trailers(trailers: &HeaderMap) -> Result<(), RequestVali
     Ok(())
 }
 
+/// Removes prohibited field names from response trailers and returns the
+/// number of field lines removed.
 pub fn sanitize_response_trailers(trailers: &mut HeaderMap) -> usize {
     let mut removed = Vec::new();
     for name in trailers.keys() {
@@ -485,6 +534,9 @@ pub fn is_prohibited_trailer_name(name: &HeaderName) -> bool {
     )
 }
 
+/// Applies RFC 9113 §8.2.2 and RFC 9114 §4.2 constraints for HTTP/2 and
+/// HTTP/3: rejects connection-specific fields and any `TE` value other than
+/// `trailers`. Other protocol versions are accepted unchanged.
 pub fn validate_h2_h3_request_headers(
     version: Version,
     headers: &Headers,
@@ -550,8 +602,12 @@ pub fn response_status_forbids_content_length(status: StatusCode) -> bool {
 /// Outgoing HTTP/3 framing. Only Body counts DATA against the declared
 /// length; a HEAD or 304 length describes a different response (RFC 9110 §8.6).
 pub enum H3ResponseFraming {
+    /// The response streams DATA subject to the declared Content-Length, if any.
     Body(Option<u64>),
+    /// The response sends no DATA but may advertise the representation length
+    /// (HEAD and 304 responses).
     NoBody(Option<u64>),
+    /// A successful CONNECT response tunnelling unbounded DATA.
     Tunnel,
 }
 
@@ -592,6 +648,14 @@ pub fn prepare_h3_response_framing(
     }
 }
 
+/// Normalizes a response for the request method and status, clearing bodies
+/// and body-framing fields that HTTP forbids, and returns whether the response
+/// has no body.
+///
+/// Informational responses (including 101 Switching Protocols) are replaced
+/// with 502 Bad Gateway. Equivalent to
+/// [`normalize_response_for_request_with_options`] with
+/// `allow_switching_protocols = false`.
 pub fn normalize_response_for_request<R: FinalizeResponse>(
     request_method: &Method,
     response: &mut R,
@@ -599,6 +663,13 @@ pub fn normalize_response_for_request<R: FinalizeResponse>(
     normalize_response_for_request_with_options(request_method, response, false)
 }
 
+/// Normalizes a response with an explicit `allow_switching_protocols` policy.
+///
+/// Informational responses that cannot carry a body (every 1xx other than an
+/// allowed 101) are replaced with 502 Bad Gateway and reported as bodyless.
+/// HEAD, 204/205/304, and successful CONNECT responses lose their body;
+/// HEAD and 304 keep `Content-Length` while losing framing fields, while
+/// bodyless statuses that forbid `Content-Length` lose all body headers.
 pub fn normalize_response_for_request_with_options<R: FinalizeResponse>(
     request_method: &Method,
     response: &mut R,
@@ -633,21 +704,27 @@ pub fn normalize_response_for_request_with_options<R: FinalizeResponse>(
     no_body
 }
 
+/// Removes `Content-Length`, `Transfer-Encoding` and `Trailer` fields.
 pub fn strip_message_body_headers(headers: &mut impl FinalizationHeaders) {
     headers.remove_content_length();
     strip_message_body_framing_headers(headers);
 }
 
+/// Removes `Transfer-Encoding` and `Trailer` fields.
 pub fn strip_message_body_framing_headers(headers: &mut impl OrdinaryHeaderMut) {
     headers.ordinary_remove(&OrdinaryHeaderName::try_from(TRANSFER_ENCODING).expect("ordinary"));
     headers.ordinary_remove(&OrdinaryHeaderName::try_from(TRAILER).expect("ordinary"));
 }
 
+/// Sanitizes headers of a buffered 1xx interim response: removes hop-by-hop
+/// fields without preserving `Upgrade`, then strips message body headers.
 pub fn sanitize_interim_response_headers(headers: &mut HeaderMap) {
     sanitize_hop_by_hop_headers(headers, false);
     strip_message_body_headers(headers);
 }
 
+/// Whether `name` is a well-known hop-by-hop field name, including
+/// `Connection`, `Upgrade` and `Trailer`.
 pub fn is_hop_by_hop_header_name(name: &str) -> bool {
     matches!(
         name,
@@ -802,6 +879,8 @@ fn validate_request_body_length_headers(
     Ok(())
 }
 
+/// Validates the `Expect` field: rejects non-ASCII values and every token
+/// other than `100-continue`, including a present field with no tokens.
 pub fn validate_expect_header(headers: &Headers) -> Result<(), RequestValidationError> {
     let expect_name = OrdinaryHeaderName::try_from(EXPECT).expect("Expect is ordinary");
     let mut saw_expect = false;

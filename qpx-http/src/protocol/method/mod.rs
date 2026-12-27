@@ -1,10 +1,13 @@
+//! Registry-backed HTTP method semantics and RFC 6585 precondition helpers.
 use http::Method;
 use qpx_core::http_message::{Headers, OrdinaryHeaderName};
 
 /// Registry-backed HTTP method properties used by intermediary decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MethodSemantics {
+    /// Whether the method is defined as safe (read-only) by HTTP semantics.
     pub safe: bool,
+    /// Whether repeating the method has the same effect as a single request.
     pub idempotent: bool,
     /// Whether a cache key must incorporate the request content and its
     /// representation metadata.

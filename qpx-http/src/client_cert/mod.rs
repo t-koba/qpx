@@ -91,24 +91,51 @@ impl ClientCertLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ClientCertError {
     #[error("a client certificate is required")]
+    /// No certificate was supplied where `Client-Cert` forwarding required one.
     MissingCertificate,
     #[error("certificate is not a valid DER-encoded X.509 certificate")]
+    /// Certificate bytes are not a valid DER-encoded X.509 certificate.
     InvalidCertificate,
     #[error("certificate exceeds the configured limit of {limit} bytes")]
-    CertificateTooLarge { limit: usize },
+    /// Certificate DER exceeds the configured size limit.
+    CertificateTooLarge {
+        /// Configured maximum DER size in bytes.
+        limit: usize,
+    },
     #[error("certificate chain exceeds the configured limit of {limit} certificates")]
-    ChainTooLong { limit: usize },
+    /// The chain contains more certificates than the limit allows.
+    ChainTooLong {
+        /// Configured maximum number of chain certificates.
+        limit: usize,
+    },
     #[error("{field} exceeds the configured limit of {limit} bytes")]
-    FieldTooLarge { field: &'static str, limit: usize },
+    /// An encoded RFC 9440 field exceeds its size limit.
+    FieldTooLarge {
+        /// Name of the RFC 9440 field.
+        field: &'static str,
+        /// Configured maximum encoded field size in bytes.
+        limit: usize,
+    },
     #[error("RFC 9440 fields exceed the configured total limit of {limit} bytes")]
-    TotalFieldsTooLarge { limit: usize },
+    /// Combined encoded certificate fields exceed their total size limit.
+    TotalFieldsTooLarge {
+        /// Configured maximum combined size in bytes.
+        limit: usize,
+    },
     #[error("Client-Cert-Chain must not contain the end-entity certificate")]
+    /// `Client-Cert-Chain` repeats the end-entity certificate.
     DuplicateEndEntity,
     #[error("incoming {field} must be removed or overwritten before forwarding")]
-    InboundHeader { field: &'static str },
+    /// An untrusted inbound RFC 9440 field was not removed or overwritten.
+    InboundHeader {
+        /// Name of the inbound field.
+        field: &'static str,
+    },
     #[error("RFC 9440 limits must be greater than zero")]
+    /// One of the configured RFC 9440 limits is zero.
     InvalidLimits,
     #[error("RFC 9440 field cannot be represented as an HTTP field value")]
+    /// Encoded field cannot be represented as an HTTP field value.
     InvalidHeaderValue,
 }
 

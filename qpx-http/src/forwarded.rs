@@ -5,14 +5,18 @@ use qpx_core::http_token::is_http_token;
 use std::collections::HashSet;
 use thiserror::Error;
 
+/// `Forwarded` header name (RFC 7239).
 pub static FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One comma-separated `Forwarded` element holding ordered name/value parameters.
 pub struct ForwardedElement {
     parameters: Vec<(String, String)>,
 }
 
 impl ForwardedElement {
+    /// Creates an element from parameters, rejecting invalid names, duplicates,
+    /// empty values, and non-ASCII or control characters.
     pub fn new(
         parameters: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self, ForwardedError> {
@@ -21,6 +25,7 @@ impl ForwardedElement {
         Ok(Self { parameters })
     }
 
+    /// Returns the value of the named parameter, compared ASCII case-insensitively.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.parameters
             .iter()
@@ -30,23 +35,36 @@ impl ForwardedElement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons `Forwarded` field parsing or serialization fails.
 pub enum ForwardedError {
     #[error("Forwarded field is not valid ASCII")]
+    /// Field value is not ASCII.
     NonAscii,
     #[error("Forwarded field contains an empty element or parameter")]
+    /// Field, element or parameter is empty.
     Empty,
     #[error("Forwarded parameter name is not an HTTP token: {0}")]
+    /// Parameter name is not an HTTP token.
     InvalidName(String),
     #[error("Forwarded parameter is missing '='")]
+    /// Parameter lacks `=`.
     MissingEquals,
     #[error("Forwarded parameter value is malformed")]
+    /// Parameter value is not a token or a valid quoted-string.
     InvalidValue,
     #[error("Forwarded element repeats parameter {0}")]
+    /// Element repeats a parameter name.
     DuplicateParameter(String),
     #[error("Forwarded field cannot be represented as an HTTP field value")]
+    /// Serialized field cannot be represented as an HTTP field value.
     InvalidHeaderValue,
 }
 
+/// Parses one or more `Forwarded` field values into elements.
+///
+/// Rejects non-ASCII input, empty elements or parameters, names that are not
+/// HTTP tokens, malformed values, duplicate parameters, and unterminated
+/// quoted strings.
 pub fn parse_forwarded<'a>(
     values: impl IntoIterator<Item = &'a HeaderValue>,
 ) -> Result<Vec<ForwardedElement>, ForwardedError> {
@@ -81,6 +99,11 @@ pub fn parse_forwarded<'a>(
     Ok(elements)
 }
 
+/// Serializes elements as one `Forwarded` field value, quoting values that
+/// are not HTTP tokens.
+///
+/// Rejects an empty element list, elements without parameters, invalid names
+/// or values, duplicate parameters, and unrepresentable field values.
 pub fn serialize_forwarded(elements: &[ForwardedElement]) -> Result<HeaderValue, ForwardedError> {
     if elements.is_empty() {
         return Err(ForwardedError::Empty);

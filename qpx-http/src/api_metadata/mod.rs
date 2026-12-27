@@ -12,6 +12,8 @@ static DEPRECATION: HeaderName = HeaderName::from_static("deprecation");
 static SUNSET: HeaderName = HeaderName::from_static("sunset");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One RFC 8288 `Link` value carrying a target URI-reference, relation types
+/// and an optional media type.
 pub struct LinkValue {
     target: String,
     relation: String,
@@ -19,6 +21,8 @@ pub struct LinkValue {
 }
 
 impl LinkValue {
+    /// Creates a link value from a target and RFC 8288 relation-type list,
+    /// validating both.
     pub fn new(
         target: impl Into<String>,
         relation: impl Into<String>,
@@ -32,6 +36,7 @@ impl LinkValue {
         Ok(value)
     }
 
+    /// Sets the optional `type` target attribute, validating it.
     pub fn with_media_type(
         mut self,
         media_type: impl Into<String>,
@@ -69,9 +74,13 @@ impl LinkValue {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Deprecation, Sunset and Link metadata emitted as response fields.
 pub struct ApiMetadata {
+    /// Deprecation time emitted as an RFC 9745 Structured Field Date.
     pub deprecation: Option<SystemTime>,
+    /// Sunset time emitted as an RFC 8594 HTTP-date.
     pub sunset: Option<SystemTime>,
+    /// Link values emitted as RFC 8288 `Link` fields.
     pub links: Vec<LinkValue>,
 }
 
@@ -84,24 +93,36 @@ pub struct PreparedApiMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons API lifecycle metadata cannot be built or applied.
 pub enum ApiMetadataError {
     #[error("API lifecycle date is outside the RFC 9651 integer range")]
+    /// A timestamp lies outside the RFC 9651 integer range.
     DateRange,
     #[error("Sunset must not be earlier than Deprecation")]
+    /// Sunset is earlier than Deprecation.
     SunsetBeforeDeprecation,
     #[error("Link target is invalid")]
+    /// Link target is empty or contains characters outside RFC 3986 URI characters.
     InvalidLinkTarget,
     #[error("Link relation type is invalid")]
+    /// Link relation list is empty or contains invalid relation types.
     InvalidLinkRelation,
     #[error("Link media type is invalid")]
+    /// Link media type is empty or contains control characters.
     InvalidMediaType,
     #[error("API metadata cannot be represented as an HTTP field value")]
+    /// A serialized field cannot be represented as an HTTP field value.
     InvalidHeaderValue,
     #[error("Deprecation is not an RFC 9651 Date item")]
+    /// A `Deprecation` field is not an RFC 9651 Date item.
     InvalidDeprecation,
 }
 
 impl ApiMetadata {
+    /// Validates and pre-serializes the metadata fields.
+    ///
+    /// Rejects Sunset earlier than Deprecation and values that cannot be
+    /// encoded as RFC 9651 dates or HTTP field values.
     pub fn prepare(&self) -> Result<PreparedApiMetadata, ApiMetadataError> {
         if let (Some(deprecation), Some(sunset)) = (self.deprecation, self.sunset)
             && sunset < deprecation
@@ -142,6 +163,7 @@ impl ApiMetadata {
         })
     }
 
+    /// Prepares the metadata and inserts the fields into `headers`.
     pub fn apply(&self, headers: &mut HeaderMap) -> Result<(), ApiMetadataError> {
         self.prepare()?.apply(headers);
         Ok(())
@@ -156,6 +178,8 @@ impl PreparedApiMetadata {
             + self.links.len()
     }
 
+    /// Inserts the pre-serialized fields into `headers`, replacing `Deprecation`
+    /// and `Sunset` and appending each `Link` value.
     pub fn apply(&self, headers: &mut impl OrdinaryHeaderMut) {
         headers.ordinary_reserve(self.field_line_count());
         if let Some(value) = self.deprecation.as_ref()

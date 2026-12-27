@@ -1,5 +1,8 @@
+//! Metric helpers recording body buffering, spooling, cleanup and mirror events.
 use metrics::counter;
 
+/// Records a body-buffering event with the bytes observed and bytes spooled to
+/// disk, labelled by direction and reason.
 pub fn buffering(direction: &'static str, reason: &'static str, bytes: usize, spooled: usize) {
     counter!(
         "qpx_body_buffering_events_total",
@@ -23,6 +26,7 @@ pub fn buffering(direction: &'static str, reason: &'static str, bytes: usize, sp
     }
 }
 
+/// Records a body spooling failure labelled by direction, reason and error.
 pub fn spool_error(direction: &'static str, reason: &'static str, error: &'static str) {
     counter!(
         "qpx_body_spool_errors_total",
@@ -50,6 +54,7 @@ pub fn spool_cleanup_error(direction: &'static str, site: &'static str) {
     .increment(1);
 }
 
+/// Records a dropped body mirror labelled by mirror name and drop reason.
 pub fn mirror_drop(mirror: &'static str, reason: &'static str) {
     counter!(
         "qpx_body_mirror_drops_total",

@@ -9,53 +9,78 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
+/// Magic prefix (`\xffDCB`) of a Brotli dictionary-compressed payload (RFC 9842 §4.1).
 pub const DCB_MAGIC: [u8; 4] = [0xff, 0x44, 0x43, 0x42];
+/// Magic prefix of a Zstandard dictionary-compressed payload (RFC 9842 §4.1).
 pub const DCZ_MAGIC: [u8; 8] = [0x5e, 0x2a, 0x4d, 0x18, 0x20, 0, 0, 0];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Parsed RFC 9842 `Use-As-Dictionary` field.
 pub struct UseAsDictionary {
+    /// URL path pattern from `match`; a single `*` may match a prefix/suffix pair.
     pub match_pattern: String,
+    /// Allowed destinations from `match-dest`; empty matches any destination.
     pub match_destinations: Vec<String>,
+    /// Optional dictionary identifier from `id`.
     pub id: Option<String>,
+    /// Dictionary `type` token; defaults to `raw` when absent.
     pub dictionary_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Reasons compression dictionary fields, cache operations, or encoders are rejected.
 pub enum CompressionDictionaryError {
     #[error("field is not a valid RFC 9651 value: {0}")]
+    /// Field is not a valid RFC 9651 Structured Field.
     StructuredField(String),
     #[error("Use-As-Dictionary requires a String match member")]
+    /// `Use-As-Dictionary` lacks a String `match` member.
     MissingMatch,
     #[error("Use-As-Dictionary contains an invalid member type")]
+    /// A dictionary member has the wrong Structured Field type.
     InvalidMember,
     #[error("dictionary id exceeds 1024 characters")]
+    /// Dictionary identifier exceeds 1024 characters.
     IdentifierTooLong,
     #[error("Available-Dictionary must contain one SHA-256 byte sequence")]
+    /// `Available-Dictionary` is not a single 32-byte byte sequence.
     InvalidAvailableDictionary,
     #[error("dictionary compression failed: {0}")]
+    /// Compression using the dictionary failed.
     Compression(String),
     #[error("compression dictionaries require secure same-origin URLs")]
+    /// Dictionary or request URL is not HTTPS or not same-origin.
     InsecureOrCrossOrigin,
     #[error("compression dictionary freshness must be greater than zero")]
+    /// Freshness duration is zero.
     InvalidFreshness,
     #[error("compression dictionary exceeds the configured cache size")]
+    /// Dictionary body exceeds the byte limit, or a cache limit is zero.
     DictionaryTooLarge,
     #[error("compression dictionary cache lock is poisoned")]
+    /// Cache lock is poisoned.
     CachePoisoned,
 }
 
 #[derive(Debug, Clone)]
+/// A compression dictionary cached for RFC 9842 dictionary compression.
 pub struct CachedDictionary {
+    /// HTTPS URL the dictionary was fetched from.
     pub source_url: Url,
+    /// SHA-256 hash identifying the dictionary.
     pub hash: [u8; 32],
+    /// Optional dictionary identifier from the `Use-As-Dictionary` policy.
     pub id: Option<String>,
+    /// Raw dictionary bytes.
     pub body: Vec<u8>,
+    /// Parsed `Use-As-Dictionary` policy governing use of the dictionary.
     pub policy: UseAsDictionary,
     expires_at: Instant,
     inserted_at: Instant,
 }
 
 #[derive(Debug)]
+/// Bounded, time-limited cache of compression dictionaries keyed by SHA-256 hash.
 pub struct CompressionDictionaryCache {
     maximum_entries: usize,
     maximum_dictionary_bytes: usize,
@@ -63,6 +88,8 @@ pub struct CompressionDictionaryCache {
 }
 
 impl CompressionDictionaryCache {
+    /// Creates an empty cache; rejects zero entry or byte limits with
+    /// [`CompressionDictionaryError::DictionaryTooLarge`].
     pub fn new(
         maximum_entries: usize,
         maximum_dictionary_bytes: usize,
@@ -77,6 +104,11 @@ impl CompressionDictionaryCache {
         })
     }
 
+    /// Stores a dictionary body after checking HTTPS same-origin, nonzero
+    /// freshness, and the byte limit.
+    ///
+    /// Expired entries are dropped and the oldest entry is evicted when the
+    /// cache is full and the hash is new. Returns the dictionary SHA-256 hash.
     pub fn insert(
         &self,
         request_url: &Url,
@@ -121,6 +153,11 @@ impl CompressionDictionaryCache {
         Ok(hash)
     }
 
+    /// Looks up a dictionary by hash for a request URL, matching the stored id,
+    /// destination and path pattern after dropping expired entries.
+    ///
+    /// Returns `None` when the entry is absent, expired, or does not match;
+    /// errors on insecure or cross-origin URLs and poisoned locks.
     pub fn lookup(
         &self,
         request_url: &Url,
@@ -173,6 +210,11 @@ fn path_pattern_matches(pattern: &str, path: &str) -> bool {
     }
 }
 
+/// Parses a `Use-As-Dictionary` dictionary.
+///
+/// Rejects invalid Structured Field values, a missing or non-String `match`,
+/// a non-inner-list `match-dest`, non-String destinations, a non-Token `type`,
+/// and identifiers longer than 1024 characters.
 pub fn parse_use_as_dictionary(
     value: &[u8],
 ) -> Result<UseAsDictionary, CompressionDictionaryError> {
@@ -215,6 +257,8 @@ pub fn parse_use_as_dictionary(
     })
 }
 
+/// Parses an `Available-Dictionary` item and returns its 32-byte SHA-256
+/// value; rejects non-byte-sequence items and other lengths.
 pub fn parse_available_dictionary(value: &[u8]) -> Result<[u8; 32], CompressionDictionaryError> {
     let item = parse_item(value)
         .map_err(|error| CompressionDictionaryError::StructuredField(error.to_string()))?;
@@ -226,6 +270,8 @@ pub fn parse_available_dictionary(value: &[u8]) -> Result<[u8; 32], CompressionD
         .map_err(|_| CompressionDictionaryError::InvalidAvailableDictionary)
 }
 
+/// Parses a `Dictionary-ID` String item; rejects non-String items and
+/// identifiers longer than 1024 characters.
 pub fn parse_dictionary_id(value: &[u8]) -> Result<String, CompressionDictionaryError> {
     let item = parse_item(value)
         .map_err(|error| CompressionDictionaryError::StructuredField(error.to_string()))?;
@@ -238,6 +284,8 @@ pub fn parse_dictionary_id(value: &[u8]) -> Result<String, CompressionDictionary
     Ok(value.as_str().to_owned())
 }
 
+/// Compresses `content` with Zstandard using `dictionary` as a raw prefix and
+/// prefixes the result with [`DCZ_MAGIC`] and the dictionary SHA-256.
 pub fn encode_dcz(
     content: &[u8],
     dictionary: &[u8],
@@ -258,6 +306,8 @@ pub fn encode_dcz(
     Ok(encoded)
 }
 
+/// Compresses `content` with Brotli using `dictionary`, prefixing the result
+/// with [`DCB_MAGIC`] and the dictionary SHA-256; rejects quality above 11.
 pub fn encode_dcb(
     content: &[u8],
     dictionary: &[u8],
