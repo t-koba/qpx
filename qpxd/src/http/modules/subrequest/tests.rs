@@ -87,7 +87,7 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
         "100::1".parse().unwrap()
     )));
     assert!(redirect_ip_is_private(IpAddr::V6(
-        "2001:1::1".parse().unwrap()
+        "2001:2::1".parse().unwrap()
     )));
     assert!(redirect_ip_is_private(IpAddr::V6(
         "2002:0a00:0001::1".parse().unwrap()
@@ -101,6 +101,43 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
     assert!(!redirect_ip_is_private(IpAddr::V4(Ipv4Addr::new(
         8, 8, 8, 8
     ))));
+}
+
+#[test]
+fn private_redirect_detection_allows_global_ietf_ipv6_allocations() {
+    for address in [
+        "2001:1::1",
+        "2001:1::2",
+        "2001:1::3",
+        "2001:3::1",
+        "2001:4:112::1",
+        "2001:20::1",
+        "2001:2f:ffff::1",
+        "2001:30::1",
+        "2001:3f:ffff::1",
+    ] {
+        assert!(
+            !redirect_ip_is_private(IpAddr::V6(address.parse().unwrap())),
+            "{address} is globally reachable"
+        );
+    }
+}
+
+#[test]
+fn private_redirect_detection_keeps_unallocated_ietf_ipv6_neighbors_blocked() {
+    for address in [
+        "2001:1::4",
+        "2001:2::1",
+        "2001:4:111::1",
+        "2001:4:113::1",
+        "2001:10::1",
+        "2001:40::1",
+    ] {
+        assert!(
+            redirect_ip_is_private(IpAddr::V6(address.parse().unwrap())),
+            "{address} is not a globally reachable allocation"
+        );
+    }
 }
 
 #[tokio::test]

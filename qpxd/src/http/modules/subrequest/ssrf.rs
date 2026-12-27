@@ -121,7 +121,25 @@ fn ipv6_is_non_global_for_subrequest(ip: Ipv6Addr) -> bool {
 fn ipv6_is_special_purpose_global_unicast(segments: [u16; 8]) -> bool {
     let discard_only_100_64 =
         segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0;
-    let ietf_protocol_assignment_2001_23 = segments[0] == 0x2001 && segments[1] <= 0x01ff;
+    let ietf_protocol_assignment_2001_23 = segments[0] == 0x2001
+        && segments[1] <= 0x01ff
+        && !ipv6_is_globally_reachable_ietf_assignment(segments);
     let six_to_four_2002_16 = segments[0] == 0x2002;
     discard_only_100_64 || ietf_protocol_assignment_2001_23 || six_to_four_2002_16
+}
+
+fn ipv6_is_globally_reachable_ietf_assignment(segments: [u16; 8]) -> bool {
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth] = segments;
+    first == 0x2001
+        && ((second == 0x0001
+            && third == 0
+            && fourth == 0
+            && fifth == 0
+            && sixth == 0
+            && seventh == 0
+            && matches!(eighth, 1..=3))
+            || second == 0x0003
+            || (second == 0x0004 && third == 0x0112)
+            || (second & 0xfff0) == 0x0020
+            || (second & 0xfff0) == 0x0030)
 }
