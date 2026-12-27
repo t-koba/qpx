@@ -112,6 +112,8 @@ fn ipv6_is_non_global_for_subrequest(ip: Ipv6Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // RFC 9637 reserves 3fff::/20 for IPv6 documentation.
+        || (segments[0] == 0x3fff && segments[1] < 0x1000)
         || (segments[0] & 0xe000) != 0x2000
         || ipv6_is_special_purpose_global_unicast(segments)
 }

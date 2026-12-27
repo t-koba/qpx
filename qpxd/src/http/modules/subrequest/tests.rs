@@ -60,6 +60,15 @@ fn private_redirect_detection_rejects_non_global_special_ranges() {
         "2001:db8::1".parse().unwrap()
     )));
     assert!(redirect_ip_is_private(IpAddr::V6(
+        "3fff::1".parse().unwrap()
+    )));
+    assert!(redirect_ip_is_private(IpAddr::V6(
+        "3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap()
+    )));
+    assert!(!redirect_ip_is_private(IpAddr::V6(
+        "3fff:1000::1".parse().unwrap()
+    )));
+    assert!(redirect_ip_is_private(IpAddr::V6(
         "100::1".parse().unwrap()
     )));
     assert!(redirect_ip_is_private(IpAddr::V6(
