@@ -159,6 +159,49 @@ impl RequestHandler for ConnectUdpEchoHandler {
     }
 }
 
+#[derive(Clone, Default)]
+struct TunnelDataEchoHandler;
+
+impl RequestHandler for TunnelDataEchoHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            enable_extended_connect: true,
+            // Deliberately tiny: established tunnel DATA must not be charged
+            // against the ordinary request-body limit.
+            max_request_body_bytes: 4,
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        _stream: RequestStream,
+    ) -> H3Result<()> {
+        Err(anyhow!("unexpected request").into())
+    }
+
+    async fn handle_connect_stream(
+        &self,
+        _req_head: qpx_core::http_message::Request<()>,
+        mut req_stream: RequestStream,
+        _conn: ConnectionInfo,
+        _protocol: Protocol,
+        _datagrams: Option<StreamDatagrams>,
+    ) -> H3Result<()> {
+        req_stream.send_response_head(&ok_head(false)).await?;
+        while let Some(chunk) = timeout(TEST_TIMEOUT, req_stream.recv_data())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for tunnel data"))??
+        {
+            req_stream.send_data(chunk).await?;
+        }
+        req_stream.finish().await
+    }
+}
+
 #[derive(Clone)]
 struct DynamicHeaderHandler {
     seen: Arc<Mutex<Option<oneshot::Sender<String>>>>,

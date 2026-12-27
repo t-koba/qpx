@@ -370,6 +370,13 @@ impl RequestRecvStream {
     }
 
     fn enforce_received_data_frame_len(&mut self, len: usize) -> Result<()> {
+        // Once a CONNECT tunnel is established, DATA frames carry tunnel
+        // traffic rather than HTTP content, so neither the cumulative
+        // request-body cap nor a declared Content-Length applies to them.
+        // Frame-size bounds and tunnel frame sequencing still do.
+        if self.tunnel.active() {
+            return Ok(());
+        }
         let direction = self.message_name();
         super::enforce_body_frame(
             self.max_request_body_bytes,
@@ -389,6 +396,11 @@ impl RequestRecvStream {
     }
 
     fn enforce_received_content_length_complete(&self) -> Result<()> {
+        // Established tunnel DATA was not charged above, so there is no
+        // HTTP Content-Length left to complete at FIN.
+        if self.tunnel.active() {
+            return Ok(());
+        }
         super::enforce_body_content_length_complete(
             self.declared_body_bytes,
             self.received_body_bytes,

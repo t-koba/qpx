@@ -211,3 +211,47 @@ async fn connect_udp_relays_capsules_and_datagrams() -> Result<()> {
     let _ = server_task.await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn established_connect_tunnel_data_ignores_request_body_limit() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(TunnelDataEchoHandler).await?;
+    let (client_endpoint, connection) = connect_client(addr, client_config).await?;
+    let request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri("https://localhost/test")
+        .body(())?;
+    let mut stream = qpx_h3::open_extended_connect_stream(
+        client_endpoint,
+        connection,
+        request,
+        Some(Protocol::Other("websocket".to_string())),
+        Settings {
+            enable_extended_connect: true,
+            read_timeout: TEST_TIMEOUT,
+            ..Default::default()
+        },
+        TEST_TIMEOUT,
+    )
+    .await?;
+    assert_eq!(stream.response.status(), http::StatusCode::OK);
+
+    // Each chunk is within the server's 4-byte request-body cap, but their
+    // cumulative 9 bytes exceed it. As established tunnel traffic they must
+    // still be relayed rather than cut off.
+    for chunk in [b"abc".as_slice(), b"def", b"ghi"] {
+        stream
+            .request_stream
+            .send_data(Bytes::copy_from_slice(chunk))
+            .await?;
+        let echoed = timeout(TEST_TIMEOUT, stream.request_stream.recv_data())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for tunnel echo"))??
+            .ok_or_else(|| anyhow!("missing tunnel echo"))?;
+        assert_eq!(echoed.as_ref(), chunk);
+    }
+
+    shutdown_extended_stream(stream).await?;
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
