@@ -7,23 +7,14 @@ use qpx_core::config::{
 };
 use std::sync::Arc;
 
-#[derive(Default)]
-struct ReverseTestOptions {
-    enforce_sni_host_match: bool,
-    guard_json_body: bool,
-}
-
-fn build_reloadable_reverse_with_filter(
-    connection_filter: Vec<RuleConfig>,
-    options: ReverseTestOptions,
-) -> ReloadableReverse {
+fn build_reloadable_reverse_with_filter(connection_filter: Vec<RuleConfig>) -> ReloadableReverse {
     let reverse_cfg = ReverseEdgeConfig {
         name: "test".to_string(),
         listen: "127.0.0.1:0".to_string(),
         tls: None,
         http3: None,
         xdp: None,
-        enforce_sni_host_match: options.enforce_sni_host_match,
+        enforce_sni_host_match: false,
         sni_host_exceptions: Vec::new(),
         policy_context: None,
         connection_filter,
@@ -55,39 +46,19 @@ fn build_reloadable_reverse_with_filter(
             affinity: None,
             policy_context: None,
             http: None,
-            http_guard_profile: options.guard_json_body.then(|| "json-body".to_string()),
+            http_guard_profile: None,
             destination_resolution: None,
             resilience: None,
             http_modules: Vec::new(),
             streaming: None,
             grpc: None,
             sse: None,
-            streaming_requirement: options
-                .guard_json_body
-                .then_some(qpx_core::config::StreamingRequirement::Preferred),
+            streaming_requirement: None,
         }],
         tls_passthrough_routes: Vec::new(),
     };
     let config = Config {
         security: qpx_core::config::SecurityConfig::default(),
-        http: qpx_core::config::HttpGlobalConfig {
-            guard_profiles: if options.guard_json_body {
-                vec![qpx_core::config::HttpGuardProfileConfig {
-                    name: "json-body".to_string(),
-                    normalize: Default::default(),
-                    protocol_safety: Default::default(),
-                    limits: Default::default(),
-                    json: qpx_core::config::HttpGuardJsonConfig {
-                        max_depth: Some(4),
-                        ..Default::default()
-                    },
-                    multipart: Default::default(),
-                }]
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
-        },
         edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
         ..Config::default()
     };
@@ -102,26 +73,23 @@ fn build_reloadable_reverse_with_filter(
 
 #[tokio::test]
 async fn reverse_quic_connection_filter_matches_client_hello_metadata() {
-    let reverse = build_reloadable_reverse_with_filter(
-        vec![RuleConfig {
-            name: "block-quic".to_string(),
-            r#match: Some(MatchConfig {
-                sni: vec!["blocked.example".to_string()],
-                alpn: vec!["h3".to_string()],
-                tls_version: vec!["tls1.3".to_string()],
-                ..Default::default()
-            }),
-            auth: None,
-            action: Some(ActionConfig {
-                kind: ActionKind::Block,
-                upstream: None,
-                local_response: None,
-            }),
-            headers: None,
-            rate_limit: None,
-        }],
-        ReverseTestOptions::default(),
-    );
+    let reverse = build_reloadable_reverse_with_filter(vec![RuleConfig {
+        name: "block-quic".to_string(),
+        r#match: Some(MatchConfig {
+            sni: vec!["blocked.example".to_string()],
+            alpn: vec!["h3".to_string()],
+            tls_version: vec!["tls1.3".to_string()],
+            ..Default::default()
+        }),
+        auth: None,
+        action: Some(ActionConfig {
+            kind: ActionKind::Block,
+            upstream: None,
+            local_response: None,
+        }),
+        headers: None,
+        rate_limit: None,
+    }]);
     let (packet, _) = client_initial("blocked.example", Some(b"h3"));
     let client_hello = crate::transparent::quic::extract_quic_client_hello_info(packet.as_slice())
         .expect("client hello");

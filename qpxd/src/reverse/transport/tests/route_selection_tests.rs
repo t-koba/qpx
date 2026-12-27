@@ -211,6 +211,111 @@ async fn route_size_match_does_not_buffer_known_length_incremental_request() {
 }
 
 #[tokio::test]
+async fn reverse_guard_route_refuses_incremental_before_body_polling() {
+    let reverse_cfg = ReverseEdgeConfig {
+        name: "test".to_string(),
+        listen: "127.0.0.1:0".to_string(),
+        tls: None,
+        http3: None,
+        xdp: None,
+        enforce_sni_host_match: false,
+        sni_host_exceptions: Vec::new(),
+        policy_context: None,
+        destination_resolution: None,
+        connection_filter: Vec::new(),
+        streaming: None,
+        grpc: None,
+        sse: None,
+        routes: vec![ReverseRouteConfig {
+            name: Some("guarded".to_string()),
+            r#match: MatchConfig::default(),
+            target: qpx_core::config::ReverseRouteTargetConfig::LocalResponse {
+                response: Box::new(LocalResponseConfig {
+                    status: 204,
+                    body: String::new(),
+                    content_type: None,
+                    headers: HashMap::new(),
+                    rpc: None,
+                }),
+            },
+            mirrors: Vec::new(),
+            headers: None,
+            timeout_ms: None,
+            health_check: None,
+            cache: None,
+            capture: None,
+            rate_limit: None,
+            path_rewrite: None,
+            upstream_trust_profile: None,
+            upstream_trust: None,
+            lifecycle: None,
+            affinity: None,
+            policy_context: None,
+            http: None,
+            http_guard_profile: Some("json-body".to_string()),
+            destination_resolution: None,
+            resilience: None,
+            http_modules: Vec::new(),
+            streaming: None,
+            grpc: None,
+            sse: None,
+            streaming_requirement: Some(StreamingRequirement::Preferred),
+        }],
+        tls_passthrough_routes: Vec::new(),
+    };
+    let config = Config {
+        http: qpx_core::config::HttpGlobalConfig {
+            guard_profiles: vec![qpx_core::config::HttpGuardProfileConfig {
+                name: "json-body".to_string(),
+                normalize: Default::default(),
+                protocol_safety: Default::default(),
+                limits: Default::default(),
+                json: qpx_core::config::HttpGuardJsonConfig {
+                    max_depth: Some(4),
+                    ..Default::default()
+                },
+                multipart: Default::default(),
+            }],
+            ..Default::default()
+        },
+        security: qpx_core::config::SecurityConfig::default(),
+        edges: vec![qpx_core::config::EdgeConfig::Reverse(reverse_cfg.clone())],
+        ..Config::default()
+    };
+    let runtime = Runtime::new(config).expect("runtime");
+    let reverse = crate::reverse::ReloadableReverse::new(
+        reverse_cfg,
+        runtime,
+        StdArc::<str>::from("reverse_upstreams_unhealthy"),
+    )
+    .expect("reloadable reverse");
+
+    // The route's JSON guard requires buffering the request body, so an
+    // Incremental: ?1 request must be refused before the body is polled.
+    let polls = StdArc::new(AtomicUsize::new(0));
+    let request = Request::from_http(
+        http::Request::builder()
+            .method(Method::POST)
+            .uri("/upload")
+            .header("host", "reverse.test")
+            .header("content-type", "application/json")
+            .header("incremental", "?1")
+            .version(http::Version::HTTP_11)
+            .body(Body::wrap(PollCountingBody(polls.clone())))
+            .expect("incremental request"),
+    );
+    let (_, response) = handle_request_with_interim(
+        request,
+        reverse,
+        ReverseConnInfo::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345), 80),
+    )
+    .await
+    .expect("guarded incremental response");
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(polls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn selected_body_dependent_route_enforces_route_request_limit_after_observation() {
     let reverse_cfg = ReverseEdgeConfig {
         name: "test".to_string(),
