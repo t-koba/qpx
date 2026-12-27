@@ -307,7 +307,7 @@ pub struct RuntimeConfig {
     #[schemars(range(min = 1))]
     pub http1_max_header_bytes: usize,
     #[serde(default = "default_runtime_h3_max_field_section_size_bytes")]
-    #[schemars(range(min = 1))]
+    #[schemars(range(max = MAX_QUIC_VARINT, min = 1))]
     pub h3_max_field_section_size_bytes: u64,
     #[serde(default = "default_runtime_http_header_read_timeout_ms")]
     #[schemars(range(min = 1))]

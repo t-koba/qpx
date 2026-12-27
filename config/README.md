@@ -330,7 +330,7 @@ cargo build -p qpxd -p qpxf
   decision service and Bearer JWKS fetches (the shared client is floored at
   Hyper's 8 KiB minimum buffer). Bodies and read-ahead bytes after a complete
   block do not count; HTTP/2 and HTTP/3 limits are separate.
-- `runtime.h3_max_field_section_size_bytes` (positive, default `131072` bytes)
+- `runtime.h3_max_field_section_size_bytes` (in `1..=2^62-1`, default `131072` bytes)
   caps each decoded HTTP/3 field section on the listeners. Raising the HTTP/1
   or HTTP/2 header limits does not change it.
 - Buffered upstream informational responses (1xx) together may use one additional

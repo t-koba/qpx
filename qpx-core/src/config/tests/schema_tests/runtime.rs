@@ -173,6 +173,13 @@ fn canonical_schema_runtime_bounds_match_loader() {
             1_u64 << 62,
         ),
         (
+            "h3_max_field_section_size_bytes",
+            0,
+            1,
+            (1_u64 << 62) - 1,
+            1_u64 << 62,
+        ),
+        (
             "h2_initial_stream_window_size_bytes",
             0,
             1,
