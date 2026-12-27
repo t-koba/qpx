@@ -372,7 +372,7 @@ async fn clean_fin_inside_request_frame_closes_with_h3_frame_error() -> Result<(
     // A blocked QPACK section must still notice truncation.
     let mut blocked = Vec::new();
     push_varint(&mut blocked, FRAME_HEADERS);
-    push_varint(&mut blocked, 240 * 1024);
+    push_varint(&mut blocked, 100 * 1024);
     encode_header_prefix(&mut blocked, 1, 1);
     blocked.resize(blocked.len() + 8 * 1024, 0);
 
