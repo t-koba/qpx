@@ -2,12 +2,8 @@
 # `cargo xtask structure` fails on a new or raised occurrence and on a stale count;
 # lower or remove an entry in the same change that removes a site. This file only ratchets down.
 # Format: path<TAB>function<TAB>method<TAB>count
-qpx-auth/src/auth/authenticator.rs	authenticate_proxy	expect	1
-qpx-h3/src/qpack/fields.rs	build_request_uri	expect	1
 qpx-http/src/body/spool.rs	handle	expect	1
 qpx-http/src/body/spool.rs	handle_mut	expect	1
-qpx-http/src/client_cert/mod.rs	client_cert_chain_name	expect	1
-qpx-http/src/client_cert/mod.rs	client_cert_name	expect	1
 qpx-http/src/connect_ip/mod.rs	decode_address	expect	1
 qpx-http/src/protocol/method/mod.rs	has_valid_if_match	expect	1
 qpx-http/src/protocol/method/mod.rs	has_valid_if_unmodified_since	expect	1

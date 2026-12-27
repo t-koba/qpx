@@ -18,13 +18,9 @@ pub static CLIENT_CERT: HeaderName = HeaderName::from_static("client-cert");
 /// RFC 9440 client certificate chain field.
 pub static CLIENT_CERT_CHAIN: HeaderName = HeaderName::from_static("client-cert-chain");
 
-fn client_cert_name() -> OrdinaryHeaderName {
-    OrdinaryHeaderName::try_from(CLIENT_CERT.clone()).expect("client-cert is ordinary")
-}
-
-fn client_cert_chain_name() -> OrdinaryHeaderName {
-    OrdinaryHeaderName::try_from(CLIENT_CERT_CHAIN.clone()).expect("client-cert-chain is ordinary")
-}
+const CLIENT_CERT_NAME: OrdinaryHeaderName = OrdinaryHeaderName::from_static("client-cert");
+const CLIENT_CERT_CHAIN_NAME: OrdinaryHeaderName =
+    OrdinaryHeaderName::from_static("client-cert-chain");
 
 /// Default maximum size of one DER certificate before Structured Fields encoding.
 pub const DEFAULT_MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
@@ -238,11 +234,11 @@ impl ClientCertificateHeaders {
 
     /// Apply the prepared fields after removing all previous occurrences.
     pub fn apply_to(&self, headers: &mut Headers) {
-        headers.remove(&client_cert_name());
-        headers.remove(&client_cert_chain_name());
-        headers.insert(client_cert_name(), self.client_cert.clone());
+        headers.remove(&CLIENT_CERT_NAME);
+        headers.remove(&CLIENT_CERT_CHAIN_NAME);
+        headers.insert(CLIENT_CERT_NAME, self.client_cert.clone());
         if let Some(value) = self.client_cert_chain.as_ref() {
-            headers.insert(client_cert_chain_name(), value.clone());
+            headers.insert(CLIENT_CERT_CHAIN_NAME, value.clone());
         }
     }
 }
@@ -323,12 +319,12 @@ impl ClientCertPolicy {
     ) -> Result<(), ClientCertError> {
         self.limits.validate()?;
         if self.reject_inbound {
-            if headers.contains_key(&client_cert_name()) {
+            if headers.contains_key(&CLIENT_CERT_NAME) {
                 return Err(ClientCertError::InboundHeader {
                     field: "Client-Cert",
                 });
             }
-            if headers.contains_key(&client_cert_chain_name()) {
+            if headers.contains_key(&CLIENT_CERT_CHAIN_NAME) {
                 return Err(ClientCertError::InboundHeader {
                     field: "Client-Cert-Chain",
                 });
@@ -350,8 +346,8 @@ impl ClientCertPolicy {
             None
         };
 
-        headers.remove(&client_cert_name());
-        headers.remove(&client_cert_chain_name());
+        headers.remove(&CLIENT_CERT_NAME);
+        headers.remove(&CLIENT_CERT_CHAIN_NAME);
         if let Some(prepared) = prepared {
             prepared.apply_to(headers);
         }

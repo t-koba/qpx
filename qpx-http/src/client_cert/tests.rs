@@ -44,41 +44,41 @@ fn encodes_rfc9440_certificate_fields() {
 fn policy_is_opt_in_and_sanitizes_untrusted_fields() {
     let (end_entity, _) = certificate_pair();
     let mut headers = Headers::new();
-    headers.insert(client_cert_name(), HeaderValue::from_static(":ZmFrZTo:"));
+    headers.insert(CLIENT_CERT_NAME, HeaderValue::from_static(":ZmFrZTo:"));
     headers.insert(
-        client_cert_chain_name(),
+        CLIENT_CERT_CHAIN_NAME,
         HeaderValue::from_static(":ZmFrZTo:"),
     );
     ClientCertPolicy::default()
         .apply(&mut headers, Some(std::slice::from_ref(&end_entity)))
         .expect("disabled policy sanitizes fields");
-    assert!(!headers.contains_key(&client_cert_name()));
-    assert!(!headers.contains_key(&client_cert_chain_name()));
+    assert!(!headers.contains_key(&CLIENT_CERT_NAME));
+    assert!(!headers.contains_key(&CLIENT_CERT_CHAIN_NAME));
 }
 
 #[test]
 fn enabled_policy_rejects_inbound_field_injection() {
     let (end_entity, _) = certificate_pair();
     let mut headers = Headers::new();
-    headers.insert(client_cert_name(), HeaderValue::from_static(":ZmFrZTo:"));
+    headers.insert(CLIENT_CERT_NAME, HeaderValue::from_static(":ZmFrZTo:"));
     let error = ClientCertPolicy::enabled()
         .apply(&mut headers, Some(std::slice::from_ref(&end_entity)))
         .expect_err("inbound RFC 9440 field must be rejected");
     assert!(matches!(error, ClientCertError::InboundHeader { .. }));
-    assert!(headers.contains_key(&client_cert_name()));
+    assert!(headers.contains_key(&CLIENT_CERT_NAME));
 }
 
 #[test]
 fn policy_removes_fields_when_mtls_was_not_negotiated() {
     let mut headers = Headers::new();
-    headers.insert(client_cert_name(), HeaderValue::from_static(":ZmFrZTo:"));
+    headers.insert(CLIENT_CERT_NAME, HeaderValue::from_static(":ZmFrZTo:"));
     let mut policy = ClientCertPolicy::enabled();
     policy.reject_inbound = false;
     policy
         .apply(&mut headers, None)
         .expect("policy sanitizes request without mTLS");
-    assert!(!headers.contains_key(&client_cert_name()));
-    assert!(!headers.contains_key(&client_cert_chain_name()));
+    assert!(!headers.contains_key(&CLIENT_CERT_NAME));
+    assert!(!headers.contains_key(&CLIENT_CERT_CHAIN_NAME));
 }
 
 #[test]

@@ -9,6 +9,8 @@ use http::{HeaderMap, HeaderValue, Method, Uri};
 use qpx_core::http_message::{Headers, OrdinaryHeaderName, Request};
 use std::sync::Arc;
 
+const HOST_NAME: OrdinaryHeaderName = OrdinaryHeaderName::from_static("host");
+
 enum DecodedFieldName {
     Static(&'static str),
     Shared(Arc<str>),
@@ -356,10 +358,8 @@ pub(super) fn build_request_uri(
     .map_err(|err| anyhow!("{err}"))?;
     // HTTP/3 requires the two field values themselves to match, not merely
     // identify equivalent authorities (for example, host case/default port).
-    if let (Some(pseudo_authority), Some(host)) = (
-        pseudo_authority,
-        headers.get(&OrdinaryHeaderName::try_from(http::header::HOST).expect("ordinary")),
-    ) && host.as_bytes() != pseudo_authority.as_bytes()
+    if let (Some(pseudo_authority), Some(host)) = (pseudo_authority, headers.get(&HOST_NAME))
+        && host.as_bytes() != pseudo_authority.as_bytes()
     {
         return Err(anyhow!("Host field does not match :authority value"));
     }

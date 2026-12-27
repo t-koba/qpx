@@ -16,6 +16,10 @@ use std::net::IpAddr;
 #[cfg(feature = "basic-auth")]
 use tracing::Level;
 
+#[cfg(feature = "basic-auth")]
+const PROXY_AUTHORIZATION_NAME: qpx_core::http_message::OrdinaryHeaderName =
+    qpx_core::http_message::OrdinaryHeaderName::from_static("proxy-authorization");
+
 impl Authenticator {
     /// Builds an authenticator from config and realm.
     pub fn new(config: &AuthConfig, realm: &str) -> AuthResult<Self> {
@@ -88,10 +92,7 @@ impl Authenticator {
         }
 
         let header = headers
-            .get(
-                &qpx_core::http_message::OrdinaryHeaderName::try_from("proxy-authorization")
-                    .expect("static ordinary field"),
-            )
+            .get(&PROXY_AUTHORIZATION_NAME)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("");
         let audit_uri = self.redact_audit_uri(uri);

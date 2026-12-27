@@ -50,11 +50,27 @@ impl TryFrom<&str> for OrdinaryHeaderName {
 }
 
 impl OrdinaryHeaderName {
-    /// Constructs a name from a crate-owned, statically valid ordinary field literal.
+    /// Constructs a name from a statically valid ordinary field literal.
     ///
-    /// The caller must not pass Content-Length. This is crate-private for fixed protocol
-    /// fields whose names are validated at compile time by `HeaderName::from_static`.
-    pub(crate) const fn from_static(name: &'static str) -> Self {
+    /// The literal is validated by `HeaderName::from_static`, and Content-Length is
+    /// rejected in const evaluation, so fixed protocol fields can be named once at
+    /// compile time instead of converting (and expecting) at every use.
+    ///
+    /// ```
+    /// use qpx_core::http_message::OrdinaryHeaderName;
+    /// let name = OrdinaryHeaderName::from_static("x-trace");
+    /// assert_eq!(name.as_str(), "x-trace");
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use qpx_core::http_message::OrdinaryHeaderName;
+    /// const NAME: OrdinaryHeaderName = OrdinaryHeaderName::from_static("Content-Length");
+    /// ```
+    pub const fn from_static(name: &'static str) -> Self {
+        assert!(
+            name.len() != "content-length".len() || !name.eq_ignore_ascii_case("content-length"),
+            "Content-Length is not an ordinary field name"
+        );
         Self(HeaderName::from_static(name))
     }
 
