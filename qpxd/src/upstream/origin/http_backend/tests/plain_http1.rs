@@ -20,6 +20,31 @@ async fn proxy_http_with_interim(
 }
 
 #[test]
+fn proxy_http1_request_regenerates_host_from_selected_origin() -> Result<()> {
+    let request = Request::builder()
+        .method(http::Method::GET)
+        .uri("http://target.test:8443/path?query=1")
+        .header(HOST, "received.test")
+        .body(Body::empty())?;
+    let prepared = prepare_proxy_http1_request(
+        OwnerRequest::from_http(request),
+        "target.test:8443",
+        "qpx-test",
+    )?;
+
+    assert_eq!(
+        prepared.uri().path_and_query().map(|value| value.as_str()),
+        Some("/path?query=1")
+    );
+    let host = OrdinaryHeaderName::try_from(HOST).expect("host is an ordinary field");
+    assert_eq!(
+        prepared.headers().get(&host).map(HeaderValue::as_bytes),
+        Some(b"target.test:8443".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
 fn origin_authority_header_values_are_reused() {
     let first = cached_origin_authority("example.test:8080").expect("first");
     let second = cached_origin_authority("example.test:8080").expect("second");

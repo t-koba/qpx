@@ -21,6 +21,28 @@ fn request_head_parser_marks_empty_path_absolute_form_options() {
 }
 
 #[test]
+fn absolute_form_request_keeps_target_authority_when_host_disagrees() {
+    let parsed = try_parse_http1_request_head(
+        MAX_HEADER_BYTES,
+        b"GET http://target.test/path HTTP/1.1\r\nHost: received.test\r\n\r\n",
+    )
+    .expect("parse")
+    .expect("complete");
+
+    assert_eq!(
+        parsed.uri.authority().map(|authority| authority.as_str()),
+        Some("target.test")
+    );
+    assert_eq!(
+        parsed
+            .headers
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+        Some("received.test")
+    );
+}
+
+#[test]
 fn request_head_parser_rejects_bare_lf_line_endings() {
     // RFC 9112 section 2.2: a recipient may recognize a single LF as a line
     // terminator, but qpx's raw head framing must not accept it: a second

@@ -161,6 +161,9 @@ async fn http11_chunked_and_http10_plain_controls_reach_service() {
         "GET /plain HTTP/1.0\r\n\r\n",
         // Valid HTTP/1.1 without Transfer-Encoding.
         "GET /plain HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
+        // A proxy uses the absolute-form target authority, not this valid but
+        // different received Host field.
+        "GET http://target.test/path HTTP/1.1\r\nHost: received.test\r\nConnection: close\r\n\r\n",
     ] {
         let (service, calls) = CountingService::new();
         let (listener, addr) = bind_loopback().await;
