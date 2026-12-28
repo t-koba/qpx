@@ -192,17 +192,31 @@ async fn qpx_request_content_length_mismatches_abort_body_relay() -> Result<()> 
         let mut control = conn.open_uni().await?;
         control.write_all(&[0x00, 0x04, 0x00]).await?;
 
-        for (overflow, expected_error) in [
+        for (prefix, overflow, expected_error) in [
             (
+                &b""[..],
+                false,
+                "qpx-h3 request Content-Length mismatch: expected 4, got 0",
+            ),
+            (
+                &b"abc"[..],
                 false,
                 "qpx-h3 request Content-Length mismatch: expected 4, got 3",
             ),
-            (true, "qpx-h3 request body exceeds Content-Length"),
+            (
+                &b"abc"[..],
+                true,
+                "qpx-h3 request body exceeds Content-Length",
+            ),
         ] {
             let (mut remote, _response_recv) = open_post(&conn).await?;
-            // DATA frame with an in-range prefix; defer FIN/overrun until the
-            // body consumer confirms that the relay forwarded all three bytes.
-            remote.write_all(b"\x00\x03abc").await?;
+            // QPX passes parsed Content-Length separately to this relay. An empty
+            // prefix models H3 HEADERS+FIN with no DATA.
+            if !prefix.is_empty() {
+                let mut frame = vec![0x00, prefix.len() as u8];
+                frame.extend_from_slice(prefix);
+                remote.write_all(&frame).await?;
+            }
             let local = rx.recv().await.expect("captured QPX request stream");
             let (_response_send, mut local) = local.split();
             let (body_sender, mut body) = Body::channel();
@@ -226,15 +240,16 @@ async fn qpx_request_content_length_mismatches_abort_body_relay() -> Result<()> 
                     }
                 ),
                 async {
-                    assert_eq!(
-                        body.data().await.expect("relayed prefix")?,
-                        b"abc".as_slice()
-                    );
-                    if overflow {
-                        // Leave the send side open so STOP_SENDING is observable.
-                        remote.write_all(b"\x00\x02de").await?;
-                    } else {
+                    if prefix.is_empty() {
                         remote.finish()?;
+                    } else {
+                        assert_eq!(body.data().await.expect("relayed prefix")?, prefix);
+                        if overflow {
+                            // Leave the send side open so STOP_SENDING is observable.
+                            remote.write_all(b"\x00\x02de").await?;
+                        } else {
+                            remote.finish()?;
+                        }
                     }
                     // Neither a clean body EOF nor any part of the overrun
                     // chunk (even the in-range 'd') is an acceptable outcome.
