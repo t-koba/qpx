@@ -149,6 +149,7 @@ class ReleaseArchiveTest(unittest.TestCase):
         alternate_start = preflight.index("\n  release_alternate_feature_preflight:\n", archive_start)
         archive_job = preflight[archive_start:alternate_start]
         self.assertIn("github.event_name == 'workflow_dispatch'", archive_job)
+        self.assertIn("github.event_name != 'release'", archive_job)
         self.assertIn("!startsWith(github.ref, 'refs/tags/')", archive_job)
 
         alternate_end = preflight.index("\n  release_target_preflight_arm64_smoke:", alternate_start)

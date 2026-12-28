@@ -109,7 +109,7 @@ fn ci_acceptance_gate_rejects_missing_required_workflow_commands() {
             "release-preflight.yml must be reusable-only with no workflow_dispatch trigger",
             "release-preflight.yml must expose a toolchain input defaulting to stable",
             "release-preflight.yml must be read-only and must not publish or attest",
-            "release-preflight.yml must only run the target matrix and the native ARM64 smoke",
+            "release-preflight.yml must run the archive matrix, independent alternate-feature matrix, and native ARM64 smoke",
             "release.yml must have a shared tag gate, matrix build, native archive smokes, and publisher",
         ]
     );
@@ -310,13 +310,44 @@ fn preflight_workflow_preserves_shell_only_contracts() {
             &"release-preflight.yml must expose a toolchain input defaulting to stable".to_string()
         )
     );
-    let with_gated_job = preflight.replace(
-        "  release_target_preflight:\n    name:",
-        "  release_target_preflight:\n    if: always()\n    name:",
-    );
+    let archive_condition = "    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/')) }}";
+    let with_gated_job = preflight.replace(archive_condition, "    if: always()");
     assert!(
         preflight_workflow_violations(&with_gated_job)
-            .contains(&"release-preflight.yml neither job may skip or ignore failures".to_string())
+            .contains(&"release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal".to_string())
+    );
+    let without_archive_condition = preflight.replace(&format!("{archive_condition}\n"), "");
+    assert!(
+        preflight_workflow_violations(&without_archive_condition).contains(
+            &"release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal".to_string()
+        )
+    );
+    let alternate_with_skip = preflight.replace(
+        "  release_alternate_feature_preflight:\n    name:",
+        "  release_alternate_feature_preflight:\n    if: false\n    name:",
+    );
+    assert!(
+        preflight_workflow_violations(&alternate_with_skip).contains(
+            &"release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal".to_string()
+        )
+    );
+    let alternate_depends_on_archive = preflight.replace(
+        "  release_alternate_feature_preflight:\n    name:",
+        "  release_alternate_feature_preflight:\n    needs: release_target_preflight\n    name:",
+    );
+    assert!(
+        preflight_workflow_violations(&alternate_depends_on_archive).contains(
+            &"release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal".to_string()
+        )
+    );
+    let alternate_ignores_failure = preflight.replace(
+        "  release_alternate_feature_preflight:\n    name:",
+        "  release_alternate_feature_preflight:\n    continue-on-error: true\n    name:",
+    );
+    assert!(
+        preflight_workflow_violations(&alternate_ignores_failure).contains(
+            &"release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal".to_string()
+        )
     );
     let with_extra_matrix_field = preflight.replace(
         "- target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n            use_cross: true\n            smoke: true",
@@ -332,13 +363,13 @@ fn preflight_workflow_preserves_shell_only_contracts() {
     );
     assert!(
         preflight_workflow_violations(&without_alternate).contains(
-            &"release-preflight.yml must build the alternate qpxd feature variant without warnings"
+            &"release-preflight.yml must build the alternate qpxd feature variant on ARM64 macOS and Windows without warnings"
                 .to_string()
         )
     );
     let with_job_permissions = preflight.replace(
-        "  release_target_preflight:\n    name:",
-        "  release_target_preflight:\n    permissions:\n      contents: write\n    name:",
+        "    name: release preflight (${{ matrix.target }})",
+        "    permissions:\n      contents: write\n    name: release preflight (${{ matrix.target }})",
     );
     assert!(
         preflight_workflow_violations(&with_job_permissions).contains(

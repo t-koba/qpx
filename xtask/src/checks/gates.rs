@@ -665,25 +665,42 @@ pub(crate) fn preflight_workflow_violations(preflight: &str) -> Vec<String> {
         );
     }
     let jobs = block(preflight, "jobs:").unwrap_or_default();
-    let (Some(build), Some(smoke)) = (
+    let (Some(build), Some(alternate), Some(smoke)) = (
         block(jobs, "  release_target_preflight:"),
+        block(jobs, "  release_alternate_feature_preflight:"),
         block(jobs, "  release_target_preflight_arm64_smoke:"),
     ) else {
         violations.push(
-            "release-preflight.yml must only run the target matrix and the native ARM64 smoke"
+            "release-preflight.yml must run the archive matrix, independent alternate-feature matrix, and native ARM64 smoke"
                 .to_string(),
         );
         return violations;
     };
-    if build
+    const ARCHIVE_PREFLIGHT_IF: &str = "    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/')) }}";
+    let build_conditions: Vec<&str> = build
         .lines()
-        .any(|line| line.starts_with("    if:") || line.starts_with("    continue-on-error:"))
-        || smoke
-            .lines()
+        .filter(|line| line.starts_with("    if:"))
+        .collect();
+    let build_condition_is_exact =
+        build_conditions.len() == 1 && build_conditions[0] == ARCHIVE_PREFLIGHT_IF;
+    let other_jobs_skip_or_ignore = [alternate, smoke].iter().any(|job| {
+        job.lines()
             .any(|line| line.starts_with("    if:") || line.starts_with("    continue-on-error:"))
+    });
+    let alternate_depends_on_archives =
+        alternate.lines().any(|line| line.starts_with("    needs:"));
+    let build_ignores_failure = build
+        .lines()
+        .any(|line| line.starts_with("    continue-on-error:"));
+    if !build_condition_is_exact
+        || other_jobs_skip_or_ignore
+        || alternate_depends_on_archives
+        || build_ignores_failure
     {
-        violations
-            .push("release-preflight.yml neither job may skip or ignore failures".to_string());
+        violations.push(
+            "release-preflight.yml may skip archives only on tags/releases; alternate features must always run and failures must remain fatal"
+                .to_string(),
+        );
     }
     const PREFLIGHT_MATRIX: &str = "\
 include:
@@ -772,18 +789,29 @@ include:
                 .to_string(),
         );
     }
-    let alternate = block(
-        build,
+    const ALTERNATE_MATRIX: &str = "\
+include:
+- target: aarch64-apple-darwin
+  os: macos-15
+- target: x86_64-pc-windows-msvc
+  os: windows-2022
+";
+    let alternate_matrix = block(alternate, "      matrix:").unwrap_or_default();
+    let alternate_build = block(
+        alternate,
         "      - name: build alternate qpxd feature variant (no warnings)",
     )
     .unwrap_or_default();
-    if alternate.is_empty()
-        || !alternate.contains("shell: bash")
-        || !alternate.contains("QPXD_SAMPLE_NATIVE_FEATURES: auth-basic")
-        || !alternate.contains("run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features \"${QPXD_SAMPLE_NATIVE_FEATURES}\"")
+    if block_lines(alternate_matrix) != block_lines(ALTERNATE_MATRIX)
+        || !alternate.contains("    runs-on: ${{ matrix.os }}")
+        || alternate_build.is_empty()
+        || !alternate_build.contains("shell: bash")
+        || !alternate_build.contains("RUSTFLAGS: \"-D warnings\"")
+        || !alternate_build.contains("QPXD_SAMPLE_NATIVE_FEATURES: auth-basic")
+        || !alternate_build.contains("run: cargo build -p qpxd --release --locked --target ${{ matrix.target }} --no-default-features --features \"${QPXD_SAMPLE_NATIVE_FEATURES}\"")
     {
         violations.push(
-            "release-preflight.yml must build the alternate qpxd feature variant without warnings"
+            "release-preflight.yml must build the alternate qpxd feature variant on ARM64 macOS and Windows without warnings"
                 .to_string(),
         );
     }
