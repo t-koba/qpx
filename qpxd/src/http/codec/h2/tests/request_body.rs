@@ -155,6 +155,50 @@ async fn h2_request_to_hyper_rejects_content_length_mismatch() {
 }
 
 #[tokio::test]
+async fn h2_empty_request_rejects_nonzero_content_length_before_handler() {
+    let service_calls = Arc::new(AtomicUsize::new(0));
+    let service = qpx_observability::handler_fn({
+        let service_calls = Arc::clone(&service_calls);
+        move |_request: http::Request<Body>| {
+            service_calls.fetch_add(1, Ordering::Relaxed);
+            async move {
+                Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .body(Body::empty())
+                        .map(OwnerResponse::from_http)
+                        .expect("response"),
+                )
+            }
+        }
+    });
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let server = tokio::spawn(crate::http::codec::interim::serve_h2_with_interim(
+        server_io,
+        service,
+        false,
+        H2_BODY_IDLE_TIMEOUT,
+    ));
+    let (mut client, connection) = h2::client::handshake(client_io).await.expect("handshake");
+    let driver = tokio::spawn(connection);
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("https://reverse_edges.test/empty-upload")
+        .header(http::header::CONTENT_LENGTH, "4")
+        .body(())
+        .expect("request");
+    let (response, _) = client.send_request(request, true).expect("send");
+    let err = response
+        .await
+        .expect_err("empty request with nonzero Content-Length must reset");
+    assert!(err.is_reset());
+    assert_eq!(err.reason(), Some(Reason::PROTOCOL_ERROR));
+    assert_eq!(service_calls.load(Ordering::Relaxed), 0);
+
+    server.abort();
+    driver.abort();
+}
+
+#[tokio::test]
 async fn h2_request_body_uses_configured_idle_timeout() {
     timeout(Duration::from_secs(2), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
