@@ -63,7 +63,7 @@ async fn request_body_reader_times_out_idle_content_length() {
     client.write_all(b"abc").await.expect("write partial body");
     let (read_half, write_half) = tokio::io::split(server);
     drop(write_half);
-    let (sender, _body) = Body::channel();
+    let (sender, mut body) = Body::channel();
 
     let err = forward_content_length_request_body(
         read_half,
@@ -75,25 +75,6 @@ async fn request_body_reader_times_out_idle_content_length() {
     .await
     .expect_err("idle body must time out");
     assert!(err.to_string().contains("request body read timed out"));
-}
-
-#[tokio::test]
-async fn content_length_request_body_rejects_eof_after_buffered_prefix() {
-    let (sender, mut body) = Body::channel();
-
-    let err = forward_content_length_request_body(
-        tokio::io::empty(),
-        BytesMut::from(&b"abc"[..]),
-        4,
-        sender,
-        Duration::from_secs(1),
-    )
-    .await
-    .expect_err("EOF before declared length must fail");
-    assert_eq!(
-        err.to_string(),
-        "client request body closed before content-length completed"
-    );
     assert_eq!(
         body.data()
             .await
@@ -101,7 +82,38 @@ async fn content_length_request_body_rejects_eof_after_buffered_prefix() {
             .expect("body data"),
         &b"abc"[..]
     );
-    assert!(body.data().await.is_none());
+    assert!(matches!(body.data().await, Some(Err(_))));
+}
+
+#[tokio::test]
+async fn content_length_request_body_reports_error_after_early_eof() {
+    for prefix in [&b""[..], &b"abc"[..]] {
+        let (sender, mut body) = Body::channel();
+
+        let err = forward_content_length_request_body(
+            tokio::io::empty(),
+            BytesMut::from(prefix),
+            4,
+            sender,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("EOF before declared length must fail");
+        assert_eq!(
+            err.to_string(),
+            "client request body closed before content-length completed"
+        );
+        if !prefix.is_empty() {
+            assert_eq!(
+                body.data()
+                    .await
+                    .expect("buffered prefix")
+                    .expect("body data"),
+                prefix
+            );
+        }
+        assert!(matches!(body.data().await, Some(Err(_))));
+    }
 }
 
 #[tokio::test]

@@ -13,10 +13,34 @@ use tokio::time::Duration;
 const READ_BUF_SIZE: usize = 16 * 1024;
 
 pub(crate) async fn forward_content_length_request_body<R>(
+    read_half: R,
+    read_buf: BytesMut,
+    remaining: u64,
+    mut sender: Sender,
+    read_timeout: Duration,
+) -> Result<(R, BytesMut)>
+where
+    R: AsyncRead + Unpin,
+{
+    let result = forward_content_length_request_body_inner(
+        read_half,
+        read_buf,
+        remaining,
+        &mut sender,
+        read_timeout,
+    )
+    .await;
+    if result.is_err() {
+        sender.abort();
+    }
+    result
+}
+
+async fn forward_content_length_request_body_inner<R>(
     mut read_half: R,
     mut read_buf: BytesMut,
     mut remaining: u64,
-    mut sender: Sender,
+    sender: &mut Sender,
     read_timeout: Duration,
 ) -> Result<(R, BytesMut)>
 where
