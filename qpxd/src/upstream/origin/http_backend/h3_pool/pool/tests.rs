@@ -27,6 +27,7 @@ async fn dummy_h3_connection(tasks: &mut JoinSet<()>, age: Duration) -> Arc<H3Po
     .expect("client session");
     Arc::new(H3PooledConnection {
         session,
+        max_field_section_size: Settings::default().max_field_section_size,
         inflight_streams: AtomicUsize::new(0),
         inflight_below_threshold: Notify::new(),
         created_at: Instant::now() - age,
@@ -100,7 +101,7 @@ async fn insert_h3_test_connection(
 async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
     let mut tasks = JoinSet::new();
     let pool = H3OriginPool::new(Arc::default());
-    pool.set_limits(1, 1);
+    pool.set_limits(1, 1, qpx_h3::Settings::default().max_field_section_size);
     pool.max_connection_age.store(Some(Duration::from_secs(2)));
     let key = test_origin_key();
     let mut replacement = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
@@ -132,7 +133,7 @@ async fn h3_origin_checkout_wakes_at_age_boundary_for_replacement() {
 async fn h3_origin_checkout_honors_overall_timeout() {
     let mut tasks = JoinSet::new();
     let pool = H3OriginPool::new(Arc::default());
-    pool.set_limits(1, 1);
+    pool.set_limits(1, 1, qpx_h3::Settings::default().max_field_section_size);
     pool.max_connection_age.store(Some(Duration::from_secs(60)));
     let key = test_origin_key();
     let saturated = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
@@ -168,7 +169,7 @@ async fn h3_origin_checkout_honors_overall_timeout() {
 async fn h3_origin_checkout_counts_inflight_streams_and_releases_capacity() {
     let mut tasks = JoinSet::new();
     let pool = H3OriginPool::new(Arc::default());
-    pool.set_limits(2, 1);
+    pool.set_limits(2, 1, qpx_h3::Settings::default().max_field_section_size);
     let key = test_origin_key();
     let busy = dummy_h3_connection(&mut tasks, Duration::ZERO).await;
     let sibling = dummy_h3_connection(&mut tasks, Duration::ZERO).await;

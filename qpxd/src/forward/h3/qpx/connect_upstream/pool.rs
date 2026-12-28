@@ -31,6 +31,7 @@ pub(super) struct QpxH3UpstreamSessionKey {
 struct PooledQpxH3Session {
     session: qpx_h3::ClientSession,
     created_at: Instant,
+    max_field_section_size: u64,
 }
 
 impl QpxH3UpstreamSessionPool {
@@ -68,7 +69,11 @@ impl QpxH3UpstreamSessionPool {
             let saturated = {
                 let mut sessions = shard.sessions.lock().await;
                 if let Some(entries) = sessions.get_mut(key) {
-                    prune_sessions(entries, limits.max_connection_age.load());
+                    prune_sessions(
+                        entries,
+                        limits.max_connection_age.load(),
+                        limits.max_field_section_size(),
+                    );
                     if let Some(session) = least_loaded_qpx_h3_session(entries, max_streams) {
                         return Ok(session);
                     }
@@ -119,7 +124,15 @@ impl QpxH3UpstreamSessionPool {
         };
 
         let max_inflight_streams_per_session = limits.max_inflight_streams_per_connection();
-        let session = match connect_qpx_h3_upstream_session(key, trust, timeout_dur, deadline).await
+        let max_field_section_size = limits.max_field_section_size();
+        let session = match connect_qpx_h3_upstream_session(
+            key,
+            trust,
+            timeout_dur,
+            max_field_section_size,
+            deadline,
+        )
+        .await
         {
             Ok(session) => session,
             Err(err) => {
@@ -130,7 +143,7 @@ impl QpxH3UpstreamSessionPool {
         let mut sessions = shard.sessions.lock().await;
         let max_age = limits.max_connection_age.load();
         sessions.retain(|_, entries| {
-            prune_sessions(entries, max_age);
+            prune_sessions(entries, max_age, max_field_section_size);
             !entries.is_empty()
         });
         evict_qpx_h3_upstream_session_if_full(&mut sessions, key, self.max_keys_per_shard());
@@ -139,6 +152,7 @@ impl QpxH3UpstreamSessionPool {
             entry.push(PooledQpxH3Session {
                 session: session.clone(),
                 created_at: Instant::now(),
+                max_field_section_size,
             });
         }
         let session =
@@ -154,6 +168,7 @@ async fn connect_qpx_h3_upstream_session(
     key: &QpxH3UpstreamSessionKey,
     trust: Option<&qpx_core::tls::CompiledUpstreamTlsTrust>,
     timeout_dur: Duration,
+    max_field_section_size: u64,
     deadline: Instant,
 ) -> Result<qpx_h3::ClientSession> {
     let (session, _) = crate::http3::quic::dial_h3_session(
@@ -162,7 +177,7 @@ async fn connect_qpx_h3_upstream_session(
         &key.connect_host,
         key.verify_upstream,
         trust,
-        qpx_h3_upstream_session_settings(key, timeout_dur),
+        qpx_h3_upstream_session_settings(key, timeout_dur, max_field_section_size),
         deadline,
     )
     .await?;
@@ -172,20 +187,27 @@ async fn connect_qpx_h3_upstream_session(
 fn qpx_h3_upstream_session_settings(
     key: &QpxH3UpstreamSessionKey,
     timeout_dur: Duration,
+    max_field_section_size: u64,
 ) -> qpx_h3::Settings {
     qpx_h3::Settings {
         enable_extended_connect: true,
         enable_datagram: key.enable_datagram,
         max_request_body_bytes: 16 * 1024 * 1024,
         read_timeout: timeout_dur,
+        max_field_section_size,
         ..Default::default()
     }
 }
 
-fn prune_sessions(entries: &mut Vec<PooledQpxH3Session>, max_age: Option<Duration>) {
+fn prune_sessions(
+    entries: &mut Vec<PooledQpxH3Session>,
+    max_age: Option<Duration>,
+    max_field_section_size: u64,
+) {
     let now = Instant::now();
     entries.retain(|entry| {
         max_age.is_none_or(|age| now.duration_since(entry.created_at) < age)
+            && entry.max_field_section_size == max_field_section_size
             && !entry.session.is_closed()
             && !entry.session.is_draining()
     });
@@ -298,7 +320,9 @@ mod tests {
         let key = test_key();
         let shard = pools.qpx_h3.shard_for(&key);
         let updated = crate::pool::PoolRegistry::new();
-        updated.h3_origin.set_limits(1, 1);
+        updated
+            .h3_origin
+            .set_limits(1, 1, qpx_h3::Settings::default().max_field_section_size);
         let age = Duration::from_secs(1);
         updated.direct_origin.max_connection_age.store(Some(age));
         pools.copy_limits_from(&updated);
@@ -309,6 +333,7 @@ mod tests {
             vec![PooledQpxH3Session {
                 session: old,
                 created_at: start,
+                max_field_section_size: qpx_h3::Settings::default().max_field_section_size,
             }],
         );
         let timeout = Duration::from_secs(10);
@@ -318,7 +343,9 @@ mod tests {
         tokio::pin!(checkout);
         assert!(tokio::time::timeout(age / 2, &mut checkout).await.is_err());
         // The limit increases and another dial completes during the wait.
-        pools.h3_origin.set_limits(2, 1);
+        pools
+            .h3_origin
+            .set_limits(2, 1, qpx_h3::Settings::default().max_field_section_size);
         shard
             .sessions
             .lock()
@@ -328,6 +355,7 @@ mod tests {
             .push(PooledQpxH3Session {
                 session: fresh,
                 created_at: Instant::now(),
+                max_field_section_size: qpx_h3::Settings::default().max_field_section_size,
             });
         tokio::time::timeout(age * 3 / 4, checkout).await??;
         assert!(start.elapsed() >= age);

@@ -421,7 +421,7 @@ impl ReverseRouter {
         nameserver_ttl: Duration,
         query_timeout: Duration,
         ttl_fallback: Duration,
-        http1_max_header_bytes: usize,
+        limits: crate::runtime::CompiledRuntimeLimits,
     ) {
         self.spawn_discovery_tasks(nameserver_ttl, query_timeout, ttl_fallback);
         let spawn_one = |route_kind: &'static str,
@@ -471,12 +471,7 @@ impl ReverseRouter {
                         let healthy = matches!(
                             timeout(
                                 policy.timeout,
-                                probe_upstream(
-                                    &upstream.origin,
-                                    &policy,
-                                    trust.as_deref(),
-                                    http1_max_header_bytes,
-                                )
+                                probe_upstream(&upstream.origin, &policy, trust.as_deref(), limits,)
                             )
                             .await,
                             Ok(Ok(_))

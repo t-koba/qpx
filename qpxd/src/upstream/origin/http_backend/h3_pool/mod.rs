@@ -10,7 +10,7 @@ use qpx_http::body::Body;
 use qpx_http::protocol::semantics::validate_request_trailers;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Duration, Instant, timeout};
 
@@ -38,6 +38,7 @@ pub(crate) struct H3OriginPool {
     shards: Vec<H3OriginPoolShard>,
     max_connections_per_origin: AtomicUsize,
     max_inflight_streams_per_connection: AtomicUsize,
+    max_field_section_size: AtomicU64,
     pub(crate) max_connection_age: Arc<crate::pool::OriginAgeLimit>,
     pooled_connection_count: AtomicUsize,
 }
@@ -64,6 +65,7 @@ struct OriginKey {
 
 struct H3PooledConnection {
     session: ClientSession,
+    max_field_section_size: u64,
     inflight_streams: AtomicUsize,
     inflight_below_threshold: Notify,
     created_at: Instant,
@@ -87,6 +89,7 @@ impl H3OriginPool {
         &self,
         max_connections_per_origin: usize,
         max_inflight_streams_per_connection: usize,
+        max_field_section_size: u64,
     ) {
         self.max_connections_per_origin
             .store(max_connections_per_origin.max(1), Ordering::Relaxed);
@@ -94,6 +97,8 @@ impl H3OriginPool {
             max_inflight_streams_per_connection.max(1),
             Ordering::Relaxed,
         );
+        self.max_field_section_size
+            .store(max_field_section_size, Ordering::Relaxed);
     }
 
     pub(crate) fn max_connections_per_origin(&self) -> usize {
@@ -103,6 +108,10 @@ impl H3OriginPool {
     pub(crate) fn max_inflight_streams_per_connection(&self) -> usize {
         self.max_inflight_streams_per_connection
             .load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn max_field_section_size(&self) -> u64 {
+        self.max_field_section_size.load(Ordering::Relaxed)
     }
 }
 
@@ -176,9 +185,11 @@ pub(crate) async fn probe_h3_origin(
     method: http::Method,
     path: &str,
     budget: Duration,
+    max_field_section_size: u64,
 ) -> Result<http::StatusCode> {
     let key = origin_key(origin, trust, true)?;
-    let conn = connect_h3_origin(&key, trust, Instant::now() + budget).await?;
+    let conn =
+        connect_h3_origin(&key, trust, max_field_section_size, Instant::now() + budget).await?;
     probe_status(&conn.session, origin, method, path, budget).await
 }
 
@@ -270,6 +281,7 @@ pub(super) fn alt_svc_request(
 async fn connect_h3_origin(
     key: &OriginKey,
     trust: Option<&CompiledUpstreamTlsTrust>,
+    max_field_section_size: u64,
     deadline: Instant,
 ) -> Result<H3PooledConnection> {
     let (session, connection) = dial_h3_session(
@@ -278,13 +290,17 @@ async fn connect_h3_origin(
         &key.server_name,
         key.verify_upstream_cert,
         trust,
-        Settings::default(),
+        Settings {
+            max_field_section_size,
+            ..Settings::default()
+        },
         deadline,
     )
     .await?;
     let upstream_cert = extract_h3_connection_certificate_info(&connection);
     Ok(H3PooledConnection {
         session,
+        max_field_section_size,
         inflight_streams: AtomicUsize::new(0),
         inflight_below_threshold: Notify::new(),
         created_at: Instant::now(),

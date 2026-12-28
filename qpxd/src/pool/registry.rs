@@ -60,6 +60,7 @@ pub(crate) struct PoolLimits {
     pub(crate) upstream_max_connection_age: Option<Duration>,
     pub(crate) h3_origin_max_connections_per_origin: usize,
     pub(crate) h3_origin_max_inflight_streams_per_connection: usize,
+    pub(crate) h3_max_field_section_size_bytes: u64,
 }
 
 impl Default for PoolRegistry {
@@ -103,6 +104,7 @@ impl PoolRegistry {
             self.h3_origin.set_limits(
                 limits.h3_origin_max_connections_per_origin,
                 limits.h3_origin_max_inflight_streams_per_connection,
+                limits.h3_max_field_section_size_bytes,
             );
         }
         #[cfg(not(feature = "http3"))]
@@ -110,6 +112,7 @@ impl PoolRegistry {
             let _ = (
                 limits.h3_origin_max_connections_per_origin,
                 limits.h3_origin_max_inflight_streams_per_connection,
+                limits.h3_max_field_section_size_bytes,
             );
         }
     }
@@ -133,6 +136,7 @@ impl PoolRegistry {
             self.h3_origin.set_limits(
                 other.h3_origin.max_connections_per_origin(),
                 other.h3_origin.max_inflight_streams_per_connection(),
+                other.h3_origin.max_field_section_size(),
             );
         }
     }

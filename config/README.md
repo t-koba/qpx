@@ -331,13 +331,16 @@ cargo build -p qpxd -p qpxf
   Hyper's 8 KiB minimum buffer). Bodies and read-ahead bytes after a complete
   block do not count; HTTP/2 and HTTP/3 limits are separate.
 - `runtime.h3_max_field_section_size_bytes` (in `1..=2^62-1`, default `131072` bytes)
-  caps each decoded HTTP/3 field section on the listeners. Raising the HTTP/1
-  or HTTP/2 header limits does not change it.
+  caps each decoded HTTP/3 field section on listeners and upstream client
+  connections, including response heads. It also bounds the combined buffered
+  upstream 1xx heads. New upstream sessions use the current value; pooled sessions
+  with an earlier value are retired on their next checkout after reload. Raising
+  the HTTP/1 or HTTP/2 header limits does not change it.
 - Buffered upstream informational responses (1xx) together may use one additional
   response head's allowance: `runtime.http1_max_header_bytes` on the HTTP/1 wire,
-  128 KiB of decoded fields on HTTP/2 or the HTTP/3 field section limit
-  (`runtime.h3_max_field_section_size_bytes`; 128 KiB by default). Exceeding it fails the exchange. This does not count hints forwarded
-  as they arrive or reduce the final response's allowance.
+  128 KiB of decoded fields on HTTP/2 or the HTTP/3 field-section limit above.
+  Exceeding it fails the exchange. This does not count hints forwarded as they
+  arrive or reduce the final response's allowance.
 - `runtime.h3_request_body_drain` (`mode`: `bounded` (default), `abort`, or `best_effort`; `max_concurrent` default `1024`; `timeout_ms` default `30000`) decides what happens to an unread HTTP/3 request body when the response is finished: `abort` stops the stream sending at once, `bounded` discards the remainder under the concurrency bound and timeout, and `best_effort` discards it under the timeout only. See `docs/http3-streaming.md`.
 - Downstream HTTP/2 servers (forward, transparent, and reverse plaintext/TLS) use
   `runtime.h2_server_max_header_list_size_bytes` (default `131072`, 128 KiB) and

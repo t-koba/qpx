@@ -673,6 +673,39 @@ mod e2e {
         }
     }
 
+    #[derive(Clone)]
+    struct InterimBudgetHandler;
+
+    impl RequestHandler for InterimBudgetHandler {
+        fn settings(&self) -> Settings {
+            Settings {
+                read_timeout: TEST_TIMEOUT,
+                ..Default::default()
+            }
+        }
+
+        async fn handle_request(
+            &self,
+            _request: H3Request,
+            _conn: ConnectionInfo,
+            mut stream: RequestStream,
+        ) -> H3Result<()> {
+            for _ in 0..2 {
+                let mut response = http::Response::builder().status(103).body(())?;
+                response.headers_mut().insert(
+                    "x-padding",
+                    http::HeaderValue::from_bytes(&[b'a'; 300]).expect("valid test header"),
+                );
+                stream.send_response_head(&response).await?;
+            }
+            let response = http::Response::builder()
+                .status(http::StatusCode::OK)
+                .body(())?;
+            stream.send_response_head(&response).await?;
+            stream.finish().await
+        }
+    }
+
     async fn start_h3_origin<H: RequestHandler>(
         handler: H,
     ) -> Result<(
@@ -721,6 +754,35 @@ mod e2e {
             trust,
             task,
         ))
+    }
+
+    #[tokio::test]
+    async fn h3_origin_pool_applies_runtime_cap_to_buffered_interim_responses() -> Result<()> {
+        let (origin, trust, server) = start_h3_origin(InterimBudgetHandler).await?;
+        let pool = H3OriginPool::new(Arc::default());
+        pool.set_limits(4, 128, 512);
+        let mut request = OwnerRequest::new(Body::empty());
+        *request.method_mut() = hyper::Method::GET;
+        *request.uri_mut() = "/interim".parse()?;
+        let result = timeout(
+            TEST_TIMEOUT,
+            proxy_h3_origin(
+                &pool,
+                request,
+                &origin,
+                "qpx",
+                Some(&trust),
+                false,
+                options(),
+            ),
+        )
+        .await?;
+        server.abort();
+        assert!(
+            result.is_err(),
+            "two individually bounded 1xx heads must exceed the configured combined budget"
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -783,7 +845,13 @@ mod e2e {
         })
         .await?;
         let key = origin_key(&origin, Some(&trust), false)?;
-        let conn = connect_h3_origin(&key, Some(&trust), Instant::now() + TEST_TIMEOUT).await?;
+        let conn = connect_h3_origin(
+            &key,
+            Some(&trust),
+            qpx_h3::Settings::default().max_field_section_size,
+            Instant::now() + TEST_TIMEOUT,
+        )
+        .await?;
         let status = timeout(
             TEST_TIMEOUT,
             probe_status(

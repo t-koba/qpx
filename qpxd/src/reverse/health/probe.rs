@@ -13,12 +13,16 @@ pub(in crate::reverse) async fn probe_upstream(
     origin: &OriginEndpoint,
     policy: &HealthCheckRuntime,
     trust: Option<&CompiledUpstreamTlsTrust>,
-    max_header_bytes: usize,
+    limits: crate::runtime::CompiledRuntimeLimits,
 ) -> Result<()> {
     if let Some(cfg) = policy.http.as_deref() {
         let status = match origin.upstream.split_once("://").map(|(scheme, _)| scheme) {
-            Some("http" | "ws") => probe_http_plain(origin, cfg, max_header_bytes).await?,
-            Some("https" | "wss") => probe_http_tls(origin, cfg, trust, max_header_bytes).await?,
+            Some("http" | "ws") => {
+                probe_http_plain(origin, cfg, limits.http1_max_header_bytes).await?
+            }
+            Some("https" | "wss") => {
+                probe_http_tls(origin, cfg, trust, limits.http1_max_header_bytes).await?
+            }
             #[cfg(feature = "http3")]
             Some("h3") => {
                 crate::upstream::origin::probe_h3_origin(
@@ -27,6 +31,7 @@ pub(in crate::reverse) async fn probe_upstream(
                     cfg.method.clone(),
                     &cfg.path,
                     policy.timeout,
+                    limits.h3.max_field_section_size,
                 )
                 .await?
             }

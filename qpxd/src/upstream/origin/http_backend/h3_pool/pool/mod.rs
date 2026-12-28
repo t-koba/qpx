@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use qpx_core::tls::CompiledUpstreamTlsTrust;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -25,6 +25,9 @@ impl H3OriginPool {
             max_connections_per_origin: AtomicUsize::new(DEFAULT_MAX_CONNECTIONS_PER_ORIGIN),
             max_inflight_streams_per_connection: AtomicUsize::new(
                 DEFAULT_MAX_INFLIGHT_STREAMS_PER_CONNECTION,
+            ),
+            max_field_section_size: AtomicU64::new(
+                qpx_h3::Settings::default().max_field_section_size,
             ),
             max_connection_age,
             pooled_connection_count: AtomicUsize::new(0),
@@ -55,7 +58,10 @@ impl H3OriginPool {
             {
                 let mut connections = shard.connections.lock().await;
                 if let Some(entry) = connections.get_mut(&key) {
-                    self.pooled_connections_removed(entry.prune(self.max_connection_age.load()));
+                    self.pooled_connections_removed(entry.prune(
+                        self.max_connection_age.load(),
+                        self.max_field_section_size(),
+                    ));
                     if entry.connections.is_empty() {
                         connections.remove(&key);
                     } else if let Some(existing) =
@@ -119,20 +125,22 @@ impl H3OriginPool {
         // every dial phase (DNS, QUIC handshake, H3 setup) derives what
         // remains from it, so time spent waiting or in earlier phases is
         // never re-granted to later phases.
-        let connection = match connect_h3_origin(&key, trust, overall_deadline).await {
-            Ok(connection) => Arc::new(connection),
-            Err(err) => {
-                connecting_guard.finish().await;
-                super::metrics::connection_error("connect");
-                return Err(err);
-            }
-        };
+        let max_field_section_size = self.max_field_section_size();
+        let connection =
+            match connect_h3_origin(&key, trust, max_field_section_size, overall_deadline).await {
+                Ok(connection) => Arc::new(connection),
+                Err(err) => {
+                    connecting_guard.finish().await;
+                    super::metrics::connection_error("connect");
+                    return Err(err);
+                }
+            };
         let mut connections = shard.connections.lock().await;
         // Reclaim stale peers before capacity eviction, not on every reuse.
         let max_age = self.max_connection_age.load();
         let mut removed = 0;
         connections.retain(|_, entry| {
-            removed += entry.prune(max_age);
+            removed += entry.prune(max_age, max_field_section_size);
             !entry.connections.is_empty()
         });
         removed += evict_h3_origin_pool_if_full(&mut connections, &key, self.max_keys_per_shard());
@@ -159,10 +167,11 @@ impl H3OriginPool {
 }
 
 impl H3OriginEntry {
-    fn prune(&mut self, max_age: Option<Duration>) -> usize {
+    fn prune(&mut self, max_age: Option<Duration>, max_field_section_size: u64) -> usize {
         let before = self.connections.len();
         self.connections.retain(|conn| {
             !h3_connection_expired(conn.created_at, max_age)
+                && conn.max_field_section_size == max_field_section_size
                 && !conn.session.is_closed()
                 && !conn.session.is_draining()
         });

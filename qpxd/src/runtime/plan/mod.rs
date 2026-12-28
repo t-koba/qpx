@@ -11,8 +11,8 @@ pub(crate) use types::H3ChannelLimits;
 pub(crate) use types::{
     CompiledCapturePlan, CompiledEdge, CompiledForwardedHop, CompiledForwardedHopCache,
     CompiledForwardedPolicy, CompiledListenerSettings, CompiledReverseEdge, CompiledReverseRoute,
-    CompiledReverseRouteTarget, CompiledTransparentEdge, ExecutionPlan, PlanFlags,
-    ResolvedStreamingLimits, RuntimePlan,
+    CompiledReverseRouteTarget, CompiledRuntimeLimits, CompiledTransparentEdge, ExecutionPlan,
+    PlanFlags, ResolvedStreamingLimits, RuntimePlan,
 };
 
 #[cfg(test)]

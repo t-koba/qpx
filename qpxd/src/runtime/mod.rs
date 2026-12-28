@@ -32,8 +32,8 @@ pub(crate) use plan::H3ChannelLimits;
 pub(crate) use plan::{
     CompiledCapturePlan, CompiledEdge, CompiledForwardedHop, CompiledForwardedHopCache,
     CompiledForwardedPolicy, CompiledListenerSettings, CompiledReverseEdge, CompiledReverseRoute,
-    CompiledReverseRouteTarget, CompiledTransparentEdge, ExecutionPlan, PlanFlags,
-    ResolvedStreamingLimits,
+    CompiledReverseRouteTarget, CompiledRuntimeLimits, CompiledTransparentEdge, ExecutionPlan,
+    PlanFlags, ResolvedStreamingLimits,
 };
 pub(crate) use plan::{PlanCompiler, RuntimePlan};
 pub use policy_rt::PolicyRuntime;
@@ -309,6 +309,10 @@ impl RuntimeState {
                 .operational
                 .runtime
                 .h3_origin_pool_max_inflight_streams_per_connection,
+            h3_max_field_section_size_bytes: resources
+                .operational
+                .runtime
+                .h3_max_field_section_size_bytes,
         });
         Ok(Self {
             plan,

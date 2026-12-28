@@ -125,7 +125,7 @@ impl ReloadableReverse {
             crate::upstream::origin::nameserver_cache_ttl(&current_operational.runtime),
             crate::upstream::origin::dns_query_timeout(&current_operational.runtime),
             crate::upstream::origin::dns_ttl_fallback(&current_operational.runtime),
-            state.plan.limits.http1_max_header_bytes,
+            state.plan.limits,
         );
         Ok(Self {
             name,
@@ -207,7 +207,7 @@ impl ReloadableReverse {
                                 &current_operational.runtime,
                             ),
                             crate::upstream::origin::dns_ttl_fallback(&current_operational.runtime),
-                            state.plan.limits.http1_max_header_bytes,
+                            state.plan.limits,
                         );
                         self.compiled.store(Arc::new(next));
                     }
