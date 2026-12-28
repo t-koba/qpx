@@ -361,6 +361,7 @@ where
                 return Ok(());
             }
             if !keep_alive {
+                let _ = write_half.shutdown().await;
                 return Ok(());
             }
             if age_limit.is_some_and(|limit| limit.expired()) {
