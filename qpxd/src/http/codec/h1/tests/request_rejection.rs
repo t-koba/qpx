@@ -1,38 +1,71 @@
 use super::*;
 
+#[derive(Clone)]
+struct RejectConnectService {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RequestHandler<Request<Body>> for RejectConnectService {
+    type Response = OwnerResponse<Body>;
+    type Error = Infallible;
+
+    async fn call(&self, request: Request<Body>) -> Result<OwnerResponse<Body>, Infallible> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let response = if request.method() == Method::CONNECT {
+            Response::builder()
+                .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+                .header(CONTENT_LENGTH, "0")
+                .body(Body::empty())
+                .expect("CONNECT rejection")
+        } else {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_LENGTH, "6")
+                .body(Body::from("second"))
+                .expect("pipelined response")
+        };
+        Ok(OwnerResponse::from_http(response))
+    }
+}
+
 #[tokio::test]
 async fn rejected_connect_closes_http1_connection() {
-    let (mut client, server) = tokio::io::duplex(4096);
-    let (read_half, mut write_half) = tokio::io::split(server);
-    let response = Response::builder()
-        .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
-        .header(CONTENT_LENGTH, "0")
-        .body(Body::empty())
-        .expect("response");
-    let mut head_buf = BytesMut::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let service = RejectConnectService {
+        calls: Arc::clone(&calls),
+    };
+    let (listener, addr) = bind_loopback().await;
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept");
+        serve_http1_with_interim(socket, service, Duration::from_secs(5))
+            .await
+            .expect("serve rejected CONNECT");
+    });
 
-    let keep_alive = send_http1_response_with_interim(
-        &mut write_half,
-        Version::HTTP_11,
-        &Method::CONNECT,
-        OwnerResponse::from_http(response),
-        &[],
-        true,
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-        &mut head_buf,
-    )
-    .await
-    .expect("send response");
-    drop(write_half);
-    drop(read_half);
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\nGET /second HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("write CONNECT and pipelined request");
+    let raw = tokio::time::timeout(Duration::from_secs(2), read_to_close(&mut stream))
+        .await
+        .expect("connection remained open after rejected CONNECT");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.starts_with("HTTP/1.1 407"), "{text:?}");
+    assert!(text.contains("Connection: close"), "{text:?}");
+    assert!(
+        !text.contains("HTTP/1.1 200"),
+        "pipelined request must not receive a response: {text:?}"
+    );
 
-    assert!(!keep_alive);
-    let mut raw = Vec::new();
-    client.read_to_end(&mut raw).await.expect("read response");
-    let text = String::from_utf8(raw).expect("utf8");
-    assert!(text.starts_with("HTTP/1.1 407"));
-    assert!(text.contains("Connection: close"));
+    server.await.expect("server task");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "only the rejected CONNECT may reach the service"
+    );
 }
 
 #[tokio::test]
