@@ -1,7 +1,11 @@
 # CI runner minutes
 
-Every push runs the whole CI matrix on a shared runner. This report says what
-that costs, per push and per day, without changing what the build gates on.
+The CI workflow runs its checks on shared runners. A `v*` tag push skips only
+the duplicate archive preflight: `release.yml` builds, verifies, smoke-tests,
+and publishes the exact tagged archives after the same-commit HTTP RFC gate.
+The alternate-feature preflight remains part of the CI gate, and a manual
+preflight-only dispatch still runs the archive preflight. This report measures
+runner use and does not change which checks gate a run.
 
 The `CI runner minutes` job in `.github/workflows/ci.yml` collects the run and
 job records the GitHub Actions API already holds, sums the runner time of the

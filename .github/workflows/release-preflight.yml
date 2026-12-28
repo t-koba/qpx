@@ -18,7 +18,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  # Tags use release.yml to package and verify the exact archives that are published.
   release_target_preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/')) }}
     name: release preflight (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -117,8 +119,29 @@ jobs:
             ${{ env.ASSET_SHA256 }}
           if-no-files-found: error
           retention-days: 7
+
+
+  release_alternate_feature_preflight:
+    name: release alternate feature preflight (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ inputs.toolchain }}
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-alternate-feature-${{ matrix.target }}
       - name: build alternate qpxd feature variant (no warnings)
-        if: matrix.target == 'aarch64-apple-darwin' || matrix.target == 'x86_64-pc-windows-msvc'
         env:
           CARGO_TARGET_DIR: target/alternate-features-preflight
           QPXD_SAMPLE_NATIVE_FEATURES: auth-basic

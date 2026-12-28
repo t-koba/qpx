@@ -142,6 +142,33 @@ class ReleaseArchiveTest(unittest.TestCase):
         self.assertTrue(matrix_targets, "no build matrix targets found in release.yml")
         self.assertEqual(matrix_targets, set(release_archive.RELEASE_TARGETS))
 
+    def test_tag_release_uses_the_archives_built_by_the_release_pipeline(self):
+        root = Path(__file__).resolve().parent.parent
+        preflight = (root / ".github/workflows/release-preflight.yml").read_text(encoding="utf-8")
+        archive_start = preflight.index("\n  release_target_preflight:\n")
+        alternate_start = preflight.index("\n  release_alternate_feature_preflight:\n", archive_start)
+        archive_job = preflight[archive_start:alternate_start]
+        self.assertIn("github.event_name == 'workflow_dispatch'", archive_job)
+        self.assertIn("!startsWith(github.ref, 'refs/tags/')", archive_job)
+
+        alternate_end = preflight.index("\n  release_target_preflight_arm64_smoke:", alternate_start)
+        alternate_job = preflight[alternate_start:alternate_end]
+        self.assertIn("aarch64-apple-darwin", alternate_job)
+        self.assertIn("x86_64-pc-windows-msvc", alternate_job)
+        self.assertIn('QPXD_SAMPLE_NATIVE_FEATURES: auth-basic', alternate_job)
+
+        ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        gate_start = ci.index("\n  http_rfc_compliance:\n")
+        gate = ci[gate_start:]
+        self.assertIn("- release_target_preflight", gate)
+
+        release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("Require RFC release gate success for this commit", release)
+        self.assertIn("check_name='HTTP RFC compliance release gate'", release)
+        self.assertIn("needs: [build, smoke_arm64, smoke_tagged_archives]", release)
+        self.assertIn("release_archive.py verify-set release-assets", release)
+        self.assertIn("subject-path: release-assets/qpx-*", release)
+
     def test_layout_rejects_archive_missing_sample_even_with_valid_checksum(self):
         asset, sidecar = self.package(WINDOWS, ".exe", "zip")
         original = asset.with_name("original.zip")
