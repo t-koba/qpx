@@ -107,7 +107,7 @@ pub(super) async fn run_transparent_udp_listener(
                     };
                     let started = std::time::Instant::now();
                     if !scheduler.enqueue(client_addr, original_target, &buf[..n], started) {
-                        record_udp_result(&runtime, "blocked", started);
+                        record_udp_result(&runtime, "overloaded", started);
                     }
                 }
                 Some((lane, result, started)) = in_flight.next(), if !in_flight.is_empty() => {

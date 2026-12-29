@@ -398,8 +398,9 @@ cargo build -p qpxd -p qpxf
   (default `256`) bounds queued datagrams per listener, and
   `runtime.transparent_udp_max_pending_per_lane` (default `16`) prevents one
   lane from consuming that queue. Datagrams rejected at either queue bound are
-  dropped and counted as blocked; raising these limits increases burst memory
-  and concurrent policy or upstream work.
+  dropped and recorded with result `overloaded` on the transparent request
+  counter, separately from policy or rate-limit `blocked` results; raising
+  these limits increases burst memory and concurrent policy or upstream work.
 - `runtime.cache_writeback_concurrency` limits concurrent cache writebacks per
   runtime (default `16`). On saturation, cacheable misses are forwarded without
   waiting or storing. See [the schema guide](../docs/config-schema.md#cache-writeback-concurrency)
