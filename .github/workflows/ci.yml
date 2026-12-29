@@ -574,17 +574,118 @@ jobs:
         with:
           ref: d67a148e7ccbbd272750415213601005af0f38c5 # v0.4.2; also pinned in the objectives
           path: .perf-previous-release
-      - name: build pinned previous release qpxd
+      - name: fingerprint pinned previous release build
+        id: previous_release_fingerprint
+        shell: bash
         run: |
+          set -euo pipefail
+          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
+          test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
+          lock_sha=$(sha256sum .perf-previous-release/Cargo.lock | awk '{print $1}')
+          workflow_sha=$(sha256sum .github/workflows/ci.yml | awk '{print $1}')
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          rustc_vv_sha=$(rustc -Vv | sha256sum | awk '{print $1}')
+          cargo_version=$(cargo -V)
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          cargo_config_sha=$(
+            {
+              for config in .cargo/config .cargo/config.toml .perf-previous-release/.cargo/config .perf-previous-release/.cargo/config.toml "$cargo_home/config" "$cargo_home/config.toml"; do
+                if [[ -f "$config" ]]; then
+                  printf '%s ' "$config"
+                  sha256sum "$config"
+                else
+                  printf '%s absent\n' "$config"
+                fi
+              done
+            } | sha256sum | awk '{print $1}'
+          )
+          runner_env_sha=$(
+            {
+              printf 'runner_os=%s\n' "${RUNNER_OS:-unknown}"
+              printf 'runner_arch=%s\n' "${RUNNER_ARCH:-unknown}"
+              printf 'image_os=%s\n' "${ImageOS:-unknown}"
+              printf 'image_version=%s\n' "${ImageVersion:-unknown}"
+              uname -srmo
+              printf 'os_release_sha=%s\n' "$(sha256sum /etc/os-release | awk '{print $1}')"
+              printf 'cc=%s\n' "$(cc --version | sed -n '1p')"
+              printf 'linker=%s\n' "$(ld --version | sed -n '1p')"
+            } | sha256sum | awk '{print $1}'
+          )
+          runner_paths_sha=$(printf '%s\0%s\0' "${RUNNER_TEMP:-}" "${GITHUB_WORKSPACE:-}" | sha256sum | awk '{print $1}')
+          build_env_sha=$(
+            {
+              for variable in CARGO_HOME CARGO_BUILD_TARGET CARGO_INCREMENTAL CARGO_PROFILE_RELEASE_DEBUG CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_STRIP CARGO_ENCODED_RUSTFLAGS RUSTFLAGS RUSTC RUSTC_BOOTSTRAP RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CC CXX AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS; do
+                if [[ -v "$variable" ]]; then
+                  printf '%s\0%s\0' "$variable" "${!variable}"
+                else
+                  printf '%s\0<unset>\0' "$variable"
+                fi
+              done
+            } | sha256sum | awk '{print $1}'
+          )
+          inputs="$RUNNER_TEMP/qpx-perf-previous-release-build-inputs.txt"
+          {
+            printf 'schema=qpx-perf-baseline-inputs-v1\n'
+            printf 'source_sha=%s\n' "$pin"
+            printf 'runner_paths_sha256=%s\n' "$runner_paths_sha"
+            printf 'cargo_lock_sha256=%s\n' "$lock_sha"
+            printf 'workflow_sha256=%s\n' "$workflow_sha"
+            printf 'rustc_vv_sha256=%s\n' "$rustc_vv_sha"
+            printf 'cargo_version=%s\n' "$cargo_version"
+            printf 'target=%s\n' "$target"
+            printf 'cargo_config_sha256=%s\n' "$cargo_config_sha"
+            printf 'runner_environment_sha256=%s\n' "$runner_env_sha"
+            printf 'build_environment_sha256=%s\n' "$build_env_sha"
+            printf '%s\n' 'recipe=cargo build -p qpxd --release --locked --features http3-backend-qpx; CARGO_TARGET_DIR=$RUNNER_TEMP/qpx-perf-previous-target; RUSTFLAGS='
+          } > "$inputs"
+          key=$(sha256sum "$inputs" | awk '{print $1}')
+          printf 'cache_key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+      # Only alpha, main, and mizu seed the cache; other refs build on misses but cannot poison it.
+      - name: restore exact pinned previous release binary
+        id: previous_release_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/perf/qpxd-previous-release
+          key: qpx-perf-previous-release-${{ steps.previous_release_fingerprint.outputs.cache_key }}
+      - name: verify cached pinned previous release qpxd
+        if: steps.previous_release_cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=target/perf/qpxd-previous-release
+          pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
+          binary="$dir/qpxd"
+          test -f "$binary" && test ! -L "$binary"
+          test "$(cat "$dir/source.sha")" = "$pin"
+          cmp "$RUNNER_TEMP/qpx-perf-previous-release-build-inputs.txt" "$dir/build-inputs.txt"
+          diff -u "$dir/rustc-vv.txt" <(rustc -Vv)
+          expected_sha=$(cat "$dir/binary.sha256")
+          actual_sha=$(sha256sum "$binary" | awk '{print $1}')
+          test "$actual_sha" = "$expected_sha"
+          chmod +x "$binary"
+      - name: build pinned previous release qpxd on cache miss
+        if: steps.previous_release_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
           pin=$(python3 -c 'import json; print(json.load(open("perf/proxy-performance-objectives.json"))["ci_policy"]["previous_release"]["sha"])')
           test "$(git -C .perf-previous-release rev-parse HEAD)" = "$pin"
           # The pinned previous release is a fixed measurement reference, not code
           # under review: newer toolchain lints must not fail the comparison pair.
           (cd .perf-previous-release && CARGO_TARGET_DIR="$RUNNER_TEMP/qpx-perf-previous-target" RUSTFLAGS="" cargo build -p qpxd --release --locked --features http3-backend-qpx)
-          mkdir -p target/perf/qpxd-previous-release
-          cp "$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" target/perf/qpxd-previous-release/qpxd
-          printf '%s\n' "$pin" > target/perf/qpxd-previous-release/source.sha
-          rustc -Vv > target/perf/qpxd-previous-release/rustc-vv.txt
+          dir=target/perf/qpxd-previous-release
+          mkdir -p "$dir"
+          cp "$RUNNER_TEMP/qpx-perf-previous-target/release/qpxd" "$dir/qpxd"
+          printf '%s\n' "$pin" > "$dir/source.sha"
+          rustc -Vv > "$dir/rustc-vv.txt"
+          cp "$RUNNER_TEMP/qpx-perf-previous-release-build-inputs.txt" "$dir/build-inputs.txt"
+          sha256sum "$dir/qpxd" | awk '{print $1}' > "$dir/binary.sha256"
+      - name: cache pinned previous release qpxd
+        if: steps.previous_release_cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/alpha' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/mizu')
+        uses: actions/cache/save@v4
+        with:
+          path: target/perf/qpxd-previous-release
+          key: qpx-perf-previous-release-${{ steps.previous_release_fingerprint.outputs.cache_key }}
       - name: upload pinned previous release qpxd
         uses: actions/upload-artifact@v7
         with:

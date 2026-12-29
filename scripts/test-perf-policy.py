@@ -185,6 +185,38 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("toolchain: ${{ steps.comparison_rust_toolchain.outputs.version }}", block)
             self.assertIn('RUSTUP_TOOLCHAIN=%s\\n', block)
 
+    def test_previous_release_binary_cache_is_exact_and_trusted(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        match = re.search(
+            r"(?ms)^  perf_previous_release_binary:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", workflow)
+        self.assertIsNotNone(match)
+        block = match.group(1)
+        for required in (
+            "uses: actions/cache/restore@v4",
+            "uses: actions/cache/save@v4",
+            "cargo_lock_sha256=%s",
+            "runner_paths_sha256=%s",
+            "workflow_sha256=%s",
+            "rustc_vv_sha256=%s",
+            "target=%s",
+            "cargo_config_sha256=%s",
+            "runner_environment_sha256=%s",
+            "build_environment_sha256=%s",
+            "recipe=cargo build -p qpxd --release --locked --features http3-backend-qpx",
+            "test \"$(git -C .perf-previous-release rev-parse HEAD)\" = \"$pin\"",
+            "cmp \"$RUNNER_TEMP/qpx-perf-previous-release-build-inputs.txt\" \"$dir/build-inputs.txt\"",
+            "test \"$actual_sha\" = \"$expected_sha\"",
+            "github.event_name != 'pull_request'",
+            "github.ref == 'refs/heads/alpha'",
+            "github.ref == 'refs/heads/main'",
+            "github.ref == 'refs/heads/mizu'",
+        ):
+            self.assertIn(required, block)
+        self.assertNotIn("restore-keys:", block)
+        self.assertIn("if: steps.previous_release_cache.outputs.cache-hit != 'true'", block)
+        self.assertEqual(
+            block.count("cargo build -p qpxd --release --locked --features http3-backend-qpx"), 2)
+
     def test_candidate_inconclusive_is_not_retried_or_failed(self):
         lane = next(lane for lane in self.pair_lanes if lane["bench"] == "proxy_cache_miss_http1")
         calls = []
