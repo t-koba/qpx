@@ -126,9 +126,12 @@ check_crate() {
 # OrdinaryHeaderName now also implements FromStr; keep TryFrom<&str> as its delegating API.
 # RuntimeConfig exposes h3_max_field_section_size_bytes (default 131072,
 # bounded to the QUIC varint range) for the HTTP/3 field-section cap.
+# RuntimeConfig exposes transparent_udp_max_active_lanes (default 64),
+# transparent_udp_max_pending_datagrams (default 256), and
+# transparent_udp_max_pending_per_lane (default 16) to bound transparent UDP work.
 # OrdinaryHeaderName::from_static is public: a checked const constructor for fixed
 # protocol field names that rejects Content-Length during const evaluation.
-check_crate qpx-core 41a79508c1571fa164add9d583af53f67127074493b7d47c4508e43dbcb1a905
+check_crate qpx-core 81fb58ad5c0425f08ea0de893832d6df67dd27853cd81b1f04a099ae21570628
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR, and
