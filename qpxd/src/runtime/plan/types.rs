@@ -38,6 +38,7 @@ pub struct CompiledRuntimeLimits {
     pub http1_max_header_bytes: usize,
     pub h2: H2TransportLimits,
     pub h3: H3ChannelLimits,
+    pub transparent_udp: TransparentUdpLimits,
     pub upstream: UpstreamLimits,
     pub sse: SseStreamingPolicy,
 }
@@ -143,6 +144,13 @@ pub struct H3ChannelLimits {
     pub datagram_channel_capacity: usize,
     pub max_field_section_size: u64,
     pub request_body_drain: H3RequestBodyDrainConfig,
+}
+
+#[derive(Clone, Copy)]
+pub struct TransparentUdpLimits {
+    pub max_active_lanes: usize,
+    pub max_pending_datagrams: usize,
+    pub max_pending_per_lane: usize,
 }
 
 #[derive(Clone, Copy)]

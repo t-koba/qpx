@@ -8,6 +8,7 @@ use crate::udp_session_handoff::{
     UdpSessionRestoreState,
 };
 use anyhow::{Context, Result, anyhow};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use qpx_core::config::IngressEdgeConfig;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -17,8 +18,10 @@ use tokio::time::{Duration, Instant};
 use tracing::{info, warn};
 
 mod dispatch;
+mod scheduler;
 mod session;
 use self::dispatch::{NewUdpSessionContext, apply_udp_bandwidth_controls, handle_new_udp_session};
+use self::scheduler::{DatagramScheduler, PendingDatagram};
 use self::session::{SharedSessionIndex, TransparentUdpSession, TransparentUdpSessionInit};
 use super::udp_socket::{bind_udp_listener, recv_transparent_datagram};
 
@@ -85,84 +88,57 @@ pub(super) async fn run_transparent_udp_listener(
         .await?;
     }
     let mut buf = vec![0u8; 65535];
+    let udp_limits = runtime.state().plan.limits.transparent_udp;
+    let mut scheduler = DatagramScheduler::new(
+        udp_limits.max_active_lanes,
+        udp_limits.max_pending_datagrams,
+        udp_limits.max_pending_per_lane,
+    );
+    let mut in_flight = FuturesUnordered::new();
 
     let stopped = SidecarControl::run_udp_until_stop(shutdown, async {
         loop {
-            let recv = recv_transparent_datagram(socket.as_ref(), &mut buf).await;
-            let started = std::time::Instant::now();
-            let (n, client_addr, original_target) = match recv {
-                Ok(packet) => packet,
-                Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
-                Err(err) => return err,
-            };
-            let packet = &buf[..n];
-            let existing =
-                sessions.find_session_for_client_packet(client_addr, original_target, packet);
-            let result = if let Some((session_id, session)) = existing {
-                let now_ms = run_started.elapsed().as_millis() as u64;
-                session.mark_seen(now_ms);
-                let bandwidth = apply_udp_bandwidth_controls(
-                    &session.rate_limit_ctx,
-                    &session.limits,
-                    packet.len() as u64,
-                );
-                if let Ok(delay) = bandwidth {
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
+            tokio::select! {
+                recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {
+                    let (n, client_addr, original_target) = match recv {
+                        Ok(packet) => packet,
+                        Err(err) if crate::udp_bindings::retry_listener_receive(&err) => continue,
+                        Err(err) => return err,
+                    };
+                    let started = std::time::Instant::now();
+                    if !scheduler.enqueue(client_addr, original_target, &buf[..n], started) {
+                        record_udp_result(&runtime, "blocked", started);
                     }
-                    if !delay.is_zero() && sessions.session(session_id).is_none() {
-                        "blocked"
-                    } else if let Err(err) = session.socket.send(packet).await {
-                        warn!(
-                            error = ?err,
-                            client = %client_addr,
-                            target = ?session.socket.peer_addr().ok(),
-                            "transparent UDP upstream send failed"
-                        );
-                        if let Some(session) = sessions.remove_session(session_id) {
-                            session.relay_task.abort();
-                        }
-                        "error"
-                    } else {
-                        if original_target.is_none() {
-                            sessions.observe_client_packet(session_id, packet);
-                        }
-                        "tunneled"
-                    }
-                } else {
-                    "blocked"
                 }
-            } else {
+                Some((lane, result, started)) = in_flight.next(), if !in_flight.is_empty() => {
+                    scheduler.complete(lane);
+                    record_udp_result(&runtime, result, started);
+                }
+            }
+
+            while let Some((lane, datagram)) = scheduler.take_ready() {
+                let started = datagram.received_at;
                 let session_id = next_session_id;
                 next_session_id = next_session_id.wrapping_add(1);
-                match handle_new_udp_session(NewUdpSessionContext {
-                    listener_socket: socket.clone(),
-                    sessions: sessions.clone(),
-                    session_id,
-                    listener_name: &listener_name,
-                    runtime: runtime.clone(),
-                    client_addr,
-                    original_target,
-                    packet,
-                    run_started,
-                    idle_timeout,
-                })
-                .await
-                {
-                    Ok(result) => result,
-                    Err(err) => {
-                        warn!(error = ?err, "transparent UDP session setup failed");
-                        "error"
-                    }
-                }
-            };
-
-            let state = runtime.state();
-            http_metrics::transparent_request(
-                &state.observability.metric_names,
-                result,
-                started.elapsed(),
-            );
+                let listener_socket = socket.clone();
+                let sessions = sessions.clone();
+                let listener_name = listener_name.clone();
+                let runtime = runtime.clone();
+                in_flight.push(async move {
+                    let result = process_pending_datagram(PendingUdpDatagramContext {
+                        listener_socket,
+                        sessions,
+                        session_id,
+                        listener_name,
+                        runtime,
+                        datagram,
+                        run_started,
+                        idle_timeout,
+                    })
+                    .await;
+                    (lane, result, started)
+                });
+            }
         }
     })
     .await;
@@ -177,6 +153,97 @@ pub(super) async fn run_transparent_udp_listener(
     .await?;
     stopped?;
     Ok(())
+}
+
+struct PendingUdpDatagramContext {
+    listener_socket: Arc<UdpSocket>,
+    sessions: Arc<SharedSessionIndex>,
+    session_id: u64,
+    listener_name: String,
+    runtime: Runtime,
+    datagram: PendingDatagram,
+    run_started: Instant,
+    idle_timeout: Duration,
+}
+
+async fn process_pending_datagram(ctx: PendingUdpDatagramContext) -> &'static str {
+    let PendingUdpDatagramContext {
+        listener_socket,
+        sessions,
+        session_id: new_session_id,
+        listener_name,
+        runtime,
+        datagram,
+        run_started,
+        idle_timeout,
+    } = ctx;
+    let PendingDatagram {
+        client_addr,
+        original_target,
+        packet,
+        ..
+    } = datagram;
+    if let Some((session_id, session)) =
+        sessions.find_session_for_client_packet(client_addr, original_target, &packet)
+    {
+        session.mark_seen(run_started.elapsed().as_millis() as u64);
+        if let Ok(delay) = apply_udp_bandwidth_controls(
+            &session.rate_limit_ctx,
+            &session.limits,
+            packet.len() as u64,
+        ) {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            if !delay.is_zero() && sessions.session(session_id).is_none() {
+                "blocked"
+            } else if let Err(err) = session.socket.send(&packet).await {
+                warn!(
+                    error = ?err,
+                    client = %client_addr,
+                    target = ?session.socket.peer_addr().ok(),
+                    "transparent UDP upstream send failed"
+                );
+                if let Some(session) = sessions.remove_session(session_id) {
+                    session.relay_task.abort();
+                }
+                "error"
+            } else {
+                if original_target.is_none() {
+                    sessions.observe_client_packet(session_id, &packet);
+                }
+                "tunneled"
+            }
+        } else {
+            "blocked"
+        }
+    } else {
+        match handle_new_udp_session(NewUdpSessionContext {
+            listener_socket,
+            sessions,
+            session_id: new_session_id,
+            listener_name: listener_name.as_str(),
+            runtime,
+            client_addr,
+            original_target,
+            packet: &packet,
+            run_started,
+            idle_timeout,
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(err) => {
+                warn!(error = ?err, "transparent UDP session setup failed");
+                "error"
+            }
+        }
+    }
+}
+
+fn record_udp_result(runtime: &Runtime, result: &'static str, started: std::time::Instant) {
+    let state = runtime.state();
+    http_metrics::transparent_request(&state.observability.metric_names, result, started.elapsed());
 }
 
 fn run_started_from_exported_elapsed(exported_elapsed_ms: u64) -> Instant {

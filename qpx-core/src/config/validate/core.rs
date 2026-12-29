@@ -272,6 +272,21 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.datagram_channel_capacity == 0 {
         return Err(anyhow!("runtime.datagram_channel_capacity must be >= 1"));
     }
+    if runtime.transparent_udp_max_active_lanes == 0 {
+        return Err(anyhow!(
+            "runtime.transparent_udp_max_active_lanes must be >= 1"
+        ));
+    }
+    if runtime.transparent_udp_max_pending_datagrams == 0 {
+        return Err(anyhow!(
+            "runtime.transparent_udp_max_pending_datagrams must be >= 1"
+        ));
+    }
+    if runtime.transparent_udp_max_pending_per_lane == 0 {
+        return Err(anyhow!(
+            "runtime.transparent_udp_max_pending_per_lane must be >= 1"
+        ));
+    }
     if runtime.max_grpc_message_bytes == 0 {
         return Err(anyhow!("runtime.max_grpc_message_bytes must be >= 1"));
     }

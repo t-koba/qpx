@@ -16,6 +16,9 @@ fn canonical_schema_runtime_accepts_serde_values_and_defaults() {
             "trace_enabled": false,
             "trace_reflect_all_headers": true,
             "reuse_port": false,
+            "transparent_udp_max_active_lanes": 32,
+            "transparent_udp_max_pending_datagrams": 128,
+            "transparent_udp_max_pending_per_lane": 8,
             "unknown_length_exact_size": "buffer",
             "h3_request_body_drain": {
                 "mode": "best_effort", "max_concurrent": 1, "timeout_ms": 1
@@ -82,6 +85,9 @@ fn canonical_schema_runtime_bounds_match_loader() {
         "acceptor_tasks_per_listener",
         "body_channel_capacity",
         "datagram_channel_capacity",
+        "transparent_udp_max_active_lanes",
+        "transparent_udp_max_pending_datagrams",
+        "transparent_udp_max_pending_per_lane",
         "h2_server_max_concurrent_streams",
         "h2_server_max_header_list_size_bytes",
         "h3_origin_pool_max_connections_per_origin",

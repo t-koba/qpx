@@ -397,6 +397,11 @@ fn compile_runtime_limits(config: &RuntimeResources) -> CompiledRuntimeLimits {
             max_field_section_size: runtime.h3_max_field_section_size_bytes,
             request_body_drain: runtime.h3_request_body_drain,
         },
+        transparent_udp: TransparentUdpLimits {
+            max_active_lanes: runtime.transparent_udp_max_active_lanes,
+            max_pending_datagrams: runtime.transparent_udp_max_pending_datagrams,
+            max_pending_per_lane: runtime.transparent_udp_max_pending_per_lane,
+        },
         upstream: UpstreamLimits {
             upstream_proxy_max_concurrent_per_endpoint: runtime
                 .upstream_proxy_max_concurrent_per_endpoint,

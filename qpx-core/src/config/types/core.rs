@@ -356,6 +356,15 @@ pub struct RuntimeConfig {
     #[serde(default = "default_runtime_datagram_channel_capacity")]
     #[schemars(range(min = 1))]
     pub datagram_channel_capacity: usize,
+    #[serde(default = "default_runtime_transparent_udp_max_active_lanes")]
+    #[schemars(range(min = 1))]
+    pub transparent_udp_max_active_lanes: usize,
+    #[serde(default = "default_runtime_transparent_udp_max_pending_datagrams")]
+    #[schemars(range(min = 1))]
+    pub transparent_udp_max_pending_datagrams: usize,
+    #[serde(default = "default_runtime_transparent_udp_max_pending_per_lane")]
+    #[schemars(range(min = 1))]
+    pub transparent_udp_max_pending_per_lane: usize,
     #[serde(default = "default_runtime_max_grpc_message_bytes")]
     #[schemars(range(min = 1))]
     pub max_grpc_message_bytes: u64,
@@ -431,6 +440,11 @@ impl Default for RuntimeConfig {
             h3_request_body_drain: H3RequestBodyDrainConfig::default(),
             body_channel_capacity: default_runtime_body_channel_capacity(),
             datagram_channel_capacity: default_runtime_datagram_channel_capacity(),
+            transparent_udp_max_active_lanes: default_runtime_transparent_udp_max_active_lanes(),
+            transparent_udp_max_pending_datagrams:
+                default_runtime_transparent_udp_max_pending_datagrams(),
+            transparent_udp_max_pending_per_lane:
+                default_runtime_transparent_udp_max_pending_per_lane(),
             max_grpc_message_bytes: default_runtime_max_grpc_message_bytes(),
             max_grpc_web_trailer_bytes: default_runtime_max_grpc_web_trailer_bytes(),
             max_grpc_stream_duration_ms: default_runtime_max_grpc_stream_duration_ms(),

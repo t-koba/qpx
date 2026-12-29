@@ -390,6 +390,16 @@ cargo build -p qpxd -p qpxf
   separately to the upstream proxy TCP dial, optional TLS handshake, CONNECT
   request write and each response header read. The overall tunnel setup timeout
   still applies. Direct connections are unaffected.
+- Transparent UDP processing uses independent FIFO lanes, keyed by client and
+  original destination when known, and by client endpoint when it is not. The
+  latter keeps QUIC connection-ID ownership serialized while allowing unrelated
+  endpoints to progress. `runtime.transparent_udp_max_active_lanes` (default `64`)
+  caps concurrent lane work; `runtime.transparent_udp_max_pending_datagrams`
+  (default `256`) bounds queued datagrams per listener, and
+  `runtime.transparent_udp_max_pending_per_lane` (default `16`) prevents one
+  lane from consuming that queue. Datagrams rejected at either queue bound are
+  dropped and counted as blocked; raising these limits increases burst memory
+  and concurrent policy or upstream work.
 - `runtime.cache_writeback_concurrency` limits concurrent cache writebacks per
   runtime (default `16`). On saturation, cacheable misses are forwarded without
   waiting or storing. See [the schema guide](../docs/config-schema.md#cache-writeback-concurrency)

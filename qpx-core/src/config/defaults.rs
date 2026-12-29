@@ -412,6 +412,18 @@ pub(super) fn default_runtime_datagram_channel_capacity() -> usize {
     64
 }
 
+pub(super) fn default_runtime_transparent_udp_max_active_lanes() -> usize {
+    64
+}
+
+pub(super) fn default_runtime_transparent_udp_max_pending_datagrams() -> usize {
+    256
+}
+
+pub(super) fn default_runtime_transparent_udp_max_pending_per_lane() -> usize {
+    16
+}
+
 pub(super) fn default_runtime_max_grpc_message_bytes() -> u64 {
     4 * 1024 * 1024
 }
