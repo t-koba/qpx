@@ -1,5 +1,5 @@
 use super::{
-    is_websocket_upgrade, validate_extended_connect_websocket_request,
+    is_websocket_upgrade, spawn_upgrade_tunnel, validate_extended_connect_websocket_request,
     validate_extended_connect_websocket_response, websocket_response_expectation,
 };
 use qpx_core::http_message::{Headers, OrdinaryHeaderName};
@@ -328,4 +328,36 @@ fn extended_connect_requires_one_version_and_unique_ordered_offers() {
             .unwrap(),
         ["chat", "Chat"]
     );
+}
+
+#[test]
+fn non_switching_response_does_not_poll_client_upgrade() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    let polled = Arc::new(AtomicBool::new(false));
+    let future_polled = Arc::clone(&polled);
+    let client_upgrade = async move {
+        future_polled.store(true, Ordering::SeqCst);
+        Err::<tokio::io::DuplexStream, std::io::Error>(std::io::Error::other(
+            "unexpected client upgrade",
+        ))
+    };
+    let mut response = http::Response::builder()
+        .status(http::StatusCode::FORBIDDEN)
+        .body(qpx_http::body::Body::empty())
+        .expect("rejected response");
+
+    spawn_upgrade_tunnel(
+        &mut response,
+        client_upgrade,
+        "websocket test",
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+
+    assert!(!polled.load(Ordering::SeqCst));
 }
