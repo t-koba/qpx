@@ -5,7 +5,7 @@ pub(crate) use super::terminate_tls::build_reverse_tls_config;
 use crate::http::body::size::set_observed_request_size;
 use crate::http3::qpx_listener::serve_qpx_h3_endpoint;
 use crate::http3::quinn_socket::{QuinnEndpointSocket, build_server_endpoint};
-use crate::http3::response_options::H3ResponseSendOptions;
+use crate::http3::response_options::{H3ResponseSendOptions, active_grpc_response_deadline};
 use crate::reverse::transport::{self, ReverseConnInfo};
 use crate::runtime::ResolvedStreamingLimits;
 use crate::server::control::SidecarControl;
@@ -356,12 +356,10 @@ impl ReverseQpxHandler {
                 fallback_grpc_protocol: grpc_protocol.as_deref(),
                 max_grpc_message_bytes: Some(response_streaming.max_grpc_message_bytes),
                 max_grpc_web_trailer_bytes: Some(response_streaming.max_grpc_web_trailer_bytes),
-                // The deadline reply is built after the stream budget expired;
-                // enforcing the expired instant here would reset the reply
-                // about the expiry. The send keeps its own body_send_timeout.
-                grpc_stream_deadline: grpc_deadline
-                    .map(|deadline| deadline.instant())
-                    .filter(|instant| *instant > Instant::now()),
+                grpc_stream_deadline: active_grpc_response_deadline(
+                    grpc_deadline.map(|deadline| deadline.instant()),
+                    Instant::now(),
+                ),
                 sse_policy: Some(response_streaming.sse),
                 observe_grpc_messages: response_streaming.observe_grpc_messages,
             },
