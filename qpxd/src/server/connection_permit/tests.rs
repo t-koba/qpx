@@ -107,22 +107,21 @@ async fn drain_observed_while_waiting_stops_the_next_accept() {
     let (sender, mut shutdown) = watch::channel(TcpShutdown::Running);
     let first = tokio::spawn(TcpStream::connect(address));
 
-    let (permit, stream, _) = {
-        let accept = accept_tcp_with_connection_permit(
-            &listener,
-            &semaphore,
-            &mut shutdown,
-            "test accept failed",
-        );
-        tokio::pin!(accept);
-        first.await.unwrap().unwrap();
-        assert!(poll!(&mut accept).is_pending());
+    // Accept explicitly before testing the permit wait. A pending poll of the
+    // combined accept helper does not prove which branch is still pending.
+    let first_client = first.await.unwrap().unwrap();
+    let (first_stream, _) = listener.accept().await.unwrap();
+    let permit = {
+        let wait_for_permit = acquire_connection_permit(&semaphore, &mut shutdown);
+        tokio::pin!(wait_for_permit);
+        assert!(poll!(&mut wait_for_permit).is_pending());
         sender.send(TcpShutdown::DrainForUpgrade).unwrap();
         drop(held);
-        accept.await.unwrap().unwrap()
+        wait_for_permit.await.unwrap().unwrap()
     };
     drop(permit);
-    drop(stream);
+    drop(first_stream);
+    drop(first_client);
 
     // The caller's loop asks again: the drain was already observed, so a
     // pending connection must not be accepted.
