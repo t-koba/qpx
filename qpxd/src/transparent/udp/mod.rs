@@ -88,15 +88,17 @@ pub(super) async fn run_transparent_udp_listener(
         .await?;
     }
     let mut buf = vec![0u8; 65535];
-    let udp_limits = runtime.state().plan.limits.transparent_udp;
-    let mut scheduler = DatagramScheduler::new(
-        udp_limits.max_active_lanes,
-        udp_limits.max_pending_datagrams,
-        udp_limits.max_pending_per_lane,
-    );
-    let mut in_flight = FuturesUnordered::new();
-
     let stopped = SidecarControl::run_udp_until_stop(shutdown, async {
+        // Keep lane futures inside the cancellable loop so their session Arcs
+        // are gone before the upgrade drain tries to unwrap each session.
+        let udp_limits = runtime.state().plan.limits.transparent_udp;
+        let mut scheduler = DatagramScheduler::new(
+            udp_limits.max_active_lanes,
+            udp_limits.max_pending_datagrams,
+            udp_limits.max_pending_per_lane,
+        );
+        let mut in_flight = FuturesUnordered::new();
+
         loop {
             tokio::select! {
                 recv = recv_transparent_datagram(socket.as_ref(), &mut buf) => {

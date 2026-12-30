@@ -8,7 +8,7 @@
 - HTTP/3 requests avoid an extra scheduled cleanup task when removing per-stream DATAGRAM routing state.
 - HTTP/3 datagrams for requests without datagram semantics reset only that request stream; datagrams after its receive side closes are dropped without disrupting the connection.
 - HTTP/1 request bodies that end before Content-Length is satisfied now fail instead of appearing complete; HTTP/1.1, HTTP/2, and HTTP/3 streaming and tunnels handle framing, trailers, cancellation, and early responses more reliably. Configurable body drains, idle deadlines, and connection limits keep relays bounded while allowing uploads and responses to progress independently.
-- HTTP/3 passthrough and transparent UDP now handle reloads, upgrades, peer changes, and shutdown more safely. Transparent UDP processes independent client/destination flows concurrently within bounded queues, and queue-full drops are reported as `overloaded` separately from policy blocks. Proxy chaining and discovery support split DNS, extended CONNECT, and configured upstream credentials without forwarding client credentials.
+- HTTP/3 passthrough and transparent UDP handle reloads, upgrades, peer changes, and shutdown more safely. During a transparent UDP upgrade, pending packet work is canceled before established sessions are exported; the pending datagram is discarded rather than replayed. Transparent UDP processes independent client/destination flows concurrently within bounded queues, and queue-full drops are reported as `overloaded` separately from policy blocks. Proxy chaining and discovery support split DNS, extended CONNECT, and configured upstream credentials without forwarding client credentials.
 
 ## Caching, routing, and TLS
 

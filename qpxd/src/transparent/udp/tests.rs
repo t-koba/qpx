@@ -208,19 +208,28 @@ async fn idle_relay_expires_while_active_client_survives_for_handoff() {
     session.mark_seen(run_started.elapsed().as_millis() as u64);
     let client_addr = session.client_addr;
     let local = session.socket.local_addr().unwrap();
-    // A paced datagram still holds the active socket when the upgrade starts.
+    let lane_session = session.clone();
+    drop(session);
+
+    // Model a lane paused in its pacing wait while upgrade cancels the packet
+    // loop. The lane's session reference must be released before drain/export.
     let (tx, rx) = watch::channel(SidecarControl::Running);
-    let stopped = SidecarControl::run_udp_until_stop(rx, async move {
+    let signal = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(400)).await;
         tx.send(SidecarControl::ExportForUpgrade).unwrap();
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        panic!(
-            "upgrade waited for the paced send to {}",
-            session.client_addr
-        );
+    });
+    let stopped = SidecarControl::run_udp_until_stop(rx, async move {
+        let mut in_flight = FuturesUnordered::new();
+        in_flight.push(async move {
+            let _session = lane_session;
+            std::future::pending::<()>().await;
+        });
+        in_flight.next().await;
+        panic!("upgrade waited for a paced UDP lane");
     })
     .await
     .unwrap();
+    signal.await.unwrap();
     assert_eq!(stopped, SidecarControl::ExportForUpgrade);
     assert!(sessions.session(1).is_none());
     assert!(sessions.session(2).is_some());
