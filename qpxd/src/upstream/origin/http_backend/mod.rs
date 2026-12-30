@@ -423,18 +423,14 @@ async fn proxy_https_with_options_with_response_body_timeout(
             let hyper_req = req
                 .into_http_for_codec()
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
-            let proxied = send_h2_request_with_sender_with_response_body_timeout(
+            send_h2_request_with_sender_with_response_body_timeout(
                 hyper_req,
                 ready,
                 Some(shared.upstream_cert.clone()),
                 Some(shared.inflight_streams.clone()),
                 options.response_body_read_timeout,
             )
-            .await;
-            if proxied.is_err() {
-                slot.remove_h2_connection(&shared);
-            }
-            proxied
+            .await
         }
         HttpsConnectionAcquisition::H1(entry) => {
             let req = prepare_proxy_http1_request(req, host_authority.as_str(), proxy_name)?;

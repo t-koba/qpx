@@ -181,6 +181,54 @@ async fn spawn_counting_https_h2_origin() -> Result<(
 }
 
 #[cfg(feature = "tls-rustls")]
+async fn spawn_resetting_https_h2_origin() -> Result<(
+    OriginEndpoint,
+    Arc<CompiledUpstreamTlsTrust>,
+    Arc<AtomicUsize>,
+)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (acceptor, trust) = tls_trust_for_localhost(b"h2").await?;
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let accepts_task = accepts.clone();
+    let request_count_task = request_count.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.expect("accept");
+            accepts_task.fetch_add(1, Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            let request_count = request_count_task.clone();
+            tokio::spawn(async move {
+                let tls = acceptor.accept(stream).await.expect("tls");
+                let mut conn = h2::server::handshake(tls).await.expect("handshake");
+                while let Some(result) = conn.accept().await {
+                    let (_request, mut respond) = result.expect("request");
+                    if request_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        respond.send_reset(h2::Reason::CANCEL);
+                        continue;
+                    }
+                    tokio::spawn(async move {
+                        let response = Http1Response::builder()
+                            .status(StatusCode::OK)
+                            .body(())
+                            .expect("response");
+                        let mut send = respond.send_response(response, false).expect("send");
+                        send.send_data(Bytes::from_static(b"OK"), true)
+                            .expect("body");
+                    });
+                }
+            });
+        }
+    });
+    Ok((
+        OriginEndpoint::direct(format!("https://localhost:{}", addr.port())),
+        trust,
+        accepts,
+    ))
+}
+
+#[cfg(feature = "tls-rustls")]
 async fn spawn_limited_https_h2_origin() -> Result<(
     OriginEndpoint,
     Arc<CompiledUpstreamTlsTrust>,
