@@ -53,6 +53,7 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
 PY
 
+QPX_PROXY_COMPARE_RETRY_INVALID_REFERENCE_SAMPLES=true \
 QPX_PROXY_COMPARE_DURATION_SECONDS="${QPX_NETEM_PROXY_COMPARE_DURATION_SECONDS:-5}" \
 QPX_PROXY_COMPARE_BODY_SIZES="${QPX_NETEM_PROXY_COMPARE_BODY_SIZES:-1024 1048576}" \
 QPX_PROXY_COMPARE_LOG_DIR="${QPX_NETEM_PROXY_COMPARE_LOG_DIR:-$ROOT_DIR/target/perf/netem-proxy-compare-logs}" \

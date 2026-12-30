@@ -1548,21 +1548,26 @@ h2load() {{
         self.assertEqual(process.returncode, 0, process.stderr)
 
     def proxy_sample(self, proxy, name, read_errors=18, changes=None, cache_header="", cache_result="", admission_metric=None,
-                     requested_attempts=1, requested_min=1, request_target="/bench-4", request_host="bench.local"):
+                     requested_attempts=1, requested_min=1, request_target="/bench-4", request_host="bench.local",
+                     retry_invalid_reference_samples=False, bench="proxy_cache_miss_http1"):
         metrics = dict(qpx_complete_requests=9302, qpx_summary_requests=9302, qpx_non_2xx_responses=0,
                        qpx_bad_length_responses=0, qpx_rejection_diagnostic_selection=None, qpx_selected_rejected_response_status=None,
                        qpx_selected_rejected_response_bytes=None, qpx_selected_rejected_response_request=None,
                        qpx_selected_rejected_response_content_type=None, qpx_cache_result_errors=0, qpx_requests_per_sec=930.2,
                        qpx_transfer_kbytes_per_sec=100, qpx_latency_p50_ms=1, qpx_latency_p90_ms=1,
                        qpx_latency_p95_ms=1, qpx_latency_p99_ms=1, qpx_latency_p999_ms=1)
-        metrics.update(changes or {})
+        if not isinstance(changes, (list, tuple)):
+            metrics.update(changes or {})
         read_error_rounds = list(read_errors) if isinstance(read_errors, (list, tuple)) else [read_errors]
         sample_paths = []
-        for index, round_read_errors in enumerate(read_error_rounds, start=1):
-            sample_path = self.directory / f"{name}-{index}.wrk"
+        for index, round_read_errors in enumerate(read_error_rounds):
+            sample_metrics = dict(metrics)
+            if isinstance(changes, (list, tuple)) and index < len(changes):
+                sample_metrics.update(changes[index] or {})
+            sample_path = self.directory / f"{name}-{index + 1}.wrk"
             sample_path.write_text(
                 f"Latency 1.00ms 1ms 1ms\nSocket errors: connect 0, read {round_read_errors}, write 0, timeout 0\n"
-                + "".join(f"{key} {value}\n" for key, value in metrics.items() if value is not None)
+                + "".join(f"{key} {value}\n" for key, value in sample_metrics.items() if value is not None)
             )
             sample_paths.append(sample_path)
         wrk_cases = "".join(
@@ -1572,6 +1577,7 @@ h2load() {{
         prelude = (
             f"REQUESTED_SAMPLE_ATTEMPTS={requested_attempts}\n"
             f"REQUESTED_MIN_VALID_SAMPLES={requested_min}\n"
+            f"RETRY_INVALID_REFERENCE_SAMPLES={'true' if retry_invalid_reference_samples else 'false'}\n"
             "WRK_CALLS=0\n"
             "wrk() {\n"
             "  WRK_CALLS=$((WRK_CALLS + 1))\n"
@@ -1591,7 +1597,7 @@ h2load() {{
                 "}\n"
             )
         command = "\n".join(
-            f"CURRENT_SAMPLE_ROUND={round_number}; run_one proxy_cache_miss_http1 {proxy} 1234 reverse {shlex.quote(request_target)} {shlex.quote(request_host)} 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}"
+            f"CURRENT_SAMPLE_ROUND={round_number}; run_one {bench} {proxy} 1234 reverse {shlex.quote(request_target)} {shlex.quote(request_host)} 4 99999 {shlex.quote(cache_header)} {shlex.quote(cache_result)}"
             for round_number in range(1, len(sample_paths) + 1)
         )
         return self.shell("perf-audit-proxy-compare.sh", ("extract_metric", "parse_cache_admission_metric", "require_cache_admission_metric_zero", "fetch_cache_admission_metrics_file", "scrape_cache_admission_metric", "scrape_cache_admission_metric_zero", "read_error_rate_allowed", "retryable_reference_sample_can_meet_minimum", "json_number_or_null", "run_one"),
@@ -1647,6 +1653,36 @@ h2load() {{
         records = [json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines()]
         self.assertEqual(len(records), 1)
         self.assertTrue(records[0]["valid"])
+
+    def test_netem_reference_response_errors_are_bounded_and_qpx_stays_strict(self):
+        wrapper = (ROOT / "scripts/perf-audit-netem-compare.sh").read_text()
+        self.assertIn("QPX_PROXY_COMPARE_RETRY_INVALID_REFERENCE_SAMPLES=true", wrapper)
+        invalid_response = {"qpx_non_2xx_responses": 1, "qpx_bad_length_responses": 1}
+        process, directory = self.proxy_sample(
+            "lighttpd", "netem-reference-response-retry", read_errors=[0, 0, 0],
+            changes=[invalid_response, {}, {}], requested_attempts=3, requested_min=2,
+            retry_invalid_reference_samples=True, bench="proxy_compare_http1_reverse",
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertIn("netem reference response-error sample discarded", process.stderr)
+        records = [json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines()]
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(record["valid"] for record in records))
+
+        process, _ = self.proxy_sample(
+            "lighttpd", "netem-reference-insufficient-rounds", read_errors=[0, 0, 0],
+            changes=[invalid_response, invalid_response, {}], requested_attempts=3, requested_min=2,
+            retry_invalid_reference_samples=True, bench="proxy_compare_http1_reverse",
+        )
+        self.assertEqual(process.returncode, 75, process.stderr)
+        self.assertIn("too few rounds to meet the valid-sample minimum", process.stderr)
+
+        process, _ = self.proxy_sample(
+            "qpxd", "netem-qpx-remains-strict", read_errors=[0, 0, 0],
+            changes=[invalid_response, {}, {}], requested_attempts=3, requested_min=2,
+            retry_invalid_reference_samples=True, bench="proxy_compare_http1_reverse",
+        )
+        self.assertEqual(process.returncode, 1, process.stderr)
 
     def test_proxy_cache_miss_candidate_scrape_is_recorded_and_rejects_bad_metrics(self):
         for index, (content, expected, rejection_count, detail) in enumerate((

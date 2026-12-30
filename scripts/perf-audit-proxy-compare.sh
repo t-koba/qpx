@@ -22,6 +22,7 @@ ACCESS_LOG_DRAIN_SECONDS="${QPX_PROXY_COMPARE_ACCESS_LOG_DRAIN_SECONDS:-1.25}"
 LOG_COMPACTION_SETTLE_SECONDS="${QPX_PROXY_COMPARE_LOG_COMPACTION_SETTLE_SECONDS:-0.75}"
 REPEATED_PROXY_SETTLE_SECONDS="${QPX_PROXY_COMPARE_REPEATED_PROXY_SETTLE_SECONDS:-2}"
 MAX_READ_ERROR_RATE_PPM="${QPX_PROXY_COMPARE_MAX_READ_ERROR_RATE_PPM:-1000}"
+RETRY_INVALID_REFERENCE_SAMPLES="${QPX_PROXY_COMPARE_RETRY_INVALID_REFERENCE_SAMPLES:-false}"
 HOST_HEADER="${QPX_PROXY_COMPARE_HOST:-bench.local}"
 APACHE_BIN="${QPX_PROXY_COMPARE_APACHE_BIN:-}"
 SCALE_WORKERS="${QPX_PROXY_COMPARE_SCALE_WORKERS:-}"
@@ -73,6 +74,14 @@ validate_prefixed_environment() {
     esac
   done < <(env)
 }
+
+case "$RETRY_INVALID_REFERENCE_SAMPLES" in
+  true|false) ;;
+  *)
+    echo "QPX_PROXY_COMPARE_RETRY_INVALID_REFERENCE_SAMPLES must be true or false" >&2
+    exit 1
+    ;;
+esac
 
 validate_prefixed_environment
 
@@ -1714,9 +1723,9 @@ LUA
     echo "${proxy} produced an invalid benchmark sample on attempt ${attempt}/${SAMPLE_ATTEMPTS}" >&2
     echo "complete=${complete} summary_requests=${summary_requests} failed=${failed} connect_errors=${connect_errors} read_errors=${read_errors} write_errors=${write_errors} timeout_errors=${timeout_errors} max_read_error_rate_ppm=${MAX_READ_ERROR_RATE_PPM} non_2xx=${non_2xx} bad_length=${bad_length} cache_result_errors=${cache_result_errors} status_before=${status_before} status_after=${status_after}" >&2
     cat "$out" >&2 || true
-    # Retry only a reference read-error overrun with otherwise clean functional
-    # and request accounting. Wrong bodies/cache results/statuses are errors,
-    # and the read-error ceiling itself is unchanged.
+    # Reference read-error overruns can be retried when enough rounds remain.
+    # Only the netem comparison may also discard reference response failures:
+    # packet loss can invalidate a sample, but candidate/QPX failures stay strict.
     case "$proxy" in
       direct-backend|nginx|apache|lighttpd|squid|nginx-static|apache-webdav|nginx-cache|nginx-feature-rich)
         if [ "$complete" -gt 0 ] && [ "$summary_requests" = "$complete" ] &&
@@ -1724,10 +1733,22 @@ LUA
           [ "$non_2xx" = 0 ] && [ "$bad_length" = 0 ] && [ "$cache_result_errors" = 0 ] &&
           [ "$status_before" = 200 ] && [ "$status_after" = 200 ]; then
           if retryable_reference_sample_can_meet_minimum "$bench" "$proxy" "$body_bytes"; then
-            echo "${proxy} reference read-error overrun discarded; remaining rounds can still meet the valid-sample minimum" >&2
+            echo "${proxy} reference read-error overrun discarded; valid-sample minimum remains attainable" >&2
             return 0
           fi
           echo "${proxy} reference read-error overrun leaves too few rounds to meet the valid-sample minimum; returning retryable status 75" >&2
+          exit 75
+        fi
+        if [ "$RETRY_INVALID_REFERENCE_SAMPLES" = true ] &&
+          [ "$complete" -gt 0 ] && [ "$summary_requests" = "$complete" ] &&
+          [ "$fatal_errors" = 0 ] && read_error_rate_allowed "$read_errors" "$complete" &&
+          [ "$cache_result_errors" = 0 ] && [ "$status_before" = 200 ] && [ "$status_after" = 200 ] &&
+          { [ "$non_2xx" -gt 0 ] || [ "$bad_length" -gt 0 ]; }; then
+          if retryable_reference_sample_can_meet_minimum "$bench" "$proxy" "$body_bytes"; then
+            echo "${proxy} netem reference response-error sample discarded; valid-sample minimum remains attainable" >&2
+            return 0
+          fi
+          echo "${proxy} netem reference response-error sample leaves too few rounds to meet the valid-sample minimum; returning retryable status 75" >&2
           exit 75
         fi
         ;;

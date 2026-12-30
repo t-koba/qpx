@@ -549,7 +549,9 @@ invalid reference lanes as `INCONCLUSIVE` in their JSON output; shared assessmen
 returns success for these non-findings. They do not assert that the paired
 regression gate ran. Exit 75 is an internal sampler signal for retryable
 competitive-reference invalidity. Existing streaming and netem checks are
-separate assessments, unchanged by this policy.
+separate assessments, unchanged by this policy. The netem proxy comparison may
+discard a failed reference-response sample only when its valid-sample minimum is
+already met or remains attainable; candidate/QPX failures remain blocking.
 
 Run the synthetic policy and sampler fixtures (no full benches or network).
 They exercise real shell sampler functions with deterministic tool output,
