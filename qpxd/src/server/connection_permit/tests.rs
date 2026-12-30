@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::poll;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn accepted_stream_carries_its_connection_permit() {
@@ -72,7 +73,7 @@ async fn idle_listener_does_not_hold_connection_permit() {
 }
 
 #[tokio::test]
-async fn stop_after_accept_drops_the_accepted_stream() {
+async fn stop_after_client_connect_returns_no_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let semaphore = Arc::new(Semaphore::new(1));
@@ -109,8 +110,8 @@ async fn drain_observed_while_waiting_stops_the_next_accept() {
 
     // Accept explicitly before testing the permit wait. A pending poll of the
     // combined accept helper does not prove which branch is still pending.
-    let first_client = first.await.unwrap().unwrap();
-    let (first_stream, _) = listener.accept().await.unwrap();
+    let mut first_client = first.await.unwrap().unwrap();
+    let (mut first_stream, _) = listener.accept().await.unwrap();
     let permit = {
         let wait_for_permit = acquire_connection_permit(&semaphore, &mut shutdown);
         tokio::pin!(wait_for_permit);
@@ -119,6 +120,10 @@ async fn drain_observed_while_waiting_stops_the_next_accept() {
         drop(held);
         wait_for_permit.await.unwrap().unwrap()
     };
+    first_client.write_all(b"x").await.unwrap();
+    let mut received = [0; 1];
+    first_stream.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, [b'x']);
     drop(permit);
     drop(first_stream);
     drop(first_client);
@@ -134,32 +139,4 @@ async fn drain_observed_while_waiting_stops_the_next_accept() {
     );
     assert!(next.await.unwrap().is_none());
     drop(second);
-}
-
-#[tokio::test]
-async fn shutdown_after_accept_keeps_the_accepted_stream() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let semaphore = Arc::new(Semaphore::new(1));
-    let held = semaphore.clone().acquire_owned().await.unwrap();
-    let (sender, mut shutdown) = watch::channel(TcpShutdown::Running);
-    let client = tokio::spawn(TcpStream::connect(address));
-
-    let accept = accept_tcp_with_connection_permit(
-        &listener,
-        &semaphore,
-        &mut shutdown,
-        "test accept failed",
-    );
-    tokio::pin!(accept);
-    // The stream is accepted first; capacity is still held by `held`.
-    client.await.unwrap().unwrap();
-    assert!(poll!(&mut accept).is_pending());
-    // An upgrade drain must not turn the already accepted stream into a reset.
-    sender.send(TcpShutdown::DrainForUpgrade).unwrap();
-    assert!(poll!(&mut accept).is_pending());
-    drop(held);
-    let (permit, stream, remote_addr) = accept.await.unwrap().unwrap();
-    assert_eq!(stream.peer_addr().unwrap(), remote_addr);
-    drop(permit);
 }
