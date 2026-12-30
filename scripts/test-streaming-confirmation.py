@@ -212,6 +212,42 @@ class ConfirmationEvidenceTest(unittest.TestCase):
                 self.assertEqual(result["status"], "REGRESSED")
                 self.assertIn("identity mismatch", result["reason"])
 
+    def test_multi_round_report_uses_one_attempt_per_raw_record(self):
+        records = []
+        for mode, lane in (("fast", FIXTURES["FAST_LANE"]),
+                           ("slow", FIXTURES["SLOW_LANE"])):
+            for sample_round in range(1, 4):
+                for proxy in ("qpxd", "qpxd-previous"):
+                    record = copy.deepcopy(lane["qpxd"])
+                    record.update(proxy=proxy, read_mode=mode,
+                                  sample_round=sample_round, sample_attempts=1,
+                                  valid_samples=1, aggregation="single_sample",
+                                  commit="a" * 40)
+                    records.append(record)
+
+        workload = {"stream_bytes": FIXTURES["STREAM_BYTES"],
+                    "chunk_bytes": FIXTURES["CHUNK_BYTES"],
+                    "fast_transfers": FIXTURES["FAST_TRANSFERS"],
+                    "slow_read_delay_ms": "1"}
+        with tempfile.TemporaryDirectory() as directory:
+            raw, report = Path(directory) / "raw.jsonl", Path(directory) / "report.json"
+            raw.write_text("".join(json.dumps(r) + "\n" for r in records))
+            with contextlib.redirect_stdout(io.StringIO()):
+                streaming_confirmation.write_report(raw, report, "a" * 40, "b" * 40,
+                                                    3, workload)
+            result = json.loads(report.read_text())
+            self.assertEqual(result["sample_attempts"], 3)
+            self.assertEqual(result["complete_modes"], {"fast": True, "slow": True})
+            self.assertEqual(result["read_modes"]["fast"]["paired_rounds"], 3)
+
+            records[0]["sample_attempts"] = 3
+            records[0]["valid_samples"] = 2
+            raw.write_text("".join(json.dumps(r) + "\n" for r in records))
+            with contextlib.redirect_stdout(io.StringIO()):
+                streaming_confirmation.write_report(raw, report, "a" * 40, "b" * 40,
+                                                    3, workload)
+            self.assertFalse(json.loads(report.read_text())["complete_modes"]["fast"])
+
     def test_incomplete_or_invalid_raw_confirmation_is_not_decisive(self):
         first = FIXTURES["reference_report"](fast_median=2)
         records = []

@@ -123,6 +123,7 @@ def write_report(raw, output, source_sha, reference_sha, attempts, workload):
                  and r.get("proxy") in ("qpxd", "qpxd-previous")]
         expected = {(proxy, n) for proxy in ("qpxd", "qpxd-previous")
                     for n in range(1, attempts + 1)}
+        # The configured count is rounds; each raw record is one attempt.
         report["complete_modes"][mode] = (
             len(pairs) == len(expected)
             and {(r["proxy"], r.get("sample_round")) for r in pairs} == expected
