@@ -3,74 +3,110 @@ use crate::rate_limit::{AppliedRateLimits, RateLimitContext};
 use crate::runtime::Runtime;
 use crate::test_util::quic::client_initial;
 use qpx_core::config::{
-    ActionConfig, ActionKind, Config, Http3IngressEdgeConfig, IngressEdgeConfig, IngressEdgeMode,
-    MatchConfig, RuleConfig, TlsFingerprintMatchConfig,
+    ActionConfig, ActionKind, Config, EdgeConfig, Http3IngressEdgeConfig, IngressEdgeConfig,
+    IngressEdgeMode, MatchConfig, RateLimitApplyTo, RateLimitConfig, RateLimitTrafficConfig,
+    RuleConfig, TlsFingerprintMatchConfig,
 };
 use tokio::time::Duration;
 
-fn runtime_for_quic_block(ja4: &str) -> Runtime {
+fn transparent_ingress_edge(
+    listen: String,
+    rules: Vec<RuleConfig>,
+    rate_limit: Option<RateLimitConfig>,
+) -> IngressEdgeConfig {
+    IngressEdgeConfig {
+        name: "transparent".to_string(),
+        mode: IngressEdgeMode::Transparent,
+        listen,
+        default_action: ActionConfig {
+            kind: ActionKind::Tunnel,
+            upstream: None,
+            local_response: None,
+        },
+        original_dst: None,
+        tls_inspection: None,
+        rules,
+        connection_filter: Vec::new(),
+        streaming: None,
+        grpc: None,
+        sse: None,
+        streaming_requirement: None,
+        upstream_proxy: None,
+        http3: Some(Http3IngressEdgeConfig {
+            response_priority_enabled: false,
+            enabled: true,
+            listen: None,
+            connect_udp: None,
+            connect_ip: None,
+            connect_tcp_enabled: None,
+        }),
+        connect_tcp: None,
+        ftp: Default::default(),
+        xdp: None,
+        cache: None,
+        capture: None,
+        rate_limit,
+        policy_context: None,
+        http: None,
+        http_guard_profile: None,
+        destination_resolution: None,
+        http_modules: Vec::new(),
+    }
+}
+
+fn runtime_for_edge(listener: IngressEdgeConfig) -> Runtime {
     Runtime::new(Config {
         security: qpx_core::config::SecurityConfig::default(),
-        edges: vec![qpx_core::config::EdgeConfig::Forward(IngressEdgeConfig {
-            name: "transparent".to_string(),
-            mode: IngressEdgeMode::Transparent,
-            listen: "127.0.0.1:0".to_string(),
-            default_action: ActionConfig {
-                kind: ActionKind::Tunnel,
-                upstream: None,
-                local_response: None,
-            },
-            original_dst: None,
-            tls_inspection: None,
-            rules: vec![RuleConfig {
-                name: "block-quic-ja4".to_string(),
-                r#match: Some(MatchConfig {
-                    scheme: vec!["quic".to_string()],
-                    sni: vec!["example.com".to_string()],
-                    tls_fingerprint: Some(TlsFingerprintMatchConfig {
-                        ja3: Vec::new(),
-                        ja4: vec![ja4.to_string()],
-                    }),
-                    ..Default::default()
-                }),
-                auth: None,
-                action: Some(ActionConfig {
-                    kind: ActionKind::Block,
-                    upstream: None,
-                    local_response: None,
-                }),
-                headers: None,
-                rate_limit: None,
-            }],
-            connection_filter: Vec::new(),
-            streaming: None,
-            grpc: None,
-            sse: None,
-            streaming_requirement: None,
-            upstream_proxy: None,
-            http3: Some(Http3IngressEdgeConfig {
-                response_priority_enabled: false,
-                enabled: true,
-                listen: None,
-                connect_udp: None,
-                connect_ip: None,
-                connect_tcp_enabled: None,
-            }),
-            connect_tcp: None,
-            ftp: Default::default(),
-            xdp: None,
-            cache: None,
-            capture: None,
-            rate_limit: None,
-            policy_context: None,
-            http: None,
-            http_guard_profile: None,
-            destination_resolution: None,
-            http_modules: Vec::new(),
-        })],
+        edges: vec![EdgeConfig::Forward(listener)],
         ..Config::default()
     })
     .expect("runtime")
+}
+
+fn runtime_for_quic_block(ja4: &str) -> Runtime {
+    runtime_for_edge(transparent_ingress_edge(
+        "127.0.0.1:0".to_string(),
+        vec![RuleConfig {
+            name: "block-quic-ja4".to_string(),
+            r#match: Some(MatchConfig {
+                scheme: vec!["quic".to_string()],
+                sni: vec!["example.com".to_string()],
+                tls_fingerprint: Some(TlsFingerprintMatchConfig {
+                    ja3: Vec::new(),
+                    ja4: vec![ja4.to_string()],
+                }),
+                ..Default::default()
+            }),
+            auth: None,
+            action: Some(ActionConfig {
+                kind: ActionKind::Block,
+                upstream: None,
+                local_response: None,
+            }),
+            headers: None,
+            rate_limit: None,
+        }],
+        None,
+    ))
+}
+
+fn runtime_for_udp_pacing(listen: SocketAddr) -> (IngressEdgeConfig, Runtime) {
+    let rate_limit = RateLimitConfig {
+        enabled: true,
+        experimental_rate_limit_fields: false,
+        apply_to: vec![RateLimitApplyTo::Udp],
+        key: "global".to_string(),
+        requests: None,
+        traffic: Some(RateLimitTrafficConfig {
+            bytes_per_sec: Some(1),
+            burst_bytes: Some(1),
+            quota_bytes: None,
+        }),
+        sessions: None,
+    };
+    let listener = transparent_ingress_edge(listen.to_string(), Vec::new(), Some(rate_limit));
+    let runtime = runtime_for_edge(listener.clone());
+    (listener, runtime)
 }
 
 #[tokio::test]
@@ -171,6 +207,100 @@ async fn original_destination_and_cid_sessions_have_separate_owners() {
     assert_eq!(lookup(client, None), None);
 }
 
+#[tokio::test]
+async fn upgrade_cancels_production_paced_lane_before_session_export() {
+    let listen_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    listen_socket.set_nonblocking(true).unwrap();
+    let listen_addr = listen_socket.local_addr().unwrap();
+    let (listener, runtime) = runtime_for_udp_pacing(listen_addr);
+
+    let backend = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let upstream = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    upstream.connect(backend_addr).unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let upstream_local_addr = upstream.local_addr().unwrap();
+
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client_addr = client.local_addr().unwrap();
+    let mut dcid = [0; 20];
+    dcid[..4].copy_from_slice(&[1, 2, 3, 4]);
+    let mut scid = [0; 20];
+    scid[..4].copy_from_slice(&[5, 6, 7, 8]);
+    let restore = TransparentUdpListenerRestore {
+        listen: listen_addr.to_string(),
+        exported_elapsed_ms: 0,
+        sessions: vec![TransparentUdpSessionRestore {
+            session_id: 7,
+            socket: upstream,
+            upstream_local_addr,
+            upstream_peer_addr: backend_addr,
+            client_addr,
+            original_target: None,
+            last_seen_ms: 0,
+            client_cid_len: Some(4),
+            server_cid_len: Some(4),
+            cids: vec![
+                ExportedQuicConnectionId {
+                    len: 4,
+                    bytes: dcid,
+                },
+                ExportedQuicConnectionId {
+                    len: 4,
+                    bytes: scid,
+                },
+            ],
+            matched_rule: None,
+            rate_limit_profile: None,
+            rate_limit_ctx: RateLimitContext::default(),
+        }],
+    };
+
+    let export_sink = Arc::new(Mutex::new(UdpSessionRestoreState::default()));
+    let (tx, rx) = watch::channel(SidecarControl::Running);
+    let listener_task = tokio::spawn(run_transparent_udp_listener(
+        listener,
+        runtime,
+        rx,
+        Some(listen_socket),
+        Some(restore),
+        export_sink.clone(),
+    ));
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let packet = [0xc0, 0, 0, 0, 1, 4, 1, 2, 3, 4, 4, 5, 6, 7, 8, 0];
+    client.send_to(&packet, listen_addr).await.unwrap();
+    let mut received = [0; 64];
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), backend.recv_from(&mut received))
+            .await
+            .is_err(),
+        "the paced datagram must remain pending at the upstream"
+    );
+    tx.send(SidecarControl::ExportForUpgrade).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), listener_task)
+        .await
+        .expect("transparent UDP upgrade should not wait for pacing")
+        .unwrap()
+        .expect("session export should succeed after lane cancellation");
+
+    let exported = export_sink
+        .lock()
+        .unwrap()
+        .take_transparent("transparent", &listen_addr.to_string())
+        .unwrap()
+        .unwrap();
+    let [session] = exported.sessions.as_slice() else {
+        panic!("expected the established session to be exported")
+    };
+    assert!(
+        session.last_seen_ms > 0,
+        "the production loop must process the packet"
+    );
+    assert_eq!(session.client_addr, client_addr);
+    assert_eq!(session.original_target, None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn idle_relay_expires_while_active_client_survives_for_handoff() {
     let listener = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -208,29 +338,8 @@ async fn idle_relay_expires_while_active_client_survives_for_handoff() {
     session.mark_seen(run_started.elapsed().as_millis() as u64);
     let client_addr = session.client_addr;
     let local = session.socket.local_addr().unwrap();
-    let lane_session = session.clone();
     drop(session);
-
-    // Model a lane paused in its pacing wait while upgrade cancels the packet
-    // loop. The lane's session reference must be released before drain/export.
-    let (tx, rx) = watch::channel(SidecarControl::Running);
-    let signal = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        tx.send(SidecarControl::ExportForUpgrade).unwrap();
-    });
-    let stopped = SidecarControl::run_udp_until_stop(rx, async move {
-        let mut in_flight = FuturesUnordered::new();
-        in_flight.push(async move {
-            let _session = lane_session;
-            std::future::pending::<()>().await;
-        });
-        in_flight.next().await;
-        panic!("upgrade waited for a paced UDP lane");
-    })
-    .await
-    .unwrap();
-    signal.await.unwrap();
-    assert_eq!(stopped, SidecarControl::ExportForUpgrade);
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(sessions.session(1).is_none());
     assert!(sessions.session(2).is_some());
     let sink = Mutex::default();
