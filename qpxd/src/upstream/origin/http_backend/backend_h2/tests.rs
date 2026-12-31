@@ -179,7 +179,12 @@ async fn final_h2_response_does_not_wait_for_request_upload() -> Result<()> {
         .body(body)?;
     let exchange = timeout(
         Duration::from_secs(2),
-        send_h2_request_with_sender(request, client, None, None),
+        send_h2_request_with_stream_reservation(
+            request,
+            client,
+            None,
+            InflightCounterGuard::reserve(None),
+        ),
     )
     .await
     .expect("final response must arrive before upload EOF")?;
@@ -242,7 +247,12 @@ async fn h2_early_final_response_aborts_upload_when_body_dropped() -> Result<()>
         .body(body)?;
     let exchange = timeout(
         std::time::Duration::from_secs(2),
-        send_h2_request_with_sender(request, client, None, None),
+        send_h2_request_with_stream_reservation(
+            request,
+            client,
+            None,
+            InflightCounterGuard::reserve(None),
+        ),
     )
     .await
     .expect("final response")?;
@@ -295,7 +305,12 @@ async fn h2_response_error_aborts_upload() -> Result<()> {
         .body(body)?;
     let result = timeout(
         std::time::Duration::from_secs(2),
-        send_h2_request_with_sender(request, client, None, None),
+        send_h2_request_with_stream_reservation(
+            request,
+            client,
+            None,
+            InflightCounterGuard::reserve(None),
+        ),
     )
     .await
     .expect("origin reset must fail the exchange");
@@ -340,7 +355,12 @@ async fn h2_upload_failure_is_returned_while_response_is_pending() -> Result<()>
         .method("POST")
         .uri("https://origin.test/upload")
         .body(body)?;
-    let exchange = send_h2_request_with_sender(request, client, None, None);
+    let exchange = send_h2_request_with_stream_reservation(
+        request,
+        client,
+        None,
+        InflightCounterGuard::reserve(None),
+    );
     upload_sender.abort();
     let result = timeout(Duration::from_secs(2), exchange)
         .await
@@ -492,7 +512,12 @@ async fn h2_upload_waits_for_origin_flow_control_window() -> Result<()> {
         .method("POST")
         .uri("https://origin.test/upload")
         .body(body)?;
-    let mut exchange = Box::pin(send_h2_request_with_sender(request, client, None, None));
+    let mut exchange = Box::pin(send_h2_request_with_stream_reservation(
+        request,
+        client,
+        None,
+        InflightCounterGuard::reserve(None),
+    ));
     let stall_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !stalled.load(Ordering::Acquire) {
         tokio::select! {

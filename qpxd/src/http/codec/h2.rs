@@ -12,6 +12,7 @@ use qpx_http::body::Body;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use tokio::sync::Notify;
 use tokio::time::Duration;
 
 /// HTTP/2 body idle fallback for paths without a plan timeout; deployment
@@ -173,21 +174,71 @@ pub(crate) use qpx_core::http_content_length::declared_content_length as parse_d
 #[error("HTTP/2 request header fields exceeded configured limits")]
 struct H2HeaderCountTooLarge;
 
-pub(crate) struct InflightCounterGuard(Option<Arc<AtomicUsize>>);
+pub(crate) struct InflightCounterGuard {
+    counter: Option<Arc<AtomicUsize>>,
+    changed: Option<Arc<Notify>>,
+}
 
 impl InflightCounterGuard {
     pub(crate) fn reserve(counter: Option<Arc<AtomicUsize>>) -> Self {
         if let Some(counter) = &counter {
             counter.fetch_add(1, Ordering::Relaxed);
         }
-        Self(counter)
+        Self {
+            counter,
+            changed: None,
+        }
+    }
+
+    pub(crate) fn reserve_with_notify(counter: Arc<AtomicUsize>, changed: Arc<Notify>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self {
+            counter: Some(counter),
+            changed: Some(changed),
+        }
+    }
+
+    pub(crate) fn try_reserve(
+        counter: Arc<AtomicUsize>,
+        limit: usize,
+        changed: Arc<Notify>,
+    ) -> Option<Self> {
+        let mut current = counter.load(Ordering::Relaxed);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        counter: Some(counter),
+                        changed: Some(changed),
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub(crate) fn active_streams(&self) -> usize {
+        self.counter
+            .as_ref()
+            .map_or(1, |counter| counter.load(Ordering::Relaxed))
     }
 }
 
 impl Drop for InflightCounterGuard {
     fn drop(&mut self) {
-        if let Some(counter) = self.0.take() {
+        if let Some(counter) = self.counter.take() {
             counter.fetch_sub(1, Ordering::Relaxed);
+        }
+        if let Some(changed) = self.changed.take() {
+            changed.notify_one();
         }
     }
 }

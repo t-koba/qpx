@@ -12,9 +12,6 @@ use bytes::Bytes;
 use qpx_core::http_message::Request as OwnerRequest;
 use qpx_core::tls::UpstreamCertificateInfo;
 use qpx_http::body::Body;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 pub(super) fn prepare_proxy_h2_request(
     req: OwnerRequest<Body>,
     scheme: &str,
@@ -36,17 +33,17 @@ pub(super) fn prepare_h2_request(
     super::prepare_origin_request_head(req, scheme, authority, http::Version::HTTP_2)
 }
 
-pub(super) async fn send_h2_request_with_sender(
+pub(super) async fn send_h2_request_with_stream_reservation(
     req: hyper::Request<Body>,
     sender: h2::client::SendRequest<Bytes>,
     upstream_cert: Option<UpstreamCertificateInfo>,
-    inflight_streams: Option<Arc<AtomicUsize>>,
+    stream_reservation: InflightCounterGuard,
 ) -> Result<Http1ResponseWithInterim> {
     send_h2_request_with_sender_with_response_body_timeout(
         req,
         sender,
         upstream_cert,
-        inflight_streams,
+        stream_reservation,
         H2_BODY_IDLE_TIMEOUT,
     )
     .await
@@ -56,13 +53,10 @@ pub(super) async fn send_h2_request_with_sender_with_response_body_timeout(
     req: hyper::Request<Body>,
     mut sender: h2::client::SendRequest<Bytes>,
     upstream_cert: Option<UpstreamCertificateInfo>,
-    inflight_streams: Option<Arc<AtomicUsize>>,
+    inflight: InflightCounterGuard,
     response_body_read_timeout: std::time::Duration,
 ) -> Result<Http1ResponseWithInterim> {
-    let active_streams = inflight_streams
-        .as_ref()
-        .map_or(1, |counter| counter.load(Ordering::Relaxed) + 1);
-    let inflight = InflightCounterGuard::reserve(inflight_streams);
+    let active_streams = inflight.active_streams();
     let (parts, mut body) = req.into_parts();
     let declared_length = parse_declared_content_length(&parts.headers)?;
     // The head parts are already `http` types from `into_http_for_codec`;

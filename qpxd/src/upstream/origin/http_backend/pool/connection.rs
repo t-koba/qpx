@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
+use crate::http::codec::h2::InflightCounterGuard;
 use qpx_core::tls::UpstreamCertificateInfo;
 
 pub(crate) type SharedOriginH2Sender = h2::client::SendRequest<Bytes>;
@@ -94,6 +95,7 @@ pub(crate) enum HttpsConnectionAcquisition {
     H2Ready {
         shared: Arc<SharedTlsH2OriginConnection>,
         ready: SharedOriginH2Sender,
+        stream_reservation: InflightCounterGuard,
     },
     H1(TlsHttp1OriginConnection),
 }

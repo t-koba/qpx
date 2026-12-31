@@ -41,7 +41,7 @@ pub(crate) struct HttpsOriginSlot {
     pub(crate) max_http1_idle: Arc<AtomicUsize>,
     pub(crate) max_connection_age: Arc<crate::pool::OriginAgeLimit>,
     pub(crate) h2: Mutex<H2PoolState>,
-    pub(crate) changed: Notify,
+    pub(crate) changed: Arc<Notify>,
 }
 
 pub(crate) struct H2ConnectionReservation<'a> {

@@ -418,7 +418,11 @@ async fn proxy_https_with_options_with_response_body_timeout(
     )
     .await?
     {
-        HttpsConnectionAcquisition::H2Ready { shared, ready } => {
+        HttpsConnectionAcquisition::H2Ready {
+            shared,
+            ready,
+            stream_reservation,
+        } => {
             let req = prepare_proxy_h2_request(req, "https", host_authority.as_str(), proxy_name)?;
             let hyper_req = req
                 .into_http_for_codec()
@@ -427,7 +431,7 @@ async fn proxy_https_with_options_with_response_body_timeout(
                 hyper_req,
                 ready,
                 Some(shared.upstream_cert.clone()),
-                Some(shared.inflight_streams.clone()),
+                stream_reservation,
                 options.response_body_read_timeout,
             )
             .await

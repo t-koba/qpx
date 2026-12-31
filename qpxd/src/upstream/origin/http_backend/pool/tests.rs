@@ -1,4 +1,5 @@
 use super::*;
+use crate::http::codec::h2::InflightCounterGuard;
 use anyhow::Result;
 use bytes::{Bytes, BytesMut};
 use parking_lot::Mutex;
@@ -17,7 +18,7 @@ fn test_https_origin_slot() -> HttpsOriginSlot {
         max_http1_idle: Arc::new(AtomicUsize::new(MAX_POOLED_HTTP1_CONNECTIONS_PER_ORIGIN)),
         max_connection_age: Arc::default(),
         h2: Mutex::new(H2PoolState::default()),
-        changed: Notify::new(),
+        changed: Arc::new(Notify::new()),
     }
 }
 
@@ -293,7 +294,7 @@ async fn initial_checkout_waits_for_publication_or_cancellation() -> Result<()> 
 }
 
 #[tokio::test]
-async fn checkout_scales_out_at_peer_limit_and_reuses_at_pool_limit() -> Result<()> {
+async fn checkout_scales_out_at_peer_limit() -> Result<()> {
     let slot = test_https_origin_slot();
     let first = test_connection(128).await?;
     first.inflight_streams.store(96, Ordering::Relaxed);
@@ -307,16 +308,72 @@ async fn checkout_scales_out_at_peer_limit_and_reuses_at_pool_limit() -> Result<
         assert!(Arc::ptr_eq(&reuse(&slot).await, &next));
         next.inflight_streams.store(64, Ordering::Relaxed);
     }
-    // At capacity the equally ranked 64-stream connections share checkouts.
-    let selected = reuse(&slot).await;
-    assert!(!Arc::ptr_eq(&selected, &first));
-    let mut rotated = false;
-    for _ in 1..MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
-        let next = reuse(&slot).await;
-        assert!(!Arc::ptr_eq(&next, &first));
-        rotated |= !Arc::ptr_eq(&next, &selected);
+    assert_eq!(
+        slot.h2_snapshot().len(),
+        MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn saturated_checkout_waits_for_and_reserves_freed_stream_capacity() -> Result<()> {
+    let slot = test_https_origin_slot();
+    let mut connections = Vec::new();
+    let mut active_streams = Vec::new();
+    for index in 0..MAX_POOLED_H2_CONNECTIONS_PER_ORIGIN {
+        let shared = test_connection(1).await?;
+        slot.try_reserve_h2_connection(index != 0)
+            .expect("pool has room for each test connection")
+            .complete(shared.clone());
+        active_streams.push(
+            InflightCounterGuard::try_reserve(
+                shared.inflight_streams.clone(),
+                1,
+                slot.changed.clone(),
+            )
+            .expect("stream slot starts available"),
+        );
+        connections.push(shared);
     }
-    assert!(rotated);
+
+    let waiting = checkout_https(&slot, "test");
+    tokio::pin!(waiting);
+    assert!(
+        futures_util::future::poll_immediate(&mut waiting)
+            .await
+            .is_none()
+    );
+
+    let released_connection = connections.last().expect("connections exist").clone();
+    drop(active_streams.pop().expect("stream reservation exists"));
+    let HttpsCheckout::ReuseH2(candidate) =
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut waiting).await?
+    else {
+        panic!("available stream capacity should reuse the pooled connection");
+    };
+    assert!(Arc::ptr_eq(&candidate.shared, &released_connection));
+    assert_eq!(
+        released_connection.inflight_streams.load(Ordering::Relaxed),
+        1,
+        "checkout must reserve the freed slot before returning"
+    );
+
+    let second = checkout_https(&slot, "test");
+    tokio::pin!(second);
+    assert!(
+        futures_util::future::poll_immediate(&mut second)
+            .await
+            .is_none(),
+        "a second checkout must not overbook the reserved slot"
+    );
+    drop(candidate);
+    let HttpsCheckout::ReuseH2(next) =
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut second).await?
+    else {
+        panic!("released checkout reservation should wake the waiter");
+    };
+    assert!(Arc::ptr_eq(&next.shared, &released_connection));
+    drop(next);
     Ok(())
 }
 
