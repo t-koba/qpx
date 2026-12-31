@@ -132,7 +132,7 @@ impl EncoderStreamBuffer {
                 "unsupported QPACK encoder instruction: 0x{first:02x}"
             )));
         };
-        self.advance_front(cursor.offset);
+        self.advance_front(cursor.offset)?;
         Ok(Some(instruction))
     }
 
@@ -140,27 +140,34 @@ impl EncoderStreamBuffer {
         self.buffered_len
     }
 
-    fn advance_front(&mut self, consumed: usize) {
-        if consumed == 0 {
-            return;
-        }
+    fn advance_front(&mut self, consumed: usize) -> std::result::Result<(), EncoderStreamError> {
         let mut remaining = consumed;
         while remaining > 0 {
-            let front = self
-                .chunks
-                .front_mut()
-                .expect("parsed QPACK bytes must be present in the buffer");
-            let advance = remaining.min(front.len());
-            front.advance(advance);
+            let (advance, exhausted) = {
+                let Some(front) = self.chunks.front_mut() else {
+                    return Err(EncoderStreamError::invalid(
+                        "QPACK encoder instruction exceeds buffered bytes",
+                    ));
+                };
+                let advance = remaining.min(front.len());
+                if advance == 0 {
+                    return Err(EncoderStreamError::invalid(
+                        "QPACK encoder instruction exceeds buffered bytes",
+                    ));
+                }
+                front.advance(advance);
+                (advance, front.is_empty())
+            };
+            self.buffered_len = self
+                .buffered_len
+                .checked_sub(advance)
+                .ok_or_else(|| EncoderStreamError::invalid("QPACK encoder buffer underflow"))?;
             remaining -= advance;
-            if front.is_empty() {
+            if exhausted {
                 self.chunks.pop_front();
-            } else {
-                break;
             }
         }
-        debug_assert_eq!(remaining, 0);
-        self.buffered_len -= consumed;
+        Ok(())
     }
 }
 
