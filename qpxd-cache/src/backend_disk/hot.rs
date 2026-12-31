@@ -31,7 +31,8 @@ pub(super) struct RecentHotCache {
 
 #[derive(Clone)]
 pub(super) struct RecentHotCacheShard {
-    pub(super) entries: Vec<RecentHotBucket>,
+    // A shard clone shares buckets so writes copy only the bucket they update.
+    pub(super) entries: Vec<std::sync::Arc<RecentHotBucket>>,
 }
 
 pub(super) struct HotResponseEntry {
@@ -126,6 +127,7 @@ pub(super) fn recent_hot_bucket_at(
     shard
         .entries
         .get(slot % DISK_CACHE_RECENT_ENTRIES_PER_SHARD)
+        .map(|bucket| bucket.as_ref())
 }
 
 pub(super) fn recent_hot_bucket_mut(
@@ -133,7 +135,7 @@ pub(super) fn recent_hot_bucket_mut(
     slot: usize,
 ) -> &mut RecentHotBucket {
     let shard = std::sync::Arc::make_mut(&mut shards[slot / DISK_CACHE_RECENT_ENTRIES_PER_SHARD]);
-    &mut shard.entries[slot % DISK_CACHE_RECENT_ENTRIES_PER_SHARD]
+    std::sync::Arc::make_mut(&mut shard.entries[slot % DISK_CACHE_RECENT_ENTRIES_PER_SHARD])
 }
 
 pub(super) fn recent_hot_upsert(bucket: &mut RecentHotBucket, entry: RecentHotCacheEntry) {
@@ -192,7 +194,7 @@ impl Default for RecentHotCache {
                 .map(|_| {
                     std::sync::Arc::new(RecentHotCacheShard {
                         entries: (0..DISK_CACHE_RECENT_ENTRIES_PER_SHARD)
-                            .map(|_| std::array::from_fn(|_| None))
+                            .map(|_| std::sync::Arc::new(std::array::from_fn(|_| None)))
                             .collect(),
                     })
                 })
@@ -386,12 +388,21 @@ impl DiskCacheBackend {
             let mut shards = current.shards.clone();
             if !removed.is_empty() {
                 for slot in 0..DISK_CACHE_RECENT_ENTRIES {
-                    for way in recent_hot_bucket_mut(&mut shards, slot).iter_mut() {
-                        if way
-                            .as_ref()
-                            .is_some_and(|candidate| removed.contains(&candidate.id))
-                        {
-                            *way = None;
+                    let bucket_has_removed_id =
+                        recent_hot_bucket_at(current, slot).is_some_and(|bucket| {
+                            bucket
+                                .iter()
+                                .flatten()
+                                .any(|candidate| removed.contains(&candidate.id))
+                        });
+                    if bucket_has_removed_id {
+                        for way in recent_hot_bucket_mut(&mut shards, slot).iter_mut() {
+                            if way
+                                .as_ref()
+                                .is_some_and(|candidate| removed.contains(&candidate.id))
+                            {
+                                *way = None;
+                            }
                         }
                     }
                 }
@@ -405,14 +416,12 @@ impl DiskCacheBackend {
         let Some(id) = cache_file_id_from_path(&self.root, path) else {
             return;
         };
-        if !self
-            .hot_recent
-            .load()
-            .shards
-            .iter()
-            .flat_map(|shard| shard.entries.iter().flatten().flatten())
-            .any(|entry| entry.id == id)
-        {
+        if !self.hot_recent.load().shards.iter().any(|shard| {
+            shard
+                .entries
+                .iter()
+                .any(|bucket| bucket.iter().flatten().any(|entry| entry.id == id))
+        }) {
             return;
         }
         let _update =
@@ -420,9 +429,13 @@ impl DiskCacheBackend {
         self.hot_recent.rcu(|current| {
             let mut shards = current.shards.clone();
             for slot in 0..DISK_CACHE_RECENT_ENTRIES {
-                for way in recent_hot_bucket_mut(&mut shards, slot).iter_mut() {
-                    if way.as_ref().is_some_and(|entry| entry.id == id) {
-                        *way = None;
+                let bucket_has_id = recent_hot_bucket_at(current, slot)
+                    .is_some_and(|bucket| bucket.iter().flatten().any(|entry| entry.id == id));
+                if bucket_has_id {
+                    for way in recent_hot_bucket_mut(&mut shards, slot).iter_mut() {
+                        if way.as_ref().is_some_and(|entry| entry.id == id) {
+                            *way = None;
+                        }
                     }
                 }
             }

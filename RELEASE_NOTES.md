@@ -8,6 +8,7 @@
 ## Caching, routing, and TLS
 
 - The cache supports reusable partial responses, `No-Vary-Search`, and opt-in Cache Groups. Revalidation, ranges, conditional requests, stale fallbacks, and `Age` handling follow HTTP freshness rules; fields used for `Vary` matching are stored only as digests.
+- Disk-cache updates reduce bookkeeping overhead while concurrent reads retain consistent recent entries.
 - Reverse routing adds configurable load balancing, slow start, bounded retries, and peer-relative ejection. HTTP/3 readiness checks and configurable connection lifetimes, DNS staleness, and pool capacity are available; HTTP/2 origin pools reserve stream capacity before dispatch.
 - TLS 1.3 clients offer hybrid X25519 and ML-KEM-768 with classical compatibility. ACME renewal information, certificate compression, bounded DNS hooks, and nonpersistent FastCGI are supported.
 

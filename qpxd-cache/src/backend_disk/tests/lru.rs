@@ -292,15 +292,8 @@ async fn shared_mode_keeps_hot_lru_empty() {
         assert!(state.hot_entries.is_empty());
         assert_eq!(state.hot_bytes, 0);
     }
-    assert!(
-        !backend
-            .hot_recent
-            .load()
-            .shards
-            .iter()
-            .flat_map(|shard| shard.entries.iter().flatten().flatten())
-            .any(|entry| entry.id == cache_file_id("ns", "key"))
-    );
+    let recent = backend.hot_recent.load();
+    assert!(recent_hot_entry(&recent, "ns", "key", now_ms()).is_none());
     match backend.hot_get("ns", "key").await {
         HotCacheLookup::Miss(missed) => assert_eq!(missed, path),
         HotCacheLookup::Hit { .. } => panic!("shared mode must bypass hot caches"),
