@@ -82,7 +82,8 @@ check_crate() {
 # IngressEdgeConfig exposes one root `connect_tcp` policy for H2/H3, and
 # Http3IngressEdgeConfig exposes `connect_tcp_enabled` to select only H3 transport.
 # RuntimeConfig exposes upgrade_drain_deadline_secs (default unset = unbounded
-# graceful drain) for the opt-in seamless-upgrade drain deadline.
+# graceful drain) for the opt-in seamless-upgrade drain deadline, and
+# shutdown_drain_deadline_secs (default 30) to bound normal Unix SIGTERM drains.
 # RuntimeConfig also exposes max_connection_duration_ms (default unset =
 # unlimited downstream connection age).
 # RuntimeConfig exposes http1_max_header_bytes (default 131072) to bound
@@ -131,7 +132,7 @@ check_crate() {
 # transparent_udp_max_pending_per_lane (default 16) to bound transparent UDP work.
 # OrdinaryHeaderName::from_static is public: a checked const constructor for fixed
 # protocol field names that rejects Content-Length during const evaluation.
-check_crate qpx-core 81fb58ad5c0425f08ea0de893832d6df67dd27853cd81b1f04a099ae21570628
+check_crate qpx-core 3046cbbb901ea27e0c9a548c9c2af2966ed5ee2113f72f0c652eb8b3c2158ff0
 check_crate qpx-auth f4b656e8379bf3fdf5ce79c57fe175db5f39b07936d786457164f088e8cd1032
 # qpx-h3 request streams expose abort_connect_stream() so CONNECT-TCP capsule
 # violations and abrupt tunnel closure use H3_CONNECT_ERROR, and

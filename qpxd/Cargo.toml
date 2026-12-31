@@ -129,6 +129,8 @@ inotify.workspace = true
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 notify.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(windows)'.dependencies]
