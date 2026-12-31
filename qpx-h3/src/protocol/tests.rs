@@ -360,6 +360,24 @@ async fn control_state_reads_known_payloads_without_frame_buffer() {
 }
 
 #[tokio::test]
+async fn control_state_discards_unknown_frame_payload_before_next_frame() {
+    let state = PeerControlState::default();
+    let mut payload = &[0xaa, 0xbb, 0x00][..];
+
+    state
+        .handle_control_frame_from_reader(&mut payload, 0x21, 2, 128, true)
+        .await
+        .unwrap();
+    assert_eq!(payload, &[0x00]);
+
+    state
+        .handle_control_frame_from_reader(&mut payload, FRAME_GOAWAY, 1, 128, true)
+        .await
+        .unwrap();
+    assert_eq!(state.goaway_id_snapshot(), Some(0));
+}
+
+#[tokio::test]
 async fn control_state_reader_ignores_integer_incremental() {
     let state = PeerControlState::default();
     let mut payload = Vec::new();
