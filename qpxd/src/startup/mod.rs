@@ -11,6 +11,12 @@ mod config_watch;
 mod inherited_fds;
 mod logging;
 mod runtime;
+mod termination;
+
+struct ControlSignals {
+    upgrade: Option<crate::upgrade::UpgradeTrigger>,
+    termination: termination::TerminationTrigger,
+}
 
 pub(crate) use self::config_commands::*;
 use self::config_watch::*;
@@ -68,6 +74,9 @@ pub(crate) async fn run(
     )?;
     validate_runtime_state(runtime.state().as_ref())?;
     log_runtime_ready(&runtime);
+    // Arm termination before listeners become visible so SIGTERM cannot leave
+    // accepted work outside the graceful shutdown path.
+    let termination_trigger = termination::TerminationTrigger::install()?;
     let proxy = ProxyTasks::start(
         &config,
         runtime.clone(),
@@ -82,7 +91,10 @@ pub(crate) async fn run(
     let reload_handler =
         crate::config_reload::ConfigReloadHandler::new(config_paths, http_module_registry);
     let active_watches = ActiveWatches::new(&config, sources)?;
-    let mut upgrade_trigger = crate::upgrade::install_upgrade_trigger()?;
+    let mut control_signals = ControlSignals {
+        upgrade: crate::upgrade::install_upgrade_trigger()?,
+        termination: termination_trigger,
+    };
 
     info!("qpxd started");
     if let Some(notifier) = ready_notifier {
@@ -96,7 +108,7 @@ pub(crate) async fn run(
         admin,
         &reload_handler,
         active_watches,
-        &mut upgrade_trigger,
+        &mut control_signals,
     )
     .await
 }

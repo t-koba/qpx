@@ -119,6 +119,7 @@ fn canonical_schema_runtime_bounds_match_loader() {
         "tcp_backlog",
         "tls_peek_timeout_ms",
         "tunnel_idle_timeout_ms",
+        "shutdown_drain_deadline_secs",
         "upgrade_drain_deadline_secs",
         "upgrade_wait_timeout_ms",
         "upstream_http_timeout_ms",

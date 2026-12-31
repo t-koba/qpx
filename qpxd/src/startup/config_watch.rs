@@ -381,7 +381,7 @@ pub(super) async fn run_control_loop(
     mut admin: AdminTasks,
     reload_handler: &crate::config_reload::ConfigReloadHandler,
     mut active_watches: ActiveWatches,
-    upgrade_trigger: &mut Option<crate::upgrade::UpgradeTrigger>,
+    control_signals: &mut super::ControlSignals,
 ) -> Result<()> {
     let mut recheck = false;
     loop {
@@ -433,8 +433,22 @@ pub(super) async fn run_control_loop(
                     .await;
                 active_watches.finish_reload(&current, applied);
             },
+            termination_requested = control_signals.termination.recv() => {
+                termination_requested?;
+                let deadline_secs = current.runtime.shutdown_drain_deadline_secs;
+                info!(deadline_secs, "SIGTERM received; stopping listeners and draining traffic");
+                admin.abort_all();
+                drain_process_connections(
+                    runtime,
+                    Some(deadline_secs),
+                    proxy.stop_all(),
+                    "SIGTERM shutdown",
+                )
+                .await?;
+                return Ok(());
+            },
             upgrade_requested = async {
-                if let Some(trigger) = upgrade_trigger {
+                if let Some(trigger) = &mut control_signals.upgrade {
                     trigger.recv().await
                 } else {
                     std::future::pending::<Result<()>>().await
@@ -442,7 +456,7 @@ pub(super) async fn run_control_loop(
             } => {
                 upgrade_requested?;
                 if crate::config_reload::handle_upgrade_request(
-                    upgrade_trigger,
+                    &control_signals.upgrade,
                     &mut proxy,
                     &mut admin,
                     runtime,
@@ -450,38 +464,44 @@ pub(super) async fn run_control_loop(
                 )
                 .await?
                 {
-                    let deadline_secs = current.runtime.upgrade_drain_deadline_secs;
-                    let drain_deadline = deadline_secs
-                        .map(std::time::Duration::from_secs)
-                        .map(|bound| tokio::time::Instant::now() + bound);
-                    // One deadline bounds the whole drain. Stopping the
-                    // acceptors can wait for capacity an already accepted
-                    // connection still needs, so it must not outlive the
-                    // operator's bound.
-                    let shutdown = proxy.shutdown_tcp();
-                    tokio::pin!(shutdown);
-                    let stopped = match drain_deadline {
-                        Some(at) => tokio::time::timeout_at(at, &mut shutdown).await,
-                        None => Ok(shutdown.await),
-                    };
-                    if let Ok(result) = stopped {
-                        result?;
-                    }
-                    let remaining = drain_deadline
-                        .map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
-                    if wait_for_connection_drain(runtime, remaining).await {
-                        info!("binary upgrade drain completed; parent exiting");
-                    } else {
-                        warn!(
-                            deadline_secs,
-                            "binary upgrade drain deadline expired; parent exiting with connections still held"
-                        );
-                    }
+                    drain_process_connections(
+                        runtime,
+                        current.runtime.upgrade_drain_deadline_secs,
+                        proxy.shutdown_tcp(),
+                        "binary upgrade",
+                    )
+                    .await?;
                     return Ok(());
                 }
             },
         }
     }
+}
+
+async fn drain_process_connections(
+    runtime: &crate::runtime::Runtime,
+    deadline_secs: Option<u64>,
+    shutdown: impl std::future::Future<Output = Result<()>>,
+    reason: &'static str,
+) -> Result<()> {
+    let deadline = deadline_secs
+        .map(std::time::Duration::from_secs)
+        .map(|bound| tokio::time::Instant::now() + bound);
+    tokio::pin!(shutdown);
+    let stopped = match deadline {
+        Some(at) => tokio::time::timeout_at(at, &mut shutdown).await,
+        None => Ok(shutdown.await),
+    };
+    if let Ok(result) = stopped {
+        result?;
+    }
+    let remaining = deadline.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
+    if wait_for_connection_drain(runtime, remaining).await {
+        info!(%reason, "connection drain completed; process exiting");
+    } else {
+        warn!(%reason, deadline_secs, "connection drain deadline expired; process exiting with connections still held");
+    }
+    Ok(())
 }
 
 #[derive(Default)]

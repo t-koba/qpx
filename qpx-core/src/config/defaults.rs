@@ -392,6 +392,10 @@ pub(super) fn default_runtime_upgrade_wait_timeout_ms() -> u64 {
     10_000
 }
 
+pub(super) fn default_runtime_shutdown_drain_deadline_secs() -> u64 {
+    30
+}
+
 pub(super) fn default_runtime_tunnel_idle_timeout_ms() -> u64 {
     300_000
 }

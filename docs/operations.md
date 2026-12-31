@@ -61,6 +61,16 @@ Long-lived application streams such as SSE, gRPC, gRPC-Web, and WebSocket are
 not forcibly drained by in-place reload. They continue on their accepted
 connection and observe the runtime state attached to that generation.
 
+## Normal termination
+
+On Unix, send `SIGTERM` to stop qpxd normally. It closes TCP and HTTP/3
+acceptors, stops administrative tasks, and waits for active connection
+permits—including in-flight requests and tunnels—to drain. This path does not
+start a replacement process or transfer listeners. The default deadline is 30
+seconds; set `runtime.shutdown_drain_deadline_secs` to another positive number
+of seconds. When it expires, qpxd exits and any connections it still owns are
+closed.
+
 ## Binary Upgrade
 
 `qpxd` supports zero-downtime binary replacement for the listener socket layer.

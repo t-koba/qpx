@@ -1,3 +1,7 @@
+## Process lifecycle
+
+- On Unix, `SIGTERM` now stops new TCP and HTTP/3 work and drains active connections for up to 30 seconds by default. Configure `runtime.shutdown_drain_deadline_secs` to change the finite bound.
+
 ## HTTP proxying and protocol handling
 
 - HTTP/1 rejects HTTP/1.1 requests without a valid Host field and closes requests with duplicate or malformed Host fields before routing; HTTP/1.0 may omit Host. Rejected CONNECT responses are flushed before close, and pipelined follow-up requests are not dispatched.

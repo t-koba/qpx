@@ -224,6 +224,9 @@ pub(super) fn validate_runtime_config(runtime: &RuntimeConfig) -> Result<()> {
     if matches!(runtime.upgrade_drain_deadline_secs, Some(0)) {
         return Err(anyhow!("runtime.upgrade_drain_deadline_secs must be >= 1"));
     }
+    if runtime.shutdown_drain_deadline_secs == 0 {
+        return Err(anyhow!("runtime.shutdown_drain_deadline_secs must be >= 1"));
+    }
     if runtime.tunnel_idle_timeout_ms == 0 {
         return Err(anyhow!("runtime.tunnel_idle_timeout_ms must be >= 1"));
     }

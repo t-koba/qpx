@@ -318,6 +318,9 @@ pub struct RuntimeConfig {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub upgrade_drain_deadline_secs: Option<u64>,
+    #[serde(default = "default_runtime_shutdown_drain_deadline_secs")]
+    #[schemars(range(min = 1))]
+    pub shutdown_drain_deadline_secs: u64,
     #[serde(default = "default_runtime_tunnel_idle_timeout_ms")]
     #[schemars(range(min = 1))]
     pub tunnel_idle_timeout_ms: u64,
@@ -427,6 +430,7 @@ impl Default for RuntimeConfig {
             http_header_read_timeout_ms: default_runtime_http_header_read_timeout_ms(),
             upgrade_wait_timeout_ms: default_runtime_upgrade_wait_timeout_ms(),
             upgrade_drain_deadline_secs: None,
+            shutdown_drain_deadline_secs: default_runtime_shutdown_drain_deadline_secs(),
             tunnel_idle_timeout_ms: default_runtime_tunnel_idle_timeout_ms(),
             nameserver_cache_ttl_secs: None,
             dns_query_timeout_ms: None,
