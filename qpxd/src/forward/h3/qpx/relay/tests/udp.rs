@@ -154,45 +154,65 @@ async fn connect_udp_local_malformed_residue_at_eof_resets() -> Result<()> {
 }
 
 #[tokio::test]
-async fn connect_udp_chained_data_after_peer_fin_is_forwarded() -> Result<()> {
-    let (mut downstream, downstream_stream, _, downstream_task) = stream_pair().await?;
-    let (upstream, mut upstream_peer, _, upstream_task) = stream_pair().await?;
-    let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
-        downstream_stream,
-        None,
-        upstream.request_stream,
-        None,
-        udp_config(),
-        RateLimitContext::default(),
-        AppliedRateLimits::default(),
-    ));
+async fn connect_udp_chained_post_fin_data_keeps_other_direction_live() -> Result<()> {
+    for upstream_fin_first in [false, true] {
+        let (mut downstream, downstream_stream, _, downstream_task) = stream_pair().await?;
+        let (upstream, mut upstream_peer, _, upstream_task) = stream_pair().await?;
+        let relay = tokio::spawn(relay_qpx_connect_udp_stream_chained(
+            downstream_stream,
+            None,
+            upstream.request_stream,
+            None,
+            udp_config(),
+            RateLimitContext::default(),
+            AppliedRateLimits::default(),
+        ));
 
-    downstream.request_stream.finish().await?;
-    assert_completion(&mut upstream_peer, false).await?;
-    upstream_peer
-        .send_data(Bytes::from_static(b"peer-after-fin"))
-        .await?;
-    let mut forwarded = Vec::new();
-    while forwarded.len() < b"peer-after-fin".len() {
-        forwarded.extend_from_slice(
-            &timeout(WAIT, downstream.request_stream.recv_data())
-                .await??
-                .ok_or_else(|| anyhow!("FIN before the post-FIN DATA"))?,
-        );
-    }
-    assert_eq!(forwarded, b"peer-after-fin");
+        if upstream_fin_first {
+            upstream_peer.finish().await?;
+            assert_completion(&mut downstream.request_stream, false).await?;
+            downstream
+                .request_stream
+                .send_data(Bytes::from_static(b"client-after-fin"))
+                .await?;
+            let mut forwarded = Vec::new();
+            while forwarded.len() < b"client-after-fin".len() {
+                let chunk = timeout(WAIT, upstream_peer.recv_data())
+                    .await??
+                    .ok_or_else(|| anyhow!("FIN before the post-FIN client DATA"))?;
+                forwarded.extend_from_slice(&chunk);
+            }
+            assert_eq!(forwarded, b"client-after-fin");
+            downstream.request_stream.finish().await?;
+            timeout(WAIT, relay).await???;
+            assert_completion(&mut upstream_peer, false).await?;
+        } else {
+            downstream.request_stream.finish().await?;
+            assert_completion(&mut upstream_peer, false).await?;
+            upstream_peer
+                .send_data(Bytes::from_static(b"peer-after-fin"))
+                .await?;
+            let mut forwarded = Vec::new();
+            while forwarded.len() < b"peer-after-fin".len() {
+                let chunk = timeout(WAIT, downstream.request_stream.recv_data())
+                    .await??
+                    .ok_or_else(|| anyhow!("FIN before the post-FIN peer DATA"))?;
+                forwarded.extend_from_slice(&chunk);
+            }
+            assert_eq!(forwarded, b"peer-after-fin");
+            upstream_peer.finish().await?;
+            timeout(WAIT, relay).await???;
+            assert_completion(&mut downstream.request_stream, false).await?;
+        }
 
-    upstream_peer.finish().await?;
-    timeout(WAIT, relay).await???;
-    assert_completion(&mut downstream.request_stream, false).await?;
-    assert_completion(&mut upstream_peer, false).await?;
-    downstream_task.abort();
-    upstream_task.abort();
-    if let Some(task) = downstream.driver {
-        task.abort();
-    }
-    if let Some(task) = upstream.driver {
-        task.abort();
+        downstream_task.abort();
+        upstream_task.abort();
+        if let Some(task) = downstream.driver {
+            task.abort();
+        }
+        if let Some(task) = upstream.driver {
+            task.abort();
+        }
     }
     Ok(())
 }
