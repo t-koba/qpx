@@ -1,6 +1,7 @@
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, CacheResponseReceipt, clone_request_head_for_revalidation,
-    clone_revalidation_head_with_writeback_snapshot, lookup_with_revalidation, refresh_cache,
+    CacheLookupDecision, CacheResponseReceipt, clear_cache_owned_revalidation_headers,
+    clone_request_head_for_revalidation, clone_revalidation_head_with_writeback_snapshot,
+    lookup_with_revalidation, refresh_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -184,6 +185,9 @@ pub(super) async fn try_forward_cache_collapse(
         qpxd_cache::RequestCollapseJoin::Leader(leader) => guard = Some(leader),
         qpxd_cache::RequestCollapseJoin::Follower(mut waiter) => {
             if waiter.wait(input.context.upstream_timeout).await {
+                if revalidation_state.is_some() {
+                    clear_cache_owned_revalidation_headers(input.req);
+                }
                 let (lookup_decision, next_revalidation_state) = lookup_with_revalidation(
                     input.req,
                     snapshot,

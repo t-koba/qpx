@@ -1,6 +1,7 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, clone_request_head_for_revalidation, lookup_with_revalidation,
+    CacheLookupDecision, clear_cache_owned_revalidation_headers,
+    clone_request_head_for_revalidation, lookup_with_revalidation,
     prepare_background_revalidation_request, refresh_cache,
 };
 use crate::http::dispatch::{
@@ -430,6 +431,9 @@ async fn reverse_cache_collapse(
         qpxd_cache::RequestCollapseJoin::Follower(mut waiter) => {
             if !waiter.wait(route_timeout).await {
                 return Ok(dispatch_cache_collapse_continue(revalidation_state, None));
+            }
+            if revalidation_state.is_some() {
+                clear_cache_owned_revalidation_headers(req);
             }
             let (decision, state_update) = lookup_with_revalidation(
                 req,

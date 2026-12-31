@@ -149,6 +149,17 @@ pub(crate) async fn lookup_with_revalidation(
     }
 }
 
+/// Removes validators attached by the cache before a follower re-runs lookup.
+/// Call only when the prior `RevalidationState` proves the validators were
+/// cache-owned; client conditions never produce that state.
+pub(crate) fn clear_cache_owned_revalidation_headers(req: &mut OwnerRequest<Body>) {
+    for name in ["if-none-match", "if-modified-since"] {
+        if let Ok(name) = OrdinaryHeaderName::try_from(name) {
+            req.headers_mut().remove(&name);
+        }
+    }
+}
+
 pub(crate) async fn refresh_cache(
     runtime: &crate::runtime::RuntimeState,
     request: &OwnerRequest<()>,

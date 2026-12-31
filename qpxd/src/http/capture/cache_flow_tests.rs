@@ -211,7 +211,7 @@ async fn dateless_304_revalidates_at_response_receipt() {
 }
 
 #[tokio::test]
-async fn cache_owned_304_refreshes_metadata_without_storing_again() {
+async fn cache_owned_304_after_relookup_refreshes_metadata_without_storing_again() {
     let timeout = Duration::from_secs(5);
     tokio::time::timeout(timeout, async {
         let (writes, mut written) = mpsc::unbounded_channel();
@@ -281,18 +281,60 @@ async fn cache_owned_304_refreshes_metadata_without_storing_again() {
         let index_key = written.try_recv().expect("initial index publication");
         assert_eq!(index_key, format!("idx:{}", key.primary_hash()));
 
+        let revalidations = Arc::new(cache::InFlightRevalidations::with_default_shards());
+        let mut client_request = OwnerRequest::from_http(
+            http::Request::get("http://example.test/revalidated")
+                .header("if-none-match", "\"client\"")
+                .body(Body::empty())
+                .unwrap(),
+        );
+        let client_snapshot = clone_request_head_for_revalidation(&client_request);
+        let (CacheLookupDecision::Miss, None) = lookup_with_revalidation(
+            &mut client_request,
+            &client_snapshot,
+            Some(&key),
+            Some(&policy),
+            &backends,
+            &revalidations,
+            "cache miss",
+        )
+        .await
+        .unwrap() else {
+            panic!("a client condition must remain end-to-end");
+        };
+        assert_eq!(
+            client_request
+                .headers()
+                .get(&ordinary("if-none-match"))
+                .unwrap(),
+            "\"client\""
+        );
+        let (CacheLookupDecision::Miss, Some(_first_state)) = lookup_with_revalidation(
+            &mut request,
+            &snapshot,
+            Some(&key),
+            Some(&policy),
+            &backends,
+            &revalidations,
+            "cache miss",
+        )
+        .await
+        .unwrap() else {
+            panic!("expected initial cache-owned revalidation");
+        };
+        clear_cache_owned_revalidation_headers(&mut request);
         let (CacheLookupDecision::Miss, Some(state)) = lookup_with_revalidation(
             &mut request,
             &snapshot,
             Some(&key),
             Some(&policy),
             &backends,
-            &Arc::new(cache::InFlightRevalidations::with_default_shards()),
+            &revalidations,
             "cache miss",
         )
         .await
         .unwrap() else {
-            panic!("expected cache-owned revalidation");
+            panic!("expected cache-owned revalidation after collapse wake");
         };
         let not_modified = http::Response::builder()
             .status(StatusCode::NOT_MODIFIED)
