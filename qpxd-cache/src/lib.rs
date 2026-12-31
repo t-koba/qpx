@@ -35,7 +35,7 @@ pub use invalidate::{maybe_invalidate, purge_cache_key};
 pub use key::normalize_authority;
 pub use lookup_ops::{
     attach_revalidation_headers, build_hot_hit_response, build_only_if_cached_miss_response,
-    lookup, maybe_build_stale_if_error_response,
+    lookup, lookup_after_collapse, maybe_build_stale_if_error_response,
 };
 pub use metrics::register_writeback_admission_rejections;
 pub use store::{
@@ -48,7 +48,7 @@ pub use types::{
 };
 pub use types::{
     CachedBody, CachedBodyStream, InFlightLookups, InFlightRevalidations, RequestCollapseGuard,
-    RequestCollapseJoin,
+    RequestCollapseJoin, RequestCollapseWaitResult,
 };
 pub use util::cache_namespace;
 

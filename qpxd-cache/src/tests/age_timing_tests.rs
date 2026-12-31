@@ -140,6 +140,7 @@ async fn revalidated_replay_age_includes_open_or_refresh_wait() {
                         response_delay_secs: 2,
                     },
                     &backends,
+                    None,
                 )
                 .await
                 .unwrap();

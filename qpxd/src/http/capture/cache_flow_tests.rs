@@ -267,7 +267,13 @@ async fn cache_owned_304_after_relookup_refreshes_metadata_without_storing_again
             });
             // For a normal store the guard only drops once the writeback task
             // settles. No sleeps or yields are needed to detect a second store.
-            assert!(settled, "writeback did not settle");
+            let cache::RequestCollapseWaitResult::Completed {
+                published_variant: Some(published_variant),
+            } = settled
+            else {
+                panic!("successful publication was not reported");
+            };
+            published_variant
         };
 
         let initial = http::Response::builder()
@@ -339,10 +345,10 @@ async fn cache_owned_304_after_relookup_refreshes_metadata_without_storing_again
         let not_modified = http::Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header("etag", r#""cached""#)
-            .header("cache-control", "public, max-age=300")
+            .header("cache-control", "public, no-cache, max-age=300")
             .body(Body::empty())
             .unwrap();
-        process(not_modified, Some(state)).await;
+        let published_variant_key = process(not_modified, Some(state)).await;
         let mut writes_after_304 = vec![written.recv().await.unwrap()];
         while let Ok(write) = written.try_recv() {
             writes_after_304.push(write);
@@ -352,9 +358,276 @@ async fn cache_owned_304_after_relookup_refreshes_metadata_without_storing_again
             [metadata_key],
             "a cache-owned 304 must not write a new body or publish a second index"
         );
+
+        let mut follower = OwnerRequest::from_http(
+            http::Request::get("http://example.test/revalidated")
+                .body(Body::empty())
+                .unwrap(),
+        );
+        let follower_snapshot = clone_request_head_for_revalidation(&follower);
+        let (CacheLookupDecision::Hit(hit), None) = lookup_after_collapse_with_revalidation(
+            &mut follower,
+            &follower_snapshot,
+            Some(&key),
+            Some(&policy),
+            &backends,
+            &revalidations,
+            CollapsedCacheLookup {
+                cache_miss_message: "cache miss",
+                published_variant_key: published_variant_key.as_ref(),
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("the successful 304 revalidation is first-hand for followers");
+        };
+        assert_eq!(
+            to_bytes(hit.into_head_and_body().1).await.unwrap(),
+            "cached body"
+        );
     })
     .await
     .expect("bounded cache-owned 304 test");
+}
+
+#[tokio::test]
+async fn collapsed_stale_on_arrival_fill_is_first_hand_for_followers() {
+    let (writes, mut written) = mpsc::unbounded_channel();
+    let backend: Arc<dyn CacheBackend> = Arc::new(RecordingBackend {
+        objects: Mutex::default(),
+        writes,
+    });
+    let backends = HashMap::from([("test".into(), backend)]);
+    let policy: CachePolicyConfig =
+        serde_json::from_value(serde_json::json!({"enabled": true, "backend": "test"})).unwrap();
+    let request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "en")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let snapshot = clone_request_head_for_revalidation(&request);
+    let key = CacheRequestKey::for_lookup(&snapshot, "http")
+        .unwrap()
+        .unwrap();
+    let admission = CacheWritebackAdmission::with_default_capacity();
+    let japanese_request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "ja")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let japanese_snapshot = clone_request_head_for_revalidation(&japanese_request);
+    let japanese_key = CacheRequestKey::for_lookup(&japanese_snapshot, "http")
+        .unwrap()
+        .unwrap();
+    assert_eq!(key.primary_hash(), japanese_key.primary_hash());
+    let stale_japanese = cache::maybe_store_at(
+        &japanese_snapshot,
+        &japanese_key,
+        &policy,
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=0, stale-if-error=60")
+                .header("vary", "accept-language")
+                .header("etag", r#""ja""#)
+                .body(Body::from("japanese stale"))
+                .unwrap(),
+        ),
+        qpx_http::now_millis(),
+        cache::CacheStoreContext {
+            timing: cache::CacheStoreTiming {
+                response_delay_secs: 0,
+                body_read_timeout: Duration::from_secs(5),
+                request_collapse_guard: None,
+            },
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        to_bytes(stale_japanese.into_head_and_body().1)
+            .await
+            .unwrap(),
+        "japanese stale"
+    );
+    let expected_index = format!("idx:{}", japanese_key.primary_hash());
+    let published = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(key) = written.recv().await {
+            if key == expected_index {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("initial variant writeback timed out");
+    assert!(published, "initial variant index was not published");
+
+    let collapse = Arc::new(InFlightLookups::with_default_shards());
+    let RequestCollapseJoin::Leader(leader) = collapse.begin(&key) else {
+        panic!("expected collapse leader");
+    };
+    let RequestCollapseJoin::Follower(mut waiter) = collapse.begin(&key) else {
+        panic!("expected collapse follower");
+    };
+    let response = process_upstream_response_for_cache(
+        Response::from_http(
+            http::Response::builder()
+                .header("cache-control", "public, max-age=0, stale-if-error=60")
+                .header("vary", "accept-language")
+                .header("etag", r#""en""#)
+                .body(Body::from("origin response"))
+                .unwrap(),
+        ),
+        CacheWritebackContext {
+            request_snapshot: &snapshot,
+            response_receipt: Some(CacheResponseReceipt::capture(Instant::now())),
+            cache_target_key: Some(&key),
+            cache_lookup_key: Some(&key),
+            cache_policy: Some(&policy),
+            revalidation_state: None,
+            request_collapse_guard: Some(leader),
+            body_read_timeout: Duration::from_secs(5),
+            writeback_admission: &admission,
+            backends: &backends,
+        },
+    )
+    .await
+    .unwrap();
+    let (settled, body) = tokio::join!(
+        waiter.wait(Duration::from_secs(5)),
+        to_bytes(response.into_head_and_body().1),
+    );
+    let cache::RequestCollapseWaitResult::Completed {
+        published_variant: Some(published_variant_key),
+    } = settled
+    else {
+        panic!("leader did not publish the collapsed response");
+    };
+    assert_eq!(body.unwrap(), "origin response");
+
+    let revalidations = Arc::new(cache::InFlightRevalidations::with_default_shards());
+    let mut ordinary_request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "en")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let (CacheLookupDecision::Miss, Some(_)) = lookup_with_revalidation(
+        &mut ordinary_request,
+        &snapshot,
+        Some(&key),
+        Some(&policy),
+        &backends,
+        &revalidations,
+        "cache miss",
+    )
+    .await
+    .unwrap() else {
+        panic!("ordinary lookup must still revalidate a stale response");
+    };
+
+    let mut collapsed_request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "en")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let (CacheLookupDecision::Hit(hit), None) = lookup_after_collapse_with_revalidation(
+        &mut collapsed_request,
+        &snapshot,
+        Some(&key),
+        Some(&policy),
+        &backends,
+        &revalidations,
+        CollapsedCacheLookup {
+            cache_miss_message: "cache miss",
+            published_variant_key: published_variant_key.as_ref(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("a successfully stored collapsed response is first-hand");
+    };
+    assert_eq!(
+        to_bytes(hit.into_head_and_body().1).await.unwrap(),
+        "origin response"
+    );
+
+    let mut japanese_follower = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "ja")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let (CacheLookupDecision::Miss, Some(_)) = lookup_after_collapse_with_revalidation(
+        &mut japanese_follower,
+        &japanese_snapshot,
+        Some(&japanese_key),
+        Some(&policy),
+        &backends,
+        &revalidations,
+        CollapsedCacheLookup {
+            cache_miss_message: "cache miss",
+            published_variant_key: published_variant_key.as_ref(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("a different Vary variant must retain ordinary freshness checks");
+    };
+    let mut constrained_request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "en")
+            .header("cache-control", "min-fresh=1")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let mut no_cache_request = OwnerRequest::from_http(
+        http::Request::get("http://example.test/collapsed")
+            .header("accept-language", "en")
+            .header("cache-control", "no-cache")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    let no_cache_snapshot = clone_request_head_for_revalidation(&no_cache_request);
+    let (CacheLookupDecision::Miss, Some(_)) = lookup_after_collapse_with_revalidation(
+        &mut no_cache_request,
+        &no_cache_snapshot,
+        Some(&key),
+        Some(&policy),
+        &backends,
+        &revalidations,
+        CollapsedCacheLookup {
+            cache_miss_message: "cache miss",
+            published_variant_key: published_variant_key.as_ref(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("request no-cache still requires origin validation");
+    };
+
+    let constrained_snapshot = clone_request_head_for_revalidation(&constrained_request);
+    let (CacheLookupDecision::Miss, Some(_)) = lookup_after_collapse_with_revalidation(
+        &mut constrained_request,
+        &constrained_snapshot,
+        Some(&key),
+        Some(&policy),
+        &backends,
+        &revalidations,
+        CollapsedCacheLookup {
+            cache_miss_message: "cache miss",
+            published_variant_key: published_variant_key.as_ref(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("request freshness constraints still require validation");
+    };
 }
 
 fn ordinary(name: &str) -> OrdinaryHeaderName {

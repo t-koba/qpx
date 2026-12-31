@@ -1,8 +1,8 @@
 use super::{ReverseCacheInput, ReverseCacheOutcome, ReverseCacheState};
 use crate::http::capture::cache_flow::{
-    CacheLookupDecision, clear_cache_owned_revalidation_headers,
-    clone_request_head_for_revalidation, lookup_with_revalidation,
-    prepare_background_revalidation_request, refresh_cache,
+    CacheLookupDecision, CollapsedCacheLookup, clear_cache_owned_revalidation_headers,
+    clone_request_head_for_revalidation, lookup_after_collapse_with_revalidation,
+    lookup_with_revalidation, prepare_background_revalidation_request, refresh_cache,
 };
 use crate::http::dispatch::{
     DispatchAuditContext, DispatchCacheCollapseOutcome, DispatchCacheDecisionInput,
@@ -429,22 +429,41 @@ async fn reverse_cache_collapse(
             Some(guard),
         )),
         qpxd_cache::RequestCollapseJoin::Follower(mut waiter) => {
-            if !waiter.wait(route_timeout).await {
+            let qpxd_cache::RequestCollapseWaitResult::Completed { published_variant } =
+                waiter.wait(route_timeout).await
+            else {
                 return Ok(dispatch_cache_collapse_continue(revalidation_state, None));
-            }
+            };
             if revalidation_state.is_some() {
                 clear_cache_owned_revalidation_headers(req);
             }
-            let (decision, state_update) = lookup_with_revalidation(
-                req,
-                snapshot,
-                Some(lookup_key),
-                Some(policy),
-                &state.cache.backends,
-                &state.cache.background_revalidations,
-                state.messages.cache_miss.as_str(),
-            )
-            .await?;
+            let lookup = if let Some(published_variant_key) = published_variant {
+                lookup_after_collapse_with_revalidation(
+                    req,
+                    snapshot,
+                    Some(lookup_key),
+                    Some(policy),
+                    &state.cache.backends,
+                    &state.cache.background_revalidations,
+                    CollapsedCacheLookup {
+                        cache_miss_message: state.messages.cache_miss.as_str(),
+                        published_variant_key: published_variant_key.as_ref(),
+                    },
+                )
+                .await?
+            } else {
+                lookup_with_revalidation(
+                    req,
+                    snapshot,
+                    Some(lookup_key),
+                    Some(policy),
+                    &state.cache.backends,
+                    &state.cache.background_revalidations,
+                    state.messages.cache_miss.as_str(),
+                )
+                .await?
+            };
+            let (decision, state_update) = lookup;
             revalidation_state = state_update;
             if !http_modules.is_empty() {
                 http_modules

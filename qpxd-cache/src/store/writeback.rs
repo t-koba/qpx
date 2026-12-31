@@ -102,6 +102,7 @@ impl CacheWriteback {
             freshness_lifetime_secs,
             vary_headers,
             vary_values,
+            _request_collapse_guard,
             ..
         } = self;
         let response_put = self.backend.put_response(
@@ -301,6 +302,11 @@ impl CacheWriteback {
         // Lease validate/release and acknowledgement errors are independent of
         // whether the index was updated. Only a definitely unpublished staged
         // generation can be removed; a published or uncertain one expires by TTL.
+        if publication == IndexPublication::Published
+            && let Some(guard) = _request_collapse_guard.as_ref()
+        {
+            guard.mark_published(self.variant_key.as_str());
+        }
         if committed.is_err() && publication.may_delete_staged() {
             if let Some(labels) = group_labels.as_ref() {
                 match super::super::groups::lock_groups(

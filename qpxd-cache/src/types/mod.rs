@@ -302,6 +302,8 @@ impl ResponseDirectives {
 #[derive(Debug, Clone)]
 pub enum CacheEntryDisposition {
     ServeFresh,
+    /// Stale on arrival but usable as the first-hand result of a completed fill.
+    ServeFirstHand,
     ServeStale,
     ServeStaleWhileRevalidate,
     RequiresRevalidation,
@@ -315,8 +317,13 @@ pub struct BackgroundRevalidationGuard {
 /// Per-runtime request-collapse registry: coalesces concurrent cache fills for the
 /// same key behind a single leader. Owned by `CacheRuntime`.
 pub struct InFlightLookups {
-    shards: Vec<Mutex<HashMap<Arc<str>, Arc<Notify>>>>,
+    shards: Vec<Mutex<HashMap<Arc<str>, Arc<RequestCollapseState>>>>,
     mask: usize,
+}
+
+struct RequestCollapseState {
+    notify: Arc<Notify>,
+    published_variant: OnceLock<Arc<str>>,
 }
 
 impl InFlightLookups {
@@ -340,19 +347,25 @@ impl InFlightLookups {
         let key = key.primary_hash_arc();
         let shard = qpx_http::sharding::masked(key.as_ref(), self.mask);
         let mut entries = self.shards[shard].lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(notify) = entries.get(key.as_ref()) {
-            let mut notified = Box::pin(notify.clone().notified_owned());
+        if let Some(state) = entries.get(key.as_ref()) {
+            let mut notified = Box::pin(state.notify.clone().notified_owned());
             // Register now: notify_waiters() in the leader's drop only wakes
             // waiters that are already attached to the notification.
             let _ = notified.as_mut().enable();
-            return RequestCollapseJoin::Follower(RequestCollapseWaiter { notified });
+            return RequestCollapseJoin::Follower(RequestCollapseWaiter {
+                notified,
+                state: state.clone(),
+            });
         }
-        let notify = Arc::new(Notify::new());
-        entries.insert(key.clone(), notify.clone());
+        let state = Arc::new(RequestCollapseState {
+            notify: Arc::new(Notify::new()),
+            published_variant: OnceLock::new(),
+        });
+        entries.insert(key.clone(), state.clone());
         RequestCollapseJoin::Leader(RequestCollapseGuard {
             registry: Arc::clone(self),
             key,
-            notify,
+            state,
         })
     }
 
@@ -368,7 +381,8 @@ pub enum RequestCollapseJoin {
     /// This caller leads the fill and must hold the guard until the response is
     /// stored or abandoned; dropping it wakes all followers.
     Leader(RequestCollapseGuard),
-    /// Another caller leads the fill; wait for it and retry the lookup if woken.
+    /// Another caller leads the fill; wait for its publication result and then
+    /// either use the stored response as first-hand or retry an ordinary lookup.
     Follower(RequestCollapseWaiter),
 }
 
@@ -377,11 +391,25 @@ pub enum RequestCollapseJoin {
 pub struct RequestCollapseGuard {
     registry: Arc<InFlightLookups>,
     key: Arc<str>,
-    notify: Arc<Notify>,
+    state: Arc<RequestCollapseState>,
 }
 
+/// Waiter for a request-collapse fill.
 pub struct RequestCollapseWaiter {
     notified: Pin<Box<OwnedNotified>>,
+    state: Arc<RequestCollapseState>,
+}
+
+/// Result of waiting for a request-collapse leader.
+pub enum RequestCollapseWaitResult {
+    /// The leader did not complete before the caller's deadline.
+    TimedOut,
+    /// The leader completed; `published_variant` identifies the cache variant
+    /// that may be treated as first-hand for matching followers.
+    Completed {
+        /// Exact cache variant key published by the leader, if any.
+        published_variant: Option<Arc<str>>,
+    },
 }
 
 impl Drop for BackgroundRevalidationGuard {
@@ -390,18 +418,31 @@ impl Drop for BackgroundRevalidationGuard {
     }
 }
 
+impl RequestCollapseGuard {
+    /// Records the cache variant published for this group.
+    pub fn mark_published(&self, variant_key: &str) {
+        let _ = self.state.published_variant.set(Arc::from(variant_key));
+    }
+}
+
 impl RequestCollapseWaiter {
-    pub async fn wait(&mut self, timeout_dur: std::time::Duration) -> bool {
-        tokio::time::timeout(timeout_dur, self.notified.as_mut())
+    /// Waits for the leader and reports the exact published variant, if any.
+    pub async fn wait(&mut self, timeout_dur: std::time::Duration) -> RequestCollapseWaitResult {
+        if tokio::time::timeout(timeout_dur, self.notified.as_mut())
             .await
-            .is_ok()
+            .is_err()
+        {
+            return RequestCollapseWaitResult::TimedOut;
+        }
+        let published_variant = self.state.published_variant.get().cloned();
+        RequestCollapseWaitResult::Completed { published_variant }
     }
 }
 
 impl Drop for RequestCollapseGuard {
     fn drop(&mut self) {
         self.registry.remove(self.key.as_ref());
-        self.notify.notify_waiters();
+        self.state.notify.notify_waiters();
     }
 }
 

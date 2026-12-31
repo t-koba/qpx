@@ -575,6 +575,7 @@ async fn if_range_date_provenance_survives_304_revalidation() {
                 response_delay_secs: 0,
             },
             &backends,
+            None,
         )
         .await
         .expect("refresh");

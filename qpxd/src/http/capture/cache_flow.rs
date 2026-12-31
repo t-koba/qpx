@@ -105,6 +105,16 @@ pub(crate) struct CacheWritebackContext<'a> {
     pub backends: &'a HashMap<String, Arc<dyn CacheBackend>>,
 }
 
+pub(crate) struct CollapsedCacheLookup<'a> {
+    pub cache_miss_message: &'a str,
+    pub published_variant_key: &'a str,
+}
+
+struct CacheLookupMode<'a> {
+    cache_miss_message: &'a str,
+    published_variant_key: Option<&'a str>,
+}
+
 pub(crate) async fn lookup_with_revalidation(
     req: &mut OwnerRequest<Body>,
     request_snapshot: &OwnerRequest<()>,
@@ -114,6 +124,54 @@ pub(crate) async fn lookup_with_revalidation(
     background_revalidations: &Arc<cache::InFlightRevalidations>,
     cache_miss_message: &str,
 ) -> Result<(CacheLookupDecision, Option<RevalidationState>)> {
+    lookup_with_revalidation_mode(
+        req,
+        request_snapshot,
+        cache_lookup_key,
+        cache_policy,
+        backends,
+        background_revalidations,
+        CacheLookupMode {
+            cache_miss_message,
+            published_variant_key: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn lookup_after_collapse_with_revalidation(
+    req: &mut OwnerRequest<Body>,
+    request_snapshot: &OwnerRequest<()>,
+    cache_lookup_key: Option<&CacheRequestKey>,
+    cache_policy: Option<&CachePolicyConfig>,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    background_revalidations: &Arc<cache::InFlightRevalidations>,
+    collapsed: CollapsedCacheLookup<'_>,
+) -> Result<(CacheLookupDecision, Option<RevalidationState>)> {
+    lookup_with_revalidation_mode(
+        req,
+        request_snapshot,
+        cache_lookup_key,
+        cache_policy,
+        backends,
+        background_revalidations,
+        CacheLookupMode {
+            cache_miss_message: collapsed.cache_miss_message,
+            published_variant_key: Some(collapsed.published_variant_key),
+        },
+    )
+    .await
+}
+
+async fn lookup_with_revalidation_mode(
+    req: &mut OwnerRequest<Body>,
+    request_snapshot: &OwnerRequest<()>,
+    cache_lookup_key: Option<&CacheRequestKey>,
+    cache_policy: Option<&CachePolicyConfig>,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    background_revalidations: &Arc<cache::InFlightRevalidations>,
+    mode: CacheLookupMode<'_>,
+) -> Result<(CacheLookupDecision, Option<RevalidationState>)> {
     let Some(policy) = cache_policy else {
         return Ok((CacheLookupDecision::Miss, None));
     };
@@ -121,15 +179,27 @@ pub(crate) async fn lookup_with_revalidation(
         return Ok((CacheLookupDecision::Miss, None));
     };
 
-    match cache::lookup(
-        request_snapshot,
-        key,
-        policy,
-        backends,
-        background_revalidations,
-    )
-    .await?
-    {
+    let lookup = if let Some(published_variant_key) = mode.published_variant_key {
+        cache::lookup_after_collapse(
+            request_snapshot,
+            key,
+            policy,
+            backends,
+            background_revalidations,
+            published_variant_key,
+        )
+        .await?
+    } else {
+        cache::lookup(
+            request_snapshot,
+            key,
+            policy,
+            backends,
+            background_revalidations,
+        )
+        .await?
+    };
+    match lookup {
         LookupOutcome::Hit(hit) => Ok((CacheLookupDecision::Hit(hit), None)),
         LookupOutcome::StaleWhileRevalidate(hit, state) => Ok((
             CacheLookupDecision::StaleWhileRevalidate(hit, Box::new(state)),
@@ -141,7 +211,7 @@ pub(crate) async fn lookup_with_revalidation(
         }
         LookupOutcome::OnlyIfCachedMiss => Ok((
             CacheLookupDecision::OnlyIfCachedMiss(cache::build_only_if_cached_miss_response(
-                cache_miss_message,
+                mode.cache_miss_message,
             )),
             None,
         )),
@@ -238,6 +308,7 @@ pub(crate) async fn process_upstream_response_for_cache(
                 response_delay_secs: receipt.response_delay_secs,
             },
             backends,
+            request_collapse_guard.take(),
         )
         .await?;
     } else if let (Some(policy), Some(key), Some(receipt)) =

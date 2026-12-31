@@ -258,7 +258,15 @@ async fn publish(
         );
     };
     let (settled, ()) = tokio::join!(waiter.wait(Duration::from_secs(1)), store);
-    assert!(settled, "writeback did not settle");
+    assert!(
+        matches!(
+            settled,
+            RequestCollapseWaitResult::Completed {
+                published_variant: Some(_)
+            }
+        ),
+        "writeback did not publish the entry"
+    );
 }
 
 #[tokio::test]
@@ -316,7 +324,15 @@ async fn writeback_keeps_published_generation_when_lease_release_fails() {
             );
         };
         let (settled, ()) = tokio::join!(waiter.wait(Duration::from_secs(2)), store);
-        assert!(settled, "writeback did not settle");
+        assert!(
+            matches!(
+                settled,
+                RequestCollapseWaitResult::Completed {
+                    published_variant: Some(_)
+                }
+            ),
+            "writeback did not publish the entry"
+        );
         assert_eq!(
             published.try_recv().unwrap(),
             index_storage_key(&key.primary_hash())
@@ -531,6 +547,7 @@ async fn revalidated_age_uses_normalized_304_headers() {
                 response_delay_secs: RESPONSE_DELAY,
             },
             &backends,
+            None,
         )
         .await
         .expect("refresh response");

@@ -100,6 +100,41 @@ pub async fn lookup(
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
     revalidations: &Arc<crate::InFlightRevalidations>,
 ) -> Result<LookupOutcome> {
+    lookup_internal(request, key, policy, backends, revalidations, None).await
+}
+
+/// Looks up a response just published by a completed request-collapse leader.
+///
+/// The response may be stale on arrival, but is treated as first-hand for this
+/// concurrent request. Only the matching published variant receives that
+/// treatment; variant matching and request cache directives still apply.
+pub async fn lookup_after_collapse(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    revalidations: &Arc<crate::InFlightRevalidations>,
+    published_variant_key: &str,
+) -> Result<LookupOutcome> {
+    lookup_internal(
+        request,
+        key,
+        policy,
+        backends,
+        revalidations,
+        Some(published_variant_key),
+    )
+    .await
+}
+
+async fn lookup_internal(
+    request: &OwnerRequest<()>,
+    key: &CacheRequestKey,
+    policy: &CachePolicyConfig,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    revalidations: &Arc<crate::InFlightRevalidations>,
+    first_hand_variant: Option<&str>,
+) -> Result<LookupOutcome> {
     if !policy.enabled {
         return Ok(LookupOutcome::Miss);
     }
@@ -117,7 +152,7 @@ pub async fn lookup(
     let namespace = cache_namespace(policy, "default");
     let namespace = namespace.as_str();
     let looked_up: Result<LookupOutcome> = async {
-        if can_use_hot_response_candidate(request_method, &req) {
+        if first_hand_variant.is_none() && can_use_hot_response_candidate(request_method, &req) {
             let storage_key = key.primary_index_storage_key_arc();
             let lookup_time_ms = now_millis();
             if let Some(candidate) =
@@ -158,6 +193,7 @@ pub async fn lookup(
             policy,
             content_digest: key.content_digest.as_deref(),
             revalidations,
+            first_hand_variant,
         };
         if let Some(outcome) = lookup.exact(key).await? {
             return Ok(outcome);
@@ -200,6 +236,7 @@ struct Lookup<'a> {
     policy: &'a CachePolicyConfig,
     content_digest: Option<&'a str>,
     revalidations: &'a Arc<crate::InFlightRevalidations>,
+    first_hand_variant: Option<&'a str>,
 }
 
 impl Lookup<'_> {
@@ -261,6 +298,7 @@ impl Lookup<'_> {
             policy,
             content_digest,
             revalidations,
+            first_hand_variant,
         } = *self;
         let lookup_time_ms = now_millis();
         let mut revalidation = None;
@@ -278,7 +316,12 @@ impl Lookup<'_> {
             ) {
                 continue;
             }
-            let disposition = classify_for_request(req, envelope, lookup_time_ms);
+            let disposition = classify_for_request_with_first_hand(
+                req,
+                envelope,
+                lookup_time_ms,
+                first_hand_variant.is_some_and(|published| published == variant_key),
+            );
             let same_uri = stored_key.scheme == requested_key.scheme
                 && stored_key.authority == requested_key.authority
                 && stored_key.path_and_query == requested_key.path_and_query;
@@ -573,10 +616,19 @@ pub fn classify_for_request(
     envelope: &CachedResponseEnvelope,
     now_ms: u64,
 ) -> CacheEntryDisposition {
+    classify_for_request_with_first_hand(req, envelope, now_ms, false)
+}
+
+fn classify_for_request_with_first_hand(
+    req: &RequestDirectives,
+    envelope: &CachedResponseEnvelope,
+    now_ms: u64,
+    first_hand: bool,
+) -> CacheEntryDisposition {
     let resp = envelope.response_directives();
     let age = current_age_secs(envelope, now_ms);
     let freshness = envelope.freshness_lifetime_secs;
-    if req.no_cache || resp.no_cache {
+    if req.no_cache || (resp.no_cache && !first_hand) {
         return CacheEntryDisposition::RequiresRevalidation;
     }
     // RFC 9111 §4.2: only origin expiry makes an entry stale. A fresh
@@ -586,6 +638,21 @@ pub fn classify_for_request(
             && req.min_fresh.is_none_or(|min| freshness - age >= min)
         {
             CacheEntryDisposition::ServeFresh
+        } else {
+            CacheEntryDisposition::RequiresRevalidation
+        };
+    }
+
+    if first_hand {
+        // RFC 9111 §4.7 permits a successfully collapsed origin response to
+        // satisfy each concurrent request as first-hand, but request age
+        // constraints still describe the response the client will accept.
+        return if req.max_age.is_none_or(|limit| age <= limit)
+            && req
+                .min_fresh
+                .is_none_or(|min| freshness.saturating_sub(age) >= min)
+        {
+            CacheEntryDisposition::ServeFirstHand
         } else {
             CacheEntryDisposition::RequiresRevalidation
         };

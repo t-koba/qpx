@@ -59,8 +59,8 @@ pub struct CacheStoreTiming {
     /// mirrored response body.
     pub body_read_timeout: Duration,
     /// Request-collapse leader guard held until the writeback completes or is
-    /// dropped, waking waiting followers; `None` when this request does not lead
-    /// a collapse group.
+    /// dropped, waking followers and reporting the published variant on success;
+    /// `None` when this request does not lead a collapse group.
     pub request_collapse_guard: Option<RequestCollapseGuard>,
 }
 
@@ -153,9 +153,16 @@ pub async fn refresh_at(
             response_time_ms,
             response_delay_secs: context.timing.response_delay_secs,
         };
-        let replay =
-            revalidate_not_modified_at(request, policy, response, state, timing, context.backends)
-                .await?;
+        let replay = revalidate_not_modified_at(
+            request,
+            policy,
+            response,
+            state,
+            timing,
+            context.backends,
+            context.timing.request_collapse_guard,
+        )
+        .await?;
         // Metadata publication requires complete, length-checked delivery.
         let mut body = replay.into_head_and_body().1;
         while let Some(chunk) =

@@ -140,7 +140,15 @@ edges:
             )
             .await?;
             assert_eq!(to_bytes(cached.into_head_and_body().1).await?, "cached");
-            assert!(wait.await, "cache writeback completed");
+            assert!(
+                matches!(
+                    wait.await,
+                    qpxd_cache::RequestCollapseWaitResult::Completed {
+                        published_variant: Some(_)
+                    }
+                ),
+                "cache writeback completed"
+            );
             let lookup = qpxd_cache::lookup(
                 &request,
                 &key,

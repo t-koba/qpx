@@ -89,7 +89,12 @@ async fn request_collapse_notifies_followers() {
     let wait_task = tokio::spawn(async move { waiter.wait(Duration::from_millis(100)).await });
     tokio::task::yield_now().await;
     drop(leader);
-    assert!(wait_task.await.expect("wait task"));
+    assert!(matches!(
+        wait_task.await.expect("wait task"),
+        RequestCollapseWaitResult::Completed {
+            published_variant: None
+        }
+    ));
 }
 
 #[tokio::test]
@@ -113,8 +118,18 @@ async fn request_collapse_wakes_followers_that_join_before_waiting() {
     };
 
     drop(leader);
-    assert!(first.wait(Duration::from_millis(100)).await);
-    assert!(second.wait(Duration::from_millis(100)).await);
+    assert!(matches!(
+        first.wait(Duration::from_millis(100)).await,
+        RequestCollapseWaitResult::Completed {
+            published_variant: None
+        }
+    ));
+    assert!(matches!(
+        second.wait(Duration::from_millis(100)).await,
+        RequestCollapseWaitResult::Completed {
+            published_variant: None
+        }
+    ));
 }
 
 #[tokio::test]
@@ -169,7 +184,12 @@ async fn request_collapse_guard_waits_for_cache_writeback() {
     let _ = qpx_http::body::to_bytes(stored.into_head_and_body().1)
         .await
         .expect("drain primary body");
-    assert!(wait_task.await.expect("wait task"));
+    assert!(matches!(
+        wait_task.await.expect("wait task"),
+        RequestCollapseWaitResult::Completed {
+            published_variant: Some(_)
+        }
+    ));
 }
 
 #[test]

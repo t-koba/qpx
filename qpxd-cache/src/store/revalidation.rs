@@ -30,6 +30,7 @@ pub async fn revalidate_not_modified<B>(
             response_delay_secs,
         },
         backends,
+        None,
     )
     .await
 }
@@ -47,14 +48,37 @@ pub struct CacheRevalidationTiming {
 /// writeback clock, and returns the replay response for the client.
 ///
 /// See `revalidate_not_modified` for the 304 merge, replay-only, and metadata
-/// publication contract.
+/// publication contract. When `request_collapse_guard` is present, it remains
+/// held until successful metadata publication or replay failure.
 pub async fn revalidate_not_modified_at<B>(
+    request: &OwnerRequest<B>,
+    policy: &CachePolicyConfig,
+    not_modified: Response<Body>,
+    state: RevalidationState,
+    timing: CacheRevalidationTiming,
+    backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    request_collapse_guard: Option<RequestCollapseGuard>,
+) -> Result<Response<Body>> {
+    revalidate_not_modified_at_inner(
+        request,
+        policy,
+        not_modified,
+        state,
+        timing,
+        backends,
+        request_collapse_guard,
+    )
+    .await
+}
+
+async fn revalidate_not_modified_at_inner<B>(
     request: &OwnerRequest<B>,
     policy: &CachePolicyConfig,
     mut not_modified: Response<Body>,
     state: RevalidationState,
     timing: CacheRevalidationTiming,
     backends: &HashMap<String, Arc<dyn CacheBackend>>,
+    mut request_collapse_guard: Option<RequestCollapseGuard>,
 ) -> Result<Response<Body>> {
     if !policy.enabled
         || state.envelope.headers.targets_cdn_cache_control() != policy.target_cdn_cache_control
@@ -295,13 +319,17 @@ pub async fn revalidate_not_modified_at<B>(
         )?;
         // HEAD and unsatisfiable ranges have no stored-body producer to wait for.
         if let Some(refresh) = refresh {
-            update_revalidated_metadata(
+            if update_revalidated_metadata(
                 backend.as_ref(),
                 &state.namespace,
                 &state.variant_key,
                 refresh,
             )
-            .await;
+            .await
+                && let Some(guard) = request_collapse_guard.as_ref()
+            {
+                guard.mark_published(state.variant_key.as_str());
+            }
         } else {
             invalidate_refresh(
                 backend.as_ref(),
@@ -365,19 +393,24 @@ pub async fn revalidate_not_modified_at<B>(
         let backend = backend.clone();
         let namespace = state.namespace;
         let variant_key = state.variant_key;
+        let request_collapse_guard = request_collapse_guard.take();
         *response.body_mut() = body::after_delivery(
             body::validate_body_length(stream.body, Some(expected_len)),
             stream.producer_done,
             move |delivery| async move {
                 match (delivery, refresh) {
                     (body::Delivery::Complete, Some(refresh)) => {
-                        update_revalidated_metadata(
+                        if update_revalidated_metadata(
                             backend.as_ref(),
                             &namespace,
                             &variant_key,
                             refresh,
                         )
-                        .await;
+                        .await
+                            && let Some(guard) = request_collapse_guard.as_ref()
+                        {
+                            guard.mark_published(variant_key.as_str());
+                        }
                     }
                     (body::Delivery::Abandoned, Some(_)) => {}
                     _ => {
@@ -428,7 +461,7 @@ async fn update_revalidated_metadata(
     namespace: &str,
     variant_key: &str,
     refresh: Refresh,
-) {
+) -> bool {
     let Refresh {
         payload,
         ttl,
@@ -456,7 +489,7 @@ async fn update_revalidated_metadata(
                 Ok(locks) => Some(locks),
                 Err(err) => {
                     warn!(error = ?err, "cache group lock failed during revalidation");
-                    return;
+                    return false;
                 }
             }
         }
@@ -482,7 +515,7 @@ async fn update_revalidated_metadata(
         Ok(coordinated) => coordinated,
         Err(error) => {
             warn!(?error, "cache revalidation coordination failed");
-            return;
+            return false;
         }
     };
     if let Some((_, _, index)) = coordinated.as_ref()
@@ -491,7 +524,7 @@ async fn update_revalidated_metadata(
             .iter()
             .any(|candidate| candidate == variant_key)
     {
-        return;
+        return false;
     }
 
     if let Some(search) = search.as_ref() {
@@ -502,10 +535,10 @@ async fn update_revalidated_metadata(
         {
             Ok(current) if matches!(current.as_slice(), [Some(envelope)] if envelope.stored_at_ms == search.original_stored_at) =>
                 {}
-            Ok(_) => return,
+            Ok(_) => return false,
             Err(error) => {
                 warn!(?error, "No-Vary-Search revalidation metadata read failed");
-                return;
+                return false;
             }
         }
     }
@@ -523,7 +556,7 @@ async fn update_revalidated_metadata(
             .await
     {
         warn!(error = ?err, "cache group index update failed during revalidation");
-        return;
+        return false;
     }
     let publication = async {
         let Some((primary, commit, index)) = coordinated.as_mut() else {
@@ -592,7 +625,7 @@ async fn update_revalidated_metadata(
     .await;
     if let Err(error) = publication {
         warn!(?error, "cache revalidation publication failed");
-        return;
+        return false;
     }
     if let (Some(refresh), Some(locks)) = (group_refresh, group_locks.as_ref()) {
         let obsolete: HashSet<_> = refresh
@@ -610,12 +643,13 @@ async fn update_revalidated_metadata(
     if let Some((_, commit, _)) = coordinated {
         if let Err(err) = commit.validate().await {
             warn!(error = ?err, "cache commit lease failed after revalidation");
-            return;
+            return false;
         }
         if let Err(err) = commit.release().await {
             warn!(error = ?err, "cache commit release failed after revalidation");
         }
     }
+    true
 }
 
 pub(super) async fn invalidate_refresh(
