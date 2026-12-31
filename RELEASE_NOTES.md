@@ -2,7 +2,7 @@
 
 - HTTP/1 validates authority and framing before routing: HTTP/1.1 requires a valid `Host`, HTTP/1.0 may omit it, and malformed or incomplete requests are rejected. Refused CONNECT responses are flushed before close, without dispatching pipelined follow-ups.
 - HTTP/1, HTTP/2, and HTTP/3 streaming and tunnels handle trailers, cancellation, early responses, and incomplete bodies more reliably. Configurable body drains, idle deadlines, and connection limits keep relays bounded.
-- HTTP/3 uses qpx's stack for both listeners and upstreams, with DNS HTTPS/SVCB discovery, Alt-Svc, and HTTP/3 health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, extended CONNECT, and optional draft-18 CONNECT-TCP. The 128 KiB field-section limit is configurable; pinned and guarded requests remain bound to validated addresses.
+- HTTP/3 uses qpx's stack for both listeners and upstreams, with DNS HTTPS/SVCB discovery, Alt-Svc, and HTTP/3 health checks. It supports CONNECT-UDP/MASQUE, CONNECT-IP, extended CONNECT, and optional draft-18 CONNECT-TCP. QPACK encoder instructions remain correctly framed when split across transport reads. The 128 KiB field-section limit is configurable; pinned and guarded requests remain bound to validated addresses.
 - Transparent UDP and HTTP/3 datagrams isolate flow errors. UDP upgrades cancel pending packet work rather than replaying it, and queue-full drops are reported separately from policy blocks.
 
 ## Caching, routing, and TLS

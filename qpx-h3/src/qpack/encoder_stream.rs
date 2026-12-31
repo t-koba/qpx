@@ -144,15 +144,23 @@ impl EncoderStreamBuffer {
         if consumed == 0 {
             return;
         }
-        let Some(mut front) = self.chunks.pop_front() else {
-            return;
-        };
-        let consumed = consumed.min(front.len());
-        self.buffered_len = self.buffered_len.saturating_sub(consumed);
-        front.advance(consumed);
-        if !front.is_empty() {
-            self.chunks.push_front(front);
+        let mut remaining = consumed;
+        while remaining > 0 {
+            let front = self
+                .chunks
+                .front_mut()
+                .expect("parsed QPACK bytes must be present in the buffer");
+            let advance = remaining.min(front.len());
+            front.advance(advance);
+            remaining -= advance;
+            if front.is_empty() {
+                self.chunks.pop_front();
+            } else {
+                break;
+            }
         }
+        debug_assert_eq!(remaining, 0);
+        self.buffered_len -= consumed;
     }
 }
 
@@ -258,5 +266,44 @@ impl EncoderStreamCursor<'_> {
             offset -= chunk.len();
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn next_capacity(buffer: &mut EncoderStreamBuffer) -> Option<usize> {
+        match buffer.parse_next_instruction().unwrap() {
+            Some(EncoderInstruction::SetDynamicTableCapacity(capacity)) => Some(capacity),
+            Some(_) => panic!("expected a dynamic table capacity update"),
+            None => None,
+        }
+    }
+
+    #[test]
+    fn encoder_instruction_consumption_spans_chunks_without_replaying_bytes() {
+        let mut fragmented = EncoderStreamBuffer::new(16);
+        fragmented.push(Bytes::from_static(&[0x3f])).unwrap();
+        assert!(fragmented.parse_next_instruction().unwrap().is_none());
+        fragmented.push(Bytes::from_static(&[0x21, 0x20])).unwrap();
+
+        let mut fragmented_capacities = vec![];
+        while let Some(capacity) = next_capacity(&mut fragmented) {
+            fragmented_capacities.push(capacity);
+        }
+        assert_eq!(fragmented_capacities, [64, 0]);
+        assert_eq!(fragmented.buffered_len, 0);
+
+        let mut contiguous = EncoderStreamBuffer::new(16);
+        contiguous
+            .push(Bytes::from_static(&[0x3f, 0x21, 0x20]))
+            .unwrap();
+        let mut contiguous_capacities = vec![];
+        while let Some(capacity) = next_capacity(&mut contiguous) {
+            contiguous_capacities.push(capacity);
+        }
+        assert_eq!(fragmented_capacities, contiguous_capacities);
+        assert_eq!(contiguous.buffered_len, 0);
     }
 }
