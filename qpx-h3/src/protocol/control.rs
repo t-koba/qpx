@@ -15,7 +15,7 @@ use super::{
     FRAME_MAX_PUSH_ID, FRAME_PING, FRAME_PRIORITY, FRAME_PRIORITY_UPDATE_PUSH,
     FRAME_PRIORITY_UPDATE_REQUEST, FRAME_PUSH_PROMISE, FRAME_SETTINGS, FRAME_WINDOW_UPDATE,
     H3_EXCESSIVE_LOAD, H3_FRAME_ERROR, H3_FRAME_UNEXPECTED, H3_GENERAL_PROTOCOL_ERROR, H3_ID_ERROR,
-    H3_MESSAGE_ERROR, H3_STREAM_CREATION_ERROR, read_varint_slice,
+    H3_MESSAGE_ERROR, H3_STREAM_CREATION_ERROR, discard_frame_payload,
 };
 
 pub(crate) const MAX_BUFFERED_PRIORITY_UPDATES: usize = 1024;
@@ -335,46 +335,22 @@ impl PeerControlState {
             .len()
     }
 
+    #[cfg(test)]
     pub(crate) async fn handle_control_frame(
         &self,
         frame_ty: u64,
         payload: &[u8],
         endpoint_is_client: bool,
     ) -> std::result::Result<(), ConnectionClose> {
-        validate_control_stream_frame(frame_ty, endpoint_is_client)?;
-        match frame_ty {
-            FRAME_CANCEL_PUSH => {
-                let push_id = parse_single_varint_payload(payload, "CANCEL_PUSH")?;
-                self.apply_cancel_push(push_id)
-            }
-            FRAME_GOAWAY => {
-                let goaway_id = parse_single_varint_payload(payload, "GOAWAY")?;
-                self.apply_goaway(goaway_id, endpoint_is_client).await
-            }
-            FRAME_MAX_PUSH_ID => {
-                let max_push_id = parse_single_varint_payload(payload, "MAX_PUSH_ID")?;
-                self.apply_max_push_id(max_push_id).await
-            }
-            FRAME_PRIORITY_UPDATE_REQUEST => {
-                let (stream_id, priority) = parse_priority_update_payload(payload)?;
-                self.apply_priority_update(
-                    FRAME_PRIORITY_UPDATE_REQUEST,
-                    stream_id,
-                    priority,
-                    endpoint_is_client,
-                )
-            }
-            FRAME_PRIORITY_UPDATE_PUSH => {
-                let (_push_id, _priority) = parse_priority_update_payload(payload)?;
-                self.apply_priority_update(
-                    FRAME_PRIORITY_UPDATE_PUSH,
-                    _push_id,
-                    _priority,
-                    endpoint_is_client,
-                )
-            }
-            _ => Ok(()),
-        }
+        let mut reader = payload;
+        self.handle_control_frame_from_reader(
+            &mut reader,
+            frame_ty,
+            payload.len() as u64,
+            payload.len(),
+            endpoint_is_client,
+        )
+        .await
     }
 
     pub(crate) async fn handle_control_frame_from_reader<R>(
@@ -421,7 +397,9 @@ impl PeerControlState {
                     read_priority_update_control_payload(reader, &mut remaining).await?;
                 self.apply_priority_update(frame_ty, element_id, priority, endpoint_is_client)
             }
-            _ => Ok(()),
+            _ => discard_frame_payload(reader, len, max_payload_bytes)
+                .await
+                .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string())),
         }
     }
 
@@ -569,17 +547,6 @@ pub(crate) fn validate_control_stream_frame(
     }
 }
 
-pub(crate) fn control_frame_payload_is_known(frame_ty: u64) -> bool {
-    matches!(
-        frame_ty,
-        FRAME_CANCEL_PUSH
-            | FRAME_GOAWAY
-            | FRAME_MAX_PUSH_ID
-            | FRAME_PRIORITY_UPDATE_REQUEST
-            | FRAME_PRIORITY_UPDATE_PUSH
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum MessagePhase {
     Head,
@@ -632,25 +599,6 @@ fn is_reserved_http2_frame_type(frame_ty: u64) -> bool {
     )
 }
 
-fn parse_single_varint_payload(
-    payload: &[u8],
-    frame_name: &str,
-) -> std::result::Result<u64, ConnectionClose> {
-    let (value, used) = read_varint_slice(payload).map_err(|err| {
-        ConnectionClose::new(
-            H3_FRAME_ERROR,
-            format!("malformed {frame_name} payload: {err}"),
-        )
-    })?;
-    if used != payload.len() {
-        return Err(ConnectionClose::new(
-            H3_FRAME_ERROR,
-            format!("{frame_name} payload contained trailing bytes"),
-        ));
-    }
-    Ok(value)
-}
-
 pub(crate) fn parse_priority_fields(headers: &impl OrdinaryHeaderMut) -> Option<StreamPriority> {
     let name = OrdinaryHeaderName::try_from("priority").ok()?;
     qpx_http::structured_fields::parse_ordinary_dictionary_fields(headers, &name)
@@ -681,19 +629,6 @@ fn parse_priority_value_bytes(
         )
     })?;
     Ok(parse_priority(value))
-}
-
-fn parse_priority_update_payload(
-    payload: &[u8],
-) -> std::result::Result<(u64, StreamPriority), ConnectionClose> {
-    let (element_id, used) = read_varint_slice(payload).map_err(|err| {
-        ConnectionClose::new(
-            H3_FRAME_ERROR,
-            format!("malformed PRIORITY_UPDATE target id: {err}"),
-        )
-    })?;
-    let priority_value = parse_priority_value_bytes(&payload[used..])?;
-    Ok((element_id, priority_value))
 }
 
 async fn read_single_varint_control_payload<R>(

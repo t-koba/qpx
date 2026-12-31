@@ -14,8 +14,8 @@ use super::{
     ConnectionClose, ControlFrameHeaderError, FRAME_SETTINGS, H3_CLOSED_CRITICAL_STREAM,
     H3_MESSAGE_ERROR, H3_MISSING_SETTINGS, H3_SETTINGS_ERROR, H3_STREAM_CREATION_ERROR,
     PeerControlState, STREAM_CONTROL, STREAM_PUSH, STREAM_QPACK_DECODER, STREAM_QPACK_ENCODER,
-    control_frame_payload_is_known, decode_settings_frame_from_reader, discard_frame_payload,
-    discard_uni_stream, read_frame_header, read_frame_header_after_idle, read_varint,
+    decode_settings_frame_from_reader, discard_uni_stream, read_frame_header,
+    read_frame_header_after_idle, read_varint,
 };
 use crate::qpack::QpackConnection;
 
@@ -140,39 +140,20 @@ async fn consume_peer_uni_stream(
                     saw_settings = true;
                     continue;
                 }
-                if control_frame_payload_is_known(frame_ty) {
-                    timeout(
-                        limits.read_timeout,
-                        control_state.handle_control_frame_from_reader(
-                            &mut recv,
-                            frame_ty,
-                            frame_len,
-                            limits.max_control_frame_payload_bytes,
-                            endpoint_is_client,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
-                    })??;
-                } else {
-                    control_state
-                        .handle_control_frame(frame_ty, &[], endpoint_is_client)
-                        .await?;
-                    timeout(
-                        limits.read_timeout,
-                        discard_frame_payload(
-                            &mut recv,
-                            frame_len,
-                            limits.max_control_frame_payload_bytes,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
-                    })?
-                    .map_err(|err| ConnectionClose::new(H3_MESSAGE_ERROR, err.to_string()))?;
-                }
+                timeout(
+                    limits.read_timeout,
+                    control_state.handle_control_frame_from_reader(
+                        &mut recv,
+                        frame_ty,
+                        frame_len,
+                        limits.max_control_frame_payload_bytes,
+                        endpoint_is_client,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    ConnectionClose::new(H3_CLOSED_CRITICAL_STREAM, "control stream timed out")
+                })??;
             }
         }
         STREAM_QPACK_ENCODER | STREAM_QPACK_DECODER => {
