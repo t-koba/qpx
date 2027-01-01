@@ -279,13 +279,15 @@ impl RequestHandler for HeadBodyAttemptHandler {
     }
 }
 
-#[derive(Clone, Default)]
-struct IdleCriticalStreamsHandler;
+#[derive(Clone)]
+struct HeadOnlyHandler {
+    read_timeout: Duration,
+}
 
-impl RequestHandler for IdleCriticalStreamsHandler {
+impl RequestHandler for HeadOnlyHandler {
     fn settings(&self) -> Settings {
         Settings {
-            read_timeout: Duration::from_millis(25),
+            read_timeout: self.read_timeout,
             ..Default::default()
         }
     }

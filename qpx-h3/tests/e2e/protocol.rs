@@ -198,7 +198,10 @@ async fn invalid_datagram_aborts_only_an_open_request_stream() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_critical_streams_survive_request_read_timeout() -> Result<()> {
-    let (addr, client_config, server_task) = start_server(IdleCriticalStreamsHandler).await?;
+    let (addr, client_config, server_task) = start_server(HeadOnlyHandler {
+        read_timeout: Duration::from_millis(25),
+    })
+    .await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
     open_client_control_stream(&connection).await?;
     open_client_qpack_streams(&connection).await?;
@@ -219,7 +222,10 @@ async fn idle_critical_streams_survive_request_read_timeout() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unknown_frame_before_request_headers_is_ignored() -> Result<()> {
-    let (addr, client_config, server_task) = start_server(IdleCriticalStreamsHandler).await?;
+    let (addr, client_config, server_task) = start_server(HeadOnlyHandler {
+        read_timeout: TEST_TIMEOUT,
+    })
+    .await?;
     let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
     open_client_control_stream(&connection).await?;
     open_client_qpack_streams(&connection).await?;
