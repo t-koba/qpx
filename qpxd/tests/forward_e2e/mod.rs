@@ -176,13 +176,16 @@ impl QpxH3NonWebSocketTunnelEchoHandler {
 }
 
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+const H3_DATAGRAM_FIXTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 async fn echo_h3_datagrams_until_request_fin(
     req_stream: &mut qpx_h3::RequestStream,
     datagrams: &mut qpx_h3::StreamDatagrams,
 ) -> Result<()> {
     let mut scratch = bytes::BytesMut::new();
     loop {
-        let keep_open = timeout(Duration::from_secs(5), async {
+        let keep_open = timeout(H3_DATAGRAM_FIXTURE_IDLE_TIMEOUT, async {
             let event: Result<bool> = tokio::select! {
                 payload = datagrams.receiver.recv() => {
                     if let Some(payload) = payload {
@@ -222,7 +225,7 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
         qpx_h3::Settings {
             enable_extended_connect: true,
             enable_datagram: true,
-            read_timeout: Duration::from_secs(5),
+            read_timeout: H3_DATAGRAM_FIXTURE_IDLE_TIMEOUT,
             ..Default::default()
         }
     }

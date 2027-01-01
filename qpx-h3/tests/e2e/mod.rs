@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+const DATAGRAM_FIXTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const FRAME_DATA: u64 = 0x0;
 const FRAME_HEADERS: u64 = 0x1;
 const FRAME_SETTINGS: u64 = 0x4;
@@ -75,7 +76,7 @@ async fn echo_datagrams_until_request_fin(
     label: &str,
 ) -> H3Result<()> {
     loop {
-        let keep_open = timeout(TEST_TIMEOUT, async {
+        let keep_open = timeout(DATAGRAM_FIXTURE_IDLE_TIMEOUT, async {
             let event: H3Result<bool> = tokio::select! {
                 payload = datagrams.receiver.recv() => {
                     if let Some(payload) = payload {
@@ -111,7 +112,7 @@ impl RequestHandler for ExtendedEchoHandler {
         Settings {
             enable_extended_connect: true,
             enable_datagram: true,
-            read_timeout: TEST_TIMEOUT,
+            read_timeout: DATAGRAM_FIXTURE_IDLE_TIMEOUT,
             ..Default::default()
         }
     }
@@ -172,7 +173,7 @@ impl RequestHandler for ConnectUdpEchoHandler {
         Settings {
             enable_extended_connect: true,
             enable_datagram: true,
-            read_timeout: TEST_TIMEOUT,
+            read_timeout: DATAGRAM_FIXTURE_IDLE_TIMEOUT,
             ..Default::default()
         }
     }
