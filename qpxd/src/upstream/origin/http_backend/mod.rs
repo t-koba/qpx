@@ -246,6 +246,7 @@ pub(crate) async fn complete_http_response(
     {
         let _ = origin;
         let _ = trust;
+        let _ = response_delay;
         let _ = &record_h3_alt_svc;
     }
     #[cfg(feature = "http3")]
